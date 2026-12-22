@@ -106,8 +106,9 @@ shift: {id: "SH1", was: text | null, now: text,
 The change is what someone who knew the product before would notice is different, said once at the top: one shift
 per difference (a fix: what went wrong, then what happens; a new feature: the absence or the old workaround, then
 the new way; a refactor: one shift whose Now says nothing you'd notice changes). The walkthrough's Client surface
-part writes them (skills/walkthrough-doc, "The change", its JSON block's `change`), Codex checks each Was against the
-base branch's code and each Now against the change's, and the page takes them as written, in its order:
+part writes them (skills/walkthrough-doc, "The change", its JSON block's `change`), the check (on Code review's tool)
+checks each Was against the base branch's code and each Now against the change's, and the page takes them as written,
+in its order:
 
 - The model writes the words; code makes the links. A shift `proves` walkthrough items and plan criteria. Its `rows`
   are the working and broken rows whose `items` hold one of those, or a facet of one: the same links every row

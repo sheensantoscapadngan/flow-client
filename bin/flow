@@ -3796,7 +3796,7 @@ def failure_lib():
 
 def review_name(name):
     """A review stage as people read it, as the app names it (shared/logic.ts stageName): "security review", "simplicity
-    check", a lane of one's own by its name. Claude's and Codex's bug reviews are one review to the person."""
+    check", a lane of one's own by its name. The bug review and its second look are one review to the person."""
     if name == "gate":
         return "simplicity check"
     lane = (STAGE_SPECS.get(name) or {}).get("lane")

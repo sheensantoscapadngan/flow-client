@@ -294,3 +294,40 @@ export const AI_TOOLS: { id: ToolId; title: string; account: string }[] = [
   { id: 'codex', title: 'Codex', account: 'OpenAI account' },
   { id: 'gemini', title: 'Gemini CLI', account: 'Google account' }
 ]
+
+/** "a", "a and b", "a, b and c". */
+const listed = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`)
+
+/** What a role does, in setup's words: the three a person picks tools for first, then the rest. */
+const PART: [string, string[]][] = [
+  ['build', ['plans', 'builds']],
+  ['code_review', ['reviews every change']],
+  ['second_look', ['gives every change a second look at bugs']]
+]
+const OTHER_PART: [string, string][] = [
+  ['default', 'answers your chats'], ['testing', 'tests your changes'], ['plan_review', 'reviews your plans'],
+  ['writeups', 'writes up your changes']
+]
+
+/**
+ * What one AI tool does for the person, said on setup's sign-in step: from the roles each tool runs (doctor's
+ * agents.chosen `roles`, by lib/flowrunners.py's rule, the one the Models page shows), so it follows their settings
+ * and never assumes a mix they didn't choose. "Codex reviews every change, as the main reviewer, with your OpenAI
+ * account." An older Flow that doesn't say: only the account.
+ */
+export function toolPart(id: ToolId, roles: Partial<Record<ToolId, string[]>> | null | undefined): string {
+  const t = AI_TOOLS.find((x) => x.id === id) ?? { title: id, account: 'account' }
+  const mine = roles?.[id]
+  if (!roles || !mine) return `${t.title} works with your ${t.account}.`
+  // "As the main reviewer" only where another tool takes the second look; with one tool, it simply reviews.
+  const main = mine.includes('code_review') && Object.values(roles).some((r) => r?.includes('second_look'))
+  const parts = PART.filter(([r]) => mine.includes(r)).flatMap(([, words]) => words)
+  const rest = OTHER_PART.filter(([r]) => mine.includes(r)).map(([, words]) => words)
+  const said = parts.length ? listed(parts) + (main ? ', as the main reviewer' : '') : listed(rest)
+  return said ? `${t.title} ${said}, with your ${t.account}.`
+    : `Nothing runs on ${t.title} until you pick it for a role in Settings. It signs in with your ${t.account}.`
+}
+
+/** Setup's AI tools question, in words true whichever tools are chosen (lib/flowrunners.py's rule). */
+export const AI_TOOLS_WHY = 'Which AI tools do you use? Flow sets up only those, and runs everything on them. ' +
+  'With two or more, every change also gets a second look at its bugs from another one.'

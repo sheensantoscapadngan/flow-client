@@ -25,8 +25,8 @@ dictionary, which is too narrow for software. The rules cover:
 The check runs on walkthrough parts, plans, findings and PR drafts. It gives the writer one revision pass with what
 it flags:
 
-- **Walkthrough parts:** the flags ride along with Codex's check, so wording costs no extra pass unless Codex found
-  nothing.
+- **Walkthrough parts:** the flags ride along with the check against the code, so wording costs no extra pass unless
+  the check found nothing.
 - **Plans:** a pass before Fable's review. A criterion flagged `label` is reworded in its Markdown line and its JSON
   `text` alike; the rest of the JSON block stays as it was.
 - **Findings:** a pass after their confirmation.

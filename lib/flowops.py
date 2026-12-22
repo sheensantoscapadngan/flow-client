@@ -327,6 +327,8 @@ def check_agents_chosen(report, ctx):
         report.fail("tools", "choose the AI tools you use", "`flow models set '{\"tools\": [\"claude\"]}'`", **meta)
     report.items[-1]["tools"] = tools
     report.items[-1]["used"] = used
+    # What each of them runs, for setup's words about it (lib/flowrunners.py roles_by_tool).
+    report.items[-1]["roles"] = flowrunners.roles_by_tool(config)
 
 
 def check_install(report, ctx):

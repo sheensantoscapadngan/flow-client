@@ -730,7 +730,7 @@ design language is the common shadcn/Tailwind one.
   of such lines points at the rule: walkthrough-doc, implement-plan's test report, plan-task, draft-record,
   draft-scenario, link-behaviours, and the findings' writers. The writing check's `context` kind flags formulas,
   test shorthand, "10s", a long time in seconds ("3600.0 s") and a plain-text line that is only "Nothing" or "No
-  output", so the writers' one revision pass fixes them; the walkthrough's Codex check reports such a line as wrong.
+  output", so the writers' one revision pass fixes them; the walkthrough's check reports such a line as wrong.
   A row's label (the record's `where`, or a short "<label>: " lead-in an older record has) shows as a small muted tag
   before the sentence, in What it does, its facets, the rows around it and a screen's parts (`shared/rowlabel.ts`).
   **A row's title says what changes** (2026-12-17, the rules' "Titles that say what changes"): rows are read
@@ -745,7 +745,7 @@ design language is the common shadcn/Tailwind one.
   reads as the row's tag. The writing check flags a `statement` that names only who (`label`), a case for existing
   users with no title or one that says nothing changes, and such a case's before or after about what the code
   schedules or calls (`context`); the flags ride along with the part's one revision pass, and the walkthrough's
-  Codex check reports such lines as wrong. A skill change rewrites the parts it is about on the next `flow doc`
+  check reports such lines as wrong. A skill change rewrites the parts it is about on the next `flow doc`
   (`doc_skill_sig`), so a card's open walkthrough gets the titles then.
 - **Motion:** 120–160ms ease-out on hover, expand and panel changes; skeletons, not "Loading…" text; no layout
   jumps when data arrives.
@@ -1673,7 +1673,7 @@ Everything the page does today carries over:
   always the latest, and a row a round changed says "Changed since your last round" with what changed (its words,
   its proof, and the rules and contracts folded under it: "Now: …", "No longer: …"), to mark read again
   (section 28). The rounds themselves are on Comments (section 31);
-- "The page against the code": Claude wrote each part and Codex checked it. Show claims checked,
+- "The page against the code": a writer wrote each part and the check (on Code review's tool) went over it. Show claims checked,
   corrected, disputed and not confirmed, plus the inline "(not confirmed in the code)" marks. These tell
   the reader what to take on trust.
 - the Proof table (scenario, done, observed) with videos and screenshots;
@@ -1791,7 +1791,7 @@ three layers" below):
    - the states a thing moves through (a state diagram);
    - invariants ("a member always belongs to exactly one org");
    - the contracts integrators build on (API, CLI, Terraform, webhooks, with their sibling comparison).
-   Each rule carries its evidence: a test scenario, or the Codex check against the code.
+   Each rule carries its evidence: a test scenario, or the check against the code.
    This is new as its own part. Today the rules are scattered across `surface`, `flows` and `risk`.
 
 **Where each question lives.**
@@ -1805,7 +1805,7 @@ three layers" below):
 - **Decisions:** each decision names the question it settles.
 
 **Engine (D2, behaviour track).**
-- walkthrough-doc gains a **Rules** part (`rules`, with a word budget and a Codex check like the others) and
+- walkthrough-doc gains a **Rules** part (`rules`, with a word budget and a check like the others) and
   a **Feel** part (`feel`, built from the test pass's timings and states).
 - `surface` and `rules` also emit a structured JSON block, so the app renders contract cards, the inventory
   and rules without parsing Markdown. (Since 0.5.3 these parts are their data alone.)
@@ -1953,7 +1953,7 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
   counts them, and its slowest step is one that worked. The record's row says the same in its words ("Re-check the
   order: 0.0 s (failed in testing; set up to stand in for a server clock running behind the database)"), and the HTML
   page's table of timed steps shows a scenario's result beside its name when it did not pass. The walkthrough-doc
-  skill writes the Feel part the same way, and its Codex check flags a row that hides it (`feel_outcomes` in bin/flow
+  skill writes the Feel part the same way, and its check flags a row that hides it (`feel_outcomes` in bin/flow
   marks the rows from the test report, so this holds whatever the writer did).
   A timing is a behaviour only when a person or a caller waits for it (issue 46). How often a background job runs, or
   how long it waits between runs, is a rule of the job, which the walkthrough states in words ("The sync runs once an
@@ -2101,8 +2101,8 @@ part is copied word for word, its check included, when none of the files it desc
 (each version keeps that in `basis.json`: a chapter's files, the files a section names, the whole change for the
 risks, the points to raise and Feel; `doc_part_files`); the others are written again. The risks and the points to
 raise, which sum up the whole change and which any commit can change, always get a light refresh: their writer is
-given what changed and edits only what that makes wrong (the skill's Refresh section), and Codex checks only the
-passages it changed. A one-file commit costs one chapter and two small edits, not the whole page. **Update now**
+given what changed and edits only what that makes wrong (the skill's Refresh section), and the check goes over only
+the passages it changed. A one-file commit costs one chapter and two small edits, not the whole page. **Update now**
 (`flow doc --force`) plans the chapters again and writes every part, each beside the one shown and in its place only
 once written, so a part whose writer fails keeps its words; a card spanning several repositories, or a version
 written before `basis.json`, is written whole (tests/run.py doc_incremental_test).
@@ -2110,7 +2110,7 @@ written before `basis.json`, is written whole (tests/run.py doc_incremental_test
 **A follow-up round follows the same rule** (0.5.6, `parts_reached`, the one place that decides it for both). The
 round looks up, in what each part was written on, which parts describe a file its commits changed. It updates only
 those, the parts one of your points names, the risks and the points to raise, and writes the new chapter for files no
-chapter covers. Only parts whose text changed go to Codex's check: a part the round left alone, or whose update
+chapter covers. Only parts whose text changed go to the check: a part the round left alone, or whose update
 changed nothing, keeps the check it passed. Feel rests on the test results, not on files: a round whose end-to-end
 pass has new results writes it again from them, and any other round keeps it word for word. The round keeps
 `basis.json` for its version too, so the next round is a lookup as well (tests/run.py followup_parts_test). A stale walkthrough is not a banner (section 30): a quiet mark on the headline's line,
@@ -2209,7 +2209,7 @@ screen. Where it conflicts with an earlier section, it wins.
 - **Evidence**: why anyone should believe a behaviour holds. Kinds:
   - a test scenario, with its video, screenshots, steps and timings, or, run through an API or a command line, what
     Flow sent and what came back (`exchanges`);
-  - the Codex check of a walkthrough claim;
+  - the check of a walkthrough claim against the code;
   - a contract compared with its sibling;
   - a person's own observation ("I tried it in the browser pane", with a screenshot);
   - a CI check.
@@ -2358,7 +2358,7 @@ screen. Where it conflicts with an earlier section, it wins.
 **How it shows in the app.**
 - **Card header:** "5 decisions · 1 open · 9 of 10 behaviours proven". Each part opens its view.
 - **Behaviour view (sections 17 and 18):** every behaviour and rule row carries its evidence chip: ✓ proven
-  (video, Codex, you), stale, or not yet proven. An unproven behaviour is visibly unproven. On What it does the chip
+  (video, the check against the code, you), stale, or not yet proven. An unproven behaviour is visibly unproven. On What it does the chip
   opens the row at its proof, in place; elsewhere it opens Behaviour at that row, with the way back (section 18). A row carries no
   decision chip: decisions, open or conflicting ones too, live on Decisions, which the Next panel and the tab's
   count lead to (QA fresh P4).
@@ -5496,7 +5496,7 @@ it started, says when the provider refused, and declares what it can do (CAPS: r
 browser, chrome, images, terminal, web, read_only). To add one: subclass Runner (the module docstring lists the
 fields and methods), add it to RUNNERS and TOOLS, its sign-in patterns to `lib/flowsignin.py`, a stand-in in
 `tests/fake_agent.py`, and make it pass `tests/runners_test.py` RunnerContract (a NextRunner skeleton is there).
-Claude's commands are byte-for-byte what they were; the Codex review command too.
+Claude's commands are byte-for-byte what they were; Codex's review command too.
 
 **Capability fallback, never a refusal.** A step that needs what the chosen tool can't do runs on the primary tool if
 it can, else Claude, and says so once per step: in the terminal, and as a `notice` event (`code: runner_fallback`,
@@ -5509,7 +5509,15 @@ moving Building to another tool never breaks a resume.
 system's own is *AI tools: Which AI tools do you use?* (Claude Code, Codex, Gemini CLI), pre-checked with the ones
 installed and signed in there (none: Claude Code and Codex). Doctor's `agents.chosen` item carries the tools' state
 and the answer (`used`); it is answered once `agent_tools` is set, and a machine that already has Claude Code and Codex
-counts as answered, so nobody already set up is sent back. Developer tools and the sign-ins wait for the answer; only
+counts as answered, so nobody already set up is sent back. The question says what a second tool adds in words true
+whatever is chosen ("With two or more, every change also gets a second look at its bugs from another one"), and each
+sign-in says what that tool does, from the item's `roles` (lib/flowrunners.py roles_by_tool: the roles each used tool
+runs once set up, by the rule above, as the Models page resolves them; app/src/shared/models.ts toolPart): "Codex
+reviews every change, as the main reviewer" and "Claude Code plans, builds and gives every change a second look at
+bugs" with both and nothing set, "Codex plans, builds and reviews every change" with Codex alone; a tool no role
+reaches says nothing runs on it until it is picked in Settings. An older Flow without `roles` gets only the account
+("Codex works with your OpenAI account"), never a claim about a mix the person didn't choose. Developer tools and the
+sign-ins wait for the answer; only
 the chosen tools' installs and sign-ins are required, the other tools' steps are not listed, and doctor never fails
 for a tool not in use (installed but unused shows as fine; its sign-in, at most a warning). Gemini signs in inside its
 own session, so its step says how (run `gemini` in Terminal, Sign in with Google) and Check again; the app runs no

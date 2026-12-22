@@ -749,6 +749,9 @@ export interface DoctorItem {
   /** agents.chosen: the AI tools this machine uses, and each one's state there (setup's first question). */
   used?: string[]
   tools?: Partial<Record<'claude' | 'codex' | 'gemini', { installed?: boolean; signed_in?: boolean }>>
+  /** agents.chosen: the roles each of those tools runs once set up (lib/flowrunners.py roles_by_tool); an older Flow
+   * leaves it out. */
+  roles?: Partial<Record<'claude' | 'codex' | 'gemini', string[]>>
 }
 
 export interface DoctorAction {

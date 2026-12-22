@@ -89,6 +89,14 @@ answered = on("agent-tools") or (tools["claude"]["installed"] and tools["codex"]
 add("ok" if answered else "fail", "tools", "you use " + ", ".join(used) if answered else "choose the AI tools you use",
     id="agents.chosen", required=True, action={"kind": "form", "step": "agent-tools"})
 items[-1].update(tools=tools, used=used)
+try:
+    # What each tool runs, by the engine's own rule (lib/flowrunners.py roles_by_tool), where the spec copied it in;
+    # without it, as an older Flow: setup's sign-ins then say only the account.
+    sys.path.insert(0, os.path.join(ROOT, "lib"))
+    import flowrunners
+    items[-1]["roles"] = flowrunners.roles_by_tool({"agent_tools": used}, here=used)
+except ImportError:
+    pass
 if shutil.which("docker"):
     if on("docker.running"):
         add("ok", "docker", "OrbStack, 8.0 GB memory", id="docker.running", required=True)

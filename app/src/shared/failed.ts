@@ -26,7 +26,7 @@ function listed(xs: string[]): string {
 
 /**
  * Who did not finish: "The security review", "The security and usability reviews", "The security review and the
- * simplicity check", "The bugs, security and 4 other reviews". Claude's and Codex's halves of a review are one review.
+ * simplicity check", "The bugs, security and 4 other reviews". The bug review and its second look are one review.
  */
 export function failedNames(list: FailedReview[]): string {
   const names = [...new Set(list.map((r) => lowerFirst(r.name || stageName(r.lane))))]

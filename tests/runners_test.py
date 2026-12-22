@@ -107,6 +107,24 @@ def tools_test():
     check(fr.signin_tools({}, three) == ["claude", "codex"] and fr.signin_tools({}, ("claude", "gemini")) == ["claude", "gemini"]
           and fr.signin_tools({"agent_tools": ["gemini"]}, ("claude",)) == ["gemini"],
           "setup asks to sign in to the tools a step runs on (not a third one no role reaches), or to the ones said")
+    # What setup says each tool does follows the same rule as every step, per configuration, never a fixed mix.
+    plays = lambda s: {t: set(r) for t, r in fr.roles_by_tool(s).items()}
+    both = {"agent_tools": ["claude", "codex"]}
+    check(plays(both) == {"claude": {"default", "build", "testing", "plan_review", "second_look", "writeups"},
+                          "codex": {"code_review"}},
+          "Claude Code and Codex: Codex is the main reviewer, Claude Code builds and takes the second look")
+    check(plays({"agent_tools": ["claude"]})["claude"] >= {"build", "code_review"}
+          and "second_look" not in plays({"agent_tools": ["claude"]})["claude"]
+          and plays({"agent_tools": ["codex"]}) == {"codex": {r["id"] for r in fr.ROLES} - {"second_look"}},
+          "one tool: it runs everything but the second look, which no tool runs")
+    check(plays(dict(both, agents={"code_review": {"runner": "claude"}}))["codex"] == {"second_look"},
+          "Code review set to Claude Code: Codex takes only the second look")
+    check(plays({"agent_tools": list(three)})["gemini"] == set() and plays({}) == plays({"agent_tools": fr.used_tools({})}),
+          "a third tool no role reaches runs nothing; unset, the tools set up here")
+    roles = {r["id"] for r in fr.ROLES}
+    check(all(sum(r in v for v in plays(s).values()) == (0 if r == "second_look" and len(s["agent_tools"]) == 1 else 1)
+              for s in (both, {"agent_tools": ["claude"]}, {"agent_tools": ["gemini", "codex"]}) for r in roles),
+          "every role runs on exactly one tool (the second look on none with only one)")
 
 
 def one_tool_test():

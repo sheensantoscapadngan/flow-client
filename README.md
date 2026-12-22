@@ -11,8 +11,8 @@ Flow has two parts, both in this repository:
   behaviours, the decisions made along the way, and the evidence that each behaviour holds (tests, videos,
   screenshots), with a browser pane to try the running change yourself.
 - **The engine** (`bin/flow`, `lib/`, `skills/`, `shared/`), a Python 3 command-line tool with no
-  dependencies beyond the standard library. It runs each stage with Claude Code and Codex, keeps each change's
-  state in a task folder, and serves the app. It also works on its own in a terminal.
+  dependencies beyond the standard library. It runs each stage on the AI tools you use (Claude Code, Codex, Gemini
+  CLI), keeps each change's state in a task folder, and serves the app. It also works on its own in a terminal.
 
 ## What Flow does
 
@@ -52,8 +52,8 @@ npm run package:linux            # Linux: release/Flow-<version>-<arch>.AppImage
 ```
 
 The app carries its own copy of the engine. On first launch, **Set up this Mac** (**Set up this computer** on Linux)
-installs what is missing (the command line tools or the system's own packages, Node, the GitHub CLI, Claude Code,
-Codex, a container runtime) and walks you through each sign-in inside the app. See [app/README.md](app/README.md) for development builds, signing and tests.
+installs what is missing (the command line tools or the system's own packages, Node, the GitHub CLI, the AI tools
+you choose, a container runtime) and walks you through each sign-in inside the app. See [app/README.md](app/README.md) for development builds, signing and tests.
 
 ### The command line
 
@@ -71,8 +71,8 @@ The engine runs on macOS and Linux. See [Setup](#setup) below, then start a chan
 
 ## The command-line workflow
 
-A workflow for taking a change from a ticket or an idea to a PR with Claude Code and Codex, and for
-reviewing other people's PRs. Building, you approve the plan, test the change and say what you'd
+A workflow for taking a change from a ticket or an idea to a PR with Claude Code and the other AI tools you use,
+and for reviewing other people's PRs. Building, you approve the plan, test the change and say what you'd
 change, then run `flow finish`. Everything else runs unattended: flow tells you when the change is
 ready for you to test, or earlier only if something needs a decision of yours, and `flow finish`
 ends with the PR open.
@@ -82,7 +82,7 @@ YOU   flow plan ...        Claude, interactive: plan.md with approaches, reuse l
                            -> Fable reviews the plan against the code; you and Claude revise
                            it until Fable approves
       flow approve         starts `flow run`
-AUTO  flow run             Claude implements (quick checks only) -> Codex simplicity gate
+AUTO  flow run             Claude implements (quick checks only) -> simplicity gate
                            (up to 2 automatic retries, then let through) -> 10 reviews in
                            parallel -> confirmation -> Claude fixes what holds -> gate +
                            reviews again -> one end-to-end test pass in a slot (test-report.html)
@@ -201,15 +201,15 @@ Each round:
    that did not finish; `--force` runs the round again.
 3. **Judges every comment you posted**, in any round, against the new code and the author's replies:
    addressed, partly addressed, not addressed, pushed back (with their reason), or reopened. The
-   comments come from what `flow comments` recorded when it posted, as posted. Codex checks every
-   verdict against the code, alongside the walkthrough edits below.
+   comments come from what `flow comments` recorded when it posted, as posted. The main reviewer (Code review's
+   tool) checks every verdict against the code, alongside the walkthrough edits below.
 4. **Brings the walkthrough up to date.** Each chapter the round touched (its files changed, or one
    of your points names it) gets a short list of edits with reasons, applied by flow so nothing else
    is reworded; chapters the round did not touch carry over unchanged. The sections are updated the
    same way every round, since they cover the whole change (a section the walkthrough lacks is
    written in full).
-   Files no chapter covers get a new chapter. Codex then checks what the round changed: every edited passage, and any
-   claim elsewhere in a touched chapter about code the round changed. If Codex corrects a verdict, the
+   Files no chapter covers get a new chapter. The check then goes over what the round changed: every edited passage,
+   and any claim elsewhere in a touched chapter about code the round changed. If the check corrects a verdict, the
    chapters tied to that point are updated again.
 
 Each round also gets `followup/round-N.html`: what needs you first, then what was addressed, then the
@@ -492,10 +492,11 @@ findings and decisions stay as they are), then the walkthrough's part written fr
 `flow status --json` says what a card owes (`owes`), so a skipped pass is offered by itself. `flow finish` still retests what changed since
 the pass, and `flow review --no-test` skips the pass.
 
-The gate and the Codex reviews go through every file in `manifest.md` and account for each one in
+The gate and the reviews of one area each go through every file in `manifest.md` and account for each one in
 their report (`files_reviewed`). If one leaves a file out, flow runs that review again for just the
 missing files; if it still leaves one out, the stage fails and names the file. The bug review is
-Claude's `/code-review` over the whole diff and is not checked this way, and neither is the open Codex review.
+an open review of the whole diff (Claude Code's `/code-review` when Code review runs on Claude Code) and is not
+checked this way, and neither are its second look and lanes of your own.
 A review that writes no report, or one flow cannot read (no JSON block at the end), runs once more before its stage
 fails; the other reviews are unaffected.
 
@@ -973,8 +974,11 @@ or `high_findings`), "ready for you", the PR, and each command's start and exit.
 
 ## Setup
 
-You need git, Python 3.8 or newer, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), the
-[Codex CLI](https://github.com/openai/codex) and the [GitHub CLI](https://cli.github.com/), each signed in.
+You need git, Python 3.8 or newer, the [GitHub CLI](https://cli.github.com/) and the AI tools you use, each signed
+in: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (the terminal's interactive commands, such as
+`flow plan` and `flow walk`, run on it), the [Codex CLI](https://github.com/openai/codex) or the Gemini CLI. With two
+or more, every change also gets a second look at its bugs on another tool than its main reviewer's
+([app/docs/design.md](app/docs/design.md) section 33).
 A Mac's own `/usr/bin/python3` (from the Command Line Tools) is new enough. `flow` refuses an older Python in one
 line saying which one it found, and `flow doctor` names the Python that runs it. The app runs flow with the first
 Python 3.8 or newer it finds (`python3`, then `/usr/bin/python3`, then `python3.14` down to `python3.8`), so an

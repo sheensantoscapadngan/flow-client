@@ -184,6 +184,19 @@ def signin_tools(settings, here=None):
     return [t for t in TOOLS if t in runs]
 
 
+def roles_by_tool(settings, here=None):
+    """{tool: [role ids]}: what each tool the person uses runs once it is set up, by the rule above (resolve, as the
+    Models page's view). Setup says each tool's part from it (doctor's agents.chosen `roles`, app/src/shared/models.ts
+    toolPart), so its words follow the person's settings and never assume a mix of tools they didn't choose."""
+    tools = used_tools(settings, here)
+    out = {t: [] for t in tools}
+    for r in ROLES:
+        run = resolve(settings, r["stages"][0] if r["stages"] else "chat", here=tools)
+        if run and run.runner in out:
+            out[run.runner].append(r["id"])
+    return out
+
+
 def reviewer_tool(tools, built_on):
     """The tool that reviews what `built_on` built: another of `tools` when there is one (Codex, else Gemini CLI,
     else Claude Code), else that one."""

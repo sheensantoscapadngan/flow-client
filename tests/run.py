@@ -11828,6 +11828,11 @@ def agents_test():
               and not fresh["agents.chosen"]["tools"]["codex"]["installed"],
               "a machine with Flow's usual tools counts as answered; one without them is asked which tools it uses, "
               "pre-filled with what is installed and signed in")
+        check(items["agents.chosen"]["roles"]["codex"] == ["code_review"]
+              and "second_look" in items["agents.chosen"]["roles"]["claude"]
+              and "codex" not in fresh["agents.chosen"]["roles"],
+              "doctor says what each tool runs, for setup's words: Codex the main reviewer, Claude Code the second look; "
+              "a tool not set up runs nothing")
     finally:
         if os.path.exists(machine):
             os.remove(machine)

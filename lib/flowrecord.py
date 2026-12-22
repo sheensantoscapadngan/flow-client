@@ -1175,7 +1175,7 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
                        if isinstance(view.get("kept"), dict) else {})})
 
     wt = status.get("walkthrough") or {}
-    # Codex's checks and the contracts are about the code: a test pass since the page was built does not age them.
+    # The walkthrough's checks and the contracts are about the code: a test pass since the page was built does not age them.
     walk_fresh = bool(wt.get("code_fresh", wt.get("fresh")))
     # Each part rests on the code it names (bin/flow walkthrough_view `parts`): a code check or a contract goes out of
     # date only with its own code. `older`: the page was written on other code that does not reach it.
