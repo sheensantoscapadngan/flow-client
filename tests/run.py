@@ -7214,13 +7214,12 @@ def activity_stream_test():
                     out.close()
             return code, open(log).read(), open(out_file).read() if out_file else None
 
-        def new_run(mode, out_file=None, env=None, force=None, builtin="claude"):
+        def new_run(mode, out_file=None, env=None, force=None):
             os.environ.update(env or {})
             try:
                 seen["n"] = seen.get("n", 0) + 1  # a label of its own: logs are named to the second
                 proc, log = flow.start_agent(t, "echo%d-%s" % (seen["n"], mode), prompt, mode=mode, out_file=out_file,
-                                             session_id=str(uuid.uuid4()) if not force and builtin == "claude" else None,
-                                             force=force, builtin=builtin)
+                                             session_id=str(uuid.uuid4()) if not force else None, force=force)
                 if mode == "live":
                     flow.wait_live((proc, log))
                 else:
@@ -7316,7 +7315,7 @@ def activity_stream_test():
         # A Codex review (no --json): its final message saved with -o and its words in the log as before; its actions
         # read from what it says on stderr.
         out = os.path.join(TMP, "activity", "codex-review.md")
-        proc, log = new_run("result", out_file=out, builtin="codex", env={"FAKE_CODEX_SAYS": "1"})
+        proc, log = new_run("result", out_file=out, force="codex", env={"FAKE_CODEX_SAYS": "1"})
         check("--json" not in seen["argv"], "a Codex review is the command it always was (no --json)")
         rc, old, _ = old_run(env={"FAKE_CODEX_SAYS": "1"}, swap=(out, out + ".old"))
         acts = activity_lines(log)
