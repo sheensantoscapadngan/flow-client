@@ -81,8 +81,8 @@ export function HowBuilt({ task, kind, s, session, record }: {
   // A choice worth a second look carries the chip it has on Decisions: why it is there (shared/attention.ts).
   const looks = useMemo(() => new Map(record ? attentionOf(record, attentionContext(s), kind).look.map((l) => [l.e.d.id, reasonLabel(l, kind)]) : []), [record, s, kind])
   const pending = kind === 'build' && read && !w ? howItWorksPending(s) : null
-  // Opened at a choice (a decision not followed, from Decisions or the Next panel) or at a contract (from a Behaviour
-  // row's "Request and response"): scrolled to it.
+  // Opened at a choice (a decision not followed, from Decisions or the Next panel, or found with ⌘F): scrolled to it,
+  // and opened, still read, if it is folded as read.
   const root = useFocus(task)
   // Written before the latest changes (a review fix, a discussion's edit, a merge from the base branch) or being
   // written again: the same quiet mark and Update now as the Behaviour tab's, beside the lead (design.md section 30),
@@ -117,7 +117,7 @@ export function HowBuilt({ task, kind, s, session, record }: {
     <Shell task={task} kind={kind} session={session} w={w} ended={ended} testid="how-built" record={record}>
       <BuiltReads.Provider value={readsValue}>
         <div ref={root}>
-          {/* Sent here from a Behaviour row (Request and response): the way back to it. */}
+          {/* Sent here from a row on another tab (store.ts jumpTo): the way back to it. */}
           <BackTo task={task} here="built" />
           {update.error && <Banner className="mb-3" testid="update-error">{update.error}</Banner>}
           {w && <Stopped w={w} writing={update.writing} ended={ended} onRerun={() => update.run()} className="mb-3" />}
