@@ -6675,8 +6675,11 @@ two counts never read as one. `app/tests/unit/needs.test.ts` checks every mix of
 The engine says why something waits, what runs, why a request is not needed or why it failed as a reason code with
 its fields (`lib/flowreasons.json`); the app writes the sentence (shared/reasons.ts `reasonLine`, `waitLine`,
 `entryLine`), and an API error with a code is said in the app's words (shared/errors.ts). A code the app does not
-know says "Flow couldn't do that. Try again.", never the code. `reasons.test.ts` checks every code has words and none
-leaks an engine name. A conversation's turn that flow refused carries its code on the stream's `exit` line
+know says "Flow couldn't do that. Try again.", never the code. An engine's own refusal word, from before the codes or
+from a Flow older than the app (`no_chat`, `no_repo`), is never shown either: its words without it, or, where those
+name what it didn't find by its id ("no chat review on this card", from a machine not updated yet when a review's own
+chat is closed), the app's words for it (errors.ts `REFUSED`). `reasons.test.ts` checks every code has words and none
+leaks an engine name; `errors.test.ts` checks no refusal word reaches the person. A conversation's turn that flow refused carries its code on the stream's `exit` line
 (lib/flowapi.py `stream_of`, `reason`), and the decision and comment-draft answers carry theirs (`command_failed`): a
 failed turn says "Flow couldn't answer." with the app's words for the code under it (shared/chat.ts `refusalWords`,
 `refused`), and one with no known code says "Flow stopped before it finished." under Details ("This reply ran too long

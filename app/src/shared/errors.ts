@@ -3,11 +3,24 @@ import { sshProblem } from './machines'
 import { engineLine } from './display'
 import { isReason, reasonLine } from './reasons'
 
-const REASON_CODE = /^(?:running|wait|not_needed|failed)(?:\.[a-z][a-z_]*)+$/
+/** A reason that is a word for the app, never words to show: a code of lib/flowreasons.json (`failed.worktree_gone`),
+ * or a refusal word of the engine's own, from before the codes or from a Flow older than this app (`no_chat`,
+ * `no_repo`). Words to show have spaces. */
+const REASON_WORD = /^[a-z][a-z0-9]*(?:[._][a-z0-9]+)*$/
 
-/** One sentence from an error answer: the app's words for its reason code (shared/reasons.ts) when it has one, never
- * the engine's free text then; else the engine's `{error, reason}` (or plain text), with a code-shaped reason the app
- * doesn't know left out, or the status when it said nothing. */
+/**
+ * The engine's refusal words whose text names what it didn't find by its id ("no chat review on this card"), in the
+ * app's words instead. An unknown chat is mostly one a Flow older than this app doesn't have yet (a review's own chat,
+ * Plan), on a machine not updated yet.
+ */
+const REFUSED: Record<string, string> = {
+  no_chat: 'That chat isn’t one Flow knows here. If the card runs on another machine, its Flow may be older than this app’s: try again once it’s updated.'
+}
+
+/** One sentence from an error answer: the app's words for its reason code (shared/reasons.ts), or for a refusal word
+ * of the engine's that names an id (REFUSED), when it has one, never the engine's free text then; else the engine's
+ * `{error, reason}` (or plain text), with a reason that is a word for the app left out (REASON_WORD), or the status
+ * when it said nothing. */
 export function apiError(status: number, body: string): string {
   let error = body.trim()
   let reason = ''
@@ -15,14 +28,16 @@ export function apiError(status: number, body: string): string {
     const j = JSON.parse(error) as { error?: unknown; reason?: unknown; message?: unknown; fields?: unknown }
     if (j && typeof j === 'object') {
       if (isReason(j.reason)) return reasonLine({ code: j.reason, fields: j.fields && typeof j.fields === 'object' ? j.fields as Record<string, unknown> : {} })
+      if (typeof j.reason === 'string' && Object.prototype.hasOwnProperty.call(REFUSED, j.reason)) return REFUSED[j.reason]
       error = typeof j.error === 'string' ? j.error : typeof j.message === 'string' ? j.message : ''
       reason = typeof j.reason === 'string' ? j.reason : ''
     }
   } catch {
     // plain text
   }
-  // A reason code (lib/flowreasons.json: failed.worktree_gone) is for the app to word, never words to show.
-  if (REASON_CODE.test(reason)) reason = error ? '' : "Flow couldn't do that. Try again"
+  // A reason code (lib/flowreasons.json: failed.worktree_gone) or an engine's refusal word (no_repo) is for the app to
+  // word, never words to show.
+  if (REASON_WORD.test(reason)) reason = error ? '' : "Flow couldn't do that. Try again"
   // An action an older engine doesn't know (Open the PR now before API level 19) is the same: too old, not a fault.
   if (status === 404 && (!error || /no such endpoint|unknown action/i.test(error)))
     return 'This copy of Flow is too old for that. Update Flow, then try again.'

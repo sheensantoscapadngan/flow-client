@@ -23,6 +23,28 @@ describe('errors as one sentence', () => {
     expect(apiError(422, '{"reason": "failed.not_a_code_yet"}')).toBe("Flow couldn't do that. Try again.")
     expect(apiError(409, '{"error": "the base branch moved", "reason": "failed.not_a_code_yet"}')).toBe('The base branch moved.')
   })
+  it("never shows an engine's refusal word, nor the id its text names: the app's words for what it refused", () => {
+    // A Flow older than this app (a machine not updated yet) has no review's own chat to close.
+    const unknown = apiError(404, '{"error": "no chat review on this card", "reason": "no_chat"}')
+    expect(unknown).toBe('That chat isn’t one Flow knows here. If the card runs on another machine, its Flow may be older than this app’s: try again once it’s updated.')
+    expect(apiError(404, '{"error": "no chat rc-1a2b3c4d", "reason": "no_chat"}')).toBe(unknown)
+    expect(plainError("Error invoking remote method 'intent': Error: {\"error\": \"no chat plan on this card\", \"reason\": \"no_chat\"}")).toBe(unknown)
+    // Every refusal word the engine gives with its own words: the words, never the word.
+    const refusals: [number, string, string][] = [
+      [409, 'pick the repository to build in first', 'no_repo'],
+      [404, 'this task has no walkthrough yet', 'no_walkthrough'],
+      [409, 'branch shop-42 already exists', 'branch_exists'],
+      [409, 'the card\'s attachments are on this machine, so it runs here', 'local_only'],
+      [400, 'that stop is not one to dismiss', 'not_dismissible']
+    ]
+    for (const [status, error, reason] of refusals) {
+      const said = apiError(status, JSON.stringify({ error, reason }))
+      expect(said).not.toContain(reason)
+      expect(said).not.toMatch(/\b[a-z]+_[a-z_]+\b/)
+    }
+    expect(apiError(409, '{"error": "pick the repository to build in first", "reason": "no_repo"}')).toBe('Pick the repository to build in first.')
+    expect(apiError(409, '{"reason": "no_repo"}')).toBe("Flow couldn't do that. Try again.")
+  })
   it('says an old engine is too old, not "no such endpoint"', () => {
     expect(apiError(404, '{"error": "no such endpoint"}')).toBe('This copy of Flow is too old for that. Update Flow, then try again.')
     expect(apiError(404, '')).toBe('This copy of Flow is too old for that. Update Flow, then try again.')
