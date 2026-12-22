@@ -38,6 +38,11 @@ const WORDS: Record<string, [doing: string, what: string]> = {
   replay: ['Starting the replay', 'The replay']
 }
 
+/** Whether a click's starting line shows its Cancel: an action it has words for, until it gives up. Otherwise the
+ * request's own row under the panel carries its Cancel (shared/intent.ts workRows). */
+export const startingCancels = (start: { action: string; late: boolean; cancel?: () => void }): boolean =>
+  Boolean(start.cancel) && !start.late && start.action in WORDS
+
 export type StartingPhase = 'starting' | 'slow' | 'late'
 
 /** Where a start is, `ms` after the press. */

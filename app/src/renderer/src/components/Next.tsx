@@ -3,10 +3,10 @@
 // settled), and at most two buttons (three on a stop of Flow's own running, with Fix it with Flow); while Flow works it
 // shows how far along it is. shared/stages.ts decides all of it.
 import { Check, ChevronRight, LoaderCircle, Minus } from 'lucide-react'
-import { runningEntries, savedIntents, savedLine, startKind, type CardIntent, type RegistryEntry } from '../../../shared/intent'
+import { savedLine, startKind, workRows, type CardIntent, type RegistryEntry } from '../../../shared/intent'
 import { active, toWorking, whenWords } from '../../../shared/progress'
 import { entryLine } from '../../../shared/reasons'
-import { startingPhase } from '../../../shared/starting'
+import { startingCancels, startingPhase } from '../../../shared/starting'
 import type { NextAct, NextNote, NextView, ReviewAct, StepView } from '../../../shared/stages'
 import type { TaskStatus } from '../../../shared/types'
 import { cancelRequest, stopWork } from '../intent'
@@ -98,7 +98,11 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
   // The button spins while its work is on its way, and is free again once its line says it didn't start (by the
   // line's own clock).
   const now = useNow(Boolean(start && !start.late))
-  const busy = start && (start.late || startingPhase(now - start.at) === 'late') ? null : asked
+  const gaveUp = Boolean(start && (start.late || startingPhase(now - start.at) === 'late'))
+  const busy = gaveUp ? null : asked
+  // The click's starting line, until its work shows its own progress. While it shows its Cancel, the request's row
+  // under the panel steps aside; otherwise that row carries the Cancel (shared/intent.ts workRows).
+  const line = start && !(start.action !== 'stop' && active(view.working)) ? start : null
   const button = (a: A | null, primary: boolean, own?: { title: string; testid: string }) =>
     a && (
       <Button key={a.label} variant={primary ? 'default' : 'outline'} size="sm" loading={busy === actKey(a)} disabled={disabled}
@@ -160,9 +164,10 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
           </div>
         )}
       </div>
-      {start && !(start.action !== 'stop' && active(view.working)) ? <StartingLine start={start} onRetry={onRetryStart} onDismiss={onDismissStart} />
+      {line ? <StartingLine start={line} onRetry={onRetryStart} onDismiss={onDismissStart} />
         : view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />}
-      {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running'} compact={compact} starting={start?.id} />}
+      {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running'} compact={compact}
+        starting={line && startingCancels({ ...line, late: gaveUp }) ? line.id : undefined} />}
       {flowLine && !view.working && (
         <button type="button" onClick={flowLine.onOpen} data-testid="flow-log-line" data-palette="What Flow did"
           className="inline-flex w-fit min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted outline-none underline-offset-2 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 active:text-text">
@@ -183,13 +188,10 @@ export const actKey = (a: Act): string => (a.kind === 'action' ? a.action : a.ki
  * What runs on the card and what waits its turn (design.md section 43, "One list of what needs you"), under the
  * panel's sentence: each running entry with its own line, how long it has left, where it runs when that is a terminal,
  * and Stop (Stopping… from the click); each saved request with what it waits for and Cancel; a request not picked up
- * yet with Cancel. While the panel's own sentence says what runs (`lead`), the first entry is that one and is not
- * listed twice; nor is the request whose starting line shows above (`starting`): one row per request.
+ * yet with Cancel (shared/intent.ts workRows): one row per request.
  */
 export function WorkList({ card, s, toast, lead, compact, starting }: { card: string; s: TaskStatus; toast: Toast | null; lead: boolean; compact?: boolean; starting?: string }) {
-  const entries = runningEntries(s)
-  const shown = (lead ? entries.slice(1) : entries).filter((e) => !(starting && e.intent === starting && (e.pending || e.reserve)))
-  const saved = savedIntents(s)
+  const { entries: shown, saved } = workRows(s, lead, starting)
   if (!shown.length && !saved.length) return null
   return (
     <ul className={cn('m-0 flex list-none flex-col gap-1 p-0 text-[12px]', compact && 'gap-0.5')} data-testid="work-list" data-intent-region="">

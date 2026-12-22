@@ -6683,6 +6683,9 @@ What needs the person and what runs are told apart (shared/open.ts `cardNeeds`: 
 the person's pull request, the tests waiting on their step). The Next panel's sentence is the first thing that needs
 the person even while work runs; what runs is listed under it ("Also running: writing up the review · about 19 min
 left · Stop"), each entry with its own Stop, and each saved request with Cancel (components/Next.tsx `WorkList`).
+A request still waiting to start has Cancel the same way: on its starting line while that line shows one, else on its
+own row, even when the panel's sentence already names it (shared/intent.ts `workRows`), so one is never without a way
+to take it back.
 The list is Flow's work on the change (a review, a follow-up, a test pass), on a change and a review alike. Flow's
 reply in a conversation (a chat, the plan's, a thread's) is never a row there, whatever the card's registry lists
 (shared/running.ts `isReply`, applied in shared/intent.ts `runningEntries`, the one place that decides the list): the

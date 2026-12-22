@@ -228,6 +228,20 @@ export const savedIntents = (s: Pick<TaskStatus, 'intents'> | undefined): CardIn
 export const savedOf = (s: Pick<TaskStatus, 'intents'> | undefined, kind: IntentKind): CardIntent | null =>
   savedIntents(s).find((i) => i.kind === kind) ?? null
 
+/**
+ * The rows under the Next panel (components/Next.tsx WorkList): what runs and what waits its turn, one row per request.
+ * While the panel's sentence says what runs (`lead`), the entry it names is not listed again: the panel's Stop is its
+ * own. Nor is the request whose starting line shows its Cancel (`starting`). A request not picked up yet (the click's
+ * own entry, or the place the owner keeps while it starts) is listed otherwise, its row with Cancel, as a saved
+ * request's row has: one waiting to start always shows a way to take it back.
+ */
+export function workRows(s: Pick<TaskStatus, 'entries' | 'intents'>, lead: boolean, starting?: string): { entries: RegistryEntry[]; saved: CardIntent[] } {
+  const all = runningEntries(s)
+  const waiting = (e: RegistryEntry) => Boolean(e.pending || e.reserve)
+  const entries = (lead && all[0] && !waiting(all[0]) ? all.slice(1) : all).filter((e) => !(starting && e.intent === starting && waiting(e)))
+  return { entries, saved: savedIntents(s) }
+}
+
 /** What runs on the card now (the registry), the person's work before Flow's own: Flow's work on the change (a review,
  * a follow-up, a test pass), never its reply in a conversation, which that conversation shows and stops itself
  * (shared/running.ts isReply). A reservation the owner keeps while a request starts is its pending entry, not a second
