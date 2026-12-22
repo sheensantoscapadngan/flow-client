@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FlowApi } from '../../preload'
 import { startPoll, windowShown } from '../../shared/poll'
+import { chatHost, FILES_SCHEME } from '../../shared/pane-tabs'
 import { mediaSource, type CardLink } from '../../shared/record'
 
 declare global {
@@ -17,12 +18,19 @@ export function faviconUrl(webContentsId: number, url: string): string {
   return `flow-file://favicon/${webContentsId}?${new URLSearchParams({ u: url })}`
 }
 
-/** A task file (screenshot, video, report) through the main process, which adds the token when there is one. `seen`:
- * when the result that shows it was seen (shared/page.ts PageFrame `seen`), so a rerun that writes the same file again
- * is a new address; the main process reads only the path. Every caller says it, or why its file needs none
- * (WRITTEN_ONCE, READ_EACH_TIME). */
-export function fileUrl(task: string, path: string, seen: string | null | undefined): string {
-  const url = `flow-file://task/${encodeURIComponent(task)}/${path.split('/').map(encodeURIComponent).join('/')}`
+/** Where a file Flow keeps is: a card's folder (the card's name), or a chat's own folder (`{ chat }`, its key), each
+ * chat its own origin (shared/pane-tabs.ts chatHost) that only the pane's locked-down profile and the reply's pictures
+ * load from (main/chat-files.ts). */
+export type FileHome = string | { chat: string }
+
+/** A file Flow keeps, through the main process, which adds the token when there is one: a task file (screenshot, video,
+ * report) or a chat's own file. `seen`: when the result that shows it was seen (shared/page.ts PageFrame `seen`), so a
+ * rerun that writes the same file again is a new address; the main process reads only the path. Every caller says it,
+ * or why its file needs none (WRITTEN_ONCE, READ_EACH_TIME). */
+export function fileUrl(home: FileHome, path: string, seen: string | null | undefined): string {
+  const url = typeof home === 'string'
+    ? `${FILES_SCHEME}://task/${encodeURIComponent(home)}/${path.split('/').map(encodeURIComponent).join('/')}`
+    : `${FILES_SCHEME}://${chatHost(home.chat)}/${path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/')}`
   return seen ? `${url}?seen=${encodeURIComponent(seen)}` : url
 }
 
@@ -37,7 +45,8 @@ export function mediaUrl(card: CardLink | null, path: string, seen: string | nul
 
 /** fileUrl's `seen` for a file never written again under its name: an attachment, kept by its id. */
 export const WRITTEN_ONCE = null
-/** fileUrl's `seen` for a file read with fetch each time it is wanted (a log, a report's text), which nothing keeps. */
+/** fileUrl's `seen` for a file read each time it is wanted, which nothing keeps: a log or a report's text read with
+ * fetch, or a chat's own file, which its folder serves with nothing kept (main/chat-files.ts, `no-store`). */
 export const READ_EACH_TIME = null
 
 /** Calls `load` now and again `ms` after each answer while mounted (shared/poll.ts: never two at once, slower while

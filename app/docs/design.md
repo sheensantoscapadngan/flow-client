@@ -6108,7 +6108,8 @@ planning), `chats-card-after-approval-*.png` (a chat of the person's own, Plan u
 (What Flow did). Tests also `app/tests/unit/timeline.test.ts` and `app/tests/e2e/flow-log.spec.mts`.
 
 A chat's files: `shared/chat-files.ts` (a chat's key, paths in its folder, the reply's images and links, the files a
-turn made), `shared/pane-tabs.ts` (`fileUrl`, `chatHost`), `components/ChatFiles.tsx` (images, links, chips),
+turn made), `shared/pane-tabs.ts` (`chatHost`; the address is `renderer/src/api.ts` `fileUrl({ chat }, path,
+READ_EACH_TIME)`, the one every file Flow keeps is addressed by), `components/ChatFiles.tsx` (images, links, chips),
 `renderer/src/chat-open.ts` (asking the pane), `main/chat-files.ts` (serving, types, Markdown, the policy, the files
 profile), `lib/flowchats.py` (`card_files`, `repo_files`, `chat_file`, `files_line`), `lib/flowhome.py` (the routes),
 `bin/flow` (`run_turn`'s `files`), `hooks/guard.py` (`FLOW_EDIT_ONLY`); demo `fixtures/chat-files/` with

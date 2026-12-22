@@ -5,8 +5,8 @@
 import { AppWindow, FileText, Image as ImageIcon, NotebookText } from 'lucide-react'
 import { createContext, useContext, useState, type MouseEvent } from 'react'
 import { chatFileOf, imageSource, webImageUrl, type ChatFile, type FileKind } from '../../../shared/chat-files'
-import { fileUrl, IMAGE } from '../../../shared/pane-tabs'
-import { flow } from '../api'
+import { IMAGE } from '../../../shared/pane-tabs'
+import { fileUrl, flow, READ_EACH_TIME } from '../api'
 import { openFromChat } from '../chat-open'
 import { keys, mod } from '../os'
 import type { Zoomed } from './Media'
@@ -34,7 +34,7 @@ export function useChatLink(): ((href: string, e: MouseEvent) => boolean) | null
   return (href, e) => {
     const path = chatFileOf(href)
     if (path) {
-      if (IMAGE.test(path)) ctx.view({ src: fileUrl(ctx.chat, path), caption: path.split('/').pop() })
+      if (IMAGE.test(path)) ctx.view({ src: fileUrl({ chat: ctx.chat }, path, READ_EACH_TIME), caption: path.split('/').pop() })
       else openFromChat(ctx.chat, { kind: 'file', chat: ctx.chat, path })
       return true
     }
@@ -77,7 +77,7 @@ export function ChatImage({ src = '', alt = '' }: { src?: string; alt?: string }
       </button>
     )
   }
-  const url = source.kind === 'web' ? webImageUrl(source.url) : source.url
+  const url = source.kind === 'web' ? webImageUrl(source.url) : fileUrl({ chat: source.chat }, source.path, READ_EACH_TIME)
   const open = () => ctx?.view({ src: url, caption: alt || undefined })
   // The picture itself is the button: in a block of its own, so its max width is the reply's (a button around it would
   // shrink to fit and leave it no width).
@@ -97,9 +97,10 @@ const ICON: Record<FileKind, typeof FileText> = { image: ImageIcon, page: AppWin
 export function FileChips({ files }: { files: ChatFile[] }) {
   const ctx = useContext(ChatFilesContext)
   if (!ctx || !files.length) return null
-  const images = files.filter((f) => f.kind === 'image').map((f) => ({ src: fileUrl(ctx.chat, f.path), caption: f.name }))
+  const src = (f: ChatFile) => fileUrl({ chat: ctx.chat }, f.path, READ_EACH_TIME)
+  const images = files.filter((f) => f.kind === 'image').map((f) => ({ src: src(f), caption: f.name }))
   const open = (f: ChatFile) =>
-    f.kind === 'image' ? ctx.view({ src: fileUrl(ctx.chat, f.path), caption: f.name, items: images })
+    f.kind === 'image' ? ctx.view({ src: src(f), caption: f.name, items: images })
       : openFromChat(ctx.chat, { kind: 'file', chat: ctx.chat, path: f.path })
   return (
     <div className="flex flex-wrap gap-1.5" data-testid="file-chips">

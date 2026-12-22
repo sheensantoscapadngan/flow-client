@@ -3,7 +3,11 @@ import { toChat } from '../../src/shared/chat'
 import {
   CHAT_FILE_PREFIX, chatFileOf, chatKey, chatMarkdown, cleanPath, imageSource, inChatFolder, paneKey, parseChat, turnFiles, webImageUrl
 } from '../../src/shared/chat-files'
-import { chatHost, chatOfHost, fileUrl } from '../../src/shared/pane-tabs'
+import { chatHost, chatOfHost } from '../../src/shared/pane-tabs'
+import { fileUrl as fileAt, READ_EACH_TIME } from '../../src/renderer/src/api'
+
+/** A chat's own file, as every place that shows one addresses it. */
+const fileUrl = (chat: string, path: string) => fileAt({ chat }, path, READ_EACH_TIME)
 import { chatFileRequest, chatFileResponse, MARKDOWN_CSP, markdownPage, mimeOf, PAGE_CSP, refusedInFiles } from '../../src/main/chat-files'
 import type { StreamLine } from '../../src/shared/types'
 
@@ -103,8 +107,8 @@ describe("paths in a chat's folder", () => {
   })
 
   it("resolves an image: the chat's file through its address, the web's waiting to be asked for, anything else nothing", () => {
-    expect(imageSource(chat, `${CHAT_FILE_PREFIX}chart.png`)).toEqual({ kind: 'file', url: fileUrl(chat, 'chart.png'), path: 'chart.png' })
-    expect(imageSource(chat, `${FOLDER}/img/chart.png`)).toEqual({ kind: 'file', url: fileUrl(chat, 'img/chart.png'), path: 'img/chart.png' })
+    expect(imageSource(chat, `${CHAT_FILE_PREFIX}chart.png`)).toEqual({ kind: 'file', chat, path: 'chart.png' })
+    expect(imageSource(chat, `${FOLDER}/img/chart.png`)).toEqual({ kind: 'file', chat, path: 'img/chart.png' })
     expect(imageSource(chat, 'https://example.com/a.png')).toEqual({ kind: 'web', url: 'https://example.com/a.png' })
     expect(imageSource(null, 'chart.png')).toBeNull()
     expect(imageSource(chat, '../x.png')).toBeNull()

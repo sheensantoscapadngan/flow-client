@@ -6,14 +6,14 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { fitPath } from '../../../shared/browser'
-import { FILES_PARTITION, WEB_PARTITION, fileUrl } from '../../../shared/pane-tabs'
+import { FILES_PARTITION, WEB_PARTITION } from '../../../shared/pane-tabs'
 import {
   afterClose, fileName, fileOf, mailBadge, readRecent, rememberFile, seenMail, targetKey, unseenMail, type RecentFile, type Suggestion,
   type TabIcon
 } from '../../../shared/pane-model'
 import type { StackPage } from '../../../shared/pane-tabs'
 import type { ReplayAsk } from '../../../shared/replay'
-import { faviconUrl, flow } from '../api'
+import { faviconUrl, fileUrl, flow, READ_EACH_TIME } from '../api'
 import { Dot, type Tone } from '../ui/badge'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
@@ -137,7 +137,7 @@ export function useTabs(pane: string) {
   const openFile = useCallback((chat: string, path: string) => {
     rememberRecent(chat, path)
     return show(targetKey({ kind: 'file', chat, path }), () =>
-      makeTab('file', { file: { chat, path }, partition: FILES_PARTITION, src: fileUrl(chat, path), title: fileName(path) }))
+      makeTab('file', { file: { chat, path }, partition: FILES_PARTITION, src: fileUrl({ chat }, path, READ_EACH_TIME), title: fileName(path) }))
   }, [show])
   /** A web address in its own tab: the kept web profile, unless it opened from a page of the stack's (its session). */
   const openWeb = useCallback((url: string, from?: { partition: string | null; base: string | null }) => {

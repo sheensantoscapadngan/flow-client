@@ -4,7 +4,7 @@
 // (`.chats/<id>/files/`); lib/flowchats.py is the engine's side. This file names a chat by its key (the contract's,
 // shared/pane-tabs.ts), finds the paths a reply names inside its folder, and picks the files a reply offers.
 import type { ChatTurn } from './chat'
-import { fileUrl, IMAGE, OPENABLE } from './pane-tabs'
+import { IMAGE, OPENABLE } from './pane-tabs'
 
 /** Where a chat is: a card's (`card` is the card's key, with its machine for another machine's) or a repository's. */
 export type ChatPlace = { kind: 'card'; card: string; id: string } | { kind: 'repo'; id: string }
@@ -119,13 +119,13 @@ export function chatFileOf(href: string): string | null {
 }
 
 /** What an image in a reply shows: a page on the web (asked for first, since loading it tells that server the reply
- * was read), a file in the chat's folder, or nothing it can show. */
-export type ImageSource = { kind: 'web'; url: string } | { kind: 'file'; url: string; path: string } | null
+ * was read), a file in the chat's folder (its address is renderer/src/api.ts fileUrl's), or nothing it can show. */
+export type ImageSource = { kind: 'web'; url: string } | { kind: 'file'; chat: string; path: string } | null
 
 export function imageSource(chat: string | null, src: string): ImageSource {
   if (src.startsWith(CHAT_FILE_PREFIX) || !/^https?:\/\//i.test(src)) {
     const path = !chat ? null : src.startsWith(CHAT_FILE_PREFIX) ? chatFileOf(src) : inChatFolder(chat, src, true)
-    return path ? { kind: 'file', url: fileUrl(chat!, path), path } : null
+    return path ? { kind: 'file', chat: chat!, path } : null
   }
   return { kind: 'web', url: src }
 }

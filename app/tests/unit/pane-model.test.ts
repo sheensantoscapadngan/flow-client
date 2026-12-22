@@ -5,7 +5,8 @@ import {
   afterClose, appName, chatKey, fileName, fileOf, fullAddress, mailBadge, pageAt, pageTabs, paneFor, paneOf, pathOf, readRecent,
   rememberFile, routeTyped, seenMail, suggest, targetKey, toRequest, typedUrl, unseenMail, webName, RECENT_MAX
 } from '../../src/shared/pane-model'
-import { FILES_PARTITION, WEB_PARTITION, fileUrl, toStackPages, type StackPage } from '../../src/shared/pane-tabs'
+import { FILES_PARTITION, WEB_PARTITION, toStackPages, type StackPage } from '../../src/shared/pane-tabs'
+import { fileUrl as fileAt, READ_EACH_TIME } from '../../src/renderer/src/api'
 import { toAppState } from '../../src/shared/browser'
 import { attachable } from '../../src/main/preview.ts'
 
@@ -121,7 +122,7 @@ describe('tabs', () => {
   it("names a file's tab by its name, and reads a file's address back", () => {
     expect(fileName('out/report.html')).toBe('report.html')
     expect(fileName('a.svg')).toBe('a.svg')
-    expect(fileOf(fileUrl('repo-chat:rc-1', 'out/my report.html'))).toEqual({ chat: 'repo-chat:rc-1', path: 'out/my report.html' })
+    expect(fileOf(fileAt({ chat: 'repo-chat:rc-1' }, 'out/my report.html', READ_EACH_TIME))).toEqual({ chat: 'repo-chat:rc-1', path: 'out/my report.html' })
     expect(fileOf('https://example.com/')).toBeNull()
   })
 })
@@ -191,10 +192,10 @@ describe('which webviews attach', () => {
     expect(attachable('persist:slot-acme-1', 'http://slot1.localhost:8200/')).toBe(true)
     expect(attachable(WEB_PARTITION, 'https://example.com/')).toBe(true)
     expect(attachable(WEB_PARTITION, 'about:blank')).toBe(true)
-    expect(attachable(FILES_PARTITION, fileUrl('repo-chat:rc-1', 'a.html'))).toBe(true)
+    expect(attachable(FILES_PARTITION, fileAt({ chat: 'repo-chat:rc-1' }, 'a.html', READ_EACH_TIME))).toBe(true)
     // A file never loads in a profile with sign-ins, and the files profile never loads the web.
-    expect(attachable(WEB_PARTITION, fileUrl('repo-chat:rc-1', 'a.html'))).toBe(false)
-    expect(attachable('persist:slot-acme-1', fileUrl('repo-chat:rc-1', 'a.html'))).toBe(false)
+    expect(attachable(WEB_PARTITION, fileAt({ chat: 'repo-chat:rc-1' }, 'a.html', READ_EACH_TIME))).toBe(false)
+    expect(attachable('persist:slot-acme-1', fileAt({ chat: 'repo-chat:rc-1' }, 'a.html', READ_EACH_TIME))).toBe(false)
     expect(attachable(FILES_PARTITION, 'https://example.com/')).toBe(false)
     expect(attachable(FILES_PARTITION, 'about:blank')).toBe(false)
     // Nothing else: another profile, the app's own, local files.
