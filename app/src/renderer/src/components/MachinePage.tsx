@@ -5,7 +5,8 @@
 // vocabulary throughout (shared/health.ts).
 import { Check, ChevronRight, GitPullRequest, Hammer } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { runsNow, type MachineWork } from '../../../shared/fleet'
+import type { MachineWork } from '../../../shared/fleet'
+import { runsNow } from '../../../shared/running'
 import { capacityLine, loadMeters, slotsLine, type Capacity, type LoadMeter } from '../../../shared/machines'
 import { BUILD_STAGES, columnOf, REVIEW_STAGES } from '../../../shared/stages'
 import type { HealthTone } from '../../../shared/health'

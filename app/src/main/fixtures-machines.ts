@@ -7,7 +7,8 @@ import type { MachinesApi } from './machines'
 import type { FlowUpdate, MachineEntry, Placement, PlacedMachine, QueuedCard } from '../shared/machines'
 import type { CardRequest, StreamLine, TaskSummary } from '../shared/types'
 import { placementRepos } from '../shared/machines'
-import { runsNow, workOn } from '../shared/fleet'
+import { workOn } from '../shared/fleet'
+import { runsNow } from '../shared/running'
 import { thisMachine } from '../shared/platform'
 
 const GB = 2 ** 30
@@ -43,7 +44,7 @@ export class DemoMachines implements MachinesApi {
   private n = 0
 
   /** `cards`: the demo's boards, each card labelled with where it runs (src/main/fixtures.ts tasks), so what a machine
-   * runs is counted as the app and the engine count it (shared/fleet.ts runsNow). */
+   * runs is counted as the app and the engine count it (shared/running.ts runsNow). */
   constructor(private mode: Mode, private speed: number, private make: (req: CardRequest, onLine: (l: StreamLine) => void) => Promise<string>,
     private cards: () => Promise<TaskSummary[]>) {
     const full = mode === 'full'

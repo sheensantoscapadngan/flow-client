@@ -4,6 +4,7 @@
 import { isDone } from './done'
 import { flowProblem, machineAction, machineState, type MachineEntry } from './machines'
 import { linkBroken, need } from './health'
+import { runsNow } from './running'
 import type { DoctorItem, TaskSummary } from './types'
 import { THIS_MACHINE, thisMachine } from './platform'
 
@@ -61,26 +62,19 @@ export function cardEngine(machine: string | null, list: readonly MachineEntry[]
 /** What a feature the card's Flow is too old for says instead. */
 export const updateToUse = (machine: string) => `Update Flow on ${machine} to use this.`
 
-/**
- * Flow runs a command for a card now: a Flow process on its machine holds the card for a run (its `running`, from the
- * card's lock holders there; a chat's reply is the chat's to show, as on its tile). The engine finds a machine's
- * running cards from the same holders (bin/flow FLOW_THERE), and an update of that machine's Flow waits for them (and
- * for a chat's reply). Never the machine's app copies in use (capacity `slots`): a card waiting for the person keeps
- * its copy running.
- */
-export const runsNow = (t: Pick<TaskSummary, 'running'>) => t.running === true
-
 export interface MachineWork {
   builds: TaskSummary[]
   reviews: TaskSummary[]
-  /** How many of them Flow runs a command for now (runsNow): the one count of what runs there, on its page, its row
-   * and its Flow line. */
+  /** How many of them Flow runs something for now (shared/running.ts runsNow, as the sidebar and the tiles count): the
+   * one count of what runs there, on its page, its row and its Flow line. Never the machine's app copies in use
+   * (capacity `slots`): a card waiting for the person keeps its copy running. */
   running: number
 }
 
-/** The cards on a machine: its changes and reviews that are not finished, and how many of them run now. */
+/** The cards on a machine: its changes and reviews that are not finished, a finished one only while Flow still runs
+ * something for it, and how many of them run now. */
 export function workOn(m: Named, tasks: readonly TaskSummary[] | undefined): MachineWork {
-  const here = (tasks ?? []).filter((t) => runsOn(t, m) && !isDone(t))
+  const here = (tasks ?? []).filter((t) => runsOn(t, m) && (!isDone(t) || runsNow(t)))
   return {
     builds: here.filter((t) => (t.kind ?? 'build') === 'build'),
     reviews: here.filter((t) => t.kind === 'review'),

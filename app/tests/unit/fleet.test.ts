@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  attention, boardMachines, cardEngine, cardShort, LOCAL, localStatus, machineIdOf, onMachine, remoteStatus, runsNow, runsOn, updateToUse, workOn
+  attention, boardMachines, cardEngine, cardShort, LOCAL, localStatus, machineIdOf, onMachine, remoteStatus, runsOn, updateToUse, workOn
 } from '../../src/shared/fleet'
+import { runsNow } from '../../src/shared/running'
 import { slotsLine, type MachineEntry } from '../../src/shared/machines'
 import type { TaskSummary } from '../../src/shared/types'
 
@@ -31,17 +32,18 @@ describe('what runs where', () => {
     expect(machineIdOf(t('a', { machine: 'old-box' }), [here])).toBe('old-box')
   })
 
-  it("a machine's work: its unfinished changes and reviews, and how many Flow runs now", () => {
+  it("a machine's work: its unfinished changes and reviews, a finished one while Flow still runs for it, and how many run now", () => {
     const tasks = [
       t('org-name', { title: 'Org name required', machine: 'inference-2', running: true }),
       t('pr-123', { kind: 'review', title: 'Fix login', machine: 'inference-2', pr: { url: 'u', number: 123, title: null, state: 'open' } }),
       t('merged', { machine: 'inference-2', done: { finished: '2026-12-01' } as TaskSummary['done'] }),
+      t('cleaning', { machine: 'inference-2', running: true, done: { finished: '2026-12-01' } as TaskSummary['done'] }),
       t('local-one')
     ]
     const w = workOn(m(), tasks)
-    expect(w.builds.map((x) => x.name)).toEqual(['org-name'])
+    expect(w.builds.map((x) => x.name)).toEqual(['org-name', 'cleaning'])
     expect(w.reviews.map(cardShort)).toEqual(['PR #123'])
-    expect(w.running).toBe(1)
+    expect(w.running).toBe(2)
     expect(workOn(here, tasks).builds.map((x) => x.name)).toEqual(['local-one'])
     expect(workOn(here, undefined)).toEqual({ builds: [], reviews: [], running: 0 })
     expect(cardShort(t('x', { title: '' }))).toBe('x')
@@ -56,7 +58,7 @@ describe('what runs where', () => {
       [],
       [t('waits', { machine: 'inference-2' })],
       [t('a', { machine: 'inference-2', running: true }), t('b', { kind: 'review', machine: 'inference-2', running: true }), t('c', { machine: 'inference-2' })],
-      // A finished card's cleanup, or a card on another machine, is not this machine's work.
+      // A finished card Flow still runs something for is there until it ends; a card on another machine is not.
       [t('gone', { machine: 'inference-2', running: true, done: { finished: '2026-12-01' } as TaskSummary['done'] }), t('there', { machine: 'mini', running: true })]
     ]
     for (const machine of machines) {

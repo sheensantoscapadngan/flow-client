@@ -63,8 +63,10 @@ test.describe('progress that moves', () => {
     await expect(t.getByTestId('tile-progress')).toBeVisible()
     await expect(t.getByTestId('tile-progress')).toHaveAttribute('title', /^Building · \d of 5: .+ · (about \d+ min left|less than a minute left|longer than usual)$/)
     await expect(tile(page, 'Export members as CSV').getByTestId('tile-progress')).toHaveCount(0)
+    // The sidebar marks the cards that run, as their tiles do: the review being read runs too, though it writes no
+    // progress here (shared/running.ts runsNow).
     await expect(page.getByTestId('nav-build').getByTestId('nav-working')).toHaveText('1')
-    await expect(page.getByTestId('nav-review').getByTestId('nav-working')).toHaveCount(0)
+    await expect(page.getByTestId('nav-review').getByTestId('nav-working')).toHaveText('1')
     // The Dock's bar is set to the furthest-along running command.
     await expect.poll(() => app.evaluate(() => (globalThis as { flowDockProgress?: number }).flowDockProgress ?? -2)).toBeGreaterThan(0)
     // The bar fills as it goes: a shot once it is a fair way along.

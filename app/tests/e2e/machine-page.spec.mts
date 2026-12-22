@@ -158,6 +158,9 @@ test('one warning: its own row with what to do, the rest folded, and the Machine
     const running = page.getByTestId('running-here')
     await expect(running.getByTestId('machine-slots')).toHaveText('2 running · room for 3 more')
     await countsAgree(running)
+    // The sidebar marks the same two cards, one change and one review (shared/running.ts runsNow).
+    await expect(page.getByTestId('nav-build').getByTestId('nav-working')).toHaveText('1')
+    await expect(page.getByTestId('nav-review').getByTestId('nav-working')).toHaveText('1')
     const problem = page.getByTestId('problem')
     await expect(problem).toHaveCount(1)
     await expect(problem).toHaveAttribute('data-id', 'docker.memory')

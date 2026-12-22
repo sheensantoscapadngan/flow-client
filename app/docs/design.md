@@ -1038,12 +1038,17 @@ run changes on your servers too." The Connections group (each sign-in on every m
 others. The logic is `shared/fleet.ts` and the load's words `shared/machines.ts` (`capacityLine`, `loadMeters`,
 `slotsLine`; unit-tested in `tests/unit/fleet.test.ts`, `machines.test.ts` and `demo-machines.test.ts`).
 
-**What runs is counted once.** "2 running" is how many of the machine's cards Flow runs a command for now: each card's
-own `running` (a Flow process there holds it for a run; `shared/fleet.ts` `runsNow`), from the same holders the engine
-finds on that machine (bin/flow `FLOW_THERE`) and that an update of its Flow waits for ("Will update when 2 cards
-finish"; the update waits for a chat's reply too, which the chat shows). A card waiting for the person is not running
-and holds no update off. Its row, its page and the mark on each card count it from the one `workOn`, so they can't
-disagree.
+**What runs is counted once.** "2 running" is how many of the machine's cards Flow runs something for now. Whether a
+card runs has one answer, `shared/running.ts` `runsNow`, behind every running mark and count: the sidebar's mark on
+Build and Review, a tile's Running, a machine's row and page, and the Dock's bar. It comes from what holds the card: a
+Flow process there holding it for a run (its `running`), or Flow setting a blocked test up by itself (`settingUp`). These
+are the holders the engine finds on that machine (bin/flow `FLOW_THERE`) and that an update of its Flow waits for ("Will
+update when 2 cards finish"; the update waits for a chat's reply too, which the chat shows). Progress never decides it:
+it says what a run is doing, how far along and how long is left; a command's progress stays after it ends (a tile's
+bar shows where it stopped), and a run may write none. (Until 0.5.9 the sidebar went by progress, so a run that wrote
+none, as in the demo, had Running on its tile and no mark in the sidebar.) A card waiting for the person is not
+running and holds no update off; a finished card Flow still runs something for is listed on its machine until that
+ends. Its row, its page and the mark on each card count it from the one `workOn`, so they can't disagree.
 It is never the copies of the app in use: a card waiting for the person keeps its copy up, and one started by hand
 holds a place too, so those say only how much room is left. (Until 0.5.9 the line counted the copies, and a page with
 no cards said "1 running" beside its own "Nothing running here right now.") The demo counts the same way: inference-2
