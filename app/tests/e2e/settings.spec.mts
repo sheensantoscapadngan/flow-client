@@ -364,6 +364,7 @@ test('Settings with one AI tool: no Second look row, and the lanes that need one
     await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Default', 'Building', 'Testing', 'Plan review', 'Code review', 'Write-ups'])
     const lanes = page.getByTestId('lanes')
     const second = lanes.locator('[data-testid=lane][data-lane=review-bugs-codex]')
+    await lanes.getByTestId('lanes-one-by-one').click()
     await expect(second.getByTestId('lane-needs-second')).toHaveText('Needs a second AI tool: a review skips it until one is set up')
     // It stays a choice: its checkbox is never disabled for it.
     await expect(second.getByTestId('lane-toggle')).toBeEnabled()
