@@ -7189,10 +7189,12 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **An opened item is the whole tab.** Whatever a card renders in the tab around the page belongs to the page: on a
   review, "The author says", Run their code's notice and the line that says a later round runs. None of it shows
   above an opened item, whose header starts right under the tab bar, so the detail reads as its own view and never as
-  one more block of the list. One rule for every card and every tab (`TabView` and `FULL_VIEW` in ui/tab-view.tsx, a
-  line of CSS in styles.css): the tab's content is one column, and while something in it is marked as a full view
-  (the item's detail), the column's other blocks are hidden, not removed, so the way back finds them as they were,
-  at the same scroll position. Tests: `app/tests/e2e/item-view.spec.mts`.
+  one more block of the list. One rule for every card and every tab (`TabView` and `useFullView` in ui/tab-view.tsx,
+  a line of CSS in styles.css): the tab's content is one column, and while a full view (the item's detail) is shown,
+  it marks the tab and its own block, and the column's other blocks are hidden, not removed, so the way back finds
+  them as they were, at the same scroll position. Never a `:has()` over the tab: with one, every change inside the
+  tab made the browser look through the whole tab again. Tests: `app/tests/e2e/item-view.spec.mts`,
+  `app/tests/unit/tab-view.test.ts`.
 - **Video first** (0.5.8). When a test of the item has a recording, the player is the first thing its detail shows,
   above Test again and Replay and above what the test showed ("What it showed"), ready to play: its poster (or first
   frame) with the player's controls, never playing by itself; "Watch the recording" on the page opens the detail with

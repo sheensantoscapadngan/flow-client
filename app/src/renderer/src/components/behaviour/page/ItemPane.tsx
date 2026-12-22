@@ -30,7 +30,7 @@ import { YourStepPanel } from '../../YourStep'
 import { useBehaviour } from '../context'
 import { BeforeAfter } from '../Parts'
 import { typingIn, useEscape } from '../../../ui/escape'
-import { FULL_VIEW } from '../../../ui/tab-view'
+import { useFullView } from '../../../ui/tab-view'
 import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
 import { useCodePlaces, type CodePlace } from '../../CodePlaces'
@@ -64,6 +64,8 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
   // Esc goes back to the page, after anything opened over the detail (the viewer, the code, a thread); Esc in one of its
   // fields ("Also check that…", a login) only leaves the field.
   useEscape(onClose, true, { fields: 'leave', el: self })
+  // The whole tab while it shows (ui/tab-view.tsx): what the card renders above the page belongs to the page.
+  useFullView(self)
   const move = useRef(onMove)
   move.current = onMove
   useEffect(() => {
@@ -96,8 +98,7 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
     c.ask({ text: q.text, where: q.where, about: q.about, thread: q.thread }, 'ask')
   }
   return (
-    // The whole tab while it shows (ui/tab-view.tsx): what the card renders above the page belongs to the page.
-    <section ref={self} aria-label={displayText(title)} className="flex min-w-0 flex-col" data-testid="item-pane" {...FULL_VIEW}>
+    <section ref={self} aria-label={displayText(title)} className="flex min-w-0 flex-col" data-testid="item-pane">
       {/* In view as the detail scrolls: the way back, what this is and where it is among the items. The item's place for
           a link to it (Card.tsx cursorTo) is its head, so going there shows it from the top. */}
       <header className="sticky top-0 z-10 -mt-4 flex flex-col gap-1 border-b border-border bg-bg pt-4 pb-3" data-entity={pageEntity(at)}>
