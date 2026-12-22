@@ -10,21 +10,47 @@ const CHAT_COMMANDS = new Set(['plan', 'discuss', 'thread', 'chat'])
 
 export const runs = (s: Pick<TaskStatus, 'running'>) => (s.running ?? []).filter((r) => !CHAT_COMMANDS.has(r.command))
 
+/*
+ * Whether a card runs has two answers, side by side here, and every place asks the one it means (design.md section 13,
+ * "What runs is counted once"):
+ *
+ * - runsNow: Flow runs something for the card on its machine now. Behind a machine's count of what runs there (its
+ *   page, its row, its Flow line), the running mark on a card in a machine's list, and the Dock's bar.
+ * - underWay: work is under way on the card, as the card says it: it runs now, or work asked for is starting or saved
+ *   behind other work. Behind the card's state on the boards: its tile's Running (and never Needs you then), a review's
+ *   column, the sidebar's working mark, and the counts of what needs the person (shared/stages.ts waitsOnYou).
+ *
+ * So anything that runs is under way, and a card whose work was just asked for is under way before it runs.
+ */
+
 /**
- * Whether Flow runs something for a card now: the one answer behind every running mark and count (a board's mark in
- * the sidebar, a tile's Running, a machine's page and row, the Dock's bar). It comes from what holds the card, as the
- * engine records it: a run holding its lock (`running`, runs above), or Flow setting a blocked test up by itself
- * (`settingUp`: its turns hold the card as a chat's reply does, so `running` leaves them out). The engine counts a
- * machine's running cards from the same holders (bin/flow FLOW_THERE, lib/flowcapacity.py running), and an update of its
- * Flow waits for them (and for a chat's reply, which the chat shows). Progress (`working`) never decides it: it says
- * what a run is doing, how far along and how long is left. A command's progress stays after it ends (a tile's bar
- * shows where it stopped), and a run may write none.
+ * Whether Flow runs something for a card now. It comes from what holds the card, as the engine records it: a run
+ * holding its lock (`running`, runs above), or Flow setting a blocked test up by itself (`settingUp`: its turns hold the
+ * card as a chat's reply does, so `running` leaves them out). The engine counts a machine's running cards from the same
+ * holders (bin/flow FLOW_THERE, lib/flowcapacity.py running), and an update of its Flow waits for them (and for a
+ * chat's reply, which the chat shows). Progress (`working`) never decides it: it says what a run is doing, how far
+ * along and how long is left. A command's progress stays after it ends (a tile's bar shows where it stopped), and a
+ * run may write none.
  */
 export const runsNow = (t: Pick<TaskSummary, 'running' | 'settingUp'>): boolean => t.running === true || (t.settingUp ?? 0) > 0
 
-/** How many of these cards run now (runsNow), of one kind or of both: a board's mark in the sidebar. */
-export const runningCount = (tasks: readonly TaskSummary[] | undefined, kind?: TaskSummary['kind']): number =>
-  (tasks ?? []).filter((t) => (!kind || (t.kind ?? 'build') === kind) && runsNow(t)).length
+/**
+ * Whether work is under way on a card: it runs now (runsNow), or work asked for is starting or saved behind other
+ * work. The engine says the latter in `next.state` once the card's owner holds the request (bin/flow task_asked), and
+ * the card's own click says it before that (shared/stages.ts withAsked).
+ */
+export const underWay = (t: Pick<TaskSummary, 'running' | 'settingUp' | 'next'>): boolean => runsNow(t) || t.next?.state === 'running'
+
+/** How many of these cards have work under way (underWay), of one kind or of both: a board's working mark in the
+ * sidebar, the cards whose tiles say Running. */
+export const underWayCount = (tasks: readonly TaskSummary[] | undefined, kind?: TaskSummary['kind']): number =>
+  (tasks ?? []).filter((t) => (!kind || (t.kind ?? 'build') === kind) && underWay(t)).length
+
+/** A card's last tile with nothing shown running or under way: its machine is not answering, or its status could not
+ * be read for a while, so what it last said runs is not known to run now. */
+export function withNothingRunning<T extends TaskSummary>(t: T): T {
+  return { ...t, running: false, working: null, settingUp: 0, next: t.next?.state === 'running' ? { ...t.next, state: undefined } : t.next }
+}
 
 /** The same turns as the card's registry names them (an entry's `what`, lib/flowreasons.json), and the conversation
  * each is a turn of. */

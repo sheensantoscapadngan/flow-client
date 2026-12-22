@@ -4,7 +4,7 @@
 // (`next.state`, `next.stopped`); an older engine (another machine's) is read from its phase. No I/O: unit tested.
 import type { NeedsYou, Phase, Reached, TaskStatus, TaskSummary } from './types'
 import { asked, type Asked } from './intent'
-import { runs } from './running'
+import { runs, underWay } from './running'
 import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
 import { asRework, commandWords, retestWords, runWords, toWorking, type Working } from './progress'
@@ -122,15 +122,17 @@ export function reviewStage(stage: ReviewPhase | string, running = false): Revie
 }
 
 /** A board tile's column: its stage, by kind. A review's round is Reviewing while Flow works on it, from the moment
- * the work is asked for (underWay). */
-export function columnOf(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'running' | 'reached'>): Stage {
+ * the work is asked for (shared/running.ts underWay). */
+export function columnOf(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'running' | 'settingUp' | 'reached'>): Stage {
   return (t.kind ?? 'build') === 'review' ? reviewStage(t.phase, underWay(t)) : shownStage(t)
 }
 
-/** Whether work is under way on a board card, from the moment it is asked for: a command holds the card, or a request
- * for its work is starting (the engine's `next` says so once the owner holds it, and the card's own click before
- * that: withAsked). Its tile then says Running, never Needs you. */
-export const underWay = (t: Pick<TaskSummary, 'running' | 'next'>): boolean => t.running || t.next?.state === 'running'
+/** Whether a board card waits on the person: its tile says Needs you, and the sidebar counts it. A stop, or a review
+ * in Your turn, while no work is under way on it (shared/running.ts underWay): a card never says it needs the person
+ * while what was asked for starts or runs. */
+export function waitsOnYou(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'running' | 'settingUp' | 'reached' | 'needsYou'>): boolean {
+  return !underWay(t) && (t.needsYou > 0 || ((t.kind ?? 'build') === 'review' && columnOf(t) === 'your_turn'))
+}
 
 /** A board tile with the work its card's own clicks asked for and Flow does not show yet (shared/intent.ts asked, read
  * from the requests as the card's page reads them): under way, as the engine's `next` says once it holds the request.

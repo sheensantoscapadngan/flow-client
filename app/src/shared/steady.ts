@@ -5,6 +5,7 @@
 // error) shows empty at once. Run by the card's status resource (renderer/src/resources.ts) on every answer, and, for
 // the boards' tiles, by the main process (main/service.ts tasks).
 import { hasDetails, toPrDetails } from './github'
+import { withNothingRunning } from './running'
 import type { TaskStatus, TaskSummary } from './types'
 
 /** The longest a part is carried over while the engine keeps failing to build it. */
@@ -73,7 +74,7 @@ export function tileUnread(mem: BoardMemory, name: string, now: number): TaskSum
   if (!t) return null
   const since = mem.since.get(name) ?? now
   mem.since.set(name, since)
-  return now - since < CARRY_MS ? { ...t, stale: 'carried' } : { ...t, stale: 'unread', running: false, working: null, settingUp: 0 }
+  return now - since < CARRY_MS ? { ...t, stale: 'carried' } : withNothingRunning({ ...t, stale: 'unread' })
 }
 
 /** Forgets the cards a listing no longer has (deleted, or cleaned up): those are gone for real. */

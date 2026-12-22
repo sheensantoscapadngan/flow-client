@@ -65,9 +65,10 @@ export const updateToUse = (machine: string) => `Update Flow on ${machine} to us
 export interface MachineWork {
   builds: TaskSummary[]
   reviews: TaskSummary[]
-  /** How many of them Flow runs something for now (shared/running.ts runsNow, as the sidebar and the tiles count): the
-   * one count of what runs there, on its page, its row and its Flow line. Never the machine's app copies in use
-   * (capacity `slots`): a card waiting for the person keeps its copy running. */
+  /** How many of them Flow runs something for now (shared/running.ts runsNow): the one count of what runs there, on
+   * its page, its row and its Flow line. Never the machine's app copies in use (capacity `slots`): a card waiting for
+   * the person keeps its copy running. Work asked for and not running yet is under way on its card, never running
+   * here. */
   running: number
 }
 

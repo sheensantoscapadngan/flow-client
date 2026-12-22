@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 import REASONS from '../../../lib/flowreasons.json'
 import { runningEntries } from '@shared/intent'
 import { workOn } from '@shared/fleet'
-import { arrived, isReply, replying, runningCount, runs, runsNow } from '@shared/running'
+import { arrived, isReply, replying, runs, runsNow, underWay, underWayCount, withNothingRunning } from '@shared/running'
+import { columnOf, waitsOnYou, withAsked } from '@shared/stages'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { TaskStatus, TaskSummary } from '@shared/types'
 
 const holding = (...commands: string[]) => ({ running: commands.map((command, i) => ({ lock: '.lock', command, pid: i + 1 })) })
@@ -63,7 +66,7 @@ describe('what runs on a card', () => {
   })
 })
 
-describe('whether a card runs: one answer behind every running mark and count', () => {
+describe('whether a card runs: runs now on its machine, or under way on its card', () => {
   const card = (name: string, over: Partial<TaskSummary> = {}): TaskSummary => ({
     name, kind: 'build', pr: null, title: name, branch: name, worktree: '', phase: 'building', needsYou: 0, running: false, progress: 0, ...over
   })
@@ -78,27 +81,73 @@ describe('whether a card runs: one answer behind every running mark and count', 
       expect(runsNow(card('c', { working: progress(state) }))).toBe(false)
   })
 
-  it("the sidebar's marks and every machine's page count the same cards, whatever the board holds", () => {
-    const machines = [{ id: 'local', host: null, name: 'build-box', this: true }, { id: 'inference-2', host: 'inference-2', name: 'inference-2', this: false }]
-    // Every card shape: a change or a review, here or on the other machine, held by a run or not, Flow setting a test up
-    // by itself or not, with or without progress (moving, or left by a command that stopped), finished or not.
-    const cards: TaskSummary[] = []
-    for (const kind of ['build', 'review'] as const)
+  it('work asked for is under way on its card before it runs on its machine', () => {
+    // The engine says so once the card's owner holds the request; the card's own click says so before that.
+    const asked = card('a', { next: { action: 'test', why: '', state: 'running' } })
+    expect([runsNow(asked), underWay(asked)]).toEqual([false, true])
+    const clicked = withAsked(card('b'), [{ command: 'test', intent: 'i1' }])
+    expect([runsNow(clicked), underWay(clicked)]).toEqual([false, true])
+    // A card whose machine or status can't be read shows nothing running or under way, whatever it last said.
+    for (const c of [card('c', { running: true, settingUp: 1 }), asked])
+      expect([runsNow(withNothingRunning(c)), underWay(withNothingRunning(c))]).toEqual([false, false])
+  })
+
+  // Every card shape: a change or a review (in each of its steps), here or on the other machine, held by a run or not,
+  // Flow setting a test up by itself or not, the engine saying work is under way or what the card waits on, a click on
+  // it asking for work or not, a stop or none, with or without progress, finished or not.
+  const machines = [{ id: 'local', host: null, name: 'build-box', this: true }, { id: 'inference-2', host: 'inference-2', name: 'inference-2', this: false }]
+  const cards: TaskSummary[] = []
+  for (const kind of ['build', 'review'] as const)
+    for (const phase of (kind === 'build' ? ['building', 'ready_to_test'] : ['reviewing', 'round', 'triage', 'comments', 'waiting_on_author']) as TaskSummary['phase'][])
       for (const machine of [null, 'inference-2'])
         for (const running of [false, true])
           for (const settingUp of [0, 1])
-            for (const working of [null, progress('running'), progress('stopped')])
-              for (const done of [null, { finished: '2026-12-01' } as TaskSummary['done']])
-                cards.push(card(`c${cards.length}`, { kind, machine, running, settingUp, working, done }))
+            for (const state of [undefined, 'running', 'needs_you', 'ready'])
+              for (const click of [false, true])
+                for (const needsYou of [0, 1])
+                  for (const working of [null, progress('stopped')])
+                    for (const done of [null, { finished: '2026-12-01' } as TaskSummary['done']]) {
+                      const c = card(`c${cards.length}`, { kind, phase, machine, running, settingUp, needsYou, working, done,
+                        next: state ? { action: '', why: '', state } : null })
+                      cards.push(click ? withAsked(c, [{ command: 'test', intent: 'i1' }]) : c)
+                    }
+
+  it("every machine's page counts what runs now, and the sidebar's mark what is under way, card by card", () => {
     for (const board of [cards, ...cards.map((c) => [c])]) {
       const pages = machines.map((m) => workOn(m, board))
-      // The sidebar's Build and Review marks add up to what the machines' pages say runs on them.
-      expect(runningCount(board, 'build') + runningCount(board, 'review')).toBe(pages.reduce((n, p) => n + p.running, 0))
-      // And card by card: the sidebar counts it exactly when its machine's page lists it with the running mark.
-      for (const c of board) {
-        const marked = pages.some((p) => [...p.builds, ...p.reviews].includes(c) && runsNow(c))
-        expect(runningCount([c], c.kind)).toBe(marked ? 1 : 0)
-      }
+      // A machine's count is the cards listed on its page with the running mark: runsNow, never work only asked for.
+      for (const p of pages) expect(p.running).toBe([...p.builds, ...p.reviews].filter(runsNow).length)
+      // The sidebar's Build and Review marks count the cards whose tiles say Running: underWay.
+      expect(underWayCount(board, 'build') + underWayCount(board, 'review')).toBe(board.filter(underWay).length)
     }
+    for (const c of cards) {
+      // Anything that runs is under way; work asked for is under way before it runs.
+      if (runsNow(c)) expect(underWay(c)).toBe(true)
+      // A card under way never waits on the person, on its tile or in the sidebar's counts...
+      if (underWay(c)) expect(waitsOnYou(c)).toBe(false)
+      // ...and a review's round under way is Reviewing, never Your turn.
+      if (c.kind === 'review' && c.phase === 'round' && underWay(c)) expect(columnOf(c)).toBe('reviewing')
+      // A card not under way that has a stop waits on the person.
+      if (!underWay(c) && c.needsYou > 0) expect(waitsOnYou(c)).toBe(true)
+    }
+  })
+
+  it('every place asks the answer it means', () => {
+    const src = (f: string) => readFileSync(join(import.meta.dirname, '..', '..', 'src', f), 'utf8')
+    // The boards and the sidebar: what is under way, and what waits on the person, never a test of their own.
+    const board = src('renderer/src/views/Board.tsx')
+    expect(board).toMatch(/const going = underWay\(t\)/)
+    expect(board).toMatch(/const needs = waitsOnYou\n/)
+    expect(board).toMatch(/\{going && <Badge tone="running"/)
+    expect(board).toMatch(/\{needs && <Badge tone="needs"/)
+    const app = src('renderer/src/App.tsx')
+    expect(app).toMatch(/const working = \(kind: BoardKind\) => underWayCount\(tasks, kind\)/)
+    expect(app).toMatch(/waitsOnYou\(t\) \|\| reviewersWaiting\(t\)/)
+    // A machine: what runs there now.
+    expect(src('shared/fleet.ts')).toMatch(/running: here\.filter\(runsNow\)\.length/)
+    expect(src('renderer/src/components/MachinePage.tsx')).toMatch(/\{runsNow\(t\) && <span [^>]*data-testid="running-mark"/)
+    // Nothing else reads a card's `running` or its `next.state` to say whether it runs.
+    for (const f of ['renderer/src/views/Board.tsx', 'renderer/src/App.tsx', 'renderer/src/components/MachinePage.tsx', 'shared/fleet.ts'])
+      expect(src(f), f).not.toMatch(/\bt\.running\b|next\?\.state === 'running'/)
   })
 })

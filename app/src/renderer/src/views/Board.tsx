@@ -3,7 +3,7 @@
 // Waiting on author). Merging ends a change: it leaves the board, and a quiet "Done · N" in the header lists what is
 // finished, each opening its kept record (design.md section 23). One that needs you stays in its column, at the top,
 // with its badge. A tile is the title, where and when, and its status, ticket and PR as quiet chips; it opens the page.
-import { BUILD_STAGES, columnOf, REVIEW_STAGES, underWay } from '../../../shared/stages'
+import { BUILD_STAGES, columnOf, REVIEW_STAGES, waitsOnYou } from '../../../shared/stages'
 import { endWords, isDone } from '../../../shared/done'
 import { useClearDoneProfiles } from '../components/Done'
 import type { TaskSummary, WaitingPr } from '../../../shared/types'
@@ -30,7 +30,7 @@ import { cn } from '../ui/cn'
 import { Page, PageHeader } from '../ui/page'
 import { TileProgress } from '../components/Progress'
 import { active } from '../../../shared/progress'
-import { runsNow } from '../../../shared/running'
+import { underWay } from '../../../shared/running'
 import { keys } from '../os'
 
 export type BoardKind = 'build' | 'review'
@@ -93,8 +93,9 @@ export function Board({ kind, tasks, offline, onRetry, onOpen, onNew, inbox, rev
     const m = mineFor(reviewers, t)
     return m ? reviewersChip(m.waiting, m.changesRequested) : null
   }
-  // A review in Your turn waits on the person by its column's meaning, so its tile says so as a change's does (QA fresh P3).
-  const needs = (t: TaskSummary) => t.needsYou > 0 || (kind === 'review' && columnOf(t) === 'your_turn')
+  // What waits on the person, as the sidebar counts it: a stop, or a review in Your turn by its column's meaning (QA
+  // fresh P3), while no work is under way on it (shared/stages.ts waitsOnYou).
+  const needs = waitsOnYou
   const yours = (t: TaskSummary) => needs(t) || (mineFor(reviewers, t)?.waiting ?? 0) > 0
   const order = (list: TaskSummary[]) =>
     // By the moment each was made: a card on another machine carries its zone (main/machinetime.ts), this Mac's none.
@@ -170,9 +171,9 @@ function Tile({ t, needs, showRepo, machine, reviewers, onOpen }: {
   reviewers: string | null; onOpen: () => void
 }) {
   const meta = [showRepo ? t.repo : null, t.created ? timeAgo(t.created) : null].filter(Boolean).join(' · ')
-  // Work under way from the moment it is asked for: a run holding the card or Flow setting a blocked test up by itself
-  // (shared/running.ts runsNow), or a request starting (yours at the click).
-  const going = runsNow(t) || underWay(t)
+  // Work under way, from the moment it is asked for, as the sidebar's working mark counts it (shared/running.ts
+  // underWay): it runs, or a request for its work is starting (yours at the click).
+  const going = underWay(t)
   return (
     <div
       role="button"
@@ -192,7 +193,7 @@ function Tile({ t, needs, showRepo, machine, reviewers, onOpen }: {
       )}
       {(t.pr || t.ticket || going || needs || reviewers || spansRepos(t.repos)) && (
         <div className="tile-meta flex min-w-0 flex-wrap items-center gap-1.5">
-          {needs && !going && <Badge tone="needs" data-testid="tile-needs">Needs you</Badge>}
+          {needs && <Badge tone="needs" data-testid="tile-needs">Needs you</Badge>}
           {reviewers && <Badge tone="needs" data-testid="tile-reviewers">{reviewers}</Badge>}
           {going && <Badge tone="running" pulse data-testid="tile-running">Running</Badge>}
           <TicketChip ticket={t.ticket} inert />

@@ -3,7 +3,8 @@
 // review where that work puts it, read from the request as the card's page reads it (shared/intent.ts asked).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { IntentAnswer, IntentBody } from '../../src/shared/intent'
-import { columnOf, underWay, withAsked } from '../../src/shared/stages'
+import { underWay } from '../../src/shared/running'
+import { columnOf, withAsked } from '../../src/shared/stages'
 import type { TaskSummary } from '../../src/shared/types'
 
 let answer: (body: IntentBody) => Promise<IntentAnswer>

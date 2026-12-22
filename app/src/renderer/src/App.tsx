@@ -1,7 +1,7 @@
 // The app shell: a quiet sidebar (Build, Review, Chat; Machines and Settings at the foot) and the page. Navigation is plain state; there are no routes.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TabId } from '../../shared/logic'
-import { columnOf, withAsked } from '../../shared/stages'
+import { waitsOnYou, withAsked } from '../../shared/stages'
 import { useAskedCards } from './intent'
 import { isDone } from '../../shared/done'
 import type { CardRequest, DoctorItem, MachineInfo, StreamLine, TaskSummary } from '../../shared/types'
@@ -43,7 +43,7 @@ import { Check, CircleAlert, GitPullRequest, Hammer, MessagesSquare, PanelLeft, 
 import { plainError } from '../../shared/errors'
 import { appName, onlyStopped } from '../../shared/setup'
 import { furthest } from '../../shared/progress'
-import { runningCount, runsNow } from '../../shared/running'
+import { runsNow, underWayCount } from '../../shared/running'
 import type { ReactNode } from 'react'
 import { Button } from './ui/button'
 import { cn } from './ui/cn'
@@ -216,20 +216,19 @@ export function App() {
   // The same inbox says which of your own PRs have reviewers waiting on you (design.md section 21): a card reads it.
   useEffect(() => publishInbox(inbox.inbox, inbox.refresh), [inbox.inbox, inbox.refresh])
   const reviewersWaiting = (t: TaskSummary) => (mineFor(inbox.inbox, t)?.waiting ?? 0) > 0
-  // Build counts the cards that need you; Review counts its "Your turn" column, as the board shows it,
-  // and the PRs waiting for you.
-  // The cards that run now, for the sidebar's running mark, counted as their tiles and their machine's page count them
-  // (shared/running.ts runsNow); the Dock's bar is the furthest along of their progress.
-  const working = (kind: BoardKind) => runningCount(tasks, kind)
+  // The cards with work under way, for the sidebar's working mark, counted as their tiles say Running (shared/running.ts
+  // underWay); the Dock's bar is the furthest along of the progress of those that run now (runsNow).
+  const working = (kind: BoardKind) => underWayCount(tasks, kind)
   useEffect(() => {
     const show = () => flow().dockProgress(furthest((tasks ?? []).filter(runsNow).map((t) => t.working)))
     show()
     const t = setInterval(show, 10_000)
     return () => clearInterval(t)
   }, [tasks])
-  const needs = (kind: BoardKind) => (tasks ?? []).filter((t) => (t.kind ?? 'build') === kind
-    && (kind === 'review' ? !isDone(t) && columnOf(t) === 'your_turn' : t.needsYou > 0 || reviewersWaiting(t))).length
-    + (kind === 'review' ? waiting : 0)
+  // Each board counts the cards whose tiles say they wait on you (shared/stages.ts waitsOnYou: a stop, or a review in
+  // Your turn, while no work is under way on it) and your PRs with reviewers waiting; Review adds the PRs waiting for you.
+  const needs = (kind: BoardKind) => (tasks ?? []).filter((t) => (t.kind ?? 'build') === kind && !isDone(t)
+    && (waitsOnYou(t) || reviewersWaiting(t))).length + (kind === 'review' ? waiting : 0)
   // Setup not finished: the boards say so instead of showing anything that looks like work.
   const notSetUp = !setupDone
   const section: BoardKind | 'machine' | 'settings' | 'chat' =

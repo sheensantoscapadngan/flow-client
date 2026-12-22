@@ -541,7 +541,8 @@ is made until the person starts work on one.
 - **The board.** "Waiting for you" is the Review board's first column. A tile shows the repository and number, the
   title, who opened it and why it is yours ("asked you", "asked Frontend", "assigned to you"), its size, its
   checks, how long it has waited, and "Re-requested" when you reviewed it before the author's last push and were
-  asked again. The sidebar's Review count is the Your turn column plus these. A new PR shows without the board
+  asked again. The sidebar's Review count is the reviews whose tiles say Needs you (the Your turn column, less one
+  with work under way on it; shared/stages.ts `waitsOnYou`) plus these. A new PR shows without the board
   polling GitHub: the app's request waits on flow home (`?after=<seq>&wait=50`), which answers when one arrives.
 - **The preview.** A tile opens a light preview in the card frame, read from GitHub only. Nothing is read with AI
   until the person asks, so no tokens are spent on a PR they may not take on: the
@@ -1085,8 +1086,16 @@ others. The logic is `shared/fleet.ts` and the load's words `shared/machines.ts`
 `slotsLine`; unit-tested in `tests/unit/fleet.test.ts`, `machines.test.ts` and `demo-machines.test.ts`).
 
 **What runs is counted once.** "2 running" is how many of the machine's cards Flow runs something for now. Whether a
-card runs has one answer, `shared/running.ts` `runsNow`, behind every running mark and count: the sidebar's mark on
-Build and Review, a tile's Running, a machine's row and page, and the Dock's bar. It comes from what holds the card: a
+card runs has two answers, side by side in `shared/running.ts`, and every place asks the one it means. `runsNow`:
+Flow runs something for it on its machine now, behind a machine's row and page, the running mark on a card in its
+list, and the Dock's bar. `underWay`: work is under way on the card, as the card says it: it runs now, or work asked
+for is starting or saved behind other work (the engine's `next.state` once the card's owner holds the request, the
+card's own click before that; section 43). It is behind the card's state on the boards: its tile's Running, a
+review's column, the sidebar's mark on Build and Review, and what the sidebar and the tiles count as needing the
+person (`shared/stages.ts` `waitsOnYou`: a stop, or a review in Your turn, while nothing is under way on it). So the
+sidebar's mark counts the tiles that say Running, and a machine counts the cards that hold a place there; a request
+not started yet is under way on its card and running on no machine. A card whose machine isn't answering, or whose
+status can't be read for a while, shows neither (`withNothingRunning`). `runsNow` comes from what holds the card: a
 Flow process there holding it for a run (its `running`), or Flow setting a blocked test up by itself (`settingUp`). These
 are the holders the engine finds on that machine (bin/flow `FLOW_THERE`) and that an update of its Flow waits for ("Will
 update when 2 cards finish"; the update waits for a chat's reply too, which the chat shows). Progress never decides it:
@@ -1098,7 +1107,9 @@ ends. Its row, its page and the mark on each card count it from the one `workOn`
 It is never the copies of the app in use: a card waiting for the person keeps its copy up, and one started by hand
 holds a place too, so those say only how much room is left. (Until 0.5.9 the line counted the copies, and a page with
 no cards said "1 running" beside its own "Nothing running here right now.") The demo counts the same way: inference-2
-waits for its two running cards, not for its two copies of the app.
+waits for its two running cards, not for its two copies of the app. `tests/unit/running.test.ts` sweeps every card
+shape (each kind and step, run or not, set up by Flow or not, asked for by the engine or by a click, a stop or none):
+a machine counts `runsNow`, the sidebar's mark `underWay`, and nothing under way waits on the person.
 
 **A machine's page.** A row opens the machine's own page, with Machines as its way back. This Mac's is its checks
 (or, until it is set up, the setup checklist, "Set up this Mac", where the app opens on a Mac that isn't), then

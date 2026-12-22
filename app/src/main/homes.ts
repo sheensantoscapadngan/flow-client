@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import type { EngineSlot } from '../shared/browser'
 import type { QueuedCard } from '../shared/machines'
 import type { BrowserInfo, FlowEvent, TaskStatus, TaskSummary } from '../shared/types'
+import { withNothingRunning } from '../shared/running'
 import { mergeSearch, type CardSearch } from '../shared/search'
 import type { DataSource } from './datasource'
 import { machinesOf, type MachinesApi } from './machines'
@@ -179,7 +180,7 @@ export class Homes {
         // Its cards stay on the boards as it last listed them, marked offline, with nothing shown running: a machine
         // that misses one listing never takes its cards away.
         for (const t of this.known.values())
-          if (t.machine === machine) tasks.push({ ...t, offline: true, running: false, working: null, settingUp: 0 })
+          if (t.machine === machine) tasks.push(withNothingRunning({ ...t, offline: true }))
         return
       }
       // A machine that answered without a card it had: that card is gone there (deleted, cleaned up).
