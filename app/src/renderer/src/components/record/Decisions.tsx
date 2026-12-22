@@ -35,7 +35,7 @@ import {
   type RecBehaviour,
   type RecDecision
 } from '../../../../shared/record'
-import { answerable, attentionContext, attentionOf, faultsOf, reasonLabel, RECORD_FILTERS, recordEntries, recordLine, withKept, type LookEntry, type RecordFilter } from '../../../../shared/attention'
+import { answerable, attentionContext, attentionOf, faultsAnswered, faultsOf, reasonLabel, RECORD_FILTERS, recordEntries, recordLine, withKept, type FaultItem, type LookEntry, type RecordFilter } from '../../../../shared/attention'
 import { parseRef } from '../../../../shared/codeproof'
 import type { CodeRef } from '../../../../shared/behaviour'
 import { outcomeOf, outcomeTitle, rowReason } from '../../../../shared/decided'
@@ -52,6 +52,7 @@ import { cn } from '../../ui/cn'
 import { EmptyState } from '../../ui/feedback'
 import { DecisionContext } from './DecisionContext'
 import { FaultRow } from './FaultRow'
+import { useDecideFold } from '../../decideFold'
 import { RecordDecision } from './RecordDecision'
 import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { FollowedChip, FollowedDetail, ShowIt, followedSays } from './Followed'
@@ -165,8 +166,12 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     return { v: mine.length ? { ...all, rest: all.rest.filter((e) => !ids.has(e.d.id)) } : all, changes: mine }
   }, [all, s, kind])
   // The faults no failure showed and no point is at: answered here, as the tab counts them (the open list's `fault`).
+  // Answered, each stays where it was, folded to its answer with Change (decideFold.ts); only those to answer count.
   const faults = useMemo(() => faultsOf(s, kind), [s, kind])
+  const answered = useMemo(() => faultsAnswered(s, kind), [s, kind])
   const root = useFocus(task)
+  const faultFold = useDecideFold(task, [...faults.map((f) => ({ key: f.key, decided: null })), ...answered.map((f) => ({ key: f.key, decided: f.chosen }))], { root })
+  const faultOf = new Map<string, FaultItem & { chosen?: string }>([...faults, ...answered].map((f) => [f.key, f]))
   // Ask about this on any decision: its own thread, from a click or `a` on the row in focus.
   const asking = useAskThread(task, session === 'plan' ? 'plan' : 'discuss', record)
   useRowKeys(root, (id, row) => {
@@ -229,7 +234,7 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
     </>
   )
   const needs = open.length + choices + v.conflicts.length + faults.length
-  if (!needs && !v.look.length && !line && !deciding && !choosing && !changes.length)
+  if (!needs && !answered.length && !v.look.length && !line && !deciding && !choosing && !changes.length)
     return (
       // The comments on the pull request are something to decide: with them, "No decisions yet" would be wrong.
       <div ref={root} className="flex flex-col gap-6 [&:has([data-testid=reviewers-section])_[data-testid=decisions-empty]]:hidden" data-testid="decisions-view">
@@ -243,14 +248,18 @@ function DecisionsView({ task, record, onChoose, onConversation, onBehaviour, on
   return (
     <div ref={root} className="flex flex-col gap-6" data-testid="decisions-view">
       {extra?.top}
-      {(needs > 0 || deciding || choosing) && (
+      {(needs > 0 || answered.length > 0 || deciding || choosing) && (
         <section className="flex flex-col gap-2" data-testid="decisions-open">
           {/* On a review the findings list (deciding) needs no label. The tab counts what needs the person. */}
           {needs > 0 && <Label>Needs your answer</Label>}
           {open.map((e) => <OpenDecision key={e.d.id} e={e} about={aboutOf(e.d)} onChoose={onChoose} onBehaviour={onBehaviour} answerOpen={answerOpen} ask={askOf(e.d)} />)}
           {/* A conflict waits on the person's answer (settle it, or a newer decision): here, and only here. */}
           {v.conflicts.length > 0 && <div className={cn(panel, 'divide-y divide-border')} data-testid="decisions-conflicts">{v.conflicts.map((l) => row(l.e, l))}</div>}
-          {faults.map((f) => <FaultRow key={f.key} task={task} f={f} onCode={setCode} />)}
+          {faultFold.order.map((k) => faultOf.get(k)).filter((f) => f !== undefined).map((f) => {
+            const chosen = f.chosen ?? null
+            return <FaultRow key={f.key} task={task} f={f} chosen={chosen} open={!chosen || faultFold.isOpen(f.key)}
+              onToggle={(to) => faultFold.toggle(f.key, to)} onCode={setCode} />
+          })}
           {extra?.choices}
           {deciding}
         </section>

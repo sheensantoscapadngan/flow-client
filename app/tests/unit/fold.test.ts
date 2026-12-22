@@ -1,10 +1,11 @@
 // Deciding folds the row (shared/fold.ts): the one fold state every list of things to decide goes through.
 import { describe, expect, it } from 'vitest'
-import { foldOf, foldOpen, foldStale, foldStep, keepOrder, type Fold, type FoldRow } from '@shared/fold'
+import { foldOf, foldOpen, foldStale, foldStep, keepOrder, type Fold, type FoldRow, type Here } from '@shared/fold'
 
 const rows = (...decided: (string | null)[]): FoldRow[] => decided.map((d, i) => ({ key: `F${i + 1}`, decided: d }))
-const here = () => true
-const elsewhere = () => false
+const here = (): Here => 'made'
+const elsewhere = (): Here => null
+const failed = (): Here => 'failed'
 /** The fold after the rows change to `after`, as each list reads it. */
 const step = (f: Fold, after: FoldRow[], made = here, o = {}) => (foldStale(f, after) ? foldStep(f, after, made, o) : f)
 
@@ -64,6 +65,19 @@ describe('deciding folds the row', () => {
     expect(back.open).toEqual(['F1'])
     expect(back.focus).toEqual({ key: 'F1' })
     expect(back.focus).not.toBe(decided.focus)
+  })
+
+  it('opens it again, on the decision before, when Change’s new decision is not saved', () => {
+    const f = foldOf(rows('drop', null), [])
+    // Change opens it; the new decision folds it at the click.
+    const changed = step(foldOpen(f, 'F1', true), rows('note', null), here, { next: true })
+    expect(changed.open).toEqual(['F2'])
+    // Not saved: the decision before is back, and the row opens again, with the keyboard, to say why.
+    const back = step(changed, rows('drop', null), failed, { next: true })
+    expect(back.open).toEqual(['F2', 'F1'])
+    expect(back.focus).toEqual({ key: 'F1' })
+    // A first decision not saved opens it again the same way.
+    expect(step(foldOf(rows('drop'), []), rows(null), failed).open).toEqual(['F1'])
   })
 
   it('moves nothing for a decision made elsewhere: the rows stay as the person has them', () => {

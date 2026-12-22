@@ -341,6 +341,19 @@ export function faultsOf(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unkno
     .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision' }))
 }
 
+/** The faults already answered, each with its answer (the record's current decision under its key): their rows stay
+ * where they were, folded, saying it, with Change (renderer/src/decideFold.ts). The engine's off-page faults
+ * (`record.attention.off_page`), as faultsOf reads them, less those that need an answer now. */
+export function faultsAnswered(s: Partial<Pick<TaskStatus, 'open'>> & { record?: unknown } | null | undefined, kind: 'build' | 'review'): (FaultItem & { chosen: string })[] {
+  const chosen = new Map(arr(obj(s?.record).decisions).map(obj).filter((d) => d.chosen != null && !d.superseded_by).map((d) => [str(d.subject), str(d.chosen)]))
+  const needs = new Set(faultsOf(s, kind).map((f) => f.key))
+  return [...offPage(s?.record)].filter(([k, p]) => p.of === null && chosen.has(k) && !needs.has(k))
+    .map(([key, p]) => ({ key, title: p.title, detail: p.detail, refs: p.refs, ask: kind === 'review' ? 'finding' : 'decision', chosen: chosen.get(key)! }))
+}
+
+/** What a fault's folded row says it was answered (FAULT_ANSWERS), as a finding's row says its decision. */
+export const FAULT_ANSWERED: Record<string, string> = { 'Raise it': 'Raised', 'Comment on it': 'Your comment', 'Drop it': 'Dropped' }
+
 /** What needs the person on Decisions that only the record says, for a status with no open list (the open list counts
  * them itself): the faults to answer and the decisions in a conflict, each one row. */
 export function recordOnlyNeeds(record: CardRecord | null | undefined, s: Partial<Pick<TaskStatus, 'findings' | 'run' | 'triage' | 'open'>> & { record?: unknown } | null | undefined,
@@ -354,8 +367,9 @@ export function faultRequest(task: string, f: FaultItem, chosen: string): { task
   return { task, question: `Fault: ${f.title}`, options: [...FAULT_ANSWERS[f.ask]], chosen, subject: f.key }
 }
 
-/** The card's status with a fault answered, as the engine will show it: laid over at the click, so the row leaves
- * Needs your answer in the same frame and the tab's count drops with it. Unchanged once the engine shows it. */
+/** The card's status with a fault answered, as the engine will show it: laid over at the click, so the row folds to
+ * its answer in the same frame and the tab's count drops with it; answered again (Change), the new answer takes the
+ * place of the one before. Unchanged once the engine shows it. */
 export function withFaultAnswered(s: TaskStatus, key: string, chosen: string, title: string, at = new Date().toISOString()): TaskStatus {
   let out = s
   const o = openOf(s)
@@ -371,11 +385,14 @@ export function withFaultAnswered(s: TaskStatus, key: string, chosen: string, ti
   }
   const rec = obj((out as { record?: unknown }).record)
   const ds = arr(rec.decisions)
-  if (Object.keys(rec).length && !ds.some((d) => obj(d).subject === key && obj(d).chosen != null && !obj(d).superseded_by)) {
-    // On the record at once: the answer the engine is recording, so the view that derives its faults drops it too.
-    const d = { id: `fault-answer:${key}`, subject: key, question: `Fault: ${title}`, chosen, options: [], who: 'user', at, source: 'recorded', role: 'answer', kind: 'process',
-      about: [], conflicts: [], status: 'current' }
-    out = { ...out, record: { ...rec, decisions: [...ds, d] } } as TaskStatus
+  const was = ds.map(obj).find((d) => d.subject === key && d.chosen != null && !d.superseded_by)
+  if (Object.keys(rec).length && was?.chosen !== chosen) {
+    // On the record at once: the answer the engine is recording, so the view that derives its faults has it too.
+    const id = was ? `fault-answer:${key}@${at}` : `fault-answer:${key}`
+    const d = { id, subject: key, question: `Fault: ${title}`, chosen, options: [], who: 'user', at, source: 'recorded', role: 'answer', kind: 'process',
+      about: [], conflicts: [], status: 'current', ...(was ? { supersedes: was.id } : {}) }
+    const kept = ds.map((x) => (obj(x) === was ? { ...was, superseded_by: id } : x))
+    out = { ...out, record: { ...rec, decisions: [...kept, d] } } as TaskStatus
   }
   return out
 }

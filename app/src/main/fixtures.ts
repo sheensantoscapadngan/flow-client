@@ -2137,10 +2137,12 @@ export class FixtureSource implements DataSource {
     const { task: _task, ...rest } = d
     await new Promise((r) => setTimeout(r, 800))
     const at = new Date().toISOString()
+    // The one it replaces is superseded, as the engine's newest-wins marks it (lib/flowrecord.py build_decisions): the
+    // one it names, else the current one on its subject (a fault or a risk answered again).
+    const earlier = c.recorded.decisions.find((e) => (d.supersedes ? e.id === d.supersedes : d.subject != null && e.subject === d.subject && !e.superseded_by))
     const decision = { ...rest, id: `rec:${c.recorded.decisions.length + 1}`, uid: `${c.name}/rec:${c.recorded.decisions.length + 1}`, subject: d.subject ?? null, source: 'recorded',
-      status: 'current', at, supersedes: d.supersedes ?? null, superseded_by: null, conflicts: [], conflict_details: [], check: { at, verdict: 'clear' }, pending: false }
-    // The one it replaces is superseded, as the engine's newest-wins marks it (lib/flowrecord.py build_decisions).
-    for (const e of c.recorded.decisions) if (d.supersedes && e.id === d.supersedes) Object.assign(e, { superseded_by: decision.id, status: 'superseded' })
+      status: 'current', at, supersedes: earlier?.id ?? d.supersedes ?? null, superseded_by: null, conflicts: [], conflict_details: [], check: { at, verdict: 'clear' }, pending: false }
+    if (earlier) Object.assign(earlier, { superseded_by: decision.id, status: 'superseded' })
     c.recorded.decisions.push(decision)
     // A risk answered Fix it first, or a fault Raise it, is a fix to make, and answered otherwise is not (bin/flow
     // sync_risk_fixes, FIX_ANSWERS).

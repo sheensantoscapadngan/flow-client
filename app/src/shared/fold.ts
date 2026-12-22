@@ -1,10 +1,11 @@
 // Which rows of a list of things to decide are open (design.md section 19, "Deciding folds the row"): the person opens
 // and closes them, and their own decisions move them. Deciding a row here folds it at once, where it is, to its one
 // line, which says what was decided and keeps the way to change it; where the list is gone through one by one, the
-// next row still to decide opens and takes the keyboard. A decision taken back (Undo) or not saved (its overlay rolled back,
-// renderer/src/intent.ts) opens its row again, where the row says why. A decision that arrives from elsewhere (another
-// window, the terminal) moves nothing: the rows stay as the person has them. Every list of findings, of plan review
-// findings and of the findings a Behaviour row shows goes through it (renderer/src/decideFold.ts useDecideFold).
+// next row still to decide opens and takes the keyboard. A decision taken back (Undo) or not saved (its overlay rolled
+// back, renderer/src/intent.ts) opens its row again, where the row says why: a new one made with Change too, whose row
+// has the decision before it back. A decision that arrives from elsewhere (another window, the terminal) moves nothing:
+// the rows stay as the person has them. Every list of findings, of plan review findings, of the findings a Behaviour
+// row shows and of the faults on Decisions goes through it (renderer/src/decideFold.ts useDecideFold).
 
 /** A row as the fold reads it: its key, and what was decided on it (null while it is still to decide). */
 export interface FoldRow {
@@ -27,6 +28,10 @@ export interface Fold {
    * time, so the same row can take it twice. */
   focus: { key: string } | null
 }
+
+/** What this window did on a row: a decision it made (its newest request on the row's key, going or done), one that
+ * was not saved (that request failed, and its overlay is rolled back), or nothing. */
+export type Here = 'made' | 'failed' | null
 
 export const foldOf = (rows: FoldRow[], open: readonly string[]): Fold => ({ open, seen: rows, focus: null })
 
@@ -59,12 +64,12 @@ export function foldOpen(f: Fold, key: string, to: boolean | undefined, o: FoldO
 }
 
 /**
- * The fold once the rows changed. `here`: whether a decision on the row was made here (a request of this window's on
- * its key, renderer/src/intent.ts), the only kind that moves a row. Decided, or decided otherwise: folded, and with
- * `next` the next row still to decide opens: the first after it, else the first one. Taken back or not saved: opened
- * again. Either way the row it opens takes the keyboard.
+ * The fold once the rows changed. `here`: what this window did on the row (renderer/src/intent.ts); only a decision
+ * made here moves a row. Decided, or decided otherwise: folded, and with `next` the next row still to decide opens: the
+ * first after it, else the first one. Taken back, or not saved (whatever it had before is back: nothing, or the
+ * decision Change was replacing): opened again. Either way the row it opens takes the keyboard.
  */
-export function foldStep(f: Fold, rows: FoldRow[], here: (key: string) => boolean, o: FoldOptions = {}): Fold {
+export function foldStep(f: Fold, rows: FoldRow[], here: (key: string) => Here, o: FoldOptions = {}): Fold {
   const was = new Map(f.seen.map((r) => [r.key, r.decided]))
   let open = [...f.open]
   let focus = f.focus
@@ -74,8 +79,9 @@ export function foldStep(f: Fold, rows: FoldRow[], here: (key: string) => boolea
   }
   const seen = keepOrder(f.seen, rows)
   for (const r of seen) {
-    if (!was.has(r.key) || was.get(r.key) === r.decided || !here(r.key)) continue
-    if (r.decided === null) {
+    const h = was.has(r.key) && was.get(r.key) !== r.decided ? here(r.key) : null
+    if (!h) continue
+    if (r.decided === null || h === 'failed') {
       opening(r.key)
       continue
     }

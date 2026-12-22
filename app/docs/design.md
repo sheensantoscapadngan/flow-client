@@ -242,10 +242,11 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   typing in). A row keeps its place while the list is up: Decisions sorts by what needs you as it first shows, and a
   decided row stays where it was until the tab is shown afresh (a review's Findings tab moves it to its part, as
   designed, section 32). Only a decision made in this window moves a row (a request of its own on the row's key); one
-  that arrives from elsewhere leaves the rows as the person has them. A save that fails opens the row again, saying
-  why on the row in plain words with **Try again** (the request's `line`, components/IntentLine.tsx), the choice and
-  what was typed still there; nothing goes to a toast, and a thread's suggested choice that sent it says it there
-  only while its line is the one that sent it, so it is never said twice. One mechanism for all of them:
+  that arrives from elsewhere leaves the rows as the person has them. A save that fails opens the row again (one made
+  with Change too, the decision before it back: the row's newest request says which), saying why on the row in
+  plain words with **Try again** (the request's `line`, components/IntentLine.tsx), the choice and what was typed
+  still there; nothing goes to a toast, and a thread's suggested choice that sent it says it there only while its
+  line is the one that sent it, so it is never said twice. One mechanism for all of them:
   shared/fold.ts (the fold, pure, tests/unit/fold.test.ts) through renderer/src/decideFold.ts `useDecideFold`.
 - **How it will be fixed, before the fixes start.** Each open finding gives `fix_how: {text, from: you|thread}`
   (bin/flow `open_finding_view`, local files only): the person's Say how line, or the way the finding's thread
@@ -2256,8 +2257,11 @@ screen. Where it conflicts with an earlier section, it wins.
          control (each opens beside the view).
          **Raise it / Drop it** on a build, **Comment on it / Drop it** on a review, recorded as a decision
          (`record.decision`, question "Fault: <title>", subject `fault:<id>`): Raise it makes a pending fix, Comment
-         on it a draft comment. The row leaves at the click (the shared click mechanism), and a failure puts it back
-         with Try again.
+         on it a draft comment. At the click the row folds where it is to one line saying the answer (**Raised**,
+         **Your comment**, **Dropped**) with **Change**, as a decided finding's does (shared/fold.ts through
+         decideFold.ts), and the tab's count drops in the same frame; answered again, the newest answer counts. A
+         failed save opens the row again with Try again. An answered fault is the engine's off-page fault with a
+         current answer under its key (`record.attention.off_page`, shared/attention.ts `faultsAnswered`).
        The tab's amber count is the open list's, and it equals the rows shown: a conflict counts once however many
        decisions it holds; with no open list (the demo) the count adds the record's faults and conflicts.
     2. **Worth a second look · N**: a made choice, shown again for exactly one reason, said on its one chip:

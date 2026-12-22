@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  attentionContext, attentionOf, byAuthor, codeChoices, FAULT_ANSWERS, faultRequest, faultsOf, isAccepted, reasonLabel, recordEntries, recordLine, roleOf, rowChoices, shownIds,
+  attentionContext, attentionOf, byAuthor, codeChoices, FAULT_ANSWERED, FAULT_ANSWERS, faultRequest, faultsAnswered, faultsOf, isAccepted, reasonLabel, recordEntries, recordLine, roleOf, rowChoices, shownIds,
   toAttention, withFaultAnswered, withKept, type AttentionContext
 } from '../../src/shared/attention'
 import { displayText, engineWords } from '../../src/shared/display'
@@ -342,6 +342,31 @@ describe('what needs the person’s answer, in one place', () => {
     const v = attentionOf(toRecord((after as unknown as { record: unknown }).record)!, attentionContext(after), 'review')
     expect(v.rest.map((e) => e.d.subject)).toContain('fault:DC2')
     expect(v.look.map((l) => l.e.d.subject)).not.toContain('fault:DC2')
+  })
+
+  it('keeps an answered fault, with its answer, for its row to fold to; answered again, the newest answer counts', () => {
+    const s = status('review')
+    expect(faultsAnswered(s, 'review')).toEqual([])
+    const once = withFaultAnswered(s, 'fault:DC2', 'Comment on it', 'Clear the search when Older is pressed', '2026-12-19T10:00:00Z')
+    expect(faultsAnswered(once, 'review')).toEqual([{ key: 'fault:DC2', title: 'Clear the search when Older is pressed',
+      detail: 'The code does this instead of keeping the search across pages.', refs: ['src/orders/OrdersPage.jsx:70'], ask: 'finding', chosen: 'Comment on it' }])
+    // Change: the new answer supersedes the one before, on the record at the click, and the count does not move.
+    const twice = withFaultAnswered(once, 'fault:DC2', 'Drop it', 'Clear the search when Older is pressed', '2026-12-19T10:05:00Z')
+    expect(faultsAnswered(twice, 'review').map((f) => f.chosen)).toEqual(['Drop it'])
+    expect(faultsOf(twice, 'review')).toEqual([])
+    expect(tabCount(twice.open!, 'decisions')).toBe(tabCount(once.open!, 'decisions'))
+    const ds = ((twice as unknown as { record: { decisions: { id: string; subject: string; superseded_by?: string; supersedes?: string }[] } }).record.decisions)
+      .filter((d) => d.subject === 'fault:DC2')
+    expect(ds.map((d) => [d.id, d.superseded_by ?? null, d.supersedes ?? null])).toEqual([
+      ['fault-answer:fault:DC2', 'fault-answer:fault:DC2@2026-12-19T10:05:00Z', null],
+      ['fault-answer:fault:DC2@2026-12-19T10:05:00Z', null, 'fault-answer:fault:DC2']])
+    // The same answer again changes nothing.
+    expect(withFaultAnswered(twice, 'fault:DC2', 'Drop it', 'x')).toBe(twice)
+    // Without an open list, from the record alone, as the demo shows it; each answer says itself on the folded row.
+    const rec = { record: (twice as unknown as { record: unknown }).record } as unknown as TaskStatus
+    expect(faultsOf(rec, 'review')).toEqual([])
+    expect(faultsAnswered(rec, 'review').map((f) => [f.key, FAULT_ANSWERED[f.chosen]])).toEqual([['fault:DC2', 'Dropped']])
+    expect(Object.keys(FAULT_ANSWERED).sort()).toEqual([...new Set(Object.values(FAULT_ANSWERS).flat())].sort())
   })
 
   it('counts on the tab exactly the rows it shows: findings, faults, points and conflicts, one row per decision', () => {

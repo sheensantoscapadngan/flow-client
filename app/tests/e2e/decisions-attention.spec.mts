@@ -2,8 +2,9 @@
 // open question, the conflict to settle, a fault no test showed), Worth a second look (each choice there for one
 // reason, said on its chip, with the way to answer it), and one line for the rest, "2 choices on record", which opens
 // in place with search and filters. The tab counts exactly the rows that need an answer. Keep it moves a choice into
-// the record at the click, before Flow has answered, and so does a fault's answer; Applies to opens the Behaviour row it
-// is about, whose pane says who chose it and why. A decision the running app breaks says so on its Doesn't work row
+// the record at the click, before Flow has answered, and so does a fault's answer, its row folding to the answer with
+// Change (a failed save opens it again); Applies to opens the Behaviour row it is about, whose pane says who chose it
+// and why. A decision the running app breaks says so on its Doesn't work row
 // ("Goes against: …") and nowhere on Decisions. On a review, a fault is answered Comment on it or Drop it, and drafting
 // a comment on the author's choice takes it off Worth a second look. The demo cards' records are
 // fixtures/record/members-csv.json and the engine's shop-orders-decisions.json, all invented. Saved in light and dark
@@ -46,7 +47,7 @@ test.beforeAll(async () => {
     type F = { task: (n: string) => Promise<Record<string, unknown>>; keepChoice: (n: string, id: string, key: string | null) => Promise<void>
       recordDecision: (d: Record<string, unknown>) => Promise<unknown> }
     const g = globalThis as unknown as { __flowFixtures: F; __keepGate: Promise<void>; __keepRelease: () => void; __kept: string[]
-      __recordGate: Promise<void>; __recordRelease: () => void; __recorded: Record<string, unknown>[] }
+      __recordGate: Promise<void>; __recordRelease: () => void; __recordFails: boolean; __recorded: Record<string, unknown>[] }
     const f = g.__flowFixtures
     g.__kept = []
     g.__recorded = []
@@ -60,7 +61,10 @@ test.beforeAll(async () => {
     }
     const record = f.recordDecision.bind(f)
     f.recordDecision = async (d) => {
-      if (String(d.question).startsWith('Fault: ')) await g.__recordGate
+      if (String(d.question).startsWith('Fault: ')) {
+        await g.__recordGate
+        if (g.__recordFails) throw new Error('Flow could not save that answer.')
+      }
       g.__recorded.push(d)
       return record(d)
     }
@@ -139,9 +143,10 @@ const lookRow = (id: string) => look().locator(`[data-testid=decision][data-enti
 const record = () => view().getByTestId('decisions-record')
 const fault = (key: string) => needs().locator(`[data-testid=fault-row][data-entity="${key}"]`)
 const tabCount = (tab: string) => page.getByTestId(`tab-${tab}`).locator('.badge')
-/** The rows under Needs your answer that wait on the person: open questions, conflicts, faults and the walkthrough's
- * choices with a stake (the demo card has no finding to decide). */
-const needRows = () => needs().locator('[data-testid=decision-open], [data-testid=decisions-conflicts] [data-testid=decision], [data-testid=fault-row], [data-testid=change-choice][data-needs]')
+/** The rows under Needs your answer that wait on the person: open questions, conflicts, faults not yet answered (an
+ * answered one stays, folded to its answer) and the walkthrough's choices with a stake (the demo card has no finding to
+ * decide). */
+const needRows = () => needs().locator('[data-testid=decision-open], [data-testid=decisions-conflicts] [data-testid=decision], [data-testid=fault-row]:not([data-answered]), [data-testid=change-choice][data-needs]')
 
 async function openCard(board: 'build' | 'review' = 'build', title = 'Export members as CSV') {
   await page.getByTestId(`nav-${board}`).click()
@@ -255,26 +260,60 @@ test('Keep it moves the choice into the record at the click, before Flow answers
   await expect(record().getByTestId('decisions-record-line')).toHaveText('3 choices on record · 1 not seen running yet')
 })
 
-test('a fault’s answer clears it at the click, with its count, and Raise it makes it a fix to make', async () => {
+test('a fault’s answer folds it at the click to what was answered, with its count, Change answers it again, and a failed save opens it again', async () => {
   await page.getByTestId('tab-decisions').click()
   await expect(fault('fault:R6')).toHaveCount(1)
   await expect(tabCount('decisions')).toHaveText('6')
-  // Clicked and looked at in the frame after, while Flow has not recorded it yet (its answer is held).
-  const gone = await page.evaluate(() => new Promise<{ row: boolean; count: string | null }>((done) => {
+  // Clicked and looked at in the frame after, while Flow has not recorded it yet (its answer is held): the row is still
+  // there, folded to its answer with Change, and the count has dropped.
+  const folded = await page.evaluate(() => new Promise<{ answered: string | null; change: boolean; count: string | null }>((done) => {
     ;(document.querySelector('[data-testid=fault-row][data-entity="fault:R6"] [data-testid=fault-act]') as HTMLElement).click()
-    requestAnimationFrame(() => done({ row: !document.querySelector('[data-testid=fault-row][data-entity="fault:R6"]'),
-      count: document.querySelector('[data-testid=tab-decisions] .badge')?.textContent ?? null }))
+    requestAnimationFrame(() => {
+      const row = document.querySelector('[data-testid=fault-row][data-entity="fault:R6"]')
+      done({ answered: row?.getAttribute('data-answered') ?? null, change: !!row?.querySelector('[data-testid=fault-change]'),
+        count: document.querySelector('[data-testid=tab-decisions] .badge')?.textContent ?? null })
+    })
   }))
-  expect(gone).toEqual({ row: true, count: '5' })
+  expect(folded).toEqual({ answered: 'Raise it', change: true, count: '5' })
   expect(await app.evaluate(() => (globalThis as unknown as { __recorded: unknown[] }).__recorded)).toEqual([])
+  await expect(fault('fault:R6').getByTestId('fault-answered')).toHaveText('Raised')
+  await expect(fault('fault:R6').getByTestId('fault-act')).toHaveCount(0)
   await expect(tabCount('decisions')).toHaveText(String(await needRows().count()))
-  // Flow records it as the engine reads a fault's answer, under its key, and it stays answered.
+  // Flow records it as the engine reads a fault's answer, under its key, and it stays answered, where it was.
   await app.evaluate(() => (globalThis as unknown as { __recordRelease: () => void }).__recordRelease())
   await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.map((d) =>
     [d.question, d.options, d.chosen, d.subject]))).toEqual([['Fault: A team with no members gets a file with no header row', ['Raise it', 'Drop it'], 'Raise it', 'fault:R6']])
   await page.getByTestId('tab-behaviour').click()
   await page.getByTestId('tab-decisions').click()
-  await expect(fault('fault:R6')).toHaveCount(0)
+  await expect(fault('fault:R6').getByTestId('fault-answered')).toHaveText('Raised')
+  await expect(tabCount('decisions')).toHaveText('5')
+  await expect(tabCount('decisions')).toHaveText(String(await needRows().count()))
+
+  // Change opens its answers again; Cancel leaves it as it was.
+  await fault('fault:R6').getByTestId('fault-change').click()
+  await expect(fault('fault:R6').getByTestId('fault-title')).toHaveText('A team with no members gets a file with no header row')
+  await fault('fault:R6').getByTestId('fault-cancel').click()
+  await expect(fault('fault:R6').getByTestId('fault-answered')).toHaveText('Raised')
+  // Answered again, the newest answer is the one that counts, and nothing new needs the person.
+  await fault('fault:R6').getByTestId('fault-change').click()
+  await fault('fault:R6').getByTestId('fault-drop').click()
+  await expect(fault('fault:R6').getByTestId('fault-answered')).toHaveText('Dropped')
+  await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.map((d) => d.chosen)))
+    .toEqual(['Raise it', 'Drop it'])
+  await expect(tabCount('decisions')).toHaveText('5')
+  // A save that fails opens the row again, on the answer it had, saying so with Try again; Try again folds it.
+  await app.evaluate(() => ((globalThis as unknown as { __recordFails: boolean }).__recordFails = true))
+  await fault('fault:R6').getByTestId('fault-change').click()
+  await fault('fault:R6').getByTestId('fault-act').click()
+  await expect(fault('fault:R6').getByTestId('fault-failed')).toContainText('Try again')
+  await expect(fault('fault:R6')).toHaveAttribute('data-answered', 'Drop it')
+  await expect(fault('fault:R6').getByTestId('fault-act')).toBeVisible()
+  await app.evaluate(() => ((globalThis as unknown as { __recordFails: boolean }).__recordFails = false))
+  await fault('fault:R6').getByTestId('fault-failed').getByText('Try again').click()
+  await expect(fault('fault:R6').getByTestId('fault-answered')).toHaveText('Raised')
+  await expect(fault('fault:R6').getByTestId('fault-failed')).toHaveCount(0)
+  await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.map((d) => d.chosen)))
+    .toEqual(['Raise it', 'Drop it', 'Raise it'])
   await expect(tabCount('decisions')).toHaveText('5')
   await expect(tabCount('decisions')).toHaveText(String(await needRows().count()))
 })
@@ -317,12 +356,13 @@ test('on a review, a fault is commented on or dropped, and a comment drafted on 
   await expect(f.getByTestId('fault-act')).toHaveText('Comment on it')
   await expect(f.getByTestId('fault-drop')).toHaveText('Drop it')
   await f.getByTestId('fault-drop').click()
-  await expect(f).toHaveCount(0)
+  await expect(f.getByTestId('fault-answered')).toHaveText('Dropped')
+  await expect(f.getByTestId('fault-drop')).toHaveCount(0)
   await expect.poll(() => app.evaluate(() => (globalThis as unknown as { __recorded: Record<string, unknown>[] }).__recorded.map((d) => d.subject)))
     .toContain('fault:DC2')
   await page.getByTestId('tab-read').click()
   await page.getByTestId('tab-decisions').click()
-  await expect(fault('fault:DC2')).toHaveCount(0)
+  await expect(fault('fault:DC2').getByTestId('fault-answered')).toHaveText('Dropped')
 
   // The author's choice worth a second look: Comment on it drafts the comment, and that is the person's answer.
   const row = lookRow('walkthrough:DC4')
