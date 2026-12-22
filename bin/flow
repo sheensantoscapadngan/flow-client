@@ -1259,8 +1259,9 @@ class Task:
 
 def configured_lanes(t):
     """The lanes this change's reviews run (lib/flowlanes.py): its repository's choice, else this machine's default,
-    else every built-in lane; in the order they run. A review keeps the lanes it started with (`selected`), a build the
-    ones its first review ran (`lanes`). Asked many times per status, so worked out once per Task."""
+    else Flow's default preset (Standard); in the order they run. A review keeps the lanes it started with
+    (`selected`), a build the ones its first review ran (`lanes`). Asked many times per status, so worked out once per
+    Task."""
     if getattr(t, "_lanes", None) is None:
         t._lanes = lanes_now(t)
     return list(t._lanes)
@@ -29425,7 +29426,7 @@ def ops():
 KNOWN_SETTINGS = ("browser", "browser_ports", "browser_no_sandbox", "cdp_endpoint", "home_port",
                   "stack_state_dir", "stack_cache_dir", "stack_port_offset", "cache_dir", "codex_model", "codex_effort",
                   "agents", "agent_tools", "gemini_model",
-                  "fix_check_sessions", "fix_check_reviews", "doc_parallel", "sync_hosts")
+                  "fix_check_sessions", "fix_check_reviews", "doc_parallel", "sync_hosts", "review_lanes")
 
 
 def ops_context():
@@ -33552,7 +33553,7 @@ LANES_USAGE = """Usage: flow lanes [--repo owner/name ...] [--json]
        flow lanes set '<json>' [--json]
 
 Which of Flow's reviews run on a change (design.md section 34): the lanes (bugs, simplicity, security, impact, ...),
-for every repository and for one, and lanes of your own. Nothing set runs every built-in lane, as Flow always has.
+for every repository and for one, and lanes of your own. Nothing set runs the Standard preset.
 
 `set` takes one change:
   {"preset": "thorough" | "standard" | "quick", "scope": "default" | "owner/name"}
@@ -33601,7 +33602,7 @@ def cmd_lanes(argv):
         extra = [names[i] for i in c["on"] if i in {x["id"] for x in own}]
         if c["preset"]:
             return presets[c["preset"]]["name"] + (", plus " + ", ".join(extra) if extra else "")
-        return "Your own choice: " + ", ".join(names[i] for i in c["on"])
+        return "Custom: " + ", ".join(names[i] for i in c["on"])
     print("Every repository  %s" % word(view["default"]))
     for r in view["repos"]:
         print("%-17s %s" % (r["repo"], word(r) if r["own"] else "the default"))

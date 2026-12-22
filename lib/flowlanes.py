@@ -4,11 +4,11 @@ override per repository, and lanes of a person's own, in plain words.
 A lane is one review stage: the simplicity gate, review-bugs, review-security, ... A person turns lanes on and off for
 every repository ("default") or for one (`repos["owner/name"]`), picks a preset (Thorough, Standard, Quick), or adds a
 lane of their own: a name and what to look for, run as an open review on the Code review model with its own finding
-prefix (LNA, LNB, ...). Nothing set is today's behaviour exactly: every built-in lane on, none of one's own.
+prefix (LNA, LNB, ...). Nothing set is Flow's default preset, Standard (`DEFAULT_PRESET`), with none of one's own.
 
 Kept in machine.json under "review_lanes":
 
-    {"default": ["gate", "review-bugs", ...],          # absent: every built-in lane
+    {"default": ["gate", "review-bugs", ...],          # absent: the default preset's lanes
      "repos": {"acme/app": ["review-bugs"]},            # absent for a repository: the default
      "custom": [{"id": "rate-limits", "name": "Rate limits", "look_for": "...", "prefix": "LNA"}]}
 
@@ -40,6 +40,9 @@ PRESETS = [
                "review-cross-repo"]},
     {"id": "quick", "name": "Quick", "says": "Bugs only. For prototypes and hackathons.", "lanes": ["review-bugs"]},
 ]
+# What runs for a person who never chose, and for a setting that names no lane that exists: the one place it is said.
+DEFAULT_PRESET = "standard"
+DEFAULT_LANES = [i for i in BUILTIN_IDS if i in next(p["lanes"] for p in PRESETS if p["id"] == DEFAULT_PRESET)]
 
 CUSTOM_MAX = 12
 # Removed lanes are kept for the reviews that ran them; past this many in all, the oldest removed ones go.
@@ -114,15 +117,15 @@ def _key(repos, repo):
 
 def lanes_for(settings, repo=None):
     """The lanes that run on a change in `repo` (owner/name, folder name, or a list of the names it goes by): its own
-    choice, else the default, else every built-in lane. Never empty: a list that names none that exist is every
-    built-in lane."""
+    choice, else the default, else the default preset's (Standard). Never empty: a list that names none that exist is
+    the default preset's too."""
     s = stored(settings)
     repos = s.get("repos") if isinstance(s.get("repos"), dict) else {}
     key = _key(repos, repo)
     chosen = repos[key] if key is not None else s.get("default")
     if not isinstance(chosen, list):
-        return list(BUILTIN_IDS)
-    return _clean(chosen, settings) or list(BUILTIN_IDS)
+        return list(DEFAULT_LANES)
+    return _clean(chosen, settings) or list(DEFAULT_LANES)
 
 
 def preset_of(ids):
@@ -271,8 +274,8 @@ def apply(settings, patch):
         put(scope_of(patch), on)
     else:
         raise ValueError("say what to change: on, preset, inherit, add, edit or remove")
-    # Every built-in lane by default is kept as nothing at all, so the file says only what the person chose.
-    if out["default"] == BUILTIN_IDS:
+    # The default preset for every repository is kept as nothing at all, so the file says only what the person chose.
+    if out["default"] == DEFAULT_LANES:
         out["default"] = None
     return {k: v for k, v in out.items() if v}
 

@@ -11408,6 +11408,27 @@ def renumber_test():
 
 def lanes_run_test():
     print("== review lanes: a review runs the lanes chosen for it and one of the person's own; a build skips the gate")
+    d = Env("lanes-default")
+    d.env["FAKE_PR_BRANCH"] = "feature"
+    d.git("init", "-q", "-b", "main")
+    open(d.repo + "/calc.js", "w").write("one\n")
+    d.git("add", ".")
+    d.commit("init")
+    d.git("checkout", "-qb", "feature")
+    open(d.repo + "/calc.js", "w").write("two\n")
+    d.commit("change")
+    # A machine where nobody chose (the shared test settings choose Thorough, so this machine's own file says nothing).
+    with machine_settings({"review_lanes": {}}):
+        check(d.flow("lanes").startswith("Every repository  Standard"),
+              "flow lanes says Standard runs when nobody chose")
+        d.flow("review", "--no-triage", "--no-test")
+        check(d.state("review-feature")["selected"] == ["gate", "review-bugs", "review-bugs-codex", "review-security",
+                                                        "review-impact", "review-robustness", "review-cross-repo"]
+              and all(d.n(r) == 1 for r in ("simplicity-gate", "review-bugs", "review-bugs-codex", "review-security",
+                                            "review-impact", "review-robustness"))
+              and all(d.n(r) == 0 for r in ("review-conventions", "review-maintainability", "review-usability",
+                                            "review-integration", "review-writing")),
+              "a review where nobody chose runs Standard's lanes, and none of the rest")
     e = Env("lanes")
     e.env["FAKE_PR_BRANCH"] = "feature"
     e.git("init", "-q", "-b", "main")
@@ -11421,6 +11442,8 @@ def lanes_run_test():
              "custom": [{"id": "rate-limits", "name": "Rate limits", "look_for": "Every new endpoint has a rate limit.",
                          "prefix": "LNA"}]}
     with machine_settings({"review_lanes": lanes}):
+        check(e.flow("lanes").startswith("Every repository  Custom: Bugs, Security, Rate limits\n"),
+              "flow lanes calls lanes picked one by one Custom, as Settings does, and names them")
         out = e.flow("review", "--no-triage", "--no-test")
         state = json.load(open(e.work + "/review-feature/state.json"))
         check(state["selected"] == ["review-bugs", "review-security", "review-lane-rate-limits"]
@@ -11442,6 +11465,10 @@ def lanes_run_test():
         e.flow("lanes", "set", json.dumps({"preset": "quick"}))
         check(json.loads(e.flow("status", "--json"))["phase"] != "reviewing",
               "a change to the settings leaves a finished review as it was")
+        items = {x["id"]: x for x in json.loads(e.flow("doctor", "--json", "--offline", expect=None))}
+        check(json.load(open(os.path.join(HOME, ".config", "flow", "machine.json")))["review_lanes"]["default"] == ["review-bugs"]
+              and items["settings.machine"]["level"] == "ok" and items["settings.config"]["level"] == "ok",
+              "doctor knows the lanes setting, kept in machine.json or config.json: never a key flow does not use")
         out = e.flow("review", "--no-triage", "--no-test")
         state = json.load(open(e.work + "/review-feature/state.json"))
         check(state["selected"] == ["review-bugs"] and "light: bug review only" not in out and e.n("review-bugs") == 1,

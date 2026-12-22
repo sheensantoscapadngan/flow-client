@@ -11,6 +11,22 @@
   "autopilot": false,
   "run_doc": true,
   "review_fix_rounds": 3,
+  "review_lanes": {
+    "default": [
+      "review-bugs",
+      "review-bugs-codex",
+      "gate",
+      "review-security",
+      "review-impact",
+      "review-robustness",
+      "review-conventions",
+      "review-maintainability",
+      "review-usability",
+      "review-integration",
+      "review-writing",
+      "review-cross-repo"
+    ]
+  },
   "delta_reviews": [
     "review-bugs",
     "review-bugs-codex",

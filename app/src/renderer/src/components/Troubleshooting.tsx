@@ -1,11 +1,11 @@
 // Settings' Troubleshooting (design.md section 34): when something goes wrong, Flow's own logs saved as a zip to send
-// to Flow's developer, the diagnostics copied as text, and the app's logs folder. The main process asks the engine for
-// them (`flow support-bundle`), which keeps only Flow's own records.
+// to Flow's developer, the diagnostics copied as text, and the app's logs folder, behind one row until asked for. The
+// main process asks the engine for them (`flow support-bundle`), which keeps only Flow's own records.
 import { useState, type ReactNode } from 'react'
 import type { SupportSaved } from '../../../shared/support'
 import { flow } from '../api'
 import { Button } from '../ui/button'
-import { PANEL, Section } from './MachinePage'
+import { DisclosureRow, PANEL, Section } from './MachinePage'
 import { OS, thisMachine } from '../os'
 
 const ROW = 'flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-[13px]'
@@ -23,6 +23,7 @@ function Row({ title, says, testid, children }: { title: string; says: string; t
 }
 
 export function Troubleshooting() {
+  const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState<SupportSaved | null>(null)
   const [copying, setCopying] = useState(false)
@@ -53,21 +54,27 @@ export function Troubleshooting() {
     <Section title="Troubleshooting" testid="troubleshooting"
       aside={<span className="min-w-0 truncate text-[12px] text-muted">For when something goes wrong</span>}>
       <ul className={PANEL}>
-        <Row title="Save logs for support" testid="support-save-row"
-          says={saved ? `Saved ${name}. Send it to Flow's developer.` : "A zip of Flow's own logs to send to Flow's developer."}>
-          {saved && (
-            <Button variant="link" className="text-[12px] text-muted" onClick={() => void flow().support.show()} data-testid="support-show">
-              {OS === 'mac' ? 'Show in Finder' : 'Show in folder'}
-            </Button>
-          )}
-          <Button size="sm" loading={saving} onClick={() => void save()} data-testid="support-save">Save logs…</Button>
-        </Row>
-        <Row title="Copy diagnostics" testid="support-copy-row" says={`Versions and Flow's checks of ${thisMachine}, as text to paste in a message.`}>
-          <Button size="sm" loading={copying} onClick={() => void copy()} data-testid="support-copy">{copied ? 'Copied' : 'Copy'}</Button>
-        </Row>
-        <Row title="Logs folder" testid="support-logs-row" says="Where the app keeps its own log.">
-          <Button size="sm" onClick={() => void flow().support.logsFolder()} data-testid="support-logs">Open</Button>
-        </Row>
+        <DisclosureRow open={open} onToggle={() => setOpen(!open)} label="Logs for Flow's developer"
+          detail="Save logs for support, Copy diagnostics, Logs folder" testid="support-more" />
+        {open && (
+          <>
+            <Row title="Save logs for support" testid="support-save-row"
+              says={saved ? `Saved ${name}. Send it to Flow's developer.` : "A zip of Flow's own logs to send to Flow's developer."}>
+              {saved && (
+                <Button variant="link" className="text-[12px] text-muted" onClick={() => void flow().support.show()} data-testid="support-show">
+                  {OS === 'mac' ? 'Show in Finder' : 'Show in folder'}
+                </Button>
+              )}
+              <Button size="sm" loading={saving} onClick={() => void save()} data-testid="support-save">Save logs…</Button>
+            </Row>
+            <Row title="Copy diagnostics" testid="support-copy-row" says={`Versions and Flow's checks of ${thisMachine}, as text to paste in a message.`}>
+              <Button size="sm" loading={copying} onClick={() => void copy()} data-testid="support-copy">{copied ? 'Copied' : 'Copy'}</Button>
+            </Row>
+            <Row title="Logs folder" testid="support-logs-row" says="Where the app keeps its own log.">
+              <Button size="sm" onClick={() => void flow().support.logsFolder()} data-testid="support-logs">Open</Button>
+            </Row>
+          </>
+        )}
       </ul>
       {error && <p className="mt-2 mb-0 px-1 text-[12px] text-failed" data-testid="support-error">{error}</p>}
     </Section>

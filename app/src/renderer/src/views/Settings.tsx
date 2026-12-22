@@ -7,7 +7,7 @@
 // its AI tools, and what runs there.
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { choiceFor, choiceLine, laneRepos, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView } from '../../../shared/lanes'
+import { choiceFor, choiceLine, choiceSays, laneRepos, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView } from '../../../shared/lanes'
 import { wholeModels, type ModelsView } from '../../../shared/models'
 import type { MachineEntry } from '../../../shared/machines'
 import type { TestingSettings } from '../../../shared/unblock'
@@ -16,7 +16,7 @@ import { flow } from '../api'
 import { useResource } from '../resource'
 import { lanes as lanesRead, reposKey, testing as testingRead, THIS_MAC } from '../settings-data'
 import { useMachines } from '../components/Machines'
-import { PANEL, Section } from '../components/MachinePage'
+import { DisclosureRow, PANEL, Section } from '../components/MachinePage'
 import { ModelsSection } from '../components/Models'
 import { Troubleshooting } from '../components/Troubleshooting'
 import { AboutFlow } from '../components/Update'
@@ -175,7 +175,11 @@ function TestingSection({ onSaved }: { onSaved: (testing: TestingSettings) => vo
   )
 }
 
-/** Review lanes: for every repository or one, a preset or lanes picked one by one, and lanes of one's own. */
+/**
+ * Review lanes: for every repository or one, a preset (Thorough, Standard, Quick) with its line, and the lanes one by
+ * one, with lanes of one's own, behind "Choose lanes one by one". A choice that is no preset shows as Custom, with how
+ * many lanes it runs, and opens the lanes by itself until the person opens or closes them.
+ */
 function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; onSaved: (view: LanesView) => void }) {
   const repos = useMemo(() => laneRepos(tasks ?? []), [tasks])
   // What was last read shows at once (settings-data.ts, held by App for the same repositories), read again behind it.
@@ -186,6 +190,8 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
   const [saving, setSaving] = useState(false)
   const [rowError, setRowError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
+  // The lanes one by one: null until the person opens or closes them, open meanwhile only for a Custom choice.
+  const [lanesOpen, setLanesOpen] = useState<boolean | null>(null)
 
   const save = async (patch: LanesPatch) => {
     setSaving(true)
@@ -210,9 +216,11 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
   }
   if (!view) return null
   const choice = choiceFor(view, scope)
+  const custom = choice.preset === null
   const at = scope === 'default' ? {} : { scope }
   const own = view.lanes.filter((l) => l.custom)
   const repoChoices = view.repos
+  const open = lanesOpen ?? custom
   return (
     <Section title="Review lanes" testid="lanes"
       aside={<span className="min-w-0 truncate text-[12px] text-muted">Which reviews run on a change</span>}>
@@ -243,18 +251,24 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
                 {p.name}
               </button>
             ))}
+            {/* What is set, when it is no preset: it saves nothing, and shows the lanes it is. */}
+            {custom && (
+              <button type="button" role="radio" aria-checked className="on" onClick={() => setLanesOpen(true)} data-testid="lanes-preset" data-preset="custom">
+                Custom
+              </button>
+            )}
           </div>
-          <span className="text-[12px] text-muted" data-testid="lanes-preset-says">
-            {view.presets.find((p) => p.id === choice.preset)?.says ?? 'Lanes picked one by one.'}
-          </span>
+          <span className="text-[12px] text-muted" data-testid="lanes-preset-says">{choiceSays(view, choice)}</span>
         </li>
-        {view.lanes.map((l) => (
+        <DisclosureRow open={open} onToggle={() => setLanesOpen(!open)} label="Choose lanes one by one"
+          detail={`${choice.on.length} of ${view.lanes.length} on`} testid="lanes-one-by-one" />
+        {open && view.lanes.map((l) => (
           <LaneItem key={l.id} lane={l} on={choice.on.includes(l.id)} last={choice.on.length === 1 && choice.on[0] === l.id} busy={saving}
             onToggle={(want) => void save({ ...at, on: toggled(choice.on, l.id, want) })}
             onEdit={l.custom ? (edit) => save({ edit: { id: l.id, ...edit } }) : undefined}
             onRemove={l.custom ? () => void save({ remove: l.id }) : undefined} />
         ))}
-        <li className="flex min-w-0 flex-col gap-2 px-4 py-2.5 text-[13px]" data-testid="lanes-add-row">
+        {open && <li className="flex min-w-0 flex-col gap-2 px-4 py-2.5 text-[13px]" data-testid="lanes-add-row">
           {adding ? (
             <LaneForm action="Add" busy={saving} onCancel={() => setAdding(false)}
               onKeep={async (name, look_for) => (await save({ ...at, add: { name, look_for } })) && setAdding(false)} />
@@ -268,7 +282,7 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
               </span>
             </div>
           )}
-        </li>
+        </li>}
       </ul>
       {rowError && <p className="mt-2 mb-0 px-1 text-[12px] text-failed" data-testid="lanes-error-line">{rowError}</p>}
       <p className="mt-2 mb-0 px-1 text-[12px] text-muted">From the next review on. A review already done keeps the lanes it ran.</p>

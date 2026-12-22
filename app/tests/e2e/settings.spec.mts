@@ -222,41 +222,73 @@ test("Settings' Models follow the tool: a typed model is checked with it and sav
   }
 })
 
-test('Settings\' Review lanes: a preset for every repository, one repository its own, a lane of your own, and back', async () => {
+test('Settings\' Review lanes: presets first, the lanes one by one on demand, Custom when they are no preset, one repository its own, a lane of your own, and back', async () => {
   const { app, page, userData } = await launch()
   try {
     await page.getByTestId('nav-settings').click()
     const lanes = page.getByTestId('lanes')
     await expect(lanes).toBeVisible()
     const lane = (id: string) => lanes.locator(`[data-testid=lane][data-lane=${id}]`)
-    // Nothing set: every lane runs, which is Thorough.
-    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Thorough')
+    const chosen = lanes.locator('[data-testid=lanes-preset][aria-checked=true]')
+    const oneByOne = lanes.getByTestId('lanes-one-by-one')
+    // Nothing set: Standard. Three presets and the chosen one's line; the lanes wait behind one closed row.
+    await expect(lanes.getByTestId('lanes-preset')).toHaveText(['Thorough', 'Standard', 'Quick'])
+    await expect(chosen).toHaveText('Standard')
+    await expect(lanes.getByTestId('lanes-preset-says')).toHaveText('What breaks, and what it can break elsewhere.')
+    await expect(lanes.getByTestId('lanes-choice')).toHaveText('Standard, unless a repository has its own')
+    await expect(oneByOne).toHaveAttribute('aria-expanded', 'false')
+    await expect(oneByOne).toHaveText(/^Choose lanes one by one · 7 of 12 on\s*Show$/)
+    await expect(lanes.getByTestId('lane')).toHaveCount(0)
+    await expect(lanes.getByTestId('lanes-add')).toHaveCount(0)
+    await shot(app, page, 'standard', 'lanes')
+
+    // Opened: every lane, Standard's seven on, then Add a lane.
+    await oneByOne.click()
+    await expect(oneByOne).toHaveAttribute('aria-expanded', 'true')
     await expect(lanes.getByTestId('lane')).toHaveCount(12)
-    await expect(lanes.locator('[data-testid=lane][data-on]')).toHaveCount(12)
-    await shot(app, page, 'thorough', 'lanes')
+    await expect(lanes.locator('[data-testid=lane][data-on]')).toHaveCount(7)
+    await expect(lanes.getByTestId('lanes-add')).toBeVisible()
 
     // Quick for every repository: the bug review alone, and the last lane on can't be turned off.
     await lanes.locator('[data-testid=lanes-preset][data-preset=quick]').click()
-    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Quick')
+    await expect(chosen).toHaveText('Quick')
     await expect(lanes.locator('[data-testid=lane][data-on]')).toHaveCount(1)
     await expect(lane('review-bugs').getByTestId('lane-toggle')).toBeDisabled()
     await expect(lanes.getByTestId('lanes-choice')).toHaveText('Quick, unless a repository has its own')
-    // Turning one more on is a choice of one's own.
+    // Turning one more on is no preset: Custom, said as a choice of its own with how many lanes run.
     await lane('review-security').getByTestId('lane-toggle').click()
     await expect(lane('review-security').getByTestId('lane-toggle')).toBeChecked()
-    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveCount(0)
-    await expect(lanes.getByTestId('lanes-preset-says')).toHaveText('Lanes picked one by one.')
+    await expect(chosen).toHaveText('Custom')
+    await expect(lanes.getByTestId('lanes-preset')).toHaveText(['Thorough', 'Standard', 'Quick', 'Custom'])
+    await expect(lanes.getByTestId('lanes-preset-says')).toHaveText('2 lanes, picked one by one.')
+    await expect(lanes.getByTestId('lanes-choice')).toHaveText('Custom, unless a repository has its own')
 
-    // One repository keeps every lane: it follows the default until something changes there.
+    // Closed, then Settings opened again: a Custom choice opens its lanes by itself, so what runs is never hidden.
+    await oneByOne.click()
+    await expect(lanes.getByTestId('lane')).toHaveCount(0)
+    await page.getByTestId('nav-build').click()
+    await page.getByTestId('nav-settings').click()
+    await expect(chosen).toHaveText('Custom')
+    await expect(oneByOne).toHaveAttribute('aria-expanded', 'true')
+    await expect(lanes.locator('[data-testid=lane][data-on]')).toHaveCount(2)
+    await shot(app, page, 'custom', 'lanes')
+
+    // One repository keeps every lane: it follows the default until something changes there. A preset picked from
+    // Custom works as any preset does, and the lanes that opened by themselves fold away again.
     const repo = await lanes.getByTestId('lanes-scope').locator('option').nth(1).getAttribute('value')
     expect(repo).toBeTruthy()
     await lanes.getByTestId('lanes-scope').selectOption(repo!)
-    await expect(lanes.getByTestId('lanes-choice')).toContainText("Follows every repository's")
+    await expect(lanes.getByTestId('lanes-choice')).toHaveText("Follows every repository's: Custom. A change here gives it its own.")
+    await expect(chosen).toHaveText('Custom')
     await lanes.locator('[data-testid=lanes-preset][data-preset=thorough]').click()
     await expect(lanes.getByTestId('lanes-choice')).toHaveText('Thorough')
+    await expect(lanes.getByTestId('lanes-preset')).toHaveText(['Thorough', 'Standard', 'Quick'])
     await expect(lanes.getByTestId('lanes-scope').locator('option').nth(1)).toContainText('its own')
+    await expect(lanes.getByTestId('lane')).toHaveCount(0)
+    await expect(oneByOne).toHaveText(/^Choose lanes one by one · 12 of 12 on\s*Show$/)
 
     // A lane of one's own, there: a name and what to look for, on where it was added.
+    await oneByOne.click()
     await lanes.getByTestId('lanes-add').click()
     await lanes.getByTestId('lane-name').fill('Rate limits')
     await lanes.getByTestId('lane-look-for').fill('Every new public endpoint has a rate limit, and a test that hits it.')
@@ -264,6 +296,7 @@ test('Settings\' Review lanes: a preset for every repository, one repository its
     await expect(lane('review-lane-rate-limits')).toHaveAttribute('data-on', 'true')
     await expect(lane('review-lane-rate-limits')).toContainText('Rate limitsYours')
     await expect(lanes.getByTestId('lanes-choice')).toHaveText('Thorough, plus Rate limits')
+    await expect(chosen).toHaveText('Thorough')
     await shot(app, page, 'own', 'lanes')
     // A name Flow's lanes already have is refused, in words.
     await lanes.getByTestId('lanes-add').click()
@@ -284,7 +317,8 @@ test('Settings\' Review lanes: a preset for every repository, one repository its
     await lane('review-lane-rate-limits').getByTestId('lane-remove-yes').click()
     await expect(lane('review-lane-rate-limits')).toHaveCount(0)
     await lanes.getByTestId('lanes-inherit').click()
-    await expect(lanes.getByTestId('lanes-choice')).toContainText("Follows every repository's: 2 of 12 lanes")
+    await expect(lanes.getByTestId('lanes-choice')).toHaveText("Follows every repository's: Custom. A change here gives it its own.")
+    await expect(lanes.getByTestId('lanes-preset-says')).toHaveText('2 lanes, picked one by one.')
   } finally {
     await closeApp(app)
     rmSync(userData, { recursive: true, force: true })
@@ -327,7 +361,9 @@ test('Settings shows Models and Review lanes at once while a slow read catches u
     await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'], AT_ONCE)
     await expect(models.getByTestId('models-role')).toHaveCount(6, AT_ONCE)
     await expect(lanes.getByTestId('lanes-scope')).toHaveValue('default', AT_ONCE)
-    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Thorough', AT_ONCE)
+    await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Standard', AT_ONCE)
+    // The lanes one by one are a click away, from what was read.
+    await lanes.getByTestId('lanes-one-by-one').click()
     await expect(lanes.getByTestId('lane')).toHaveCount(12, AT_ONCE)
     await expect(page.getByTestId('testing-auto-setup')).toBeVisible(AT_ONCE)
     // A read went out behind them; while it runs, what was read shows.
@@ -347,6 +383,7 @@ test('Settings shows Models and Review lanes at once while a slow read catches u
     await expect(page.getByTestId('settings')).toHaveCount(0)
     await page.getByTestId('nav-settings').click()
     await expect(models.getByTestId('models-role')).toHaveCount(6, AT_ONCE)
+    await lanes.getByTestId('lanes-one-by-one').click()
     await expect(security).toContainText('Security and secrets', AT_ONCE)
   } finally {
     await closeApp(app)

@@ -101,31 +101,57 @@ export function ProblemRow({ tone, id, children, action, testid = 'problem' }: {
 }
 
 /**
- * The checks with nothing to say, as one quiet line: "Everything else is fine · Developer tools, Flow, …". With
- * `onToggle` it opens to every area; without, it only says so (another machine reports no areas).
+ * A panel's row that stands for more rows, closed until asked: what they are, a quiet detail while closed, and Show
+ * or Hide with a chevron. The rows it opens follow it in the same list. Every "less on screen at first" in a panel
+ * (a machine's checks, Settings' lanes and troubleshooting) is this one row.
  */
-export function FineRow({ others, names, open, onToggle }: { others: boolean; names: string[]; open?: boolean; onToggle?: () => void }) {
-  const body = (
-    <>
-      <StatusMark tone="ready" />
-      <span className="min-w-0 flex-1 truncate">
-        {others ? (names.length || !onToggle ? 'Everything else is fine' : 'Every check, by area') : 'Everything is fine'}
-        {/* Once open, the areas are listed under it: the names aren't said twice. */}
-        {names.length > 0 && !open && <span className="text-muted"><span className="text-faint"> · </span>{names.join(', ')}</span>}
-      </span>
-    </>
-  )
-  if (!onToggle) return <li className="flex min-h-10 min-w-0 items-center gap-3 px-4 py-2 text-[13px]" data-testid="health-rest">{body}</li>
+export function DisclosureRow({ open, onToggle, lead, label, detail, verb = 'Show', testid }: {
+  open: boolean
+  onToggle: () => void
+  /** Before the words: a row's status mark. */
+  lead?: ReactNode
+  label: ReactNode
+  /** After the label while closed; once open, the rows say it. */
+  detail?: ReactNode
+  verb?: string
+  testid: string
+}) {
   return (
     <li>
-      <button type="button" aria-expanded={open} onClick={onToggle} data-testid="health-rest"
+      <button type="button" aria-expanded={open} onClick={onToggle} data-testid={testid}
         className="flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-3 px-4 py-2 text-left text-[13px] outline-none transition-colors duration-150 ease-out hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset">
-        {body}
-        <span className="flex-none text-[12px] text-muted">{open ? 'Hide' : 'Show all'}</span>
+        <FoldLine lead={lead} label={label} detail={open ? undefined : detail} />
+        <span className="flex-none text-[12px] text-muted">{open ? 'Hide' : verb}</span>
         <ChevronRight className={cn('size-3.5 flex-none text-faint transition-transform duration-150 ease-out', open && 'rotate-90')} aria-hidden />
       </button>
     </li>
   )
+}
+
+function FoldLine({ lead, label, detail }: { lead?: ReactNode; label: ReactNode; detail?: ReactNode }) {
+  return (
+    <>
+      {lead}
+      <span className="min-w-0 flex-1 truncate">
+        {label}
+        {detail && <span className="text-muted"><span className="text-faint"> · </span>{detail}</span>}
+      </span>
+    </>
+  )
+}
+
+/**
+ * The checks with nothing to say, as one quiet line: "Everything else is fine · Developer tools, Flow, …". With
+ * `onToggle` it opens to every area; without, it only says so (another machine reports no areas).
+ */
+export function FineRow({ others, names, open, onToggle }: { others: boolean; names: string[]; open?: boolean; onToggle?: () => void }) {
+  const label = others ? (names.length || !onToggle ? 'Everything else is fine' : 'Every check, by area') : 'Everything is fine'
+  const detail = names.length > 0 ? names.join(', ') : undefined
+  const lead = <StatusMark tone="ready" />
+  if (!onToggle) {
+    return <li className="flex min-h-10 min-w-0 items-center gap-3 px-4 py-2 text-[13px]" data-testid="health-rest"><FoldLine lead={lead} label={label} detail={detail} /></li>
+  }
+  return <DisclosureRow open={Boolean(open)} onToggle={onToggle} lead={lead} label={label} detail={detail} verb="Show all" testid="health-rest" />
 }
 
 /** A reading's bar: how full it is, grey, amber once nearly full. The words beside it say the same, so it is quiet. */
