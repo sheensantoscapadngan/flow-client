@@ -129,6 +129,9 @@ describe('whether a card runs: runs now on its machine, or under way on its card
       if (c.kind === 'review' && c.phase === 'round' && underWay(c)) expect(columnOf(c)).toBe('reviewing')
       // A card not under way that has a stop waits on the person.
       if (!underWay(c) && c.needsYou > 0) expect(waitsOnYou(c)).toBe(true)
+      // So does one whose run stopped, or whose plan is ready to approve: its page asks, with no stop listed.
+      for (const [action, state] of [['run', 'stopped'], ['approve', 'needs_you']])
+        expect(waitsOnYou({ ...c, next: { action, why: '', state } })).toBe(!runsNow(c))
     }
   })
 
@@ -142,7 +145,11 @@ describe('whether a card runs: runs now on its machine, or under way on its card
     expect(board).toMatch(/\{needs && <Badge tone="needs"/)
     const app = src('renderer/src/App.tsx')
     expect(app).toMatch(/const working = \(kind: BoardKind\) => underWayCount\(tasks, kind\)/)
-    expect(app).toMatch(/waitsOnYou\(t\) \|\| reviewersWaiting\(t\)/)
+    // What needs the person is one computation: the sidebar's, the app icon's number and the notifications'.
+    expect(app).toMatch(/const needs = useMemo\(\(\) => whatNeedsYou\(tasks, inbox\.inbox\)/)
+    expect(src('shared/needsyou.ts')).toMatch(/!isDone\(t\) && \(waitsOnYou\(t\) \|\| commentsWaiting\(inbox, t\) > 0\)/)
+    expect(src('main/notices.ts')).toMatch(/whatNeedsYou\(this\.tasks \?\? undefined, this\.inbox\)\.total/)
+    expect(app).not.toMatch(/waitsOnYou|waitingTiles|mineFor/)
     // A machine: what runs there now.
     expect(src('shared/fleet.ts')).toMatch(/running: here\.filter\(runsNow\)\.length/)
     expect(src('renderer/src/components/MachinePage.tsx')).toMatch(/\{runsNow\(t\) && <span [^>]*data-testid="running-mark"/)

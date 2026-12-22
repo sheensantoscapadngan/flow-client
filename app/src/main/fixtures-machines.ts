@@ -7,6 +7,7 @@ import type { MachinesApi } from './machines'
 import type { FlowUpdate, MachineEntry, Placement, PlacedMachine, QueuedCard } from '../shared/machines'
 import type { CardRequest, StreamLine, TaskSummary } from '../shared/types'
 import { placementRepos } from '../shared/machines'
+import type { Disk, MachineStorage } from '../shared/storage'
 import { workOn } from '../shared/fleet'
 import { runsNow } from '../shared/running'
 import { thisMachine } from '../shared/platform'
@@ -36,6 +37,23 @@ function entry(id: string, name: string, over: Partial<MachineEntry>, slots: [nu
   }
 }
 
+/** Docker's storage on the demo's machines (shared/storage.ts): this Mac tidied two days ago with room to spare, and
+ * mini, whose disk is nearly full. inference-2's Flow is older than the reading, so its page says nothing of it. */
+const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+const DISKS: Record<string, { disk: Disk; storage: MachineStorage }> = {
+  local: {
+    disk: { free: 212e9, total: 995e9, low: false },
+    storage: { trim: true, limit: 20e9, checked: ago(3),
+      cleaned: { at: ago(49), freed: 31.6e9, images: { count: 14, bytes: 22.4e9 }, volumes: { count: 3, bytes: 1.8e9 }, cache: { bytes: 7.4e9 } },
+      using: { images: 18.2e9, cache: 19.1e9, data: 2.6e9, baselines: 1.3e9, unnamed: { count: 41, bytes: 3.2e9 } } }
+  },
+  mini: {
+    disk: { free: 8.7e9, total: 245e9, low: true },
+    storage: { trim: true, limit: 20e9, checked: ago(20), cleaned: null,
+      using: { images: 11.8e9, cache: 16.4e9, data: 0.9e9, baselines: 1.3e9, unnamed: { count: 0, bytes: 0 } } }
+  }
+}
+
 export class DemoMachines implements MachinesApi {
   private machines: MachineEntry[]
   private queued: (QueuedCard & { req: CardRequest; at: number })[] = []
@@ -61,6 +79,7 @@ export class DemoMachines implements MachinesApi {
       entry('build-box', 'build-box', { reachable: false, latency_ms: null, capacity: null, doctor: null,
         error: 'ssh: connect to host build-box port 22: Operation timed out' }, [0, 0], [0, 0], [0, 0])
     ]
+    for (const m of this.machines) if (m.capacity && DISKS[m.id]) Object.assign(m.capacity, structuredClone(DISKS[m.id]))
     // inference-2 runs a change and a review of the board's own (its two app copies in use), so the Machines page,
     // the tiles and the boards' filter show work on another machine.
     if (mode === 'many') for (const name of ['login-rate-limit', 'review-search-filters']) this.where.set(name, 'inference-2')
@@ -75,6 +94,13 @@ export class DemoMachines implements MachinesApi {
   setFailing(id: string, failing: string[]) {
     const m = this.machines.find((x) => x.id === id)
     if (m) m.doctor = { ok: !failing.length, failing }
+  }
+
+  /** Docker's storage on a machine, and whether its build cache is trimmed. */
+  storage(id: string | null, trim?: boolean): MachineStorage | null {
+    const s = this.machines.find((m) => m.id === (id ?? 'local'))?.capacity?.storage
+    if (s && trim !== undefined) s.trim = trim
+    return s ? { ...s } : null
   }
 
   /** The demo board's cards that run elsewhere (labels on tiles). */

@@ -127,11 +127,13 @@ export function columnOf(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'runni
   return (t.kind ?? 'build') === 'review' ? reviewStage(t.phase, underWay(t)) : shownStage(t)
 }
 
-/** Whether a board card waits on the person: its tile says Needs you, and the sidebar counts it. A stop, or a review
- * in Your turn, while no work is under way on it (shared/running.ts underWay): a card never says it needs the person
- * while what was asked for starts or runs. */
+/** Whether a board card waits on the person: its tile says Needs you, and the sidebar counts it. A stop, a run that
+ * stopped before it finished, a plan ready to approve, or a review in Your turn, while no work is under way on it
+ * (shared/running.ts underWay): a card never says it needs the person while what was asked for starts or runs. The
+ * engine lists no stop for the middle two, whose Next panel asks for them all the same (nextView). */
 export function waitsOnYou(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'running' | 'settingUp' | 'reached' | 'needsYou'>): boolean {
-  return !underWay(t) && (t.needsYou > 0 || ((t.kind ?? 'build') === 'review' && columnOf(t) === 'your_turn'))
+  return !underWay(t) && (t.needsYou > 0 || t.next?.state === 'stopped' || (t.next?.state === 'needs_you' && t.next.action === 'approve')
+    || ((t.kind ?? 'build') === 'review' && columnOf(t) === 'your_turn'))
 }
 
 /** A board tile with the work its card's own clicks asked for and Flow does not show yet (shared/intent.ts asked, read

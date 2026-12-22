@@ -9,8 +9,7 @@ import { endOffer } from '../../../shared/done'
 import type { ActionName } from '../../../shared/types'
 import { savedLine, savedOf, startKind, type CardIntent } from '../../../shared/intent'
 import { tryHeld } from '../../../shared/tryit'
-import { openOf, tabCount } from '../../../shared/open'
-import { recordOnlyNeeds } from '../../../shared/attention'
+import { findingsHere, reviewTally } from '../../../shared/nextcontext'
 import { flow, usePrRefresh } from '../api'
 import { useResource } from '../resource'
 import { STATUS_MS, taskStatus } from '../resources'
@@ -38,6 +37,7 @@ import { FixHost, FixWithFlowButton } from '../components/Repair'
 import type { Toast } from '../intent'
 import { cancelRequest, startsOf, stopWork, useIntent } from '../intent'
 import { useCardPush } from '../push'
+import { useToNext, wayToNext } from '../to-next'
 import { useLiveProgress } from '../live'
 import { besideWork } from '../../../shared/review'
 import { BrowserPane, BrowserSplit, ScreenNote, useAppState, usePaneLayout } from '../components/BrowserPane'
@@ -143,6 +143,8 @@ function visibleTabs(v: ReviewView, record: { decisions: number; built: boolean;
 export interface ReviewShow {
   tab?: ReviewTab
   changes?: boolean
+  /** On to where the Next panel's button goes: opened from a notification (to-next.ts). */
+  next?: boolean
 }
 
 export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: string; show?: ReviewShow; onBack: () => void; onDeleted?: () => void; toast: Toast }) {
@@ -171,6 +173,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
     if (show?.changes) setChanges('all')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [show])
+  const toNext = useToNext(show?.next ? show : null, Boolean(s), () => taskStatus.refresh(name))
   const [relating, setRelating] = useState(false)
   // Every PR's description and checks, on a review across repositories (PrSheet.tsx).
   const [readPr, setReadPr] = useState(false)
@@ -318,16 +321,10 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
     if ('error' in req) return
     run('record.decision', { ...req }, { target: `${name}/${d.id}` })
   }
-  // What needs the person on Findings, as the engine lists it once (shared/open.ts), when it does; else the Findings
-  // tab's own. Without an open list, the faults and conflicts the record says to answer are counted with the findings,
-  // as the tab lists them.
-  const opened = openOf(s)
-  const recordLeft = recordOnlyNeeds(record, s, 'review')
-  const leftHere = opened ? tabCount(opened, 'findings') + tabCount(opened, 'decisions')
-    : (findings?.left.findings ?? 0) + recordLeft.faults + recordLeft.conflicts
+  // What needs the person on Findings, as the tab lists it (shared/nextcontext.ts, which a notification reads too).
+  const leftHere = findingsHere(s, record, findings)
   // And the findings a seen failure shows, each decided on its Doesn't work row on Behaviour (shared/findings.ts Left).
   const leftThere = findings?.left.behaviour ?? 0
-  const findingsLeft = leftHere + leftThere
   const author = details?.author ?? (v.pr?.author ? { login: v.pr.author, avatar: null, name: null } : null)
 
   // Where the review is (the same steps as its board column), and the one thing to do next (design.md section 24).
@@ -337,7 +334,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
     merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, canMerge: readiness.ready.canMerge } : null,
     closed: offer.kind === 'closed' ? offer.state : null,
     read: reading ? { read: reading.behaviours.read, total: reading.behaviours.total } : null,
-    findings: findings ? { ...findings.tally, left: findingsLeft } : null
+    findings: reviewTally(s, record, findings)
   }, cardEndLine(s))
   // Drafting shows where the drafts will appear, on the Comments tab: the panel says it, without a second bar.
   const viewed = next.working?.command === 'draft-comments' && current === 'comments' ? { ...next, working: null } : next
@@ -387,6 +384,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
     // Behaviour is the review's `read` tab.
     if (n.tab) setTab(n.tab === 'behaviour' ? 'read' : n.tab as ReviewTab)
   }
+  toNext.current = wayToNext(next, onAct, onNote)
   // The first thing not read yet, on its tab: Behaviour's, then Findings'.
   const nextUnread = () => {
     const first = reading?.first

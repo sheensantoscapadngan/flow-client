@@ -77,6 +77,11 @@ def browser_test():
           "with Claude in Chrome as the browser, the test pass records in a headless browser of its own instead")
     for mode in ("chrome-extension", "cdp-local"):
         flow = load_flow({"browser": mode})
+        args = flow.test_browser_args(t, own=True)
+        server = json.loads(Path(args[1]).read_text())["mcpServers"]["browser"]["args"]
+        check(args[-1] == "--no-chrome" and "--headless" in server and "--isolated" in server
+              and "--cdp-endpoint" not in server and "nobody watches" in flow.test_browser_prompt_line(t, own=True),
+              "%s: a pass with no stack has a headless browser of its own, signed in to nothing" % mode)
         server = json.loads(Path(flow.test_browser_args(t)[1]).read_text())["mcpServers"]["browser"]["args"]
         page = server[server.index("--init-page") + 1] if "--init-page" in server else ""
         check(page.endswith("flowvideo-url.js") and os.path.isfile(page),
@@ -310,6 +315,10 @@ def guard_test():
                                                                 "cwd": cwd}), capture_output=True, text=True).returncode
         check(hook("Monitor", "git push origin main") == 2 and hook("Monitor", "tail -f app.log") == 0,
               "a command Monitor runs in the background is checked like a Bash one")
+        check(all(guard.check_command(c, cwd) for c in ("flow storage clean", "~/flow/bin/flow storage clean --json",
+                                                        "echo `flow storage clean`"))
+              and guard.check_command("flow storage --json", cwd) is None,
+              "an agent may read what Docker keeps here, never clean it up: that is flow home's")
         wrapped = ["flow rec -- git push origin main", "flow rec --base --as T1-x -- rm -rf /etc",
                    "flow rec --as T2 -- gh pr merge 3", "flow rec -- sh -c 'docker volume prune'"]
         check(all(guard.check_command(c, cwd) for c in wrapped)
