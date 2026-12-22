@@ -6897,7 +6897,7 @@ Targets, measured in the renderer on busy demo cards (`FLOW_APP_DEMO_BUSY`: a wr
 every card, progress moving): a click shows its answer within 100 ms with Flow slowed to five seconds
 (`instant.spec.mts`), a tab seen once shows again within 50 ms with no placeholder (`tabs-speed.spec.mts`), a card
 opens from the board within 200 ms (`open-speed.spec.mts`), a pushed change shows within 300 ms (`push.spec.mts`).
-A Behaviour page of 52 items, most of them terminal recordings (`FLOW_APP_DEMO_MANY`), shows its first frame and takes
+A Behaviour page of 53 items, most of them terminal recordings (`FLOW_APP_DEMO_MANY`), shows its first frame and takes
 a click within 150 ms, with under 300 ms of long tasks, and comes back from an item, a tab or a card from memory
 (`page-speed.spec.mts`; section 47, "A page of many is light").
 
@@ -7453,23 +7453,26 @@ Never seen running is never a fault or a finding: what was only read in the code
   first frame (`preload` metadata) until it plays: a page of recordings reads only the ones scrolled near. Lists keep
   the small poster. Tests: `app/tests/unit/page.test.ts`, `app/tests/e2e/evidence-page.spec.mts`.
 - **A page of many is light** (0.5.9). A page of dozens of recordings, pictures and requests shows its structure at
-  once and takes a click at any moment. Each heavy thing (a terminal recording, a picture, a request and its answer,
-  a video's player) is made only near the part in view: what is in view first, then what is within half a screen of
-  it, one at a time, each in a slice of the main thread of its own, so no single task holds the window however many
-  there are; once made it stays. Until its turn it is its box, at its size, shaded. One helper does this for every
-  frame on the page and in the detail and for `Recording` (`ui/near.tsx`: `Near`, `useNear`). A tile holds its thing
-  in a contained box (`contain: strict`), so a terminal measuring its letters lays out that box alone, never the page.
+  once and takes a click at any moment. Each heavy thing (a picture, a request and its answer, a video's player, a
+  played terminal's screen) is made only near the part in view: what is in view first, then what is within half a
+  screen of it, one at a time, each in a slice of the main thread of its own, so no single task holds the window
+  however many there are; once made it stays. Until its turn it is its box, at its size, shaded. One helper does this
+  for every frame on the page and in the detail, for `Recording` and for a played terminal (`ui/near.tsx`: `Near`,
+  `useNear`; `CastPlayer.tsx` `NearScreen`). A terminal at rest is its commands as text, with no recording read, so it
+  never waits for a turn; Play shows Pause at once and its screen is made in its turn. A tile holds its thing in a
+  contained box (`contain: strict`), so what it lays out or measures lays out that box alone, never the page.
   Coming back draws nothing again: Back from an item shows the page that stayed, hidden, while the item was open, at
   its scroll, with no frame made or file read again; a tab or a card left and come back to shows the page from what
-  was read (the recordings from memory), its frames filling in near the view, and as it was left: scrolled where it
-  was, its groups open or folded and its item marked or open as they were (`ui/kept.ts`, per card and tab, for the
-  last 50; only those few values, never the page itself, so many cards cost no more memory than one). Before, a page
+  was read, its frames filling in near the view, and as it was left: scrolled where it was, its groups open or folded,
+  its item marked or open, and an item's checklist with "Show N more" and the line open as they were, the line at rest
+  rather than playing again (`ui/kept.ts`, per card and tab, for the last 50; only those few values, never the page
+  itself, so many cards cost no more memory than one). Before, a page
   of 52 items held the window for seconds on every open and every Back, sometimes until it crashed: every recording
   was made at once, and the tab's `:has()` rule made each of a terminal's letter measurements look through the whole
   tab. Tests: `app/tests/unit/near.test.ts`, `app/tests/unit/kept.test.ts`, `app/tests/e2e/page-speed.spec.mts` (the
   tab's first frame and a click within 150 ms, under 300 ms of long tasks; into an item and back the same, at the same
   scroll, no frame added, no file read; a tab or a card and back with no recording read again, scrolled and folded as
-  left).
+  left, a checklist's "Show more" and its line open as left).
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it
@@ -7557,13 +7560,15 @@ Never seen running is never a fault or a finding: what was only read in the code
   and the rest are behind "Show N more", in place: four read at a glance as a set and leave room on one screen for what
   the change says below. A test that needs the person (it failed, waits on them, could not run or was not run) comes
   first, in the order run, and is never behind "Show N more", however many there are. Every line is a button: Tab
-  reaches each, Enter or Space opens it, and the arrow keys stay the detail's. A behaviour with a screen, a picture or a
-  video keeps its frames over its checks. Three layouts were compared on the demo's behaviour of seven commands: lines
+  reaches each, Enter or Space opens it, and the arrow keys stay the detail's. The line open and "Show N more" stay as
+  left when the person goes to another item, tab or card and back, the line at rest rather than playing again
+  (`ui/kept.ts`, as the page keeps its groups). A behaviour with a screen, a picture or a video keeps its frames over
+  its checks. Three layouts were compared on the demo's behaviour of seven commands: lines
   that open in place; one terminal over the list playing the line chosen, which put output before the reader knew what
   was checked, sat far from a line chosen low in the list and took the arrow keys from the page; and one session of
   every command with the list as chapters, which mixed every output in one window and lost each test's own result, exit
   code and Before. Tests: `app/tests/unit/checklist.test.ts`, `app/tests/e2e/evidence-page.spec.mts` (screenshot
-  `docs/ux/evidence-checklist-*.png`).
+  `docs/ux/evidence-checklist-*.png`), `app/tests/e2e/page-speed.spec.mts` (kept as left).
 - **One behaviour is one row, with every check.** A test that failed one check, and a test whose every behaviour a
   failure is about, are in that failure's Doesn't work row: its failures first, then the checks that passed. Nothing
   of it is also Seen working, which would say it works while Next says it fails. The row stays where its findings are
@@ -7585,7 +7590,7 @@ the review "Search your orders", the engine's own page fixture (`tests/fixtures/
 "Export orders as JSON from the command line", whose tests are real terminal recordings with a before on the base
 branch, made by `flow rec` (`scripts/make-demo-casts.py`); eight of them try the export's options with JSON for one
 behaviour, and one of those fails, so its page has a behaviour proven by many commands and a command that fails.
-`FLOW_APP_DEMO_MANY=1` adds "Export orders in every format", a page of 52 items, most of them terminal recordings
+`FLOW_APP_DEMO_MANY=1` adds "Export orders in every format", a page of 53 items, most of them terminal recordings
 (`src/main/fixtures-many.ts`), for the page's speed. Tests:
 `tests/unit/page.test.ts`, `tests/unit/worddiff.test.ts`, `tests/e2e/evidence-page.spec.mts` (an item's detail in the
 page's place, in the card's column and never over the browser pane, under 100 ms from the click; the arrow keys and

@@ -50,8 +50,10 @@ const typing = (t: EventTarget | null) => typingIn(t) || (t instanceof HTMLEleme
 const READ = 'max-w-[46rem]'
 const FRAME_MAX = 'max-w-[960px]'
 
-export function ItemPane({ task, page, items, at, record, watch, ended, onMove, onClose }: {
+export function ItemPane({ task, view, page, items, at, record, watch, ended, onMove, onClose }: {
   task: string
+  /** The page's view, under which its parts keep how they were left (ui/kept.ts). */
+  view: string
   page: Page
   items: PageItem[]
   /** The item shown: its key. */
@@ -122,7 +124,7 @@ export function ItemPane({ task, page, items, at, record, watch, ended, onMove, 
         </div>
       </header>
       <div className="pt-4" data-testid="item-pane-body" data-item={at} data-entity={pageEntity(at)}>
-        {item?.kind === 'row' && <RowBody key={at} task={task} page={page} row={item.row} record={record} watch={watch} ended={ended} />}
+        {item?.kind === 'row' && <RowBody key={at} task={task} view={view} page={page} row={item.row} record={record} watch={watch} ended={ended} />}
         {item?.kind === 'unseen' && <UnseenBody key={at} task={task} page={page} u={item.unseen} ended={ended} />}
         {item?.kind === 'unchanged' && <ObservationList task={task} obs={[item.obs]} />}
         {/* What the change no longer does: why, and what was last seen of it (its proof stays in the card's record). */}
@@ -143,7 +145,7 @@ function Label({ children }: { children: ReactNode }) {
   return <h4 className="m-0 mt-4 mb-1.5 text-[11px] font-medium text-muted first:mt-0">{children}</h4>
 }
 
-function RowBody({ task, page, row, record, watch, ended }: { task: string; page: Page; row: PageRow; record: CardRecord | null; watch: boolean; ended: boolean }) {
+function RowBody({ task, view, page, row, record, watch, ended }: { task: string; view: string; page: Page; row: PageRow; record: CardRecord | null; watch: boolean; ended: boolean }) {
   const proof = useProof()
   const obs = rowObservations(page, row)
   const media = rowMedia(page, row)
@@ -191,7 +193,7 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
       {isChecklist(media.frames, media.videos.length) ? (
         <>
           <Label>What was checked</Label>
-          <Checklist task={task} obs={obs} frames={media.frames} names={nameOf} />
+          <Checklist task={task} obs={obs} frames={media.frames} names={nameOf} view={view} name={`checklist:${row.key}`} />
         </>
       ) : (
         <>

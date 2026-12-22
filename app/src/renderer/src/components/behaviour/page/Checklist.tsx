@@ -2,16 +2,18 @@
 // (how it ended, what it saw, the command or call it made), the ones that need the person first, the first few shown
 // and the rest behind "Show N more" (shared/checklist.ts). A test that failed leads, open at rest. One click on a line
 // opens it in place and plays its terminal, or opens its call; one line is open at a time, so the detail is never a
-// stack of terminals. Each line is a button:
-// Tab reaches every one, Enter or Space opens it, and the arrow keys stay the detail's (the next behaviour).
+// stack of terminals. The line open and "Show N more" are kept as they were left (ui/kept.ts): another item, tab or
+// card and back finds them the same, the line open at rest rather than playing again. Each line is a button: Tab
+// reaches every one, Enter or Space opens it, and the arrow keys stay the detail's (the next behaviour).
 import { ChevronRight } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { checklistLines, needsLook, shownFirst, stepLine, type ChecklistLine } from '../../../../../shared/checklist'
 import { displayText } from '../../../../../shared/display'
 import { beforeLabel, obsSeenOn, RESULT_WORD, type PageFrame, type PageObservation } from '../../../../../shared/page'
 import { frameGroups } from '../../../../../shared/session'
 import { Badge, Dot, type Tone } from '../../../ui/badge'
 import { cn } from '../../../ui/cn'
+import { useKept } from '../../../ui/kept'
 import { ExchangeView } from '../../Exchange'
 import { TerminalRunView } from './CastPlayer'
 
@@ -65,14 +67,18 @@ function Opened({ task, line, play }: { task: string; line: ChecklistLine; play:
   )
 }
 
-/** A behaviour's tests, one line each (shared/checklist.ts); `names`, a test's name by its id. */
-export function Checklist({ task, obs, frames, names }: { task: string; obs: PageObservation[]; frames: PageFrame[]; names?: (scenario: string) => string }) {
+/** A behaviour's tests, one line each (shared/checklist.ts); `names`, a test's name by its id; `view` and `name`, where
+ * it keeps how it was left (ui/kept.ts). */
+export function Checklist({ task, obs, frames, names, view, name }: {
+  task: string; obs: PageObservation[]; frames: PageFrame[]; names?: (scenario: string) => string; view: string; name: string
+}) {
   const { lines, shown } = useMemo(() => shownFirst(checklistLines(obs, frames, names)), [obs, frames, names])
   // The line open, and whether the person opened it (it plays) or it opened with the detail, at rest: a behaviour's
   // only test, or the test that failed, which leads.
-  const [open, setOpen] = useState<{ key: string; play: boolean } | null>(() =>
-    lines.length === 1 || lines[0]?.result === 'broken' ? { key: lines[0].key, play: false } : null)
-  const [all, setAll] = useState(false)
+  // Kept, it comes back open at rest: a terminal played once does not play again by itself.
+  const [open, setOpen] = useKept<{ key: string; play: boolean } | null>(view, `${name}:open`,
+    lines.length === 1 || lines[0]?.result === 'broken' ? { key: lines[0].key, play: false } : null, (o) => o && { ...o, play: false })
+  const [all, setAll] = useKept(view, `${name}:all`, false)
   const more = lines.length - shown
   const visible = all ? lines : lines.slice(0, shown)
   return (

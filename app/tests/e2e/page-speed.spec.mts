@@ -1,12 +1,13 @@
-// The Behaviour page of a change seen running in dozens of places (FLOW_APP_DEMO_MANY, main/fixtures-many.ts: 52 items,
+// The Behaviour page of a change seen running in dozens of places (FLOW_APP_DEMO_MANY, main/fixtures-many.ts: 53 items,
 // most of them terminal recordings, half with their Before beside them) is there at once and takes a click at once
 // (design.md section 47, "A page of many is light"): its structure paints in the click's first frames, the main thread
-// is never held (long tasks, measured in the renderer), and only the frames near the part in view are drawn and read
-// (ui/near.tsx). An item opened and closed comes back from memory: nothing read again, no frame drawn again, scrolled
-// where it was. Another tab or another card and back: the page shows at once with nothing read again, as it was left,
-// scrolled where it was with its groups open as they were (ui/kept.ts). Before 0.5.9 the
-// first open held the page for over a second on half these items and for over a minute on all of them, and each way
-// back drew every recording again.
+// is never held (long tasks, measured in the renderer), only the frames near the part in view are drawn (ui/near.tsx),
+// and no recording is read until one is played (a terminal at rest is its commands as text, CastPlayer.tsx). An item
+// opened and closed comes back from memory: nothing read again, no frame drawn again, scrolled where it was. Another
+// tab or another card and back: the page shows at once with nothing read again, as it was left, scrolled where it was
+// with its groups open as they were, and an item's checklist with its "Show more" and its line open (ui/kept.ts).
+// Before 0.5.9 the first open held the page for over a second on half these items and for over a minute on all of
+// them, and each way back drew every recording again.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -58,6 +59,8 @@ test.afterAll(async () => {
 })
 
 const grid = () => page.getByTestId('seen-grid')
+/** What a frame box holds once drawn (ui/near.tsx `Near`). */
+const DRAWN = '[data-near="drawn"] > *'
 const rows = () => grid().locator('[data-testid="page-item"]')
 /** The files of the card read since the last call. */
 const reads = () => app.evaluate(() => (globalThis as unknown as { __reads: string[] }).__reads.splice(0))
@@ -100,31 +103,29 @@ test('the page of a change seen in dozens of places paints at once, takes a clic
   await page.getByTestId('item-back').click()
   await expect(grid()).toBeVisible()
   expect(await held(from), 'the main thread held (ms)').toBeLessThanOrEqual(HELD)
-  // Only what is near is drawn, and only its recordings are read.
+  // Only what is near is drawn, and no recording is read: the terminals are at rest.
   await expect.poll(async () => (await boxes()).waiting, { message: 'every frame in view drawn' }).toBe(0)
   const b = await boxes()
   expect(b.all).toBeGreaterThan(40)
   expect(b.drawn).toBeLessThan(b.all / 2)
-  // Each recording drawn read once, with its Before: none of those not drawn.
-  const casts = (await reads()).filter((p) => p.endsWith('.cast'))
-  expect(casts.length).toBeGreaterThan(0)
-  expect(casts.length).toBeLessThanOrEqual(2 * b.drawn)
-  expect(new Set(casts).size).toBe(casts.length)
+  expect((await reads()).filter((p) => p.endsWith('.cast')), 'recordings read at rest').toEqual([])
 })
 
 test('an item opened and closed comes back from memory: nothing read or drawn again, scrolled where it was', async () => {
   await rows().nth(20).scrollIntoViewIfNeeded()
   await expect.poll(async () => (await boxes()).waiting).toBe(0)
-  // Every frame drawn now is marked: the way back must find the same ones, with none drawn again.
-  await page.getByTestId('page-list').evaluate((el) => {
-    for (const f of el.querySelectorAll('[data-testid="frame"]')) (f as unknown as { __kept: boolean }).__kept = true
+  // Every frame drawn now (what a frame box holds, ui/near.tsx) is marked: the way back must find the same ones, with
+  // none drawn again.
+  await page.getByTestId('page-list').evaluate((el, drawn) => {
+    for (const f of el.querySelectorAll(drawn)) (f as unknown as { __kept: boolean }).__kept = true
     const w = window as unknown as { __added: number }
     w.__added = 0
     new MutationObserver((list) => list.forEach((m) => m.addedNodes.forEach((n) => {
-      if (n instanceof Element) w.__added += n.querySelectorAll('[data-testid="frame"]').length + (n.matches('[data-testid="frame"]') ? 1 : 0)
+      if (n instanceof Element) w.__added += n.querySelectorAll(drawn).length + (n.matches(drawn) ? 1 : 0)
     }))).observe(el, { subtree: true, childList: true })
-  })
-  const kept = await page.getByTestId('page-list').evaluate((el) => el.querySelectorAll('[data-testid="frame"]').length)
+  }, DRAWN)
+  const kept = await page.getByTestId('page-list').evaluate((el, drawn) => el.querySelectorAll(drawn).length, DRAWN)
+  expect(kept).toBeGreaterThan(0)
   const top = await page.evaluate(() => document.querySelector('.content')!.scrollTop)
   expect(top).toBeGreaterThan(0)
   const from = await now()
@@ -143,8 +144,8 @@ test('an item opened and closed comes back from memory: nothing read or drawn ag
   expect(await held(from), 'the main thread held (ms)').toBeLessThanOrEqual(HELD)
   expect(await page.evaluate(() => document.querySelector('.content')!.scrollTop)).toBe(top)
   expect(await page.evaluate(() => (window as unknown as { __added: number }).__added), 'frames drawn again').toBe(0)
-  expect(await page.getByTestId('page-list').evaluate((el) => [...el.querySelectorAll('[data-testid="frame"]')]
-    .filter((f) => (f as unknown as { __kept?: boolean }).__kept).length)).toBe(kept)
+  expect(await page.getByTestId('page-list').evaluate((el, drawn) => [...el.querySelectorAll(drawn)]
+    .filter((f) => (f as unknown as { __kept?: boolean }).__kept).length, DRAWN)).toBe(kept)
   expect(await reads(), 'files read again').toEqual([])
 })
 
@@ -200,4 +201,41 @@ test('another tab or another card and back: the page is as it was left, scrolled
   await expect(grid()).toBeVisible()
   await expect(page.getByTestId('unchanged-list')).toBeVisible()
   expect(Math.abs((await scrollTop()) - top)).toBeLessThanOrEqual(1)
+})
+
+test('another tab or another card and back: a checklist is as it was left, its "Show more" open and its line open at rest', async () => {
+  // A behaviour proven by six commands (fixtures-many.ts): four lines, then "Show 2 more".
+  await page.evaluate(() => document.querySelector('.content')!.scrollTo(0, 0))
+  await page.locator('[data-testid="page-item"][data-key="item:A37"]').click()
+  const lines = page.getByTestId('check-line')
+  await expect(lines).toHaveCount(4)
+  await page.getByTestId('checklist-more').click()
+  await expect(lines).toHaveCount(6)
+  // A line only "Show more" shows, opened: it plays, its recording read once.
+  await reads()
+  await lines.nth(5).getByTestId('check-line-open').click()
+  await expect(lines.nth(5).locator('[data-testid="terminal"]')).toHaveAttribute('data-state', /playing|ended/)
+  await expect(lines.nth(5).locator('[data-testid="terminal-screen"][data-ready]')).toHaveCount(1)
+  expect((await reads()).filter((p) => p.endsWith('.cast'))).toHaveLength(1)
+  const same = async () => {
+    await expect(page.getByTestId('item-pane')).toBeVisible()
+    await expect(lines).toHaveCount(6)
+    await expect(page.getByTestId('checklist-more')).toHaveText('Show fewer')
+    await expect(lines.nth(5)).toHaveAttribute('data-open', 'true')
+    // Open at rest: a terminal played once does not play again by itself.
+    await expect(lines.nth(5).locator('[data-testid="terminal"]')).toHaveAttribute('data-state', 'rest')
+    expect((await reads()).filter((p) => p.endsWith('.cast')), 'recordings read again').toEqual([])
+  }
+  await page.getByTestId('tab-conversation').click()
+  await expect(page.getByTestId('item-pane')).toHaveCount(0)
+  await page.getByTestId('tab-behaviour').click()
+  await same()
+  await page.getByTestId('nav-build').click()
+  await page.getByTestId('tile').filter({ hasText: 'Export members as CSV' }).locator('.tile-title').click()
+  await expect(page.getByTestId('change-title')).toContainText('Export members as CSV')
+  await page.getByTestId('nav-build').click()
+  await page.getByTestId('tile').filter({ hasText: CARD }).locator('.tile-title').click()
+  await same()
+  await page.getByTestId('item-back').click()
+  await expect(grid()).toBeVisible()
 })

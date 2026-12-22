@@ -1,10 +1,11 @@
 // A Behaviour page with many items (FLOW_APP_DEMO_MANY=1), for how the page feels when a change was seen running in
 // dozens of places (tests/e2e/page-speed.spec.mts): "Export orders in every format", a change to acme's shop command
-// line whose page is mostly terminal recordings (half with their Before on the base branch), with screenshots, a
-// recording of a browser test and requests with their answers among them, a few that don't work, and checks on
-// existing behaviour. The page is built here in the engine's shape (lib/flowpage.py, app/docs/shapes-page.md) and every
-// recording is its own file, written here too, so each tile reads and draws its own as on a real card. The pictures and
-// the video are the demo task's own (fixtures/task). All of it invented demo data.
+// line whose page is mostly terminal recordings (half with their Before on the base branch), with a behaviour proven
+// by six of them, screenshots, a recording of a browser test and requests with their answers among them, a few that
+// don't work, and checks on existing behaviour. The page is built here in the engine's shape (lib/flowpage.py,
+// app/docs/shapes-page.md) and every recording is its own file, written here too, so each terminal reads its own when
+// played, as on a real card. The pictures and the video are the demo task's own (fixtures/task). All of it invented
+// demo data.
 
 export const MANY_CARD = { name: 'shop-cli-many', title: 'Export orders in every format' }
 export const manyCardOn = (): boolean => process.env.FLOW_APP_DEMO_MANY === '1'
@@ -98,6 +99,17 @@ export function manyPage(): unknown {
     const words = FILTER_WORDS[Math.floor(i / FORMATS.length) % FILTER_WORDS.length]
     const title = `The export printed the orders${words ? ` ${words}` : ''} as ${format.toUpperCase()}`
     working.push(row(++n, 'working', title, (obs) => castFrame(i, obs, title)))
+  }
+  // One behaviour proven by many tests, as the engine groups a behaviour's tests (lib/flowpage.py, `item:` rows): the
+  // JSON export with each filter, the six JSON recordings above, so its detail is a checklist with "Show 2 more".
+  {
+    const title = 'The JSON export takes every filter'
+    const ids = working.filter((_, i) => FORMATS[i % FORMATS.length] === 'json').map((r) => r.obs[0])
+    const item = `A${++n}`
+    ids.forEach((id) => (observations[id].items as string[]).push(item))
+    detail[item] = { kind: 'outputs', title, before: null, after: title, why: null, refs: ['lib/shop/export.py:12'], decisions: [] }
+    working.push({ key: `item:${item}`, group: 'working', title, seen: title, expected: null, obs: ids,
+      frames: ids.map((id) => (observations[id].frames as Frame[])[0]), items: [item], findings: [], decisions: [], fresh: true, parts: [], shifts: [] })
   }
   for (let i = 0; i < SHOTS; i++) {
     const title = `The orders page offers the ${FORMATS[i].toUpperCase()} export`

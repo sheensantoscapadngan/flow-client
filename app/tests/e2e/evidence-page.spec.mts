@@ -735,7 +735,8 @@ for (const theme of ['light', 'dark'] as const) {
     const list = pane().getByTestId('checklist')
     const lines = list.getByTestId('check-line')
     // At rest: the first four lines, what each saw and the option it tried, and the rest behind Show N more. The test
-    // that failed leads, open, its terminal at rest; no terminal plays.
+    // that failed leads, open, its terminal at rest; no terminal plays. (The light run leaves it so, and the dark run
+    // finds it as left, its line played last at rest, ui/kept.ts.)
     await expect(lines).toHaveCount(4)
     await expect(list).toHaveAttribute('data-count', '8')
     await expect(list.getByTestId('checklist-more')).toHaveText('Show 4 more')
@@ -772,6 +773,11 @@ for (const theme of ['light', 'dark'] as const) {
     await page.keyboard.press('Enter')
     await expect(lines.last()).toHaveAttribute('data-open', 'true')
     await expect(pane().getByTestId('terminal')).toHaveCount(1)
+    // Left as it was found: the first four, the failed test open (it plays, and comes back at rest).
+    await list.getByTestId('checklist-more').click()
+    await expect(lines).toHaveCount(4)
+    await lines.first().getByTestId('check-line-open').click()
+    await expect(lines.first()).toHaveAttribute('data-open', 'true')
     await page.keyboard.press('Escape')
   })
 }

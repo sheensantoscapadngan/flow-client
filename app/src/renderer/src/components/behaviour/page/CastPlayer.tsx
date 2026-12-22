@@ -1,10 +1,11 @@
 // A command-line test as the terminal session it was (shared/session.ts; recorded by `flow rec`, lib/flowcast.py): a
 // dark terminal window with each command after its prompt, in the order run. At rest it is plain text, the prompt
 // lines and nothing else: no terminal is made, no recording fetched and no font waited on, so a page of them costs what
-// a page of text does. Play makes the app's own xterm (as Terminal.tsx draws a shell), read-only, and plays the
-// session: each command typed out, then its output with its real timing, long pauses shortened; at the end the whole
-// session stays, with Replay. Before and After are a toggle over the same terminal. How each command ended and how long
-// it took are a quiet line under the window, never printed into it. A tile shows the window at rest, nothing to press.
+// a page of text does. Play makes the app's own xterm (as Terminal.tsx draws a shell), read-only, in its turn as every
+// heavy thing on a page is made (ui/near.tsx), and plays the session: each command typed out, then its output with its
+// real timing, long pauses shortened; at the end the whole session stays, with Replay. Before and After are a toggle
+// over the same terminal. How each command ended and how long it took are a quiet line under the window, never printed
+// into it. A tile shows the window at rest, nothing to press.
 import '@xterm/xterm/css/xterm.css'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { Pause, Play, RotateCcw } from 'lucide-react'
@@ -15,6 +16,7 @@ import { commandLines, failedExit, playedOf, runFacts, sessionSize, sessionTimel
 import { termTheme } from '../../../../../shared/terminal'
 import { fileUrl } from '../../../api'
 import { cn } from '../../../ui/cn'
+import { useNear } from '../../../ui/near'
 import { monoFont } from '../../Terminal'
 import { useTermLinks } from '../../TermLinks'
 
@@ -198,6 +200,20 @@ function Commands({ cmds, className }: { cmds: RunCommand[]; className?: string 
   )
 }
 
+/** A session played: the prompt lines while its recordings load and until its screen's turn comes, then the screen.
+ * The screen is the heavy part (an xterm, its font, its letters measured), so it is made as every heavy thing on a page
+ * is (ui/near.tsx): near the part in view, one at a time, each in a slice of its own, after the click's frame has shown
+ * Pause; a terminal at rest is text and never waits for a turn. */
+function NearScreen({ cmds, parts, children }: { cmds: RunCommand[]; parts: Played[] | null; children: (parts: Played[]) => ReactNode }) {
+  const box = useRef<HTMLDivElement>(null)
+  const near = useNear(box)
+  return (
+    <div ref={box} className="px-3 py-2" data-near={near ? 'drawn' : 'waiting'}>
+      {near && parts ? children(parts) : <Commands cmds={cmds} />}
+    </div>
+  )
+}
+
 const BAR_BUTTON = 'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 font-sans text-[12px] text-term-muted outline-none transition-colors duration-150 hover:bg-white/10 hover:text-term-text focus-visible:ring-2 focus-visible:ring-white/40 [&_svg]:size-3.5'
 
 /** The terminal's title bar: three quiet dots, then its controls. */
@@ -276,10 +292,10 @@ function RunView({ task, run, size, className, autoPlay = false }: { task: strin
             {p.mode === 'playing' ? <Pause aria-hidden /> : p.mode === 'ended' ? <RotateCcw aria-hidden /> : <Play aria-hidden />}{label}
           </button>
         </Bar>
-        {/* At rest, or while the recordings load: the prompt lines, as text; a click on them plays. */}
-        {!parts || p.mode === 'rest'
-          ? <div className={cn('px-3 py-2', p.mode === 'rest' && 'cursor-pointer')} onClick={p.mode === 'rest' ? () => start() : undefined}><Commands cmds={cmds} /></div>
-          : <div className="px-3 py-2"><Screen task={task} parts={parts} n={p.n} whole={p.whole} playing={p.mode === 'playing'} onEnd={onEnd} /></div>}
+        {/* At rest: the prompt lines, as text; a click on them plays. */}
+        {p.mode === 'rest'
+          ? <div className="cursor-pointer px-3 py-2" onClick={() => start()}><Commands cmds={cmds} /></div>
+          : <NearScreen cmds={cmds} parts={parts}>{(ps) => <Screen task={task} parts={ps} n={p.n} whole={p.whole} playing={p.mode === 'playing'} onEnd={onEnd} />}</NearScreen>}
       </div>
       <span className="sr-only" aria-live="polite">{p.mode === 'ended' ? 'Played to the end' : p.mode === 'playing' ? 'Playing' : p.mode === 'paused' ? 'Paused' : ''}</span>
       {(facts || unread) && (

@@ -140,7 +140,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
   return (
     <div ref={self} className="flex flex-col gap-5 pt-4" data-testid="evidence-page">
       {detail && (
-        <ItemPane task={task} page={page} items={items} at={detail.key} watch={detail.watch} record={record} ended={ended}
+        <ItemPane task={task} view={view} page={page} items={items} at={detail.key} watch={detail.watch} record={record} ended={ended}
           onMove={(key) => setOpen({ key, watch: false, detail: true })} onClose={back} />
       )}
       {/* The page stays while an item is open, hidden: the way back shows it as it was, with nothing drawn again. */}
