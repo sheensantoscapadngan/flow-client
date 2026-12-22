@@ -1086,7 +1086,9 @@ its Flow"). A review started from the inbox on that machine waits the same way, 
 preview say "Waiting for build-box to finish updating Flow." with Cancel (the words are shared/waiting.ts
 `updateWaitLine`, the queue's too). `card_start` tells the start which run it waits for (the inbox start's `waits`,
 listed as `start_waits` and on GET .../start), and Cancel (`inbox.cancel`, DELETE .../start) takes it back before
-anything is made there: the PR waits for you again at once, and a start already handed over is not taken back. A card
+anything is made there: the PR waits for you again at once, and a start already handed over is not taken back. New
+review's start waits the same way: the dialog says it in place of "Starting…" ("… The review starts there by itself
+then.", `reviewWaitLine`, the preview's words), and its Cancel or Escape takes the start back. A card
 being made on a machine holds a new update off until it is made (`card_start`). 2026-12-22: this
 used to be the app's own try (`autoFlow`), only for an app copy on a machine with an app copy, which a machine Flow
 put there from a pushed commit (a clone) never was, so machines stayed behind.

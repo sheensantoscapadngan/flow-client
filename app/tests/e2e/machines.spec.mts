@@ -594,6 +594,53 @@ test.describe('a review started while its machine’s Flow is updated', () => {
   })
 })
 
+test.describe('a review started from New review while its machine’s Flow is updated', () => {
+  let app: ElectronApplication
+  let page: Page
+  let userData: string
+  test.beforeAll(async () => {
+    ({ app, page, userData } = await launch({ FLOW_APP_DEMO_MACHINES: '1', FLOW_APP_DEMO_INBOX: '1', FLOW_APP_DEMO_STEP_MS: '8000' }))
+  })
+  test.afterAll(async () => {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  })
+
+  test('the dialog says what its start waits for, and Cancel takes it back', async () => {
+    await page.getByTestId('nav-machine').click()
+    await page.locator('[data-testid="machine-row"][data-machine="inference-2"]').getByTestId('machine-name').click()
+    await page.getByTestId('machine-detail').getByTestId('machine-update').click()
+    await page.getByTestId('update-confirm-ok').click()
+
+    await page.getByTestId('nav-review').click()
+    const tile = page.getByTestId('column-waiting').getByTestId('inbox-tile').first()
+    const key = await tile.getAttribute('data-key')
+    const title = (await tile.locator('.line-clamp-2').textContent())!.trim()
+    const same = page.locator(`[data-testid=inbox-tile][data-key="${key}"]`)
+    await page.getByTestId('new').click()
+    const dialog = page.getByTestId('new-review')
+    await dialog.getByTestId('pr-button').click()
+    await dialog.getByTestId('pr-option').filter({ hasText: title }).click()
+    await dialog.getByTestId('runs-on-button').click()
+    await dialog.getByTestId('runs-on-menu').locator('[data-machine="inference-2"]').click()
+    await dialog.getByTestId('start-review').click()
+    // Never "Starting…" for as long as the update takes: what it waits for, in the words its inbox tile uses.
+    await expect(dialog.getByTestId('review-busy')).toHaveText('Waiting for inference-2 to finish updating Flow. The review starts there by itself then.')
+    await dialog.getByTestId('new-review-cancel').click()
+    await expect(dialog).toHaveCount(0)
+    await expect(same).not.toHaveAttribute('data-starting', 'true', { timeout: 200 })
+    await expect(same.getByTestId('inbox-start-waits')).toHaveCount(0)
+    await expect(page.getByTestId('inbox-failed')).toHaveCount(0)
+    // Nothing was made there: once the update ends, the PR still waits for you.
+    await page.getByTestId('nav-machine').click()
+    await page.locator('[data-testid="machine-row"][data-machine="inference-2"]').getByTestId('machine-name').click()
+    await expect(page.getByTestId('machine-detail').getByTestId('machine-flow-update')).toHaveText('Flow · Up to date', { timeout: 20_000 })
+    await page.getByTestId('nav-review').click()
+    await expect(same).toBeVisible()
+    await expect(same).not.toHaveAttribute('data-starting', 'true')
+  })
+})
+
 test.describe('the queue', () => {
   let app: ElectronApplication
   let page: Page

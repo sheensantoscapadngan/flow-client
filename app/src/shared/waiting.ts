@@ -38,6 +38,8 @@ export function deleteAfterCheck(check: DeleteCheck | null | undefined): 'delete
 /** A start that waits for a machine's Flow to be updated (a review started from the inbox, a change queued for that
  * machine): said where it waits, with Cancel, never a silent wait. */
 export const updateWaitLine = (machine: string): string => `Waiting for ${machine} to finish updating Flow.`
+/** A review's start that waits there, wherever it was started (the inbox's preview, New review). */
+export const reviewWaitLine = (machine: string): string => `${updateWaitLine(machine)} The review starts there by itself then.`
 
 /** A command typed in Try it's terminal while another runs: it runs next, in order. */
 export const queuedCommandLine = (n: number): string => (n > 1 ? `Then, in order, when this one ends:` : 'Then, when this one ends:')

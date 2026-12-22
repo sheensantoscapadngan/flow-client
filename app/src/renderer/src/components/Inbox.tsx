@@ -20,7 +20,7 @@ import type { IntentAnswer, IntentKind } from '../../../shared/intent'
 import { reasonLine } from '../../../shared/reasons'
 import { active, progressLine } from '../../../shared/progress'
 import { GLANCE_ASIDE } from '../../../shared/verified'
-import { updateWaitLine } from '../../../shared/waiting'
+import { reviewWaitLine, updateWaitLine } from '../../../shared/waiting'
 import { ButtonProgress, LiveLine, ProgressBar, TileProgress, useNow } from './Progress'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -69,8 +69,9 @@ function hidePr(pr: Pick<InboxPr, 'key' | 'title'>) {
   })
 }
 
-/** Cancel on a start that waits for its machine's Flow update: the PR waits for you again now, and Flow is told. */
-function cancelStart(pr: Pick<InboxPr, 'key' | 'title'>) {
+/** Cancel on a start that waits for its machine's Flow update (on its tile, its preview, or New review): the PR waits
+ * for you again now, and Flow is told. */
+export function cancelStart(pr: Pick<InboxPr, 'key' | 'title'>) {
   setMarks(() => {
     cancelling.add(pr.key)
     markFailed = null
@@ -443,7 +444,7 @@ export function InboxPreviewPage({ pr, onBack, onStarted, onOpenCard, onHidden }
       {pr.starting && pr.startWaits && (
         <Banner tone="needs" busy className="mb-3" testid="preview-start-waits"
           action={<Button size="sm" onClick={() => cancelStart(pr)} data-intent="inbox.cancel" data-testid="preview-start-cancel">Cancel</Button>}>
-          {updateWaitLine(pr.startWaits)} The review starts there by itself then.
+          {reviewWaitLine(pr.startWaits)}
         </Banner>
       )}
 

@@ -234,6 +234,11 @@ export class DemoInbox {
     return this.started.get(key) ?? null
   }
 
+  /** The machine whose Flow update its start waits for, if it waits. */
+  waitsFor(key: string): string | null {
+    return this.waits.get(key) ?? null
+  }
+
   async hide(key: string) {
     this.hidden.add(key)
   }

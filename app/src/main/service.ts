@@ -686,18 +686,23 @@ export class ServiceSource implements DataSource {
     await this.json(`/api/reviews/inbox/${inboxPath(key)}/hide`, { method: 'POST', body: '{}' })
   }
 
-  async inboxStart(key: string, machine?: string, related?: string[], wait = false): Promise<{ card: string | null }> {
+  async inboxStart(key: string, machine?: string, related?: string[], wait = false,
+    waiting?: (machine: string | null) => void): Promise<{ card: string | null }> {
     const r = await this.json<{ card?: string }>(`/api/reviews/inbox/${inboxPath(key)}/start`,
       { method: 'POST', body: JSON.stringify({ ...(machine ? { machine } : {}), ...(related?.length ? { related } : {}) }) })
     if (r.card || !wait) return { card: r.card ?? null }
-    // `wait` (New review): until it is handed over, here or to the machine it was placed on (GET .../start).
+    // `wait` (New review): until it is handed over, here or to the machine it was placed on (GET .../start), saying
+    // whose Flow update it waits for while it does (`waits`).
     const deadline = Date.now() + 15 * 60_000
+    let waits: string | null = null
     while (Date.now() < deadline) {
       await new Promise((ok) => setTimeout(ok, 1000))
-      const s = await this.json<{ running?: boolean; error?: string | null; card?: string | null }>(
+      const s = await this.json<{ running?: boolean; error?: string | null; card?: string | null; waits?: { machine?: string } | null }>(
         `/api/reviews/inbox/${inboxPath(key)}/start`)
       if (s.error) throw new Error(s.error)
       if (!s.running) return { card: s.card ?? null }
+      const now = (s.running && s.waits?.machine) || null
+      if (now !== waits) waiting?.((waits = now))
     }
     throw new Error('Flow is still getting it ready. It shows on the Review board once it starts.')
   }

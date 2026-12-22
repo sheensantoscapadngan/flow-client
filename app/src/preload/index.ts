@@ -188,10 +188,11 @@ const api = {
   inboxGlance: (key: string, head?: string | null, start?: boolean): Promise<Result & { value?: Glance }> => ipcRenderer.invoke('inbox-glance', key, head, start),
   /** "Not for me": hidden on this Mac until your review is asked again. */
   inboxHide: (key: string): Promise<Result> => ipcRenderer.invoke('inbox-hide', key),
-  /** Start review from the inbox or New review (`related`: other repositories' PRs that go with it); `value.card`
-   * when the card already exists. `wait`: answer once it is handed over, with the card when it was made here. */
-  inboxStart: (key: string, machine?: string, related?: string[], wait?: boolean): Promise<Result & { value?: { card: string | null } }> =>
-    ipcRenderer.invoke('inbox-start', key, machine, related, wait),
+  /** New review's Start review with other machines (`related`: other repositories' PRs that go with it): answers once
+   * it is handed over, with `card` when it was made here; meanwhile a `waits` line names the machine whose Flow update
+   * it waits for (null once it no longer waits). */
+  inboxStart: (key: string, machine: string | undefined, related: string[] | undefined, onLine: (l: StreamLine) => void): Promise<Result & { card?: string | null }> =>
+    streamed((id) => ipcRenderer.invoke('inbox-start', id, key, machine, related), onLine) as Promise<Result & { card?: string | null }>,
   /** Clones a GitHub repository (or finds it cloned), with progress; `path` is the checkout. */
   clone: (repo: string, onLine: (l: StreamLine) => void): Promise<Result & { path?: string }> =>
     streamed((id) => ipcRenderer.invoke('clone', id, repo), onLine) as Promise<Result & { path?: string }>,

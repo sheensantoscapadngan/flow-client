@@ -13,6 +13,8 @@ import { Picker, type PickerItem, type PickerSection } from './Picker'
 import { RelatedPrList } from './RelatedPr'
 import { RunsOn } from './RunsOn'
 import { useHasOtherMachines } from './Machines'
+import { cancelStart } from './Inbox'
+import { reviewWaitLine } from '../../../shared/waiting'
 import { useEscape } from '../ui/escape'
 import { mod } from '../os'
 
@@ -121,6 +123,14 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
     if (w) setChosen({ url: w.url, number: w.number, title: w.title, repo: w.repo ?? '', path: w.repoPath ?? null, cloneTo: null })
   }
 
+  // A start waiting for its machine's Flow update: Cancel (or Escape) takes it back, as on its inbox tile.
+  const waits = useRef<{ key: string; title: string } | null>(null)
+  const takenBack = useRef(false)
+  const cancel = () => {
+    if (waits.current) (takenBack.current = true, cancelStart(waits.current))
+    onClose()
+  }
+
   const start = async () => {
     if (!chosen || busy || !relatedOk) return
     setError(null)
@@ -128,10 +138,17 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
     if (others && chosen.repo) {
       // Flow gets the code wherever it runs the review, cloning it there when it has to.
       setBusy('Starting…')
-      const r = await flow().inboxStart(`${chosen.repo}#${chosen.number}`, machine, urls.length ? urls : undefined, true)
+      const pr = { key: `${chosen.repo}#${chosen.number}`, title: chosen.title }
+      const r = await flow().inboxStart(pr.key, machine, urls.length ? urls : undefined, (l) => {
+        if (l.type !== 'flow' || l.event !== 'waits') return
+        waits.current = typeof l.machine === 'string' ? pr : null
+        setBusy(typeof l.machine === 'string' ? reviewWaitLine(l.machine) : 'Starting…')
+      })
+      waits.current = null
+      if (takenBack.current) return
       setBusy(null)
       if (!r.ok) return setError(couldnt('start the review', r.error))
-      return r.value?.card ? onStarted(r.value.card) : onPlaced()
+      return r.card ? onStarted(r.card) : onPlaced()
     }
     let path = chosen.path
     if (!path) {
@@ -152,9 +169,9 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
     onStarted(r.task)
   }
 
-  const keys = useRef({ onClose, start })
-  keys.current = { onClose, start }
-  useEscape(() => keys.current.onClose())
+  const keys = useRef({ cancel, start })
+  keys.current = { cancel, start }
+  useEscape(() => keys.current.cancel())
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Enter' && mod(e)) {
@@ -195,7 +212,7 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
         {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
         <div className="mt-1 flex items-center justify-end gap-2">
           {busy && <span className="mr-auto text-[12px] text-muted" data-testid="review-busy">{busy}</span>}
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" onClick={cancel} data-testid="new-review-cancel">Cancel</Button>
           <Button variant="default" disabled={!chosen || !relatedOk} loading={Boolean(busy)} kbd="⌘↵" onClick={() => void start()} data-testid="start-review">Start review</Button>
         </div>
       </div>

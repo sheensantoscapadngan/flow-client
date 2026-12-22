@@ -200,8 +200,9 @@ export interface DataSource {
   inboxHide?(key: string): Promise<void>
   /** Start review from the inbox, or from New review when there are other machines: the card is made in the
    * background (cloning first if needed); `machine` "auto" lets flow place it, and `related` PRs go with it. Resolves
-   * with the card when it already exists, or with `wait`, once it is handed over (the card, when it was made here). */
-  inboxStart?(key: string, machine?: string, related?: string[], wait?: boolean): Promise<{ card: string | null }>
+   * with the card when it already exists, or with `wait`, once it is handed over (the card, when it was made here);
+   * `waiting` hears the machine whose Flow update it waits for meanwhile, and null once it no longer waits. */
+  inboxStart?(key: string, machine?: string, related?: string[], wait?: boolean, waiting?: (machine: string | null) => void): Promise<{ card: string | null }>
   /** Cancel on a start that waits for its machine's Flow update: taken back before anything is made there, and the PR
    * waits for you again. `cancelled` false when nothing was starting; a start already being made there is refused. */
   inboxCancel?(key: string): Promise<{ cancelled: boolean }>

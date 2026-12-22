@@ -47,6 +47,13 @@ beforeAll(async () => {
           author: 'devon', updated: '2026-12-11T09:00:00Z', draft: false, branch: 'pricing' }] },
         { repo: '/w/api', error: 'gh: not logged in', prs: [] }
       ] })
+    // New review's start on a machine whose Flow is being updated: it waits for the update, then is handed over.
+    if (req.url === '/api/reviews/inbox/acme/app/40/start') {
+      if (req.method === 'POST') return res.writeHead(202, { 'Content-Type': 'application/json' }).end('{"starting": "acme/app#40"}')
+      const polls = seen.filter((x) => x.method === 'GET' && x.url === req.url).length
+      return json(polls === 1 ? { running: true, error: null, waits: { machine: 'build-box', to: '0.5.8' } }
+        : polls === 2 ? { running: true, error: null } : { running: false, error: null, machine: 'build-box' })
+    }
     if (req.url === '/api/reviews') {
       reviewStarted = true
       return res.writeHead(202, { 'Content-Type': 'application/json' }).end(JSON.stringify({ started: 'review', worktree: '/w/app-worktrees/review-31' }))
@@ -179,6 +186,11 @@ describe('service client', () => {
     expect(await svc.createReview({ repo: '/w/app', pr: 'https://github.com/acme/app/pull/31' })).toBe('review-31')
     expect(seen.find((x) => x.url === '/api/reviews')).toMatchObject({ method: 'POST', body: { repo: '/w/app', pr: 'https://github.com/acme/app/pull/31' } })
   })
+  it('says, while New review\'s start waits for its machine\'s Flow update, which machine, until it no longer waits', async () => {
+    const heard: (string | null)[] = []
+    expect(await svc.inboxStart('acme/app#40', 'build-box', undefined, true, (m) => heard.push(m))).toEqual({ card: null })
+    expect(heard).toEqual(['build-box', null])
+  }, 10_000)
   it('hands on flow diff --json file by file, a generated file without its patch', async () => {
     const d = await svc.diff('a')
     expect(d).toEqual([{ path: 'x.js', patch: 'diff --git a/x.js b/x.js\n+1\n' }, { path: 'gen.lock', patch: null, skim: true }])

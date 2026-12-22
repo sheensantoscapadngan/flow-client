@@ -773,9 +773,12 @@ app.whenReady().then(() => {
   ipcMain.handle('inbox-glance', async (_e, key: unknown, head: unknown, start: unknown) =>
     result(async () => (await inboxOf()).inboxGlance!(inboxKey(key), typeof head === 'string' && /^[0-9a-f]{7,40}$/.test(head) ? head : null, start === true)))
   ipcMain.handle('inbox-hide', async (_e, key: unknown) => result(async () => (await inboxOf()).inboxHide!(inboxKey(key))))
-  ipcMain.handle('inbox-start', async (_e, key: unknown, machine: unknown, related: unknown, wait: unknown) =>
-    result(async () => (await inboxOf()).inboxStart!(inboxKey(key), typeof machine === 'string' ? machine : undefined,
-      Array.isArray(related) ? related.map(String).slice(0, 4) : undefined, wait === true)))
+  // New review's start (the inbox starts through its intent): answered once handed over, saying meanwhile whose Flow
+  // update it waits for.
+  ipcMain.handle('inbox-start', (e, id: string, key: unknown, machine: unknown, related: unknown) =>
+    streamed(e.sender, id, async (onLine) => (await inboxOf()).inboxStart!(inboxKey(key), typeof machine === 'string' ? machine : undefined,
+      Array.isArray(related) ? related.map(String).slice(0, 4) : undefined, true,
+      (m) => onLine({ type: 'flow', event: 'waits', machine: m }))))
   ipcMain.handle('clone', (e, id: string, repo: string) =>
     streamed(e.sender, id, async (onLine) => ({ path: await (await ds()).clone(String(repo ?? ''), onLine) })))
   ipcMain.handle('create-review', async (_e, req: ReviewRequest) => {

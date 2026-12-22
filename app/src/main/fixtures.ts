@@ -1778,11 +1778,16 @@ export class FixtureSource implements DataSource {
   inboxCancel(key: string) {
     return this.inboxDemo.cancelStart(key)
   }
-  async inboxStart(key: string, machine?: string, related?: string[], wait = false) {
+  async inboxStart(key: string, machine?: string, related?: string[], wait = false, waiting?: (machine: string | null) => void) {
     // New review's PR need not be in the demo inbox: it starts as New review does on this Mac.
     if (this.inboxDemo.has(key) && !related?.length) {
       const r = await this.inboxDemo.startReview(key, machine)
-      while (wait && !r.card && this.inboxDemo.starting(key)) await sleep(100)
+      let waits: string | null = null
+      while (wait && !r.card && this.inboxDemo.starting(key)) {
+        const now = this.inboxDemo.waitsFor(key)
+        if (now !== waits) waiting?.((waits = now))
+        await sleep(100)
+      }
       return wait && !r.card ? { card: this.inboxDemo.cardOf(key) } : r
     }
     const [repo, number] = key.split('#')
