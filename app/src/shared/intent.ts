@@ -242,6 +242,24 @@ export function workRows(s: Pick<TaskStatus, 'entries' | 'intents'>, lead: boole
   return { entries, saved: savedIntents(s) }
 }
 
+/** A request on its way for the card's work, as the command it starts ("approve", "review", "post"). */
+export interface Asked { command: string; intent: string | null }
+
+/**
+ * The requests on their way for the card's work: the click's own before Flow answers, the place the owner keeps while
+ * one starts (before its command holds the card), and one saved behind other work. Work under way from the moment it
+ * is asked for, as the engine says once it holds it (bin/flow task_asked), never Flow's reply in a conversation
+ * (shared/running.ts isReply).
+ */
+export function asked(s: Pick<TaskStatus, 'entries' | 'intents'> | undefined): Asked[] {
+  const starting = runningEntries(s).filter((e) => e.pending || e.reserve).map((e) => ({ code: e.what?.code, intent: e.intent ?? null }))
+  const saved = savedIntents(s).map((i) => ({ code: startsWork(i.kind as IntentKind), intent: i.id }))
+  return [...starting, ...saved].flatMap(({ code, intent }) => (code && !isReply({ what: { code } }) ? [{ command: commandOf(code), intent }] : []))
+}
+
+/** The command a running code is ("running.update_base" is "update-base"). */
+const commandOf = (code: string) => code.replace(/^running\./, '').split('.')[0].replace(/_/g, '-')
+
 /** What runs on the card now (the registry), the person's work before Flow's own: Flow's work on the change (a review,
  * a follow-up, a test pass), never its reply in a conversation, which that conversation shows and stops itself
  * (shared/running.ts isReply). A reservation the owner keeps while a request starts is its pending entry, not a second

@@ -4369,6 +4369,79 @@ def comments_draft_start_test():
             e.flow("home", "stop")
 
 
+def owner_asked_test():
+    print("== status: a request the card's owner holds, starting or saved behind other work, is work under way from "
+          "the moment it is asked for, on a change and on a review alike, and only while the owner holds it")
+    import pathlib
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowintent
+    import flowowner
+    import flowres
+
+    def ask(d, kind, args=None, saved=False):
+        """The place the owner keeps for a request (lib/flowowner.py _hold_place), held by this process as the service
+        would hold it: taken (starting, until its command holds the card), or waiting its turn (saved)."""
+        folder = pathlib.Path(d["task"]["folder"])
+        c = flowres.Claim(flowres.card_of(folder), folder, flowintent.KINDS[kind].wants(args or {}),
+                          {"code": flowowner.what_of(kind)}, intent="c-%s" % kind.replace(".", "-"), reserve=True,
+                          extra={"kind": kind})
+        if saved:
+            c.wait_on({"res": "code", "behind": None, "what": {"code": "running.run"}})
+        else:
+            c.try_take()
+        return c
+
+    e = Env("owner-asked")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-41")
+    e.flow("plan", "TEST-41")
+    e.flow("plan", env={"FAKE_PLAN_ANSWER": "yes", "FAKE_PLAN_REVIEW": "revise_once"})
+    d = status_json(e)
+    check(d["next"]["action"] == "approve" and d["next"]["state"] == "needs_you",
+          "a plan ready to approve is the person's step")
+    c = ask(d, "start.approve")
+    d = status_json(e)
+    check(d["next"]["state"] == "running" and d["running"] == [],
+          "Approve plan is under way while the owner starts it, before its command holds the card (got %s, %s)"
+          % (d["next"]["state"], d["running"]))
+    c.release()
+    check(status_json(e)["next"]["state"] == "needs_you", "once the owner lets go of it, the step is the person's again")
+    c = ask(d, "test.again", {"scenarios": ["T1"]}, saved=True)
+    check(status_json(e)["next"]["state"] == "running", "a request saved behind other work is under way too")
+    c.release()
+    c = ask(d, "chat.card_send", {"chat": "c1"})
+    check(status_json(e)["next"]["state"] == "needs_you",
+          "Flow's reply in a chat is not the card's work, while it starts as while it runs")
+    c.release()
+
+    r = Env("owner-asked-review")
+    r.env["FAKE_PR_BRANCH"] = "feature"
+    r.git("init", "-q", "-b", "main")
+    open(r.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    r.git("add", ".")
+    r.commit("init")
+    r.git("checkout", "-qb", "feature")
+    lines = open(r.repo + "/calc.js").read().splitlines()
+    lines[1] = "two"
+    open(r.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    r.commit("change")
+    r.flow("review", "--no-triage", "--no-test")
+    d = json.loads(r.flow("status", "--json"))
+    before = d["phase"]
+    check(before != "reviewing" and d["next"]["state"] == "needs_you", "a review read is the person's turn")
+    c = ask(d, "start.review")
+    d = json.loads(r.flow("status", "--json"))
+    check(d["next"]["state"] == "running" and d["phase"] == "reviewing" and d["running"] == [],
+          "Review again is under way, and the review reviewing, while the owner starts it (got %s, %s)"
+          % (d["next"]["state"], d["phase"]))
+    c.release()
+    d = json.loads(r.flow("status", "--json"))
+    check(d["next"]["state"] == "needs_you" and d["phase"] == before, "once the owner lets go of it, the review is as it was")
+
+
 def comments_while_testing_test():
     print("== comments: drafted, edited and posted while the review's test pass runs, which then finishes as usual")
     e = Env("comments-testing")
@@ -18486,7 +18559,7 @@ def pid_alive(pid):
 
 suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

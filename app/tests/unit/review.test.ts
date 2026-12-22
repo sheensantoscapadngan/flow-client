@@ -161,6 +161,12 @@ describe('review board and card', () => {
     const post = withPending(snap('5-comments'), 'start.post-comments', 'c-2')
     expect(drafting(post, reviewView(post))).toBe(false)
   })
+  it('says what a request still starting does: posting is posting, never the review', () => {
+    // The engine says the card runs once its owner holds the request (bin/flow task_asked); no command holds it yet.
+    const s: TaskStatus = { ...snap('5-comments'), next: { action: 'comments', state: 'running' } as TaskStatus['next'],
+      entries: [{ id: 'r-c-2', what: { code: 'running.post' }, intent: 'c-2', reserve: true, by: 'you' }] }
+    expect(reviewNextView(s, reviewView(s)).says).toMatch(/^Posting to the pull request\./)
+  })
   it('drafts again a draft whose finding the person said more about, once per new turn, and says why', () => {
     const s = snap('5-comments')
     s.comments!.drafts[1] = { ...s.comments!.drafts[1], stale: true, stale_reason: 'conversation', stale_key: 'a1' }

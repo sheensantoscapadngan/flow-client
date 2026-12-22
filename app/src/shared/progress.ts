@@ -374,7 +374,7 @@ const COMMANDS: Record<string, string> = {
   review: 'Reviewing', 'stack-init': 'Setting up how it runs', 'stack-up': 'Starting it', 'stack-teardown': 'Stopping the app', app: 'Starting it', 'review-start': 'Starting the review', 'machine-add': 'Adding the machine',
   'machine-update': 'Updating Flow', glance: 'Reading the PR', address: 'Working through the review', tests: 'Writing test scenarios', fix: 'Making the fixes',
   'draft-comments': 'Drafting comments', 'update-base': 'Bringing in the base branch', followup: 'Checking the new commits', 'run-code': 'Trying their code end to end',
-  pr: 'Opening the pull request', 'pr-now': 'Opening the pull request', comments: 'Posting the comments', replies: 'Posting your replies',
+  pr: 'Opening the pull request', 'pr-now': 'Opening the pull request', comments: 'Posting the comments', replies: 'Posting your replies', post: 'Posting to the pull request',
   'replies-push': 'Pushing your fixes and posting your replies', done: 'Cleaning up', delete: 'Deleting the card', 'merge-check': 'Checking the merge',
   change: 'Changing what it does', discuss: 'Working on it'
 }

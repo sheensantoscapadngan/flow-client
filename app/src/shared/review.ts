@@ -1,6 +1,6 @@
 // Review cards: the one adapter from what flow says about a review task (`flow status --json`, design.md section 8
 // "as built") to what the app shows, and the review board's logic.
-import { startsWork } from './intent'
+import { asked } from './intent'
 import { active, toWorking, type Working } from './progress'
 import { runs } from './running'
 import type {
@@ -212,8 +212,8 @@ function normalize(f: Finding): Finding {
 function stageOf(s: TaskStatus, v: Omit<ReviewView, 'stage' | 'phase'>): ReviewPhase {
   const posted = v.posted.length > 0 || v.drafts.some((d) => d.posted)
   // Once your review is up: an older engine reads a follow-up round's stale reports as reviewing, and says it waits on
-  // the author when a finding came after you posted.
-  if (posted && ((s.phase === 'reviewing' && !v.running) || s.phase === 'waiting_on_author')) return afterPosted(v)
+  // the author when a finding came after you posted. A review asked for and still starting is reviewing (asked).
+  if (posted && ((s.phase === 'reviewing' && !v.running && !asked(s).length) || s.phase === 'waiting_on_author')) return afterPosted(v)
   if (isReviewPhase(s.phase)) return s.phase
   // A test run (Show it working, Prove it) is the person's own ask on the Evidence list: the review stays where it was.
   if (runs(s).some((r) => r.command !== 'test')) return 'reviewing'
@@ -423,13 +423,13 @@ export function besideWork(s: TaskStatus): Working | null {
 const DRAFT = 'start.draft-comments'
 
 /** Whether `flow comments` is under way on the card, from the moment the drafting is asked for to its end: the
- * request's own entry from the click, the request as the card's owner keeps it (starting, running, or saved behind
- * another `flow comments`), or the command holding its lock (an engine without an owner, the demo). Read from those
- * signals alone, so the moment between asking and the command taking its lock is never read as nothing running. */
+ * request on its way (shared/intent.ts asked: the click's own entry, the owner's place while it starts, or saved behind
+ * another `flow comments`), the request as the owner keeps it while it runs, or the command holding its lock (an
+ * engine without an owner, the demo). Read from those signals alone, so the moment between asking and the command
+ * taking its lock is never read as nothing running. */
 function commentsGoing(s: TaskStatus): boolean {
-  return runs(s).some((r) => r.command === 'comments')
-    || (s.entries ?? []).some((e) => e.pending && e.what?.code === startsWork(DRAFT))
-    || (s.intents ?? []).some((i) => i.kind === DRAFT && ['saved', 'starting', 'running'].includes(i.state))
+  return runs(s).some((r) => r.command === 'comments') || asked(s).some((a) => a.command === 'comments')
+    || (s.intents ?? []).some((i) => i.kind === DRAFT && ['starting', 'running'].includes(i.state))
 }
 
 /** Whether Claude is drafting the comments now (`flow comments --draft-only`), as against posting them: from the

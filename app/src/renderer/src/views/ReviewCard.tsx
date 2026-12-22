@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { codeNotRun, runs, summarize } from '../../../shared/logic'
 import { replying } from '../../../shared/running'
 import { REVIEW_AGAIN, commentsFree, defaultReviewTab, drafting, draftsDueKey, prRef, reviewSecondary, reviewTabNow, reviewView, togetherReady, triageCounts, type ReviewPrimary, type ReviewTab, type ReviewView } from '../../../shared/review'
-import { REVIEW_STAGES, offersTests, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
+import { REVIEW_STAGES, nextState, offersTests, reviewNextView, reviewStage, steps, type NextNote, type ReviewAct } from '../../../shared/stages'
 import { endOffer } from '../../../shared/done'
 import type { ActionName } from '../../../shared/types'
 import { savedLine, savedOf, startKind, type CardIntent } from '../../../shared/intent'
@@ -299,7 +299,8 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   }
 
   const secondary = reviewSecondary(s, v)
-  const running = runs(s).length > 0
+  // Flow works on it from the moment the work is asked for, before its command holds the card (shared/stages.ts nextState).
+  const running = runs(s).length > 0 || nextState(s) === 'running'
   // The PR's title in full, without the backticks GitHub draws as code: the heading wraps, and the
   // top bar cuts it only when it runs out of room. It is GitHub's title, so it is not renamed here.
   const title = noTicks(s.pr?.title || s.task?.title || name)
