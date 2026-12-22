@@ -16,7 +16,7 @@ const link: DoctorAction = { kind: 'command', argv: ['/Users/x/flow/install.sh']
 const bare: DoctorItem[] = [
   S1('ok', 'tools', 'git found', 'tool.git', true),
   S1('fail', 'tools', 'claude is not installed (Claude Code)', 'tool.claude', true, install('claude')),
-  S1('fail', 'tools', 'codex is not installed (the Codex CLI, for the gate and Codex reviews)', 'tool.codex', true, install('codex')),
+  S1('fail', 'tools', 'codex is not installed (the Codex CLI)', 'tool.codex', true, install('codex')),
   S1('fail', 'tools', 'gh is not installed (the GitHub CLI)', 'tool.gh', true, install('gh')),
   S1('ok', 'tools', 'python3 found', 'tool.python3', true),
   S1('warn', 'tools', 'docker is not installed; needed for `flow stack`', 'tool.docker', true, install('orbstack')),
@@ -200,6 +200,32 @@ describe('which AI tools a person uses (design.md section 33)', () => {
     const s = setupState(probe({ doctor: ready }))
     expect(s.steps.map((x) => x.id)).toEqual(['clt', 'agents', 'tools', 'link', 'containers', 'github', 'codex', 'claude', 'identity', 'rest'])
     expect(s.done).toBe(true)
+    // And its sign-ins claim nothing about what each tool does: only the account.
+    expect(s.steps.find((x) => x.id === 'codex')!.why).toBe('Codex works with your OpenAI account.')
+  })
+  it("each sign-in says what that tool does, by the person's settings (doctor's roles), never a fixed mix", () => {
+    const why = (roles: DoctorItem['roles'], used = Object.keys(roles ?? {})) => {
+      const s = setupState(probe({ doctor: [{ ...chosen('ok', used), roles }, ...ready] }))
+      return Object.fromEntries(s.steps.filter((x) => ['claude', 'codex', 'gemini'].includes(x.id)).map((x) => [x.id, x.why]))
+    }
+    const all = ['default', 'build', 'testing', 'plan_review', 'writeups']
+    expect(why({ claude: [...all, 'second_look'], codex: ['code_review'] })).toEqual({
+      claude: 'Claude Code plans, builds and gives every change a second look at bugs, with your Anthropic account.',
+      codex: 'Codex reviews every change, as the main reviewer, with your OpenAI account.'
+    })
+    // Code review set to Claude Code: Codex is the second look.
+    expect(why({ claude: [...all, 'code_review'], codex: ['second_look'] })).toEqual({
+      claude: 'Claude Code plans, builds and reviews every change, as the main reviewer, with your Anthropic account.',
+      codex: 'Codex gives every change a second look at bugs, with your OpenAI account.'
+    })
+    // One tool: it reviews, with no "main" and no second look claimed.
+    expect(why({ codex: [...all, 'code_review'] }).codex).toBe('Codex plans, builds and reviews every change, with your OpenAI account.')
+    expect(why({ claude: [...all, 'second_look'], codex: ['code_review'], gemini: [] }).gemini)
+      .toBe('Nothing runs on Gemini CLI until you pick it for a role in Settings. It signs in with your Google account.')
+  })
+  it('the question itself says what a second tool adds, true whichever are chosen', () => {
+    const s = setupState(probe({ doctor: [chosen('fail', ['claude']), ...bare] }))
+    expect(s.steps.find((x) => x.id === 'agents')!.why).toMatch(/With two or more, every change also gets a second look at its bugs/)
   })
 })
 

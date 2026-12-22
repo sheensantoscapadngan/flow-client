@@ -19,6 +19,8 @@ async function bareMac() {
   cpSync(join(standins, 'bin'), join(S, 'bin'), { recursive: true })
   // The Flow this app "came with": a stand-in engine with its .bundled marker, as in Contents/Resources/flow.
   cpSync(join(standins, 'flow'), join(S, 'bundle'), { recursive: true })
+  // With the engine's own rule for what each AI tool runs, so the sign-ins say it as a real Flow would.
+  cpSync(join(root, '..', 'lib', 'flowrunners.py'), join(S, 'bundle', 'lib', 'flowrunners.py'))
   const env: Record<string, string> = {
     HOME: join(S, 'home'), PATH: `${join(S, 'bin')}:/usr/bin:/bin:/usr/sbin:/sbin`, GIT_CONFIG_NOSYSTEM: '1', TMPDIR: tmpdir(),
     FLOW_SETUP_STATE: join(S, 'state'), FLOW_SETUP_BIN: join(S, 'bin'), FLOW_SETUP_LATER: join(standins, 'later'),
@@ -163,14 +165,17 @@ for (const theme of ['light', 'dark'] as const) {
       await done('github')
       expect(await app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened)).toContain('https://github.com/login/device')
 
-      // Codex: a browser sign-in; the page can be opened again from here.
+      // Codex: a browser sign-in; the page can be opened again from here. Each sign-in says what that tool does, by
+      // Flow's rule for the tools chosen (Code review on Codex, the second look on Claude Code), never a fixed mix.
       await expect(step('codex')).toHaveClass(/expanded/)
+      await expect(step('codex').locator('.setup-why')).toHaveText('Codex reviews every change, as the main reviewer, with your OpenAI account.')
       await shot('06-codex')
       await go('codex').click()
       await done('codex')
 
       // Claude: the page shows a code to paste back, and the sign-in waits for it.
       await expect(step('claude')).toHaveClass(/expanded/)
+      await expect(step('claude').locator('.setup-why')).toHaveText('Claude Code plans, builds and gives every change a second look at bugs, with your Anthropic account.')
       await shot('07-claude')
       await go('claude').click()
       await expect(step('claude').getByLabel('If the page shows a code, paste it here')).toBeVisible({ timeout: 10_000 })

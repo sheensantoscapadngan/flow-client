@@ -111,11 +111,13 @@ export function ProgressLine({ w, onStop, onRetry, className, named = true }: {
                         <li key={x.id} className="flex flex-col" data-testid="progress-inside-item" data-state={x.state}>
                           <div className="flex min-h-5 items-center gap-2 text-[12px]">
                             <InsideMark state={x.state} />
-                            <span className={cn('min-w-0 flex-1 truncate', x.state === 'waiting' && 'text-muted')}>{x.name}</span>
+                            <span className={cn('min-w-0 flex-1 truncate', (x.state === 'waiting' || x.state === 'skipped') && 'text-muted')}>{x.name}</span>
                             <span className="flex-none text-muted tabular-nums">{x.words}</span>
                           </div>
                           {/* A review or scenario under way: its own latest action. */}
                           {x.doing && <p className="m-0 ml-4 truncate text-[11px] text-faint" data-testid="progress-inside-doing">{x.doing}</p>}
+                          {/* A review that could not run here: why, in words on the card. */}
+                          {x.why && <p className="m-0 ml-4 text-[11px] text-muted" data-testid="progress-inside-why">Not run: {x.why}.</p>}
                         </li>
                       ))}
                     </ul>

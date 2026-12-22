@@ -1175,7 +1175,7 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
                        if isinstance(view.get("kept"), dict) else {})})
 
     wt = status.get("walkthrough") or {}
-    # Codex's checks and the contracts are about the code: a test pass since the page was built does not age them.
+    # The walkthrough's checks and the contracts are about the code: a test pass since the page was built does not age them.
     walk_fresh = bool(wt.get("code_fresh", wt.get("fresh")))
     # Each part rests on the code it names (bin/flow walkthrough_view `parts`): a code check or a contract goes out of
     # date only with its own code. `older`: the page was written on other code that does not reach it.
@@ -1216,7 +1216,8 @@ def build_evidence(task_dir, status, walk, behaviours, diff_hash, head, rests=No
         if holds:
             out.append(dict(piece, id="codex:%s" % section["id"], proves=holds, result="holds", observed=checked))
         if unsure:
-            # A Disputed note reads "Codex says …. Claude: …"; an unconfirmed claim is quoted.
+            # A Disputed note reads "The check says …. The writer: …" (older walkthroughs: "Codex says …. Claude: …");
+            # an unconfirmed claim is quoted.
             said = "; ".join(clip(d.get("text") if d.get("kind") == "disputed" and d.get("text") else
                                   "“%s” is not confirmed in the code" % (d.get("text") or "a claim"), 240)
                              for d in doubts if set(ids(d.get("items"))) & set(unsure))

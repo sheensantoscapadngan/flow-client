@@ -3,9 +3,9 @@
 // `flow lanes set` keeps it in machine.json.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Lane, LanePreset, LanesPatch, LanesView } from '../shared/lanes'
+import type { Lane, LanePreset, LanesPatch, LanesView, RunsOn } from '../shared/lanes'
 
-interface Own { id: string; name: string; look_for: string }
+interface Own { id: string; name: string; look_for: string; runs_on: RunsOn }
 
 export class DemoLanes {
   private builtin: Lane[]
@@ -25,7 +25,7 @@ export class DemoLanes {
   }
 
   private all(): Lane[] {
-    return [...this.builtin, ...this.own.map((o) => ({ id: `review-lane-${o.id}`, name: o.name, says: o.look_for, custom: true, look_for: o.look_for }))]
+    return [...this.builtin, ...this.own.map((o) => ({ id: `review-lane-${o.id}`, name: o.name, says: o.look_for, custom: true, look_for: o.look_for, runs_on: o.runs_on }))]
   }
 
   private clean(ids: string[]): string[] {
@@ -77,13 +77,14 @@ export class DemoLanes {
       if (this.own.length >= this.max) throw new Error(`at most ${this.max} lanes of your own`)
       const was = this.lanesFor(scope === 'default' ? null : scope)
       const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'lane'
-      this.own.push({ id, name, look_for: patch.add.look_for.trim() })
+      this.own.push({ id, name, look_for: patch.add.look_for.trim(), runs_on: patch.add.runs_on === 'second' ? 'second' : 'main' })
       put([...was, `review-lane-${id}`])
     } else if ('edit' in patch) {
       const o = this.own.find((x) => `review-lane-${x.id}` === patch.edit.id)
       if (!o) throw new Error(`no lane of your own called ${patch.edit.id}`)
       if (patch.edit.name !== undefined) o.name = patch.edit.name.trim()
       if (patch.edit.look_for !== undefined) o.look_for = patch.edit.look_for.trim()
+      if (patch.edit.runs_on !== undefined) o.runs_on = patch.edit.runs_on
     } else if ('remove' in patch) {
       this.own = this.own.filter((x) => `review-lane-${x.id}` !== patch.remove)
       if (this.chosen.default) this.chosen.default = this.chosen.default.filter((x) => x !== patch.remove)

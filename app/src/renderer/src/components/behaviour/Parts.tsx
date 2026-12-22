@@ -308,7 +308,7 @@ export function RiskRows({ rows }: { rows: RiskRow[] }) {
 
 // ------------------------------------------------------------------------------------------------ the page against the code
 
-/** A part Codex could not check: say so where it is read. */
+/** A part the check (on Code review's tool) could not go over: say so where it is read. */
 export function Unchecked() {
   return <p className="m-0 mb-2 text-[12px] text-needs" data-testid="unchecked">This part could not be checked against the code. Treat its claims with care.</p>
 }

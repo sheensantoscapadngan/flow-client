@@ -1,6 +1,7 @@
 // How far along a long command is, and roughly how long is left (lib/flowprogress.py, docs/shapes-progress.md): one
 // shape for every one (plan, run, test, finish, doc, review, stack-init, machine add and update, ...). The engine
 // writes it; these read it, count its time down between polls, and say it in plain words.
+import { AI_TOOLS } from './models'
 
 export interface Working {
   command: string
@@ -116,6 +117,11 @@ export interface DetailItem {
   late?: boolean
   /** This review's or scenario's own latest action (since 0.4.1). */
   activity?: Activity | null
+  /** A finished review's tool (lib/flowprogress.py review_detail `runner`): Code review's, or the Second look's. */
+  runner?: string | null
+  /** A review that is needed but could not run here (state `skipped`): why, in words ("it needs a second AI tool,
+   * and none is set up here"). */
+  why?: string | null
 }
 
 export interface Detail {
@@ -230,6 +236,8 @@ function toDetail(v: unknown): Detail | null {
   const items = (Array.isArray(x.items) ? x.items : []).filter((i): i is Raw => Boolean(i && typeof i === 'object') && Boolean(str((i as Raw).id)))
     .slice(0, 60).map((i) => ({ id: String(i.id), name: str(i.name) ? noPaths(String(i.name)) || null : null, state: String(i.state ?? 'waiting'), started: str(i.started), took: num(i.took),
       ...(i.late === true ? { late: true } : {}),
+      ...(str(i.runner) ? { runner: String(i.runner) } : {}),
+      ...(str(i.why) ? { why: noPaths(String(i.why)) } : {}),
       ...(toActivity(i.activity) ? { activity: toActivity(i.activity) } : {}) }))
   const r = x.retest && typeof x.retest === 'object' ? (x.retest as Raw) : null
   const retest = r && num(r.of) ? { of: num(r.of)!, rerun: num(r.rerun), because: str(r.because) } : null
@@ -529,13 +537,17 @@ export function insideWords(w: Working, now = Date.now()): string | null {
     return [retestWords(d), now].filter(Boolean).join(' · ')
   }
   if (d.unit === 'reviews') {
-    if (!d.items.length) return null
-    const done = d.items.filter((i) => i.state === 'done' || i.state === 'failed').length
-    const running = d.items.filter((i) => i.state === 'running').map((i) => itemName(i, 'reviews'))
-    if (done === d.items.length) return `All ${plural(done, 'review')} done`
-    const head = `${done} of ${plural(d.items.length, 'review')} done`
-    if (running.length) return `${head} · ${names(running)} still running`
-    return `${head} · ${d.items.length - done} waiting to start`
+    // A lane that could not run here (the Second look with no second AI tool) is no review to wait for: said apart.
+    const ran = d.items.filter((i) => i.state !== 'skipped')
+    const notRun = d.items.filter((i) => i.state === 'skipped').map((i) => itemName(i, 'reviews'))
+    const skipped = notRun.length ? `${names(notRun)} not run` : ''
+    if (!ran.length) return skipped || null
+    const done = ran.filter((i) => i.state === 'done' || i.state === 'failed').length
+    const running = ran.filter((i) => i.state === 'running').map((i) => itemName(i, 'reviews'))
+    if (done === ran.length) return [`All ${plural(done, 'review')} done`, skipped].filter(Boolean).join(' · ')
+    const head = `${done} of ${plural(ran.length, 'review')} done`
+    if (running.length) return [`${head} · ${names(running)} still running`, skipped].filter(Boolean).join(' · ')
+    return [`${head} · ${ran.length - done} waiting to start`, skipped].filter(Boolean).join(' · ')
   }
   const said = results(d.items)
   const tried = d.items.filter((i) => SCENARIO_WORDS[i.state]).length
@@ -580,26 +592,32 @@ export function progressLine(w: Working, now = Date.now(), named = true): string
 }
 
 /** The reviews or scenarios inside the current step, each with how it stands in words: "done in 4 min", "running,
- * 2 min so far" (far past the step's usual time: "running, 4 h 35 min so far · usually about 5 min"), "waiting";
- * "passed", "trying now". */
-export function insideList(w: Working, now = Date.now()): { id: string; name: string; state: string; words: string; doing: string | null; doingAt: string | null }[] {
+ * 2 min so far" (far past the step's usual time: "running, 4 h 35 min so far · usually about 5 min"), "waiting",
+ * "not run" with why; "passed", "trying now". A review that ran on another tool than most of them did says which
+ * ("done in 3 min on Claude Code": the Second look's). */
+export function insideList(w: Working, now = Date.now()): { id: string; name: string; state: string; words: string; doing: string | null; doingAt: string | null; why: string | null }[] {
   const d = w.detail
   if (!d) return []
+  const tools = d.items.map((i) => i.runner).filter((r): r is string => Boolean(r))
+  const count = (r: string) => tools.filter((x) => x === r).length
+  const most = [...tools].sort((a, b) => count(b) - count(a))[0]
+  const toolOf = (r: string) => AI_TOOLS.find((t) => t.id === r)?.title ?? r
   return d.items.map((i) => {
     // A review or scenario under way says its own latest action (0.4.1 on): "Reading orders.ts · 12 s ago".
     const going = i.state === 'running' || i.state === 'trying'
     const own = going && i.activity ? { doing: activityLine(i.activity, now), doingAt: i.activity.at } : { doing: null, doingAt: null }
     if (d.unit === 'scenarios') {
       const words = i.state === 'trying' ? 'trying now' : i.state === 'waiting' ? 'waiting' : SCENARIO_WORDS[i.state] ?? i.state
-      return { id: i.id, name: itemName(i, 'scenarios'), state: i.state, words: words === 'need you' ? 'needs you' : words, ...own }
+      return { id: i.id, name: itemName(i, 'scenarios'), state: i.state, words: words === 'need you' ? 'needs you' : words, ...own, why: null }
     }
     const began = at(i.started)
     // A review far past the step's usual time (the engine's per-review `late`) says what it is usually.
     const usual = i.late && w.estimate != null ? ` · ${w.estimateKnown === false ? 'expected' : 'usually'} about ${duration(w.estimate)}` : ''
+    const on = i.runner && i.runner !== most ? ` on ${toolOf(i.runner)}` : ''
     const words = i.state === 'running' ? (Number.isFinite(began) ? `running, ${duration(Math.max(0, (now - began) / 1000))} so far${usual}` : 'running')
-      : i.state === 'done' ? (i.took != null ? `done in ${duration(i.took)}` : 'done')
-        : i.state === 'failed' ? 'did not finish' : 'waiting'
-    return { id: i.id, name: itemName(i, 'reviews'), state: i.state, words, ...own }
+      : i.state === 'done' ? (i.took != null ? `done in ${duration(i.took)}${on}` : `done${on}`)
+        : i.state === 'failed' ? `did not finish${on}` : i.state === 'skipped' ? 'not run' : 'waiting'
+    return { id: i.id, name: itemName(i, 'reviews'), state: i.state, words, ...own, why: i.state === 'skipped' ? i.why ?? null : null }
   })
 }
 

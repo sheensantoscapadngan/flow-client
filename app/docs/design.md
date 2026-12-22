@@ -730,7 +730,7 @@ design language is the common shadcn/Tailwind one.
   of such lines points at the rule: walkthrough-doc, implement-plan's test report, plan-task, draft-record,
   draft-scenario, link-behaviours, and the findings' writers. The writing check's `context` kind flags formulas,
   test shorthand, "10s", a long time in seconds ("3600.0 s") and a plain-text line that is only "Nothing" or "No
-  output", so the writers' one revision pass fixes them; the walkthrough's Codex check reports such a line as wrong.
+  output", so the writers' one revision pass fixes them; the walkthrough's check reports such a line as wrong.
   A row's label (the record's `where`, or a short "<label>: " lead-in an older record has) shows as a small muted tag
   before the sentence, in What it does, its facets, the rows around it and a screen's parts (`shared/rowlabel.ts`).
   **A row's title says what changes** (2026-12-17, the rules' "Titles that say what changes"): rows are read
@@ -745,7 +745,7 @@ design language is the common shadcn/Tailwind one.
   reads as the row's tag. The writing check flags a `statement` that names only who (`label`), a case for existing
   users with no title or one that says nothing changes, and such a case's before or after about what the code
   schedules or calls (`context`); the flags ride along with the part's one revision pass, and the walkthrough's
-  Codex check reports such lines as wrong. A skill change rewrites the parts it is about on the next `flow doc`
+  check reports such lines as wrong. A skill change rewrites the parts it is about on the next `flow doc`
   (`doc_skill_sig`), so a card's open walkthrough gets the titles then.
 - **Motion:** 120–160ms ease-out on hover, expand and panel changes; skeletons, not "Loading…" text; no layout
   jumps when data arrives.
@@ -1673,7 +1673,7 @@ Everything the page does today carries over:
   always the latest, and a row a round changed says "Changed since your last round" with what changed (its words,
   its proof, and the rules and contracts folded under it: "Now: …", "No longer: …"), to mark read again
   (section 28). The rounds themselves are on Comments (section 31);
-- "The page against the code": Claude wrote each part and Codex checked it. Show claims checked,
+- "The page against the code": a writer wrote each part and the check (on Code review's tool) went over it. Show claims checked,
   corrected, disputed and not confirmed, plus the inline "(not confirmed in the code)" marks. These tell
   the reader what to take on trust.
 - the Proof table (scenario, done, observed) with videos and screenshots;
@@ -1791,7 +1791,7 @@ three layers" below):
    - the states a thing moves through (a state diagram);
    - invariants ("a member always belongs to exactly one org");
    - the contracts integrators build on (API, CLI, Terraform, webhooks, with their sibling comparison).
-   Each rule carries its evidence: a test scenario, or the Codex check against the code.
+   Each rule carries its evidence: a test scenario, or the check against the code.
    This is new as its own part. Today the rules are scattered across `surface`, `flows` and `risk`.
 
 **Where each question lives.**
@@ -1805,7 +1805,7 @@ three layers" below):
 - **Decisions:** each decision names the question it settles.
 
 **Engine (D2, behaviour track).**
-- walkthrough-doc gains a **Rules** part (`rules`, with a word budget and a Codex check like the others) and
+- walkthrough-doc gains a **Rules** part (`rules`, with a word budget and a check like the others) and
   a **Feel** part (`feel`, built from the test pass's timings and states).
 - `surface` and `rules` also emit a structured JSON block, so the app renders contract cards, the inventory
   and rules without parsing Markdown. (Since 0.5.3 these parts are their data alone.)
@@ -1953,7 +1953,7 @@ Whatever needs deciding belongs in Decisions (2026-12-13).
   counts them, and its slowest step is one that worked. The record's row says the same in its words ("Re-check the
   order: 0.0 s (failed in testing; set up to stand in for a server clock running behind the database)"), and the HTML
   page's table of timed steps shows a scenario's result beside its name when it did not pass. The walkthrough-doc
-  skill writes the Feel part the same way, and its Codex check flags a row that hides it (`feel_outcomes` in bin/flow
+  skill writes the Feel part the same way, and its check flags a row that hides it (`feel_outcomes` in bin/flow
   marks the rows from the test report, so this holds whatever the writer did).
   A timing is a behaviour only when a person or a caller waits for it (issue 46). How often a background job runs, or
   how long it waits between runs, is a rule of the job, which the walkthrough states in words ("The sync runs once an
@@ -2101,8 +2101,8 @@ part is copied word for word, its check included, when none of the files it desc
 (each version keeps that in `basis.json`: a chapter's files, the files a section names, the whole change for the
 risks, the points to raise and Feel; `doc_part_files`); the others are written again. The risks and the points to
 raise, which sum up the whole change and which any commit can change, always get a light refresh: their writer is
-given what changed and edits only what that makes wrong (the skill's Refresh section), and Codex checks only the
-passages it changed. A one-file commit costs one chapter and two small edits, not the whole page. **Update now**
+given what changed and edits only what that makes wrong (the skill's Refresh section), and the check goes over only
+the passages it changed. A one-file commit costs one chapter and two small edits, not the whole page. **Update now**
 (`flow doc --force`) plans the chapters again and writes every part, each beside the one shown and in its place only
 once written, so a part whose writer fails keeps its words; a card spanning several repositories, or a version
 written before `basis.json`, is written whole (tests/run.py doc_incremental_test).
@@ -2110,7 +2110,7 @@ written before `basis.json`, is written whole (tests/run.py doc_incremental_test
 **A follow-up round follows the same rule** (0.5.6, `parts_reached`, the one place that decides it for both). The
 round looks up, in what each part was written on, which parts describe a file its commits changed. It updates only
 those, the parts one of your points names, the risks and the points to raise, and writes the new chapter for files no
-chapter covers. Only parts whose text changed go to Codex's check: a part the round left alone, or whose update
+chapter covers. Only parts whose text changed go to the check: a part the round left alone, or whose update
 changed nothing, keeps the check it passed. Feel rests on the test results, not on files: a round whose end-to-end
 pass has new results writes it again from them, and any other round keeps it word for word. The round keeps
 `basis.json` for its version too, so the next round is a lookup as well (tests/run.py followup_parts_test). A stale walkthrough is not a banner (section 30): a quiet mark on the headline's line,
@@ -2209,7 +2209,7 @@ screen. Where it conflicts with an earlier section, it wins.
 - **Evidence**: why anyone should believe a behaviour holds. Kinds:
   - a test scenario, with its video, screenshots, steps and timings, or, run through an API or a command line, what
     Flow sent and what came back (`exchanges`);
-  - the Codex check of a walkthrough claim;
+  - the check of a walkthrough claim against the code;
   - a contract compared with its sibling;
   - a person's own observation ("I tried it in the browser pane", with a screenshot);
   - a CI check.
@@ -2358,7 +2358,7 @@ screen. Where it conflicts with an earlier section, it wins.
 **How it shows in the app.**
 - **Card header:** "5 decisions · 1 open · 9 of 10 behaviours proven". Each part opens its view.
 - **Behaviour view (sections 17 and 18):** every behaviour and rule row carries its evidence chip: ✓ proven
-  (video, Codex, you), stale, or not yet proven. An unproven behaviour is visibly unproven. On What it does the chip
+  (video, the check against the code, you), stale, or not yet proven. An unproven behaviour is visibly unproven. On What it does the chip
   opens the row at its proof, in place; elsewhere it opens Behaviour at that row, with the way back (section 18). A row carries no
   decision chip: decisions, open or conflicting ones too, live on Decisions, which the Next panel and the tab's
   count lead to (QA fresh P4).
@@ -5358,7 +5358,7 @@ skills and the chats' prompts).
 
 ## 33. Models per role: which AI runs what
 
-People use Claude, Codex or Gemini, each with their own models, and want to say which runs what. Six roles, one
+People use Claude, Codex or Gemini, each with their own models, and want to say which runs what. Seven roles, one
 table (`lib/flowrunners.py` ROLES) that both the engine and the app read:
 
 | Role | Covers (label prefixes; the longest prefix wins) | Recommended (Use recommended) |
@@ -5367,7 +5367,8 @@ table (`lib/flowrunners.py` ROLES) that both the engine and the app read:
 | Building | plan, implement, autofix, finish (planning *is* building) | Claude `opus`, high |
 | Testing | test (the test pass), before-* (the Before pass on the old app), replay-setup (the quick agent that sets a test up for a replay, section 41) | Claude `opus`, medium |
 | Plan review | plan-review | Claude `fable` |
-| Code review | gate, review-*, confirm-findings, merge-check, doc-check, triage-brief | a second tool (not the one Building uses); Claude `opus` |
+| Code review | the main reviewer: gate, review-* (every lane), confirm-findings, merge-check, doc-check and followup-check (the walkthrough's checks), triage-brief | a tool other than Building's; Claude `opus` |
+| Second look | review-bugs-codex (Bugs, second look), and lanes of one's own set to run there (section 34) | the first tool set up other than Code review's; Claude `opus` |
 | Write-ups | doc-*, followup-*, writing-*, comment-drafts/revise, check-decision-draft/scenario | Claude `sonnet` |
 
 **Flow follows the tool** (`lib/flowmodels.py`). Flow names a family, never a version: the recommendations and the
@@ -5428,6 +5429,7 @@ wholeModels): an older Flow refuses a role it doesn't know, and runs its tests a
     "testing": {"runner": "claude", "model": "opus", "effort": "medium"},
     "plan_review": {"runner": "claude", "model": "fable"},
     "code_review": {"runner": "gemini", "model": "gemini-2.5-pro"},
+    "second_look": {"runner": "claude", "model": "opus"},
     "writeups": {"runner": "claude", "model": "sonnet"},
     "stages": {"review-writing": {"runner": "claude"}}
   },
@@ -5435,14 +5437,58 @@ wholeModels): an older Flow refuses a role it doesn't know, and runs its tests a
 }
 ```
 
-**Unset is today's behaviour exactly.** A step's tool is, first that wins: an `agents.stages` prefix; its role; for a
-second-opinion step (the Codex reviews, the gate, the walkthrough's checks) with its role unset, the second tool (Codex,
-else Gemini, else Claude, among `agent_tools`); `agents.default`; the primary tool (Claude, else Codex, else Gemini).
+**The tools are what is set up.** The tools a machine uses are `agent_tools` when the person said (setup's first
+question, or Set up), else the ones installed there (`set_up_here`: the tool's command on PATH, or its `FLOW_*_BIN`),
+else Claude Code, whose first run then says it isn't installed. Set up means installed, never signed in: knowing a
+sign-in takes a run of the tool, too slow for every step, and a sign-in that lapses must not quietly move a tool's
+steps elsewhere or drop the second look; the step runs on it, stops on the sign-in, and the sign-in-again banner and
+stop ask (`lib/flowsignin.py`, `SignInAgain`). Setup requires the sign-ins of the tools a step runs on, or of the ones
+the person named (`signin_tools`): a third tool installed that no role reaches (Gemini CLI beside Claude Code and
+Codex) is offered, never required.
+
+**One rule for which tool runs a step** (`resolve`; the module docstring says it once). First that wins: an
+`agents.stages` prefix; the step's role as set; an unset role that follows another (Testing); for any role but the two
+below, `agents.default`, else the primary tool (Claude, else Codex, else Gemini, among those used).
+- **Code review is the main reviewer**, one tool with its own model and effort like any row: every review lane, the
+  simplicity gate, the check of findings, the merge check, the walkthrough's checks and the triage briefs. Unset, it
+  is what Use recommended sets: the first of Codex, Gemini CLI, Claude Code that is used and isn't Building's tool, else
+  Building's (a second tool catches what the one that built it misses), with Default's model when Default is that tool.
+- **The Second look is the one exception**: Bugs, second look, and lanes of one's own set to run there, on another
+  model than Code review's. Another model means another tool: an unset model is the tool's own moving default, so two
+  rows of one tool can't be told apart, and one provider's models share their blind spots. It runs on its setting when
+  that tool is used, installed and not Code review's, else on the first such tool (Claude, Codex, Gemini); with none,
+  nothing runs it. The Models page leaves its row out then; Settings' lane list says "Needs a second AI tool" under
+  each lane that runs there, with Set up; and a review lists those lanes as not run, with why ("it needs a second AI
+  tool, and none is set up here", the stage's `skipped_code` "second_tool"), in its progress and in the terminal. Such a
+  lane is owed nothing until a second tool is set up, then runs at the next review.
+- Every other second-opinion step follows that rule, in one place: the walkthrough's checks (`doc-check-*`,
+  `followup-check`) and the triage briefs are Code review's, and the walk's prepared chapters Default's. Nothing picks
+  a tool by its name any more (no `on_codex`, no Codex default in Prefetch).
+
 What a setting leaves out comes from the settings Flow had before roles (`claude_models`, `codex_model`,
-`codex_effort`, `codex_fix_effort`, `gemini_model`). The tools chosen give the roles their defaults with nothing
-else set: only Codex runs everything on Codex; Claude and Codex is Flow's usual mix; Claude alone runs every review on
-Claude. `flow models [--json]` and `flow models set '{"roles": {...}, "tools": [...]}'` read and change it; the app
-uses GET/POST `/api/machine/models` (400 for an unknown role, an effort the tool doesn't take, or no tools).
+`codex_effort`, `codex_fix_effort`, `gemini_model`). Each review's record names the tool that ran it (its stage's
+`ran_on`, in `flow status --json` and the review's progress, where a lane on another tool than the rest says which).
+`flow models [--json]` and `flow models set '{"roles": {...}, "tools": [...]}'` read and change it; the app uses
+GET/POST `/api/machine/models` (400 for an unknown role, an effort the tool doesn't take, or no tools).
+
+**From 0.5.8's mix (0.5.9).** Code review unset used to be a mix: each step on the tool it was made for (the bug
+review, writing, across repositories, lanes of one's own, the check of findings, the merge check and the triage
+briefs on Claude; security, impact, the gate, the rest and the walkthrough's checks on Codex; the second bug review on
+Codex, or on Claude a second time where Claude was the only tool). Now, with nothing set:
+- Claude Code and Codex: everything Code review covers runs on Codex (the bug review, writing, across repositories,
+  lanes of one's own, the check of findings, the merge check and the triage briefs moved from Claude Code); the second
+  look runs on Claude Code (moved from Codex).
+- Only Claude Code: everything on Claude Code, as before; Bugs, second look is not run, and says so.
+- Only Codex: everything on Codex, as before; Bugs, second look is not run, and says so.
+A machine with Code review set to one tool ran every lane there, the second bug review too; now the second look runs
+on another tool that is set up, and is not run where there is none. An older Flow (API level below 28) has no Second
+look role: Settings leaves it out of what it gives that machine, which runs its second bug review as it always did.
+
+**Other machines decide from their own tools.** Settings gives each linked machine This Mac's roles as set (a role
+left to Flow goes as unset) and its tools only when This Mac's person named them, so with nothing chosen a server
+with only Claude Code runs every review on Claude Code and skips the second look, whatever This Mac has. A role This
+Mac set to a tool the server lacks is not moved: the server's page lists "Code review uses Codex, which isn't set up
+on build-box · Set up", and a run there stops saying Codex isn't installed.
 
 **Runners.** Each tool is an adapter (`lib/flowrunners.py` Runner: Claude, Codex, Gemini) that builds the command for
 one run, turns its output into Claude-shaped events (what the app and the terminal already read), names the session
@@ -5450,7 +5496,7 @@ it started, says when the provider refused, and declares what it can do (CAPS: r
 browser, chrome, images, terminal, web, read_only). To add one: subclass Runner (the module docstring lists the
 fields and methods), add it to RUNNERS and TOOLS, its sign-in patterns to `lib/flowsignin.py`, a stand-in in
 `tests/fake_agent.py`, and make it pass `tests/runners_test.py` RunnerContract (a NextRunner skeleton is there).
-Claude's commands are byte-for-byte what they were; the Codex review command too.
+Claude's commands are byte-for-byte what they were; Codex's review command too.
 
 **Capability fallback, never a refusal.** A step that needs what the chosen tool can't do runs on the primary tool if
 it can, else Claude, and says so once per step: in the terminal, and as a `notice` event (`code: runner_fallback`,
@@ -5463,7 +5509,15 @@ moving Building to another tool never breaks a resume.
 system's own is *AI tools: Which AI tools do you use?* (Claude Code, Codex, Gemini CLI), pre-checked with the ones
 installed and signed in there (none: Claude Code and Codex). Doctor's `agents.chosen` item carries the tools' state
 and the answer (`used`); it is answered once `agent_tools` is set, and a machine that already has Claude Code and Codex
-counts as answered, so nobody already set up is sent back. Developer tools and the sign-ins wait for the answer; only
+counts as answered, so nobody already set up is sent back. The question says what a second tool adds in words true
+whatever is chosen ("With two or more, every change also gets a second look at its bugs from another one"), and each
+sign-in says what that tool does, from the item's `roles` (lib/flowrunners.py roles_by_tool: the roles each used tool
+runs once set up, by the rule above, as the Models page resolves them; app/src/shared/models.ts toolPart): "Codex
+reviews every change, as the main reviewer" and "Claude Code plans, builds and gives every change a second look at
+bugs" with both and nothing set, "Codex plans, builds and reviews every change" with Codex alone; a tool no role
+reaches says nothing runs on it until it is picked in Settings. An older Flow without `roles` gets only the account
+("Codex works with your OpenAI account"), never a claim about a mix the person didn't choose. Developer tools and the
+sign-ins wait for the answer; only
 the chosen tools' installs and sign-ins are required, the other tools' steps are not listed, and doctor never fails
 for a tool not in use (installed but unused shows as fine; its sign-in, at most a warning). Gemini signs in inside its
 own session, so its step says how (run `gemini` in Terminal, Sign in with Google) and Check again; the app runs no
@@ -5471,14 +5525,16 @@ sign-in command for it. Its sign-in is read from `~/.gemini` (or GEMINI_API_KEY)
 boards' sign-in banner and a card's stop cover all three tools.
 
 **Models in Settings** (moved from each machine's page, since the models in use are the same on every machine). Settings has the Models section: the AI tools on This Mac (set up, not signed in, not installed; used or not), then one row per role whose fields always show what runs:
-a tool picker (each tool; a tool not set up on that machine can't be chosen; Code review also offers its mix, "Claude
-Code and Codex", each review on the tool it was made for), a free-text model with the tool's known ids as suggestions
+a tool picker (each tool; a tool not set up on that machine can't be chosen, and says so in the option), a free-text model with the tool's known ids as suggestions
 (the app's own list, as its menus are: the browser's datalist drew them bold; empty reads "Claude Code decides"), the
 tool's efforts ("Claude Code decides" when unset: the tool's own default, never "default", which is the Default row's). A row nobody chose shows what Flow runs for it (from Default, or the settings
 Flow had before roles); changing a field makes it chosen as it runs, with that change, and a chosen row has Reset,
 which hands it back to Flow; beside it, Use recommended (only when it differs; what it sets shows on hover, never
 as a line: the choice is the person's). Under the row, what the chosen tool can't do for those steps, and "Codex · Not set up on mini · Set up" when
-a role names a tool that isn't. Set up adds the tool to the ones used and opens that machine's setup. Each change
+a role names a tool that isn't. The Second look's row shows only where a tool other than Code review's is set up; set
+to Code review's own tool (or one not installed), it shows what runs and says why ("Set to Codex, which Code review
+runs on, so it runs on Claude Code"). Set up adds the tool to the ones used and opens that machine's setup; on
+Settings, This Mac's page, its checklist asked again at once. Each change
 saves at once, on This Mac, and goes to every other machine (section 34). A machine's own page keeps an *AI tools*
 section: its tools' state, a line per role whose tool isn't set up there ("Write-ups uses Codex, which isn't set up on
 mini · Set up") and Choose models in Settings. Provider and model names appear on these sections only; everywhere else
@@ -5498,7 +5554,8 @@ the check, what ran, a refused model), `bin/flow` (`start_agent`, `choose_runner
 (`agents`, `gemini` steps), `views/Setup.tsx` (AgentsStep), `main/setup.ts`/`setup-remote.ts` (`flow models set`),
 `shared/signins.ts`. Demo: `main/fixtures-models.ts` from `fixtures/models.json`
 (the engine's own answer). Tests: `tests/runners_test.py`, `tests/models_test.py`, `tests/run.py agents_test` and
-`model_stop_test`, `app/tests/unit/models.test.ts`,
+`model_stop_test`, `lanes_run_test` (the second look with one tool and two), `tests/lanes_test.py` (`runs_on`),
+`app/tests/unit/models.test.ts`, `progress.test.ts` (a lane not run),
 `setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png), `setup.spec.mts` (the AI tools step).
 
 ## 34. Settings, and review lanes
@@ -5548,6 +5605,14 @@ to look for, its findings' IDs `LNA`, `LNB`… (hidden like every engine ID), an
 card's steps. It is turned on where it was added; Edit keeps its stage; Remove takes it out of every choice and off the
 page, but it is kept out of sight (`removed`) so the reviews that ran it still know it, and its stage and prefix are
 never given to another (adding it again makes a new one).
+
+**Where a lane runs** (`runs_on`). Every lane runs on the main reviewer, Code review's tool (section 33), except Bugs,
+second look, which runs on the Second look. A lane of one's own picks: *Main reviewer* (the default, "On Codex, with
+Flow's own lanes") or *Second look* ("Another model than the main reviewer's: Claude Code"), kept as `runs_on:
+"second"` on the lane (only that is stored; anything else is refused). Each lane on the Second look says so under its
+line ("Runs on the Second look: Claude Code"). Where no tool other than Code review's is set up, that line reads
+"Needs a second AI tool: a review skips it until one is set up · Set up Codex", in words, never a disabled checkbox:
+it can stay on, and a review lists it as not run, with why. Set up adds the tool to This Mac's and opens its setup.
 
 **When it applies.** From the next review on, and never to one already done: a review card keeps the lanes it ran
 (`selected`), a build the ones its first review ran (`lanes`; one reviewed before lanes existed ran every built-in

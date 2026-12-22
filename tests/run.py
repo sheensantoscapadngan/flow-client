@@ -186,9 +186,10 @@ def build_tests():
           and "walkthrough.html" not in out, "run ends ready for you, saying where to read the walkthrough")
     logs = os.path.join(e.work, "TEST-1", "logs")
     heads = {f.split("-2")[0]: open(os.path.join(logs, f)).readline() for f in os.listdir(logs) if f.endswith(".log")}
-    check("--dangerously-skip-permissions" in heads.get("review-bugs", "") and "dontAsk" not in heads["review-bugs"]
-          and "--strict-mcp-config" not in heads["review-bugs"]
-          and "--ignore-user-config" not in heads.get("review-security", "-"),
+    # Code review unset runs the lanes on Codex and the second look on Claude Code (lib/flowrunners.py).
+    check("--dangerously-skip-permissions" in heads.get("review-bugs-codex", "") and "dontAsk" not in heads["review-bugs-codex"]
+          and "--strict-mcp-config" not in heads["review-bugs-codex"]
+          and "--ignore-user-config" not in heads.get("review-security", "-") + heads.get("review-bugs", "-"),
           "on the person's own card, the reviews run as they always did")
     d = json.loads(e.flow("status", "--json"))
     stops = [x for x in d.get("needs_you", []) if x["code"] == "no_stack"]
@@ -522,7 +523,8 @@ def review_tests():
         with open(os.path.join(notifiers, tool), "w") as f:
             f.write("#!/bin/sh\necho %s \"$@\" >> %s\n" % (tool, os.path.join(e.count, "notified")))
         os.chmod(os.path.join(notifiers, tool), 0o755)
-    # The gate and the nine reviews below (review-bugs twice, Claude's and Codex's) each wait until all ten are running.
+    # The gate and the nine reviews below (the bug review and its second look among them) each wait until all ten are
+    # running.
     out = e.flow("review", "https://github.com/acme/app/pull/7",
                  env={"FAKE_BARRIER": "10", "DISPLAY": ":0", "PATH": notifiers + ":" + e.env["PATH"]})
     check(e.git("rev-parse", "--abbrev-ref", "HEAD") == "feature", "a PR URL checks out the PR's branch")
@@ -548,17 +550,19 @@ def review_tests():
           "every Codex review runs the configured model at the configured effort")
     check(not any("--ignore-user-config" in h for h in heads),
           "Codex reviewing a member's PR loads the person's config.toml as before")
+    # Code review runs on Codex here (it is set up, and Building is on Claude); the second look, on Claude.
     bugs = [open(os.path.join(logs, f)).readline() for f in os.listdir(logs)
-            if f.endswith(".log") and f.split("-2")[0] == "review-bugs"]
-    check(bugs and all("--dangerously-skip-permissions" in h and "dontAsk" not in h and "--allowedTools" not in h
-                       and "--strict-mcp-config" in h and "--setting-sources user" in h
+            if f.endswith(".log") and f.split("-2")[0] == "review-bugs-codex"]
+    check(bugs and all("/claude " in h and "--dangerously-skip-permissions" in h and "dontAsk" not in h
+                       and "--allowedTools" not in h and "--strict-mcp-config" in h and "--setting-sources user" in h
                        and "claude-guard-review-settings.json" in h for h in bugs),
           "Claude's review of a member's PR keeps every tool it uses (the repository's tests, git), with no MCP server "
           "and the review guard's credential rules (%r)" % bugs[:1])
     checks = [open(os.path.join(logs, f)).readline() for f in os.listdir(logs)
               if f.startswith("confirm-findings") and f.endswith(".log")]
-    check(checks and all("--dangerously-skip-permissions" in h and "dontAsk" not in h for h in checks),
-          "so does the check of the findings")
+    check(checks and all("/codex exec " in h and "-s workspace-write" in h and "--ignore-user-config" not in h
+                         for h in checks),
+          "the check of the findings, on Code review's tool, can run the repository's tests too (%r)" % checks[:1])
     others = {f.split("-2")[0]: open(os.path.join(logs, f)).readline() for f in os.listdir(logs)
               if f.endswith(".log") and (f.startswith("test-") or f.startswith("doc-"))}
     claude_docs = [h for h in others.values() if "/claude " in h]
@@ -1336,7 +1340,9 @@ def writing_review_test():
     open(e.repo + "/alert.go", "w").write('\t\t\tDescription: "The alert ID.",\n')
     open(e.repo + "/docs/guide.md", "w").write("Alerts seamlessly empower your team.\n")
     e.commit("docs")
-    out = e.flow("review")
+    # Code review on Claude Code, as the person set it: its reviews load only their own Claude settings.
+    with machine_settings({"agents": {"code_review": {"runner": "claude"}}}):
+        out = e.flow("review")
     prompt = open(e.count + "/writing-prompt").read()
     check(e.n("review-writing") == 1 and "WRT-1" in out, "a change with user-facing text runs the writing review")
     check("- docs/guide.md" in prompt and 'alert.go: Description: "The alert ID.",' in prompt and "calc.js" not in prompt.split("text users read")[1],
@@ -1344,7 +1350,7 @@ def writing_review_test():
     logs = os.path.join(e.work, "review-feature", "logs")
     head = [open(os.path.join(logs, f)).readline() for f in os.listdir(logs) if f.startswith("review-writing-") and f.endswith(".log")]
     check(head and head[0].startswith("$ " + BIN + "/claude --setting-sources user --strict-mcp-config -p"),
-          "the writing review runs on Claude, with only the person's own Claude settings: a PR's .claude/settings.json "
+          "the writing review on Claude runs with only the person's own Claude settings: a PR's .claude/settings.json "
           "could run its author's hooks")
 
 
@@ -1463,8 +1469,9 @@ def walk_briefs_test():
           "triage prepares only judgment calls; defects, cleanup and uncertain findings come as lists")
     check("Prepared steps:" in open(e.count + "/triage-last-prompt").read() and "triage-briefs" in open(e.count + "/triage-last-prompt").read(),
           "triage is told where the prepared checks are")
-    check(e.n("triage-on-claude") >= 1 and e.n("triage-brief-on-claude") >= 1,
-          "triage and its prepared checks run on Claude, not Codex")
+    check(e.n("triage-on-claude") >= 1 and e.n("triage-brief") >= 1 and e.n("triage-brief-on-claude") == 0,
+          "triage runs on Claude; its prepared checks of the findings on Code review's tool, the main reviewer (Codex "
+          "here)")
 
 
 def run_in_terminal(cmd, e, answer_after, answer, env=None):
@@ -5137,11 +5144,13 @@ def cross_repo_test():
           "flow review links the companion PR's worktree on its own, and both repositories are reviewed together")
     bugs = open(task + "/review-bugs.md").read()
     bug_ids = {f["id"]: f["file"] for f in json.loads(re.findall(r"```json\n(.*?)\n```", bugs, re.S)[-1])["findings"]}
+    # Code review runs on Codex here: the linked run's report is its final message, and it is told to run git in that
+    # worktree (on Claude Code, the code-review skill's run starts inside it).
     check("Each review runs once per repository" in out and e.n("review-bugs") == 2 and bug_ids == {"BUG-1": "calc.js", "BUG-2": "sdk:client.py"}
           and "### BUG-2: off by one" in bugs and "## Run on linked repository sdk" in bugs
-          and os.path.realpath(open(e.count + "/review-bugs-sdk-cwd").read()) == sdk,
-          "with a linked worktree the bug review runs once per repository, the linked run inside its worktree, "
-          "and the runs merge into one report with unique IDs")
+          and "Its worktree is %s: run git there" % sdk in open(e.count + "/review-bugs-sdk-prompt").read(),
+          "with a linked worktree the bug review runs once per repository, the linked run told to work in its "
+          "worktree, and the runs merge into one report with unique IDs")
     scoped = {k: open(e.count + "/scoped-" + k).read().split() for k in ("main", "sdk")}
     sec = json.loads(re.findall(r"```json\n(.*?)\n```", open(task + "/review-security.md").read(), re.S)[-1])
     check(all("review-security" in v and "simplicity-gate" in v for v in scoped.values())
@@ -5171,10 +5180,16 @@ def cross_repo_test():
     other.git("checkout", "-qb", "feature")
     open(other.repo + "/calc.js", "w").write("b\n")
     other.commit("change")
-    out = other.flow("review", "--no-triage", "--no-test", "--with", sdk)
+    # With Code review on Claude Code, the bug review's linked run goes through its code-review skill, inside the
+    # linked worktree.
+    with machine_settings({"agents": {"code_review": {"runner": "claude"}}}):
+        out = other.flow("review", "--no-triage", "--no-test", "--with", sdk)
     check("Linked sdk (%s), https://github.com/acme/sdk/pull/8 to this review." % sdk in out
           and "`sdk:client.py`" in open(other.work + "/review-feature/manifest.md").read(),
           "flow review --with links a worktree you name")
+    check(os.path.realpath(open(other.count + "/review-bugs-sdk-cwd").read()) == sdk
+          and "You are running in its worktree" in open(other.count + "/review-bugs-sdk-prompt").read(),
+          "on Claude Code, the bug review's linked run starts inside that worktree")
 
     # Following up: only the SDK's PR moved, and the round covers its own new commit.
     open(sdk + "/client.py", "a").write("sdk fix\n")
@@ -11507,6 +11522,54 @@ def lanes_run_test():
               and json.load(open(b.work + "/TEST-90/state.json"))["lanes"] == ["review-bugs", "review-impact"],
               "a change to the lanes after a build's review never reopens it: it keeps the lanes it ran")
 
+    print("== review lanes on the Second look: with one AI tool, not run and said so; with two, on the other tool")
+    e = Env("lanes-second")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("one\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.js", "w").write("two\n")
+    e.commit("change")
+    lanes = {"default": ["review-bugs", "review-bugs-codex", "review-security", "review-lane-flags"],
+             "custom": [{"id": "flags", "name": "Feature flags", "look_for": "New behaviour sits behind a flag.",
+                         "prefix": "LNA", "runs_on": "second"}]}
+    with machine_settings({"review_lanes": lanes, "agent_tools": ["claude"]}):
+        out = e.flow("review", "--no-triage", "--no-test")
+        st = e.state("review-feature")["stages"]
+        check(e.n("codex-agent") == 0 and e.n("review-bugs") == 1 and e.n("review-security") == 1
+              and e.n("review-bugs-codex") == 0 and e.n("review-lane") == 0
+              and st["review-bugs"]["ran_on"] == "claude" and st["review-security"]["ran_on"] == "claude",
+              "with only Claude Code: every lane runs there, and nothing on Codex")
+        check(all(st[n]["skipped_code"] == "second_tool" and "needs a second AI tool" in st[n]["skipped"]
+                  for n in ("review-bugs-codex", "review-lane-flags"))
+              and "Not running Second look at bugs: it needs a second AI tool, and none is set up here." in out
+              and "Not running Feature flags: it needs a second AI tool" in out,
+              "the second look and a lane set to run there are not run, and the review says so in plain words (%s)"
+              % [l for l in out.splitlines() if "running" in l.lower() or "skipping" in l.lower()])
+        shown = [x for x in events(e, "review-feature") if x["type"] == "progress"
+                 and (x.get("detail") or {}).get("unit") == "reviews"]
+        items = {i["id"]: i for i in shown[-1]["detail"]["items"]}
+        check(items["review-bugs-codex"]["state"] == "skipped" and "second AI tool" in items["review-bugs-codex"]["why"]
+              and items["review-lane-flags"]["state"] == "skipped" and items["review-bugs"]["state"] == "done"
+              and shown[-1]["count"]["of"] == 2,
+              "its progress lists them as not run, with why, and counts only the reviews that ran (%r)" % items)
+        d = json.loads(e.flow("status", "--json"))
+        check("reviews to run" not in (d.get("next") or {}).get("why", ""),
+              "a lane that can't run here is owed nothing while no second tool is set up")
+    with machine_settings({"review_lanes": lanes}):
+        out = e.flow("review", "--no-triage", "--no-test")
+        st = e.state("review-feature")["stages"]
+        codex = open(e.count + "/codex-agent-steps").read().split() if e.n("codex-agent") else []
+        check(e.n("review-bugs-codex") == 1 and e.n("review-lane") == 1 and e.n("review-bugs") == 1
+              and st["review-bugs-codex"]["ran_on"] == "claude" and st["review-lane-flags"]["ran_on"] == "claude"
+              and not st["review-bugs-codex"].get("skipped") and "second-bug-review" not in codex,
+              "with Codex set up too, the next review runs them, on the Second look's tool (Claude Code), while the "
+              "lanes already done stay as they were")
+        check(json.loads(e.flow("lanes", "--json"))["lanes"][-1]["runs_on"] == "second",
+              "the lanes' page says where a lane of one's own runs")
+
 
 ROOT_REFUSAL = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons"
 
@@ -11695,11 +11758,15 @@ def agents_test():
         gem = open(e.count + "/gemini-agent-steps").read().split()
         gargs = [json.loads(l)["args"] for l in open(e.count + "/gemini-agent-args")]
         st = e.state("TEST-80")["stages"]
-        check({"simplicity-gate", "review-security", "review-impact", "second-bug-review"} <= set(gem)
+        check({"simplicity-gate", "review-security", "review-impact", "bug-review"} <= set(gem)
               and e.n("review-bugs") >= 1 and e.n("simplicity-gate") >= 1
               and all(a[a.index("-m") + 1] == "gemini-stand-in" and "stream-json" in a for a in gargs)
-              and all(st[r]["status"] == "done" for r in ("gate", "review-bugs", "review-bugs-codex", "review-security")),
-              "every review, the gate and the confirmation run on Gemini, and their reports are read from its stream")
+              and all(st[r]["status"] == "done" for r in ("gate", "review-bugs", "review-bugs-codex", "review-security"))
+              and all(st[r]["ran_on"] == "gemini" for r in ("gate", "review-bugs", "review-security")),
+              "every review, the gate and the confirmation run on Gemini, the bug review as an open review, and "
+              "their reports are read from its stream; each review's record says Gemini ran it")
+        check("second-bug-review" not in gem and st["review-bugs-codex"]["ran_on"] == "claude",
+              "the second look runs on another tool than Code review's: Claude Code, the first set up")
         check(e.n("codex-agent") == len(steps) and "simplicity-gate" not in steps,
               "no review runs on Codex once Code review is set to another tool")
 
@@ -11743,20 +11810,25 @@ def agents_test():
         code, view = api.route("GET", "/api/machine/models", {}, None)
         rows = {x["id"]: x for x in view["roles"]}
         tools = {x["id"]: x for x in view["tools"]}
-        check(code == 200 and list(rows) == ["default", "build", "testing", "plan_review", "code_review", "writeups"]
-              and rows["code_review"]["mixed"] == ["claude", "codex"] and rows["build"]["set"] is None
+        check(code == 200 and list(rows) == ["default", "build", "testing", "plan_review", "code_review", "second_look",
+                                             "writeups"]
+              and rows["code_review"]["effective"]["runner"] == "codex" and "mixed" not in rows["code_review"]
+              and rows["second_look"]["effective"]["runner"] == "claude" and rows["build"]["set"] is None
               and rows["plan_review"]["effective"]["model"] == "fable" and tools["claude"]["signed_in"]
-              and tools["gemini"]["installed"] and not tools["gemini"]["signed_in"] and view["used"] == ["claude", "codex"],
-              "GET /api/machine/models: six roles as Flow runs them today, Flow's mix for code review, and each tool's "
-              "state")
+              and tools["gemini"]["installed"] and not tools["gemini"]["signed_in"]
+              and view["used"] == ["claude", "codex", "gemini"] and not view["used_set"],
+              "GET /api/machine/models: seven roles as Flow runs them today, Code review on the tool that didn't "
+              "build, the Second look on the other, each tool's state, and the tools used the ones installed")
         code, view = api.route("POST", "/api/machine/models", {}, {"roles": {"writeups": {"runner": "claude",
                                                                                          "model": "claude-sonnet-5-5"}},
                                                                      "tools": ["claude"]})
         saved = json.load(open(machine))
         rows = {x["id"]: x for x in view["roles"]}
         check(saved == {"agents": {"writeups": {"runner": "claude", "model": "claude-sonnet-5-5"}}, "agent_tools": ["claude"]}
-              and rows["writeups"]["effective"]["model"] == "claude-sonnet-5-5" and rows["code_review"]["mixed"] == ["claude"],
-              "POST sets a role and the tools in machine.json; with Claude alone, every review runs on Claude")
+              and rows["writeups"]["effective"]["model"] == "claude-sonnet-5-5"
+              and rows["code_review"]["effective"]["runner"] == "claude" and rows["second_look"]["effective"] is None,
+              "POST sets a role and the tools in machine.json; with Claude alone, every review runs on Claude and the "
+              "Second look has nothing to run on")
         refused = []
         for body in ({"roles": {"nope": {"runner": "claude"}}}, {"roles": {"build": {"runner": "gemini", "effort": "high"}}},
                      {"tools": []}):
@@ -11783,6 +11855,11 @@ def agents_test():
               and not fresh["agents.chosen"]["tools"]["codex"]["installed"],
               "a machine with Flow's usual tools counts as answered; one without them is asked which tools it uses, "
               "pre-filled with what is installed and signed in")
+        check(items["agents.chosen"]["roles"]["codex"] == ["code_review"]
+              and "second_look" in items["agents.chosen"]["roles"]["claude"]
+              and "codex" not in fresh["agents.chosen"]["roles"],
+              "doctor says what each tool runs, for setup's words: Codex the main reviewer, Claude Code the second look; "
+              "a tool not set up runs nothing")
     finally:
         if os.path.exists(machine):
             os.remove(machine)

@@ -143,6 +143,27 @@ def custom_test():
           "a kept lane with a prefix that is not its own kind, or no lane at all, is left out")
 
 
+def runs_on_test():
+    print("== where a lane of one's own runs: the main reviewer, or the Second look")
+    main = fl.apply({}, {"add": {"name": "Rate limits", "look_for": "x"}})
+    second = fl.apply(with_lanes(main), {"add": {"name": "Feature flags", "look_for": "y", "runs_on": "second"}})
+    check([x["runs_on"] for x in fl.custom(with_lanes(second))] == ["main", "second"]
+          and "runs_on" not in second["custom"][0] and second["custom"][1]["runs_on"] == "second",
+          "it runs on the main reviewer unless set to the Second look, and only that is stored")
+    v = {x["id"]: x for x in fl.view(with_lanes(second))["lanes"]}
+    check(v["review-lane-feature-flags"]["runs_on"] == "second" and v["review-lane-rate-limits"]["runs_on"] == "main"
+          and v["review-bugs-codex"]["runs_on"] == "second" and v["review-security"]["runs_on"] == "main",
+          "the page shows where each lane runs: Bugs, second look on the Second look, the rest on the main reviewer")
+    moved = fl.apply(with_lanes(second), {"edit": {"id": "review-lane-feature-flags", "runs_on": "main"}})
+    check([x["runs_on"] for x in fl.custom(with_lanes(moved))] == ["main", "main"] and "runs_on" not in moved["custom"][1],
+          "editing moves it back to the main reviewer")
+    check(refused({}, {"add": {"name": "A", "look_for": "x", "runs_on": "codex"}}) is not None
+          and refused(with_lanes(main), {"edit": {"id": "review-lane-rate-limits", "runs_on": "both"}}) is not None,
+          "a place to run that is neither is refused")
+    kept = fl.apply({}, {"replace": fl.view(with_lanes(second))["stored"]})
+    check(fl.custom(with_lanes(kept))[1]["runs_on"] == "second", "another machine taking This Mac's lanes keeps where each runs")
+
+
 def replace_test():
     print("== another machine takes This Mac's whole setting")
     mac = fl.apply({}, {"preset": "standard"})
@@ -160,7 +181,7 @@ def replace_test():
     check(refused({}, {"replace": "x"}) is not None, "a setting that is not one is refused")
 
 
-for suite in (defaults_test, choose_test, custom_test, replace_test):
+for suite in (defaults_test, choose_test, custom_test, runs_on_test, replace_test):
     suite()
 print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))
 sys.exit(1 if failures else 0)

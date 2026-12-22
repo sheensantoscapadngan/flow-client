@@ -7,15 +7,15 @@
 // its AI tools, and what runs there.
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { choiceFor, choiceLine, choiceSays, laneRepos, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView } from '../../../shared/lanes'
-import { wholeModels, type ModelsView } from '../../../shared/models'
+import { choiceFor, choiceLine, choiceSays, laneRepos, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView, type RunsOn } from '../../../shared/lanes'
+import { AI_TOOLS, secondLook, wholeModels, type ModelsView } from '../../../shared/models'
 import type { MachineEntry } from '../../../shared/machines'
 import type { TestingSettings } from '../../../shared/unblock'
 import type { TaskSummary } from '../../../shared/types'
 import { flow } from '../api'
 import { useResource } from '../resource'
-import { lanes as lanesRead, reposKey, testing as testingRead, THIS_MAC } from '../settings-data'
-import { useMachines } from '../components/Machines'
+import { lanes as lanesRead, models, reposKey, testing as testingRead, THIS_MAC } from '../settings-data'
+import { useMachines, useOpenMachine } from '../components/Machines'
 import { DisclosureRow, PANEL, Section } from '../components/MachinePage'
 import { ModelsSection } from '../components/Models'
 import { Troubleshooting } from '../components/Troubleshooting'
@@ -91,6 +91,7 @@ export function useSettingsEverywhere(enabled: boolean) {
 }
 
 export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
+  const setUpHere = useSetUpHere()
   const [machines] = useMachines()
   const others = useMemo(() => otherMachines(machines), [machines])
   const [failed, setFailed] = useState<{ name: string; error: string }[]>([])
@@ -126,7 +127,7 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
           <Button size="sm" loading={retrying} onClick={() => void retry()} data-testid="settings-retry">Try again</Button>
         </div>
       )}
-      <ModelsSection machine={null} where={THIS_MACHINE} onSaved={(models) => void give({ models })} />
+      <ModelsSection machine={null} where={THIS_MACHINE} onSaved={(models) => void give({ models })} onSetUp={setUpHere} />
       <LanesSection tasks={tasks} onSaved={(lanes) => void give({ lanes })} />
       <TestingSection onSaved={(testing) => void give({ testing })} />
       <Troubleshooting />
@@ -271,7 +272,7 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
         {open && <li className="flex min-w-0 flex-col gap-2 px-4 py-2.5 text-[13px]" data-testid="lanes-add-row">
           {adding ? (
             <LaneForm action="Add" busy={saving} onCancel={() => setAdding(false)}
-              onKeep={async (name, look_for) => (await save({ ...at, add: { name, look_for } })) && setAdding(false)} />
+              onKeep={async (name, look_for, runs_on) => (await save({ ...at, add: { name, look_for, runs_on } })) && setAdding(false)} />
           ) : (
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
               <Button variant="ghost" size="sm" className="-ml-2" disabled={saving || own.length >= view.custom_max} onClick={() => setAdding(true)} data-testid="lanes-add">
@@ -290,17 +291,75 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
   )
 }
 
+// Set up from Settings (design.md section 33): This Mac's own setup, as Set up on its page. Whether the app sets
+// This Mac up at all (not demo data) is asked once.
+let appSetsUp: Promise<boolean> | null = null
+
+/** Opens This Mac's page on its setup, its state asked fresh so the checklist asks for a tool now used here that isn't
+ * there yet; undefined where the app can't set This Mac up (demo data). */
+function useSetUpHere(): (() => void) | undefined {
+  const open = useOpenMachine()
+  const [can, setCan] = useState(false)
+  useEffect(() => {
+    let live = true
+    void (appSetsUp ??= flow().setup.auto().catch(() => false)).then((v) => live && setCan(v))
+    return () => void (live = false)
+  }, [])
+  return can && open ? () => void flow().setup.state(true).catch(() => null).then(() => open(THIS_MAC)) : undefined
+}
+
+/** The Second look on This Mac (shared/models.ts secondLook), for the lanes that run on it, and its Set up: the tool
+ * it needs joins the ones used here, then This Mac's setup opens. Said at once; what failed says why. */
+function useSecondLook() {
+  const view = useResource(models, THIS_MAC, { every: null, arg: undefined }).value
+  const setUpHere = useSetUpHere()
+  const look = secondLook(view)
+  const [state, setState] = useState<{ doing: boolean; error: string | null }>({ doing: false, error: null })
+  const tool = look.setUp
+  const setUp = setUpHere && view && tool ? async () => {
+    setState({ doing: true, error: null })
+    if (!view.used.includes(tool)) {
+      const r = await flow().setModels(null, { tools: [...view.used, tool] })
+      if (!r.ok || !r.value) return setState({ doing: false, error: r.error ?? 'That was not saved.' })
+      models.seed(THIS_MAC, r.value, { own: true })
+    }
+    setState({ doing: false, error: null })
+    setUpHere()
+  } : undefined
+  return { ...look, title: AI_TOOLS.find((t) => t.id === tool)?.title ?? null, setUp, ...state }
+}
+
+/** Where a lane runs that runs on the Second look, in words: the tool, or that it needs a second one, with Set up. */
+function SecondLookLine({ says }: { says: string }) {
+  const look = useSecondLook()
+  if (look.ready) return <span className="text-[12px] text-muted" data-testid="lane-runs-on">{says}{look.on ? `: ${look.on}` : ''}</span>
+  return (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-needs" data-testid="lane-needs-second">
+      <span>Needs a second AI tool: a review skips it until one is set up</span>
+      {look.setUp && (
+        <>
+          <span aria-hidden>·</span>
+          <Button variant="link" className="h-auto p-0 text-[12px]" loading={look.doing} onClick={() => void look.setUp!()} data-testid="lane-set-up">
+            Set up {look.title}
+          </Button>
+        </>
+      )}
+      {look.error && <span className="text-failed">{look.error}</span>}
+    </span>
+  )
+}
+
 function LaneItem({ lane, on, last, busy, onToggle, onEdit, onRemove }: {
   lane: Lane; on: boolean; last: boolean; busy: boolean; onToggle: (on: boolean) => void
-  onEdit?: (edit: { name: string; look_for: string }) => Promise<boolean>; onRemove?: () => void
+  onEdit?: (edit: { name: string; look_for: string; runs_on: RunsOn }) => Promise<boolean>; onRemove?: () => void
 }) {
   const [editing, setEditing] = useState(false)
   const [removing, setRemoving] = useState(false)
   if (editing && onEdit) {
     return (
       <li className="px-4 py-2.5" data-testid="lane" data-lane={lane.id}>
-        <LaneForm action="Save" name={lane.name} lookFor={lane.look_for ?? lane.says} busy={busy} onCancel={() => setEditing(false)}
-          onKeep={async (name, look_for) => (await onEdit({ name, look_for })) && setEditing(false)} />
+        <LaneForm action="Save" name={lane.name} lookFor={lane.look_for ?? lane.says} runsOn={lane.runs_on} busy={busy} onCancel={() => setEditing(false)}
+          onKeep={async (name, look_for, runs_on) => (await onEdit({ name, look_for, runs_on })) && setEditing(false)} />
       </li>
     )
   }
@@ -312,6 +371,7 @@ function LaneItem({ lane, on, last, busy, onToggle, onEdit, onRemove }: {
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className={cn('font-medium', !on && 'text-muted')}>{lane.name}{lane.custom && <span className="ml-1.5 text-[12px] font-normal text-muted">Yours</span>}</span>
           <span className="line-clamp-2 text-[12px] text-muted">{lane.says}</span>
+          {lane.runs_on === 'second' && <SecondLookLine says="Runs on the Second look" />}
         </span>
       </label>
       {onEdit && onRemove && (removing ? (
@@ -330,14 +390,16 @@ function LaneItem({ lane, on, last, busy, onToggle, onEdit, onRemove }: {
   )
 }
 
-function LaneForm({ action, name: name0 = '', lookFor: look0 = '', busy, onKeep, onCancel }: {
-  action: string; name?: string; lookFor?: string; busy: boolean
-  onKeep: (name: string, lookFor: string) => Promise<unknown>; onCancel: () => void
+function LaneForm({ action, name: name0 = '', lookFor: look0 = '', runsOn: on0 = 'main', busy, onKeep, onCancel }: {
+  action: string; name?: string; lookFor?: string; runsOn?: RunsOn; busy: boolean
+  onKeep: (name: string, lookFor: string, runsOn: RunsOn) => Promise<unknown>; onCancel: () => void
 }) {
   const [name, setName] = useState(name0)
   const [look, setLook] = useState(look0)
+  const [runsOn, setRunsOn] = useState<RunsOn>(on0)
+  const main = secondLook(useResource(models, THIS_MAC, { every: null, arg: undefined }).value).main
   const ready = name.trim() && look.trim()
-  const keep = () => ready && void onKeep(name.trim(), look.trim())
+  const keep = () => ready && void onKeep(name.trim(), look.trim(), runsOn)
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="lane-form"
       onKeyDown={(e) => {
@@ -349,6 +411,19 @@ function LaneForm({ action, name: name0 = '', lookFor: look0 = '', busy, onKeep,
       <textarea className={cn(FIELD, 'resize-y')} rows={3} value={look} maxLength={1000} aria-label="What it looks for"
         placeholder="What it should look for, e.g. Every new public endpoint has a rate limit, and a test that hits it."
         onChange={(e) => setLook(e.target.value)} data-testid="lane-look-for" />
+      {/* Where it runs: the main reviewer, with Flow's own lanes, or the Second look's other model. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px]">
+        <span className="text-muted">Runs on</span>
+        <div className="segmented" role="radiogroup" aria-label="Runs on">
+          {([['main', 'Main reviewer'], ['second', 'Second look']] as const).map(([id, label]) => (
+            <button key={id} type="button" role="radio" aria-checked={runsOn === id} className={cn(runsOn === id && 'on')}
+              onClick={() => setRunsOn(id)} data-testid="lane-runs-on-pick" data-runs-on={id}>{label}</button>
+          ))}
+        </div>
+        {runsOn === 'main'
+          ? <span className="min-w-0 text-muted" data-testid="lane-runs-on">{main ? `On ${main}, with Flow's own lanes` : "With Flow's own lanes"}</span>
+          : <SecondLookLine says="Another model than the main reviewer's" />}
+      </div>
       <div className="flex items-center gap-2">
         <Button variant="default" size="sm" loading={busy} disabled={!ready} onClick={keep} kbd="⌘↵" data-testid="lane-keep">{action}</Button>
         <Button variant="ghost" size="sm" onClick={onCancel}>Cancel</Button>

@@ -6,6 +6,7 @@ import { describe, homePath, runtimeOf } from './checks'
 import type { DoctorItem } from './types'
 import { onlyEnded } from './signins'
 import { THIS_MACHINE } from './platform'
+import { AI_TOOLS_WHY, toolPart, type ToolId } from './models'
 
 export type SetupStepId = 'clt' | 'flow' | 'agents' | 'tools' | 'link' | 'containers' | 'github' | 'codex' | 'claude' | 'gemini' | 'identity' | 'rest'
 
@@ -107,14 +108,15 @@ export interface SetupApi {
 export const STEP_INFO: Record<SetupStepId, { title: string; why: string }> = {
   clt: { title: 'Command Line Tools', why: "Apple's developer tools. macOS installs them in its own window." },
   flow: { title: 'Flow', why: 'What runs your changes there.' },
-  agents: { title: 'AI tools', why: 'Which AI tools do you use? Flow sets up only those, and runs everything on them.' },
+  agents: { title: 'AI tools', why: AI_TOOLS_WHY },
   tools: { title: 'Developer tools', why: 'Your AI tools and what Flow uses with them, installed with Homebrew.' },
   link: { title: 'Flow skills for Claude and Codex', why: "Lets Claude and Codex use Flow's reviews and tests. Also adds flow to Terminal." },
   containers: { title: 'Containers', why: 'Each change runs its own copy of your software in containers.' },
   github: { title: 'GitHub', why: 'Flow opens pull requests and reads reviews as you.' },
-  codex: { title: 'Codex', why: 'Codex checks every change, with your OpenAI account.' },
-  claude: { title: 'Claude', why: 'Claude plans and builds, with your Anthropic account.' },
-  gemini: { title: 'Gemini', why: 'Gemini works with your Google account.' },
+  // An AI tool's sign-in says what that tool does on the machine (withPart); these are an older Flow's words.
+  codex: { title: 'Codex', why: toolPart('codex', null) },
+  claude: { title: 'Claude', why: toolPart('claude', null) },
+  gemini: { title: 'Gemini', why: toolPart('gemini', null) },
   identity: { title: 'Git identity', why: 'The name and email on the commits Flow makes for you.' },
   rest: { title: 'Optional checks', why: "These help but don't block." }
 }
@@ -205,7 +207,7 @@ export function setupState(p: SetupProbe, auto = true): SetupState {
   const linux = p.os === 'linux'
   const steps: SetupStep[] = ORDER.filter((id) => usedStep(id, items)).map((id) => {
     const list = by.get(id)!
-    const base = { id, ...(linux ? linuxInfo(id, p) : STEP_INFO[id]), items: list }
+    const base = { id, ...withPart(id, linux ? linuxInfo(id, p) : STEP_INFO[id], items), items: list }
     if (linux && p.unsupported) return { ...base, status: 'blocked', note: id === 'clt' ? 'Not supported' : undefined }
     if (id === 'clt' && linux) return p.clt ? { ...base, status: 'done', note: p.system ?? undefined } : { ...base, status: 'todo', note: `Installs ${p.packages ? packageWords(p.packages) : 'them'}. Your system asks for your password.` }
     if (id === 'clt') return { ...base, status: p.clt ? 'done' : 'todo' }
@@ -275,6 +277,12 @@ function usedWords(items: DoctorItem[]): string {
   return `You use ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]}.`
 }
 
+/** A step's words, with an AI tool's sign-in saying what that tool does there: its roles by Flow's rule (doctor's
+ * agents.chosen `roles`, models.ts toolPart), so they follow the person's settings, never a fixed mix. */
+function withPart(id: SetupStepId, info: { title: string; why: string }, items: DoctorItem[]): { title: string; why: string } {
+  return AI_STEPS.includes(id) ? { ...info, why: toolPart(id as ToolId, items.find((d) => d.id === 'agents.chosen')?.roles) } : info
+}
+
 /** Whether a step belongs on this machine's list: an AI tool's sign-in only for someone who uses that tool. */
 const usedStep = (id: SetupStepId, items: DoctorItem[]) => !AI_STEPS.includes(id) || usedTools(items).includes(id)
 
@@ -311,7 +319,7 @@ function remoteState(p: SetupProbe, r: RemoteFacts): SetupState {
   const mac = r.os === 'mac'
   const steps: SetupStep[] = REMOTE_ORDER.filter((id) => usedStep(id, items)).map((id) => {
     const list = by.get(id)!
-    const base = { id, ...remoteInfo(id, r), items: list }
+    const base = { id, ...withPart(id, remoteInfo(id, r), items), items: list }
     // On a Mac only the Command Line Tools need root (Homebrew installs as the person).
     const root = (s: SetupStep): SetupStep => (s.status === 'todo' && (!mac || id === 'clt') && needsPassword && ROOT_STEPS.includes(id) ? { ...s, password: true } : s)
     if (r.unsupported) return { ...base, status: 'blocked', note: id === 'clt' ? 'Not supported' : undefined }

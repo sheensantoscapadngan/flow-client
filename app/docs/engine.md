@@ -47,8 +47,9 @@ flow plan  -> interactive Claude session (plan-task skill) writes plan.md
            -> verdict revise: flow reopens the SAME session with the findings; loop until approve or plan unchanged
 flow approve -> refuses while open decisions or Fable has not approved; then (autopilot) runs flow run
 flow run   -> implement (headless Claude, implement-plan) -> deviations.md (may set blocked)
-           -> simplicity gate (Codex) up to 2 retries back to implement, then let through
-           -> 10 reviews in parallel (Codex and Claude) -> confirmation (Claude) -> review-fix loop
+           -> simplicity gate (Code review's tool) up to 2 retries back to implement, then let through
+           -> 10 reviews in parallel (on Code review's tool; Bugs, second look on another, the Second look's;
+              lib/flowrunners.py) -> confirmation (Code review's tool) -> review-fix loop
               (autofix rounds, ledger in state.json, rework alarm) -> delta reviews of fixes
            -> end-to-end test pass in a slot (headless Claude + Playwright MCP, live stream-json to stdout), the
               build's own pass only (build_test_due): a later run after new commits or a fix tests nothing and says

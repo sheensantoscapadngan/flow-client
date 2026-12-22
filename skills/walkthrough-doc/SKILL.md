@@ -1,6 +1,6 @@
 ---
 name: walkthrough-doc
-description: Write the parts of a change's walkthrough, unattended, that the Flow app shows so a reviewer can approve the change with conviction and leave real PR comments without reading the code line by line - what clients touch (the shifts someone who knew the product would notice, the inventory, screens, API contracts beside their nearest existing sibling, what changes for existing users, outputs), how it works (system-level diagrams per journey and the design choices with their alternatives), its rules (each before and after with its evidence), what changed underneath (database, routes, config, jobs, dependencies), how it feels (the states and words the test pass met), whether it can hurt the platform (every risk answered, the ones to decide with what each answer means), what is worth raising, and reference chapters for the detail. Codex then checks each part against the code, forming its own view first, and Claude revises what it flags or marks the disagreement. Used by `flow doc`, `flow run`, and `flow review`.
+description: Write the parts of a change's walkthrough, unattended, that the Flow app shows so a reviewer can approve the change with conviction and leave real PR comments without reading the code line by line - what clients touch (the shifts someone who knew the product would notice, the inventory, screens, API contracts beside their nearest existing sibling, what changes for existing users, outputs), how it works (system-level diagrams per journey and the design choices with their alternatives), its rules (each before and after with its evidence), what changed underneath (database, routes, config, jobs, dependencies), how it feels (the states and words the test pass met), whether it can hurt the platform (every risk answered, the ones to decide with what each answer means), what is worth raising, and reference chapters for the detail. The main reviewer then checks each part against the code in a session of its own, forming its own view first, and the writer revises what it flags or marks the disagreement. Used by `flow doc`, `flow run`, and `flow review`.
 ---
 
 # Walkthrough doc
@@ -758,7 +758,7 @@ field). End with the code list.
 
 ## Check
 
-You are Codex, checking a part another agent wrote, so that the reader can trust the walkthrough
+You are the check, in a session of your own, of a part another agent wrote, so that the reader can trust the walkthrough
 without opening the code. Be adversarial: assume any claim may be wrong until the code shows it, and assume
 the part left something out until the code shows it did not.
 
@@ -867,10 +867,10 @@ or changes. When no passage changed (the part was carried over), the second chec
 
 ## Revision
 
-Codex checked a part and flagged problems; rewrite the part to fix them. Codex can be wrong too, so
+The check went over a part and flagged problems; rewrite the part to fix them. The check can be wrong too, so
 check each issue against the code (and, for an outside service, its documentation) before acting:
 
-- `wrong`, and Codex is right: correct the claim. If the correction removes the reason for a point in
+- `wrong`, and the check is right: correct the claim. If the correction removes the reason for a point in
   Worth raising, drop or reword that point.
 - `missing`, and it is real: add it where it belongs in the part's shape, inside the part's word
   budget (edge cases go in a Details block, which the budget does not count): a client-facing change as an
@@ -886,7 +886,7 @@ check each issue against the code (and, for an outside service, its documentatio
   disputes, in exactly this shape, so the reader sees the disagreement and can check it:
 
   ```
-  > **Disputed:** Codex says <its claim, in a sentence>. Claude: <why the text stands, with the code reference>.
+  > **Disputed:** The check says <its claim, in a sentence>. The writer: <why the text stands, with the code reference>.
   ```
 
   Use it only for a real disagreement about the code, never for style or level of detail, which you
@@ -897,7 +897,7 @@ written. A part that ends with a JSON block keeps it, corrected the same way as 
 two still agree. Do not mention the check or what you changed, apart from Disputed notes. End your final
 message with the complete revised part between a line `<part>` and a line `</part>`, as for any part.
 
-The revision prompt can also list sentences that flow's writing check flagged: a long sentence, the passive voice, a vague word, an id or backticks in plain text, or one thing with two names. Reword those by the writing rules in the same pass, and change no fact. A flag on a title that names only who, or on a case for existing users with no title, is fixed by writing its `statement` in the JSON block (adding it when it is missing) by the rules' "Titles that say what changes"; a flag on a before or after about what the code schedules or calls, by saying what the person notices. Leave a sentence as it is when the flag is wrong, for example a quote of the product's own words. When Codex found nothing, the prompt says so; then change only the wording.
+The revision prompt can also list sentences that flow's writing check flagged: a long sentence, the passive voice, a vague word, an id or backticks in plain text, or one thing with two names. Reword those by the writing rules in the same pass, and change no fact. A flag on a title that names only who, or on a case for existing users with no title, is fixed by writing its `statement` in the JSON block (adding it when it is missing) by the rules' "Titles that say what changes"; a flag on a before or after about what the code schedules or calls, by saying what the person notices. Leave a sentence as it is when the flag is wrong, for example a quote of the product's own words. When the check found nothing, the prompt says so; then change only the wording.
 
 ## Trim
 
@@ -971,7 +971,7 @@ before anything is posted. Your final message is one JSON block and nothing else
 
 ## Follow-up check
 
-You are Codex, checking a follow-up assessment another agent wrote, so the user can trust each
+You are the check, in a session of your own, of a follow-up assessment another agent wrote, so the user can trust each
 verdict without opening the code. For every point it decides, read the code in this round's diff and
 the review threads, and report a problem when the status is wrong (it says `addressed` when the
 comment's problem is still there, `open` when a change answers it, `pushed-back` when the author did
@@ -982,7 +982,7 @@ Also report an `other_changes` entry that is wrong, and a change in the diff tha
 
 ## Follow-up revision
 
-Codex checked a follow-up assessment and flagged problems. Check each one against the code before
+The check went over a follow-up assessment and flagged problems. Check each one against the code before
 acting, as in Revision, fix the ones that hold, and output the complete corrected assessment JSON in
 the same shape, changing nothing else.
 
@@ -1033,7 +1033,7 @@ JSON block and nothing else, with `{"edits": []}` when nothing in this part chan
 {"edits": [{"op": "replace", "find": "exact text from the unit", "text": "the complete new unit", "reason": "One line on why.", "points": ["D3"]}, {"op": "insert_after", "find": "exact text from the unit before", "text": "- A new list item.", "reason": "...", "points": []}, {"op": "remove", "find": "exact text from the unit", "reason": "...", "points": ["D2"]}]}
 ```
 
-When Codex later flags a part in a follow-up round, the revision uses this same format: edits that fix
+When the check later flags a part in a follow-up round, the revision uses this same format: edits that fix
 only what the check found, with `reason` saying what was corrected. An issue you are sure is wrong
 gets an `insert_after` of the Revision section's Disputed blockquote after the unit it disputes.
 

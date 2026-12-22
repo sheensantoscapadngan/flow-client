@@ -10,7 +10,7 @@ with no title of its own), and a line that leans on context the reader lacks (`c
 "10s" or "3600.0 s", or a plain-text line that is only "Nothing" or "No output"; or a case for existing users whose
 before or after says what the code schedules or calls instead of what the person notices; the rules' "Lines that
 stand alone"). Names from the code are left to
-the writer and the walkthrough's Codex check: a column or a setting is often the name a reader needs. Flow gives
+the writer and the walkthrough's check: a column or a setting is often the name a reader needs. Flow gives
 a writer one revision pass with what it flags. A second miss is a note, never a stop, so a false alarm costs one
 short pass and nothing more.
 
