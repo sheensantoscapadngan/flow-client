@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { lastLine, resumedLine, resumeLine, toLast } from '@shared/attempt'
-import { workingNow } from '@shared/fleet'
 import { summarize } from '@shared/logic'
 import { active, toWorking } from '@shared/progress'
 import { reviewView } from '@shared/review'
@@ -108,7 +107,7 @@ describe('a stop the person chose, on the card', () => {
     expect(active(w)).toBe(false)
     const tile = summarize(chosen)!
     expect(tile.needsYou).toBe(summarize({ ...built, working: null } as TaskStatus)!.needsYou)
-    expect(workingNow(tile)).toBe(false)
+    expect(active(tile.working)).toBe(false)
     // A stop nobody chose still shows as stopped work.
     expect(toWorking(stoppedWork('finish', false))!.state).toBe('stopped')
     expect(active(toWorking(stoppedWork('finish', false)))).toBe(true)

@@ -114,7 +114,8 @@ test.describe('machines', () => {
     await expect(row('mini').getByTestId('machine-status')).toHaveText('2 to fix')
     await expect(row('build-box').getByTestId('machine-status')).toHaveText('Not reachable')
     // What each runs now, its cards by name (a review by its PR), and its load in one line: CPU, memory free of
-    // total, and what Flow runs there, each reading with a small bar that turns amber once nearly full.
+    // total, and how many of its cards Flow runs now with the room left, each reading with a small bar that turns amber
+    // once nearly full.
     await expect(row('inference-2').getByTestId('machine-work')).toHaveText('Building: Rate limit the login endpoint · Reviewing: PR #12')
     await expect(row('inference-2').getByTestId('machine-load')).toHaveText('CPU 88% · Memory 36 of 64 GB free · 2 running · room for 4 more')
     const meter = (id: string, kind: string) => row(id).locator(`[data-testid=machine-meter][data-kind=${kind}]`)
@@ -122,7 +123,8 @@ test.describe('machines', () => {
     await expect(meter('inference-2', 'cpu').getByTestId('meter-bar').locator('span')).toHaveClass(/bg-needs/)
     await expect(meter('inference-2', 'memory')).toHaveAttribute('data-high', 'false')
     await expect(meter('inference-2', 'memory').getByTestId('meter-bar').locator('span')).toHaveClass(/bg-muted/)
-    await expect(row('local').getByTestId('machine-load')).toHaveText(/^CPU 35% · Memory 9\.2 of 32 GB free · 1 running · room for 2 more$/)
+    // This Mac's cards wait for the person, though a copy of the app is still up there: nothing runs, room for 2 more.
+    await expect(row('local').getByTestId('machine-load')).toHaveText(/^CPU 35% · Memory 9\.2 of 32 GB free · 0 running · room for 2 more$/)
     await expect(row('mini').getByTestId('machine-load')).toHaveText('CPU 6% · Memory 1.4 of 16 GB free · 0 running · room for 2 more')
     await expect(meter('mini', 'memory')).toHaveAttribute('data-high', 'true')
     // Where each one's Flow stands, as flow home keeps it: up to date, waiting for the cards running there (never
@@ -165,6 +167,9 @@ test.describe('machines', () => {
     await expect(page.getByTestId('page-header')).toContainText('inference-2')
     await expect(detail.getByTestId('running-card')).toHaveCount(2)
     await expect(detail.getByTestId('running-card').first()).toContainText('Rate limit the login endpoint')
+    // Both run now: each is marked, and the words beside them and its Flow line count the same two.
+    await expect(detail.getByTestId('running-mark')).toHaveCount(2)
+    await expect(detail.getByTestId('machine-slots')).toHaveText('2 running · room for 4 more')
     // inference-2 runs an older Flow than this app: it is updated once its cards finish, with Update now meanwhile;
     // ready, so nothing to set up.
     await expect(detail.getByTestId('machine-flow-update')).toHaveText('Flow · Will update when 2 cards finish')
@@ -182,7 +187,7 @@ test.describe('machines', () => {
     // mini: what is wrong there, and its one thing to do.
     await row('mini').getByTestId('machine-name').click()
     await expect(page.getByTestId('machine-detail').getByTestId('problem')).toHaveText(['Codex account · Not signed in yet.Sign in', 'Containers · Installed, but not running.'])
-    await expect(page.getByTestId('running-none')).toHaveText('Nothing running here right now.')
+    await expect(page.getByTestId('running-none')).toHaveText('No cards here right now.')
     await page.getByTestId('back').click()
     // build-box: why it can't be reached, said once in a sentence; what ssh said only under Details. It offers Set up.
     await row('build-box').getByTestId('machine-name').click()
@@ -515,7 +520,8 @@ test.describe('update', () => {
   })
 
   test('a machine on an older Flow waits for its cards; Update now asks first while they run, then puts it on this app’s', async () => {
-    // A card placed on inference-2, so it has one more running there to wait for and Update now to ask about.
+    // A card placed on inference-2 that waits for the person (planning, a decision open): nothing runs for it, so
+    // neither the update nor Update now waits for it, only for the cards Flow runs there.
     await page.getByTestId('nav-build').click()
     await page.getByTestId('new').click()
     const dialog = page.getByTestId('new-card')
@@ -527,16 +533,18 @@ test.describe('update', () => {
     await page.getByTestId('nav-machine').click()
     await page.locator('[data-testid="machine-row"][data-machine="inference-2"]').getByTestId('machine-name').click()
     const row = page.getByTestId('machine-detail')
-    await expect(row.getByTestId('machine-flow-update')).toHaveText('Flow · Will update when 3 cards finish')
+    await expect(row.getByTestId('machine-flow-update')).toHaveText('Flow · Will update when 2 cards finish')
+    await expect(row.getByTestId('running-card')).toHaveCount(3)
+    await expect(row.getByTestId('machine-slots')).toHaveText('2 running · room for 4 more')
     await row.getByTestId('machine-update').click()
     const confirm = page.getByTestId('update-confirm')
     await expect(confirm).toContainText('Update Flow on inference-2 now?')
-    // The demo's own change and review there, and the one just made.
-    await expect(confirm).toContainText('login-rate-limit, review-search-filters, export-invoices-as-pdf are running there.')
+    // The demo's own change and review there, which Flow runs now.
+    await expect(confirm).toContainText('login-rate-limit, review-search-filters are running there.')
     await shot(app, page, 'update-confirm')
     await confirm.getByRole('button', { name: 'Cancel' }).click()
     await expect(confirm).toHaveCount(0)
-    await expect(row.getByTestId('machine-flow-update')).toHaveText('Flow · Will update when 3 cards finish')
+    await expect(row.getByTestId('machine-flow-update')).toHaveText('Flow · Will update when 2 cards finish')
     await row.getByTestId('machine-update').click()
     await page.getByTestId('update-confirm-ok').click()
     await expect(row.getByTestId('machine-flow-update')).toHaveText('Flow · Up to date', { timeout: 15_000 })

@@ -927,7 +927,7 @@ export class FixtureSource implements DataSource {
     return this.demoMocks.report('app')
   }
   private get machinesDemo(): DemoMachines {
-    return (this.demoMachines ??= DemoMachines.fromEnv(this.speed, (req, onLine) => this.createCard({ ...req, machine: undefined }, onLine)))
+    return (this.demoMachines ??= DemoMachines.fromEnv(this.speed, (req, onLine) => this.createCard({ ...req, machine: undefined }, onLine), () => this.tasks()))
   }
 
   machines() {

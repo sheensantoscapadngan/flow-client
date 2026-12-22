@@ -1,11 +1,11 @@
 // A machine's own page, This Mac's (views/Machine.tsx) and another machine's (Machines.tsx RemoteMachine), built from
 // the same parts (design.md section 13): a head that says what the machine is and how it is, its checks (what needs
 // the person as rows of their own with the one thing that fixes each, everything else one quiet line that opens to
-// the areas), and what runs there now with how loaded it is (CPU and memory as small meters). One status vocabulary
-// throughout (shared/health.ts).
+// the areas), and its cards with what runs there now and how loaded it is (CPU and memory as small meters). One status
+// vocabulary throughout (shared/health.ts).
 import { Check, ChevronRight, GitPullRequest, Hammer } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { workingNow, type MachineWork } from '../../../shared/fleet'
+import { runsNow, type MachineWork } from '../../../shared/fleet'
 import { capacityLine, loadMeters, slotsLine, type Capacity, type LoadMeter } from '../../../shared/machines'
 import { BUILD_STAGES, columnOf, REVIEW_STAGES } from '../../../shared/stages'
 import type { HealthTone } from '../../../shared/health'
@@ -143,14 +143,15 @@ const SEP = <span className="text-faint"> · </span>
 /**
  * How loaded a machine is, in one line that never wraps, each reading with its small bar after it: "CPU 35% ▬ · Memory
  * 9.2 of 32 GB free ▬ · 2 running · room for 4 more" (shared/machines.ts capacityLine, also its tooltip, for a window
- * too narrow for all of it). Nothing when the engine says nothing.
+ * too narrow for all of it), what runs counted from its cards (`work`, the ones its row lists). Nothing when the
+ * engine says nothing.
  */
-export function LoadLine({ capacity, className }: { capacity: Capacity | null | undefined; className?: string }) {
+export function LoadLine({ capacity, work, className }: { capacity: Capacity | null | undefined; work: MachineWork; className?: string }) {
   const meters = loadMeters(capacity)
-  const slots = slotsLine(capacity)
+  const slots = slotsLine(capacity, work.running)
   if (!meters.length && !slots) return null
   return (
-    <div className={cn('truncate text-xs text-muted', className)} title={capacityLine(capacity)} data-testid="machine-load">
+    <div className={cn('truncate text-xs text-muted', className)} title={capacityLine(capacity, work.running)} data-testid="machine-load">
       {meters.map((m, i) => (
         <span key={m.kind} data-testid="machine-meter" data-kind={m.kind} data-high={m.high} title={m.high ? 'Nearly full' : undefined}>
           {i > 0 && SEP}
@@ -182,16 +183,17 @@ function LoadMeters({ meters }: { meters: LoadMeter[] }) {
 }
 
 /**
- * What a machine runs now, each opening its card, with how loaded it is: what Flow runs there on the right, and its CPU
- * and memory as small meters over the list; one quiet line when nothing runs.
+ * The cards on a machine, each opening its card and marked while Flow runs it, with how loaded the machine is: how many
+ * of them run and the room left on the right, and its CPU and memory as small meters over the list; one quiet line
+ * when it has none. What runs is counted once (`work`), so the marks and the words on the right can't disagree.
  */
 export function RunningHere({ work, capacity, onOpenCard }: { work: MachineWork; capacity?: Capacity | null; onOpenCard: (t: TaskSummary) => void }) {
   const cards = [...work.builds, ...work.reviews]
   const stage = (t: TaskSummary) => [...BUILD_STAGES, ...REVIEW_STAGES].find((s) => s.id === columnOf(t))?.label ?? ''
-  const slots = slotsLine(capacity)
+  const slots = slotsLine(capacity, work.running)
   const meters = loadMeters(capacity)
   return (
-    <Section title="Running here" testid="running-here"
+    <Section title="Cards here" testid="running-here"
       aside={slots && <span className="min-w-0 truncate text-[12px] text-muted" data-testid="machine-slots">{slots}</span>}>
       {meters.length > 0 && <LoadMeters meters={meters} />}
       {cards.length ? (
@@ -201,14 +203,14 @@ export function RunningHere({ work, capacity, onOpenCard }: { work: MachineWork;
               className="flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-2.5 px-4 py-2 text-left outline-none transition-colors duration-150 ease-out hover:bg-hover focus-visible:bg-hover [&_svg]:size-4 [&_svg]:flex-none [&_svg]:text-muted">
               {t.kind === 'review' ? <GitPullRequest aria-label="Review" /> : <Hammer aria-label="Change" />}
               <span className="min-w-0 flex-1 truncate text-[13px]">{t.title || t.name}</span>
-              {workingNow(t) && <span className="size-1.5 flex-none animate-pulse rounded-full bg-running" title="Working now" aria-label="Working now" />}
+              {runsNow(t) && <span className="size-1.5 flex-none animate-pulse rounded-full bg-running" title="Running now" aria-label="Running now" data-testid="running-mark" />}
               <span className="flex-none text-xs text-muted">{t.kind === 'review' && t.pr ? `PR #${t.pr.number} · ` : ''}{stage(t)}</span>
             </button>
           ))}
         </div>
       ) : (
         <p className="m-0 rounded-[10px] border border-dashed border-border px-4 py-3 text-[13px] text-muted" data-testid="running-none">
-          Nothing running here right now.
+          No cards here right now.
         </p>
       )}
     </Section>

@@ -61,21 +61,31 @@ describe('the registry', () => {
   })
 
   it('says how loaded a machine is in one line: CPU, memory free of total, and what Flow runs there', () => {
-    expect(capacityLine({ ...m().capacity, cpu_percent: 35.4, memory: { total: 32 * GB, available: 9.2 * GB } }))
+    expect(capacityLine({ ...m().capacity, cpu_percent: 35.4, memory: { total: 32 * GB, available: 9.2 * GB } }, 2))
       .toBe('CPU 35% · Memory 9.2 of 32 GB free · 2 running · room for 4 more')
     // Never "load 1.0", and never "Busy": the percentage says it (QA fresh P11).
-    expect(capacityLine({ ...m().capacity, cpus: 8, load: [8.4, 6, 5], cpu_percent: 97 })).toBe('CPU 97% · Memory 36 of 64 GB free · 2 running · room for 4 more')
+    expect(capacityLine({ ...m().capacity, cpus: 8, load: [8.4, 6, 5], cpu_percent: 97 }, 2)).toBe('CPU 97% · Memory 36 of 64 GB free · 2 running · room for 4 more')
     // A Flow too old to measure its processors leaves CPU out; nothing is worked out from the load average.
-    expect(capacityLine(m().capacity)).toBe('Memory 36 of 64 GB free · 2 running · room for 4 more')
-    expect(capacityLine({ slots: [{ repo: 'a', in_use: 1, total: 3 }, { repo: 'b', in_use: 0, total: 2 }], memory: { total: 8 * GB, available: 3.5 * GB } }))
+    expect(capacityLine(m().capacity, 2)).toBe('Memory 36 of 64 GB free · 2 running · room for 4 more')
+    expect(capacityLine({ slots: [{ repo: 'a', in_use: 1, total: 3 }, { repo: 'b', in_use: 0, total: 2 }], memory: { total: 8 * GB, available: 3.5 * GB } }, 1))
       .toBe('Memory 3.5 of 8.0 GB free · 1 running · room for 4 more')
     // Never the engine's word for it.
-    expect(capacityLine({ slots: [{ repo: 'a', in_use: 3, total: 3 }] })).toBe('3 running · Full')
-    expect(capacityLine({ slots: [{ repo: 'a', in_use: null, total: 3 }] })).toBe('')
-    expect(capacityLine({ cpu_percent: 0 })).toBe('CPU 0%')
-    expect(capacityLine(null)).toBe('')
-    expect(slotsLine({ slots: [{ repo: 'a', in_use: 4, total: 3 }] })).toBe('4 running · Full')
-    expect(slotsLine(undefined)).toBe('')
+    expect(capacityLine({ slots: [{ repo: 'a', in_use: 3, total: 3 }] }, 3)).toBe('3 running · Full')
+    expect(capacityLine({ slots: [{ repo: 'a', in_use: null, total: 3 }] }, 1)).toBe('')
+    expect(capacityLine({ cpu_percent: 0 }, 0)).toBe('CPU 0%')
+    expect(capacityLine(null, 0)).toBe('')
+    expect(slotsLine({ slots: [{ repo: 'a', in_use: 4, total: 3 }] }, 4)).toBe('4 running · Full')
+    expect(slotsLine(undefined, 2)).toBe('')
+  })
+
+  it('counts what runs from the cards, never from the copies of the app in use: those say only the room left', () => {
+    // A copy of the app still running with no card running (one waiting for the person, or started by hand): nothing
+    // runs, and it takes one place of three.
+    expect(slotsLine({ slots: [{ repo: 'a', in_use: 1, total: 3 }] }, 0)).toBe('0 running · room for 2 more')
+    // Cards running that hold no copy yet (planning, reviewing): they run, and the room is all there.
+    expect(slotsLine({ slots: [{ repo: 'a', in_use: 0, total: 3 }] }, 2)).toBe('2 running · room for 3 more')
+    // Every copy in use by cards waiting for the person: full, with nothing running.
+    expect(slotsLine({ slots: [{ repo: 'a', in_use: 3, total: 3 }] }, 0)).toBe('0 running · Full')
   })
 
   it('fills each bar by how full it is, amber from 85% CPU or under a tenth of the memory free', () => {

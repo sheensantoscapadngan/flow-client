@@ -201,23 +201,27 @@ export function loadMeters(c: Capacity | null | undefined): LoadMeter[] {
 }
 
 /**
- * What Flow runs there, in words: "2 running · room for 4 more", "3 running · Full". The engine's slots are never
- * named: to the person a machine runs things and has room or not. Empty when the engine can't tell.
+ * What Flow runs there and the room it has, in words: "2 running · room for 4 more", "3 running · Full". What runs is
+ * `running`, how many of the machine's cards Flow runs a command for now (shared/fleet.ts workOn, the cards its page
+ * and row list), never the engine's slots in use: those are copies of the app, which a card waiting for the person
+ * keeps running, so they say only how much room is left. The slots are never named: to the person a machine runs
+ * things and has room or not. Empty when the engine can't tell the room.
  */
-export function slotsLine(c: Capacity | null | undefined): string {
+export function slotsLine(c: Capacity | null | undefined, running: number): string {
   const slots = (c?.slots ?? []).filter((s) => s.in_use !== null && s.in_use !== undefined)
   if (!slots.length) return ''
   const used = slots.reduce((n, s) => n + (s.in_use ?? 0), 0)
   const total = slots.reduce((n, s) => n + s.total, 0)
-  return used >= total ? `${used} running · Full` : `${used} running · room for ${total - used} more`
+  return used >= total ? `${running} running · Full` : `${running} running · room for ${total - used} more`
 }
 
 /**
  * One line of how loaded a machine is: its processors, its memory and what Flow runs there ("CPU 35% · Memory 9.2 of
- * 32 GB free · 2 running · room for 4 more"). Only what the engine reports; never "load 2.1" (QA fresh P11).
+ * 32 GB free · 2 running · room for 4 more"; `running` as slotsLine). Only what the engine reports; never "load 2.1"
+ * (QA fresh P11).
  */
-export function capacityLine(c: Capacity | null | undefined): string {
-  return [...loadMeters(c).map((m) => `${m.label} ${m.value}`), slotsLine(c)].filter(Boolean).join(' · ')
+export function capacityLine(c: Capacity | null | undefined, running: number): string {
+  return [...loadMeters(c).map((m) => `${m.label} ${m.value}`), slotsLine(c, running)].filter(Boolean).join(' · ')
 }
 
 // The doctor's ids, said the way This Mac says them.

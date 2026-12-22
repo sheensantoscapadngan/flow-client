@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  attention, boardMachines, cardEngine, cardShort, LOCAL, localStatus, machineIdOf, onMachine, remoteStatus, runsOn, updateToUse, workOn
+  attention, boardMachines, cardEngine, cardShort, LOCAL, localStatus, machineIdOf, onMachine, remoteStatus, runsNow, runsOn, updateToUse, workOn
 } from '../../src/shared/fleet'
-import type { MachineEntry } from '../../src/shared/machines'
+import { slotsLine, type MachineEntry } from '../../src/shared/machines'
 import type { TaskSummary } from '../../src/shared/types'
 
 const GB = 2 ** 30
@@ -17,7 +17,6 @@ const t = (name: string, over: Partial<TaskSummary> = {}): TaskSummary => ({
   name, kind: 'build', pr: null, title: name, branch: name, worktree: '', phase: 'planning' as TaskSummary['phase'], needsYou: 0,
   running: false, progress: 0, ...over
 })
-const working = { command: 'run', phase: 'run', step: 1, of: 3, label: 'Building', steps: [], count: null, state: 'running' } as unknown as TaskSummary['working']
 
 describe('what runs where', () => {
   it('a card with no machine runs on this Mac; another by its id, host or name', () => {
@@ -32,9 +31,9 @@ describe('what runs where', () => {
     expect(machineIdOf(t('a', { machine: 'old-box' }), [here])).toBe('old-box')
   })
 
-  it("a machine's work: its unfinished changes and reviews, and how many are working now", () => {
+  it("a machine's work: its unfinished changes and reviews, and how many Flow runs now", () => {
     const tasks = [
-      t('org-name', { title: 'Org name required', machine: 'inference-2', working }),
+      t('org-name', { title: 'Org name required', machine: 'inference-2', running: true }),
       t('pr-123', { kind: 'review', title: 'Fix login', machine: 'inference-2', pr: { url: 'u', number: 123, title: null, state: 'open' } }),
       t('merged', { machine: 'inference-2', done: { finished: '2026-12-01' } as TaskSummary['done'] }),
       t('local-one')
@@ -42,10 +41,35 @@ describe('what runs where', () => {
     const w = workOn(m(), tasks)
     expect(w.builds.map((x) => x.name)).toEqual(['org-name'])
     expect(w.reviews.map(cardShort)).toEqual(['PR #123'])
-    expect(w.working).toBe(1)
+    expect(w.running).toBe(1)
     expect(workOn(here, tasks).builds.map((x) => x.name)).toEqual(['local-one'])
-    expect(workOn(here, undefined)).toEqual({ builds: [], reviews: [], working: 0 })
+    expect(workOn(here, undefined)).toEqual({ builds: [], reviews: [], running: 0 })
     expect(cardShort(t('x', { title: '' }))).toBe('x')
+  })
+
+  it('what runs on a machine is counted once, from its cards: its page, its row and their marks never disagree', () => {
+    // Copies of the app in use (slots) say nothing of what runs: one left running with no card on the machine, one kept
+    // by a card waiting for the person, all of them in use with nothing running, or none with two cards running.
+    const machines = [m({ capacity: { slots: [{ repo: 'app', in_use: 1, total: 3 }] } }), m(), m({ capacity: { slots: [{ repo: 'app', in_use: 6, total: 6 }] } }),
+      m({ capacity: { slots: [{ repo: 'app', in_use: 0, total: 6 }] } })]
+    const boards: TaskSummary[][] = [
+      [],
+      [t('waits', { machine: 'inference-2' })],
+      [t('a', { machine: 'inference-2', running: true }), t('b', { kind: 'review', machine: 'inference-2', running: true }), t('c', { machine: 'inference-2' })],
+      // A finished card's cleanup, or a card on another machine, is not this machine's work.
+      [t('gone', { machine: 'inference-2', running: true, done: { finished: '2026-12-01' } as TaskSummary['done'] }), t('there', { machine: 'mini', running: true })]
+    ]
+    for (const machine of machines) {
+      for (const tasks of boards) {
+        const work = workOn(machine, tasks)
+        const cards = [...work.builds, ...work.reviews]
+        // The marks on the cards listed, and the words beside them, count the same cards.
+        const said = Number(/^(\d+) running/.exec(slotsLine(machine.capacity, work.running))?.[1])
+        expect(said).toBe(cards.filter(runsNow).length)
+        // No cards here is nothing running, whatever copies of the app are up.
+        if (!cards.length) expect(said).toBe(0)
+      }
+    }
   })
 })
 
