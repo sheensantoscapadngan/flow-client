@@ -8829,7 +8829,16 @@ def review_actions_test():
             out = e.flow("comments", "--draft-only")
             check("nothing posted" in out and not os.path.exists(e.count + "/posted-reviews")
                   and os.path.exists(task + "/review-comments.md"), "flow comments --draft-only drafts and posts nothing")
+            # The app keeps an edited draft's text until a status read after the edit's answer that Flow does not mark
+            # as being built again (app/src/shared/resource.ts `answered`): that read shows the edit, or says it is
+            # behind, even with a status built just before the edit.
+            api_call(base, token, "/api/tasks/review-feature")
             code, c = api_call(base, token, "/api/tasks/review-feature/comments/1", "PUT", {"body": "Edited in the app."})
+            _, after = api_call(base, token, "/api/tasks/review-feature")
+            shown = [x.get("body") for x in (after.get("comments") or {}).get("drafts") or []][:1]
+            check(shown == ["Edited in the app."] or after.get("stale") is True,
+                  "a status read after a draft is edited shows the edit, or says it is being built again (%r, stale %r)"
+                  % (shown, after.get("stale")))
             code2, _ = api_call(base, token, "/api/tasks/review-feature/comments/99", "PUT", {"body": "x"})
             d = json.loads(e.flow("status", "--json"))
             check(code == 200 and c["body"] == "Edited in the app." and code2 == 409
