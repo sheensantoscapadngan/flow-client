@@ -7,7 +7,7 @@
 // its AI tools, and what runs there.
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { choiceFor, choiceLine, choiceSays, laneRepos, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView, type LaneRunsOn } from '../../../shared/lanes'
+import { choiceFor, choiceLine, choiceSays, laneRepos, onSecondLook, skippedHere, toggled, type Lane, type LaneScope, type LanesPatch, type LanesView, type LaneRunsOn } from '../../../shared/lanes'
 import { AI_TOOLS, secondLook, wholeModels, type ModelsView } from '../../../shared/models'
 import type { MachineEntry } from '../../../shared/machines'
 import type { TestingSettings } from '../../../shared/unblock'
@@ -260,6 +260,7 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
             )}
           </div>
           <span className="text-[12px] text-muted" data-testid="lanes-preset-says">{choiceSays(view, choice)}</span>
+          <SkippedHere lanes={onSecondLook(view, choice)} />
         </li>
         <DisclosureRow open={open} onToggle={() => setLanesOpen(!open)} label="Choose lanes one by one"
           detail={`${choice.on.length} of ${view.lanes.length} on`} testid="lanes-one-by-one" />
@@ -333,9 +334,22 @@ function useSecondLook() {
 function SecondLookLine({ says }: { says: string }) {
   const look = useSecondLook()
   if (look.ready) return <span className="text-[12px] text-muted" data-testid="lane-runs-on">{says}{look.on ? `: ${look.on}` : ''}</span>
+  return <NeedsSecond look={look} says="Needs a second AI tool: a review skips it until one is set up" testid="lane-needs-second" />
+}
+
+/** Under the presets, with the lanes one by one closed or open: the lanes chosen that a review skips here, for want of
+ * a second AI tool, with Set up. */
+function SkippedHere({ lanes }: { lanes: Lane[] }) {
+  const look = useSecondLook()
+  if (look.ready || !lanes.length) return null
+  return <NeedsSecond look={look} says={skippedHere(lanes)} testid="lanes-skipped" />
+}
+
+/** That something needs a second AI tool, in words, with Set up. */
+function NeedsSecond({ look, says, testid }: { look: ReturnType<typeof useSecondLook>; says: string; testid: string }) {
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-needs" data-testid="lane-needs-second">
-      <span>Needs a second AI tool: a review skips it until one is set up</span>
+    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-needs" data-testid={testid}>
+      <span>{says}</span>
       {look.setUp && (
         <>
           <span aria-hidden>·</span>

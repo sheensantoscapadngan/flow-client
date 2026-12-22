@@ -86,6 +86,20 @@ export function choiceSays(view: LanesView, c: LaneChoice): string {
   return view.presets.find((p) => p.id === c.preset)?.says ?? `${c.on.length} ${c.on.length === 1 ? 'lane' : 'lanes'}, picked one by one.`
 }
 
+/** The lanes a choice runs on the Second look (Bugs, second look, and one's own set there), which a review skips where
+ * no second AI tool is set up (shared/models.ts secondLook). */
+export function onSecondLook(view: LanesView, c: LaneChoice): Lane[] {
+  return view.lanes.filter((l) => l.runs_on === 'second' && c.on.includes(l.id))
+}
+
+/** What Settings says under the presets when those lanes can't run here, so it shows without opening the lanes one by
+ * one: "Bugs, second look needs a second AI tool: a review skips it until one is set up". */
+export function skippedHere(lanes: Lane[]): string {
+  if (lanes.length === 1) return `${lanes[0].name} needs a second AI tool: a review skips it until one is set up`
+  const more = lanes.length - 1
+  return `${lanes[0].name} and ${more} more ${more === 1 ? 'lane' : 'lanes'} need a second AI tool: a review skips them until one is set up`
+}
+
 /** The repositories Settings offers a choice for: each card's, by GitHub's owner/name when it has one, else its
  * folder's name (the engine matches either); a folder that is one of those owner/names' last part goes with it. */
 export function laneRepos(tasks: { repo?: string | null; pr?: { url: string } | null; repos?: { name: string; github: string | null }[] }[]): string[] {

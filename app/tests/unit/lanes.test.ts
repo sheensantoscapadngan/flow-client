@@ -1,9 +1,10 @@
 // Review lanes (design.md section 34): what runs when nobody chose, as the demo serves it from the engine's own view,
-// and how a choice is said on Settings: a preset by its name and line, lanes picked one by one as Custom.
+// and how a choice is said on Settings: a preset by its name and line, lanes picked one by one as Custom, and the
+// lanes chosen that need a second AI tool.
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DemoLanes } from '../../src/main/fixtures-lanes'
-import { choiceFor, choiceLine, choiceSays } from '@shared/lanes'
+import { choiceFor, choiceLine, choiceSays, onSecondLook, skippedHere } from '@shared/lanes'
 
 const fixtures = join(import.meta.dirname, '..', '..', 'fixtures')
 const STANDARD = ['review-bugs', 'review-bugs-codex', 'gate', 'review-security', 'review-impact', 'review-robustness', 'review-cross-repo']
@@ -48,5 +49,23 @@ describe('how a choice is said', () => {
     expect([repo.own, choiceLine(v, repo), choiceSays(v, repo)]).toEqual([false, 'Custom', '2 lanes, picked one by one.'])
     const one = demo.set({ on: ['review-security'] }, [])
     expect(choiceSays(one, one.default)).toBe('1 lane, picked one by one.')
+  })
+})
+
+describe('the lanes chosen that need a second AI tool', () => {
+  it('are the ones on the Second look that the choice runs, named under the presets', () => {
+    const demo = new DemoLanes(fixtures)
+    const v = demo.view([])
+    // Standard runs Bugs, second look: with one AI tool, a review skips it, and Settings says so by its name.
+    expect(onSecondLook(v, v.default).map((l) => l.id)).toEqual(['review-bugs-codex'])
+    expect(skippedHere(onSecondLook(v, v.default))).toBe('Bugs, second look needs a second AI tool: a review skips it until one is set up')
+    // Quick doesn't run it: nothing to say.
+    const quick = demo.set({ preset: 'quick' }, [])
+    expect(onSecondLook(quick, quick.default)).toEqual([])
+    // A lane of one's own set there, on as well, is counted with it.
+    demo.set({ preset: 'standard' }, [])
+    const own = demo.set({ add: { name: 'Feature flags', look_for: 'New behaviour sits behind a flag.', runs_on: 'second' } }, [])
+    expect(onSecondLook(own, own.default).map((l) => l.id)).toEqual(['review-bugs-codex', 'review-lane-feature-flags'])
+    expect(skippedHere(onSecondLook(own, own.default))).toBe('Bugs, second look and 1 more lane need a second AI tool: a review skips them until one is set up')
   })
 })

@@ -248,6 +248,8 @@ test('Settings\' Review lanes: presets first, the lanes one by one on demand, Cu
     await expect(lanes.getByTestId('lanes-choice')).toHaveText('Standard, unless a repository has its own')
     await expect(oneByOne).toHaveAttribute('aria-expanded', 'false')
     await expect(oneByOne).toHaveText(/^Choose lanes one by one · 7 of 12 on\s*Show$/)
+    // With a second AI tool set up, nothing chosen is skipped here.
+    await expect(lanes.getByTestId('lanes-skipped')).toHaveCount(0)
     await expect(lanes.getByTestId('lane')).toHaveCount(0)
     await expect(lanes.getByTestId('lanes-add')).toHaveCount(0)
     await shot(app, page, 'standard', 'lanes')
@@ -365,6 +367,9 @@ test('Settings with one AI tool: no Second look row, and the lanes that need one
     await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Default', 'Building', 'Testing', 'Plan review', 'Code review', 'Write-ups'])
     const lanes = page.getByTestId('lanes')
     const second = lanes.locator('[data-testid=lane][data-lane=review-bugs-codex]')
+    // Without opening anything: Standard runs Bugs, second look, and it says, under the presets, that it won't run here.
+    await expect(lanes.getByTestId('lanes-one-by-one')).toHaveAttribute('aria-expanded', 'false')
+    await expect(lanes.getByTestId('lanes-presets').getByTestId('lanes-skipped')).toHaveText('Bugs, second look needs a second AI tool: a review skips it until one is set up')
     await lanes.getByTestId('lanes-one-by-one').click()
     await expect(second.getByTestId('lane-needs-second')).toHaveText('Needs a second AI tool: a review skips it until one is set up')
     // It stays a choice: its checkbox is never disabled for it.
@@ -380,6 +385,12 @@ test('Settings with one AI tool: no Second look row, and the lanes that need one
     await lanes.getByTestId('lane-keep').click()
     const own = lanes.locator('[data-testid=lane][data-lane=review-lane-feature-flags]')
     await expect(own.getByTestId('lane-needs-second')).toHaveText('Needs a second AI tool: a review skips it until one is set up')
+    await expect(lanes.getByTestId('lanes-skipped')).toHaveText('Bugs, second look and 1 more lane need a second AI tool: a review skips them until one is set up')
+    // Quick runs neither: nothing is skipped, and the line goes.
+    await lanes.locator('[data-testid=lanes-preset][data-preset=quick]').click()
+    await expect(lanes.getByTestId('lanes-skipped')).toHaveCount(0)
+    await lanes.locator('[data-testid=lanes-preset][data-preset=standard]').click()
+    await expect(lanes.getByTestId('lanes-skipped')).toBeVisible()
     await shot(app, page, 'one-tool', 'lanes')
   } finally {
     await closeApp(app)

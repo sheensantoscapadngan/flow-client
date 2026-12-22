@@ -5601,9 +5601,10 @@ below, `agents.default`, else the primary tool (Claude, else Codex, else Gemini,
   rows of one tool can't be told apart, and one provider's models share their blind spots. It runs on its setting when
   that tool is used, installed and not Code review's, else on the first such tool (Claude, Codex, Gemini); with none,
   nothing runs it. The Models page leaves its row out then; Settings' lane list says "Needs a second AI tool" under
-  each lane that runs there, with Set up; and a review lists those lanes as not run, with why ("it needs a second AI
-  tool, and none is set up here", the stage's `skipped_code` "second_tool"), in its progress and in the terminal. Such a
-  lane is owed nothing until a second tool is set up, then runs at the next review.
+  each lane that runs there, with Set up, and the presets' line names the chosen ones (section 34); and a review lists
+  those lanes as not run, with why ("it needs a second AI tool, and none is set up here", the stage's `skipped_code`
+  "second_tool"), in its progress and in the terminal. Such a lane is owed nothing until a second tool is set up, then
+  runs at the next review.
 - Every other second-opinion step follows that rule, in one place: the walkthrough's checks (`doc-check-*`,
   `followup-check`) and the triage briefs are Code review's, and the walk's prepared chapters Default's. Nothing picks
   a tool by its name any more (no `on_codex`, no Codex default in Prefetch).
@@ -5756,6 +5757,10 @@ Flow's own lanes") or *Second look* ("Another model than the main reviewer's: Cl
 line ("Runs on the Second look: Claude Code"). Where no tool other than Code review's is set up, that line reads
 "Needs a second AI tool: a review skips it until one is set up · Set up Codex", in words, never a disabled checkbox:
 it can stay on, and a review lists it as not run, with why. Set up adds the tool to This Mac's and opens its setup.
+The lanes one by one are closed at first, so the same is said under the presets for the lanes the choice runs there
+("Bugs, second look needs a second AI tool: a review skips it until one is set up · Set up Codex"; with more, "… and
+1 more lane need …"; `shared/lanes.ts` `onSecondLook`, `skippedHere`): a person with one AI tool on Standard sees
+that a lane of it won't run here without opening anything. A choice that runs none there (Quick) says nothing.
 
 **When it applies.** From the next review on, and never to one already done: a review card keeps the lanes it ran
 (`selected`), a build the ones its first review ran (`lanes`; one reviewed before lanes existed ran every built-in
