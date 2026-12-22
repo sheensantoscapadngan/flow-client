@@ -115,6 +115,10 @@
   "count": 0,
   "items": []
  },
+ "gone": {
+  "count": 0,
+  "items": []
+ },
  "unchanged": {
   "count": 0,
   "works": 0,
@@ -269,7 +273,7 @@
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "b81d6ac1d6ea960a",
+  "report": "b8d6d715131753c3",
   "walkthrough": null
  }
 }

@@ -1356,7 +1356,7 @@
    "part": "risk",
    "id": "RK1",
    "title": "Search slows down as a shop's order count grows: no index covers the notes",
-   "quote": null
+   "quote": "Search slows down as a shop's order count grows: no index covers the notes"
   }
  ]
 }
