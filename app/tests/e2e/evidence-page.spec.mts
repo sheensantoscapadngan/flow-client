@@ -676,7 +676,7 @@ for (const theme of ['light', 'dark'] as const) {
     const [box, drawn] = [await term.boundingBox(), await term.locator('.xterm-screen').boundingBox()]
     expect(drawn!.x + drawn!.width).toBeLessThanOrEqual(box!.x + box!.width + 1)
     await settled()
-    await page.screenshot({ path: join(shots, `evidence-terminal-played-${theme}.png`) })
+    await screenshot(page, join(shots, `evidence-terminal-played-${theme}.png`))
     // Replay, then Space on the focused terminal pauses and resumes.
     await term.getByTestId('terminal-play').click()
     await expect(term).toHaveAttribute('data-state', 'playing')
@@ -723,7 +723,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(pane().getByTestId('terminal')).toHaveCount(1)
     await expect(pane().locator('.xterm')).toHaveCount(0)
     await settled()
-    await page.screenshot({ path: join(shots, `evidence-checklist-${theme}.png`) })
+    await screenshot(page, join(shots, `evidence-checklist-${theme}.png`))
     // One click opens a line and plays its terminal at once; another closes it: one terminal at a time.
     await lines.nth(2).getByTestId('check-line-open').click()
     const term = lines.nth(2).getByTestId('terminal')

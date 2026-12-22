@@ -163,7 +163,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(sent.getByTestId('exchange-path')).toHaveText(['/api/members/export', '/api/members/export', '/api/exports/exp_8f2k'])
     await expect(sent.getByTestId('exchange-status')).toHaveText(['202 Accepted', '409 Conflict', '200 OK'])
     await expect(sent.getByTestId('exchange-request')).toHaveCount(0)
-    await pane.screenshot({ path: join(shots, `evidence-exchange-closed-${theme}.png`), animations: 'disabled' })
+    await screenshot(pane, join(shots, `evidence-exchange-closed-${theme}.png`))
     const refused = sent.nth(1)
     await refused.getByTestId('exchange-open').click()
     await expect(refused.getByTestId('exchange-method')).toHaveText('POST')
@@ -171,7 +171,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(refused.getByTestId('exchange-request')).toContainText('"include_deactivated": false')
     await expect(refused.getByTestId('exchange-response')).toContainText('"error": "export_running"')
     await expect(refused.getByTestId('exchange-panes')).toBeVisible()
-    await pane.screenshot({ path: join(shots, `evidence-exchange-open-${theme}.png`), animations: 'disabled' })
+    await screenshot(pane, join(shots, `evidence-exchange-open-${theme}.png`))
     // Credentials never show, headers opened or not.
     for (const h of await refused.getByTestId('exchange-headers-toggle').all()) await h.click()
     await expect(pane).not.toContainText(/Bearer (?!<hidden>)/)
