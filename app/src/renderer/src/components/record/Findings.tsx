@@ -10,7 +10,9 @@
 // findingSections): Needs you first and open; Your comments, Dropped and the tidy-ups each a fold, so a decided row
 // leaves the list you are going through. A review goes in rounds (design.md section 31): once anything is past your
 // first review (a case you added that fails after you posted, a follow-up round's own findings), each part is in rounds,
-// the newest first ("Round 2 · 5 new"), every row decided the same way at once, without waiting for the author.
+// the newest first ("Round 2 · 5 new"), every row decided the same way at once, without waiting for the author. A
+// finding a failing test shows is decided on its Doesn't work row on Behaviour, not here; while one is left there,
+// Needs you says how many, with a link to each row (shared/findings.ts Left, the one count of what is left).
 import { ChevronRight, MessageSquarePlus, Plus, X } from 'lucide-react'
 import { Markdown } from '../Markdown'
 import { MediaViewer, OpenableImage } from '../Media'
@@ -18,9 +20,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { behaviourModel, changeChoices, type ChangeChoice, type ChoiceMatches } from '../../../../shared/behaviour'
 import { displayText, displayTitle } from '../../../../shared/display'
 import { couldnt } from '../../../../shared/errors'
-import { byRound, carriedLine, changedLine, clearDefects, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, otherPlaces, ownFindingOf, picturesRemovable, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, withoutPicture, type FindingRow, type FindingSection, type FindingsModel } from '../../../../shared/findings'
+import { behaviourLeftLine, byRound, carriedLine, changedLine, clearDefects, commentsWait, findingSections, findingsModel, hasRounds, likelihoodWord, nextOpen, noneLeftLine, otherPlaces, ownFindingOf, picturesRemovable, rowLeftLine, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, withoutPicture, type FindingRow, type FindingSection, type FindingsModel, type Left } from '../../../../shared/findings'
 import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
-import { claimedFindings } from '../../../../shared/page'
+import { pageEntity, pageOf } from '../../../../shared/page'
 import { codeLink, picturesNotPosted, type ReviewView } from '../../../../shared/review'
 import { blocked, FINDING_PICTURES, sentOf } from '../../../../shared/attachments'
 import type { FindingScenario, TaskStatus } from '../../../../shared/types'
@@ -45,7 +47,7 @@ import { NotChecked } from '../NotChecked'
 import { openGithub } from '../PrChip'
 import { useRowKeys } from './Ask'
 import { Pictures } from './Pictures'
-import { peekFocus, setFocus as focusEntity, watchFocus } from './store'
+import { peekFocus, setFocus as focusEntity, usePublished, watchFocus } from './store'
 
 /** The answer the record holds for a walkthrough choice: under its risk's key, in its words, or in other words that mean
  * the same (shared/behaviour.ts matchChoices, withMeaning), so a later pass that rewords the walkthrough's risks leaves
@@ -62,10 +64,10 @@ export function useFindings(task: string, s: TaskStatus | null | undefined, v: R
   const choices = useMemo(() => (w && !ended ? changeChoices(behaviourModel(w), 'review') : []), [w, ended])
   const matches = useChoiceMatches(task, choices, record)
   const points = s?.discuss?.points
-  // The findings the Behaviour page decides on its broken rows: left out here, read by that row's pane.
-  const claimedKey = useMemo(() => [...claimedFindings(s)].sort().join('\n'), [s])
-  const claimed = useMemo(() => new Set(claimedKey ? claimedKey.split('\n') : []), [claimedKey])
-  return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(matches, c), under: matches?.under, claimed }) : null), [v, points, choices, matches, claimed])
+  // The findings the Behaviour page decides on its broken rows: left out here, read by that row's pane, and counted
+  // with what is left, row by row.
+  const page = useMemo(() => pageOf(s), [s])
+  return useMemo(() => (v ? findingsModel({ v, points, choices, answered: (c) => answerOf(matches, c), under: matches?.under, page }) : null), [v, points, choices, matches, page])
 }
 
 /** The first row still to decide: where Go through findings goes. */
@@ -166,16 +168,18 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   const changed = changedLine(model.changed)
   const [resolvedOpen, setResolvedOpen] = useState(false)
   const sections = findingSections(model)
-  const tidyLeft = model.tidy.filter((r) => r.state === 'open').length
-  // Your comments not on the pull request yet: each goes up from its own Post on Comments.
-  const toPost = sections.comments.filter((r) => !r.comment?.posted).length
+  const tidyLeft = model.left.tidy
+  // Your comments not on the pull request yet, those decided on Behaviour too: each goes up from its own Post on Comments.
+  const toPost = [...sections.comments, ...model.claimed.filter((r) => r.state === 'comment')].filter((r) => !r.comment?.posted).length
+  // Flow drafts nothing while a finding is left to decide, here or on Behaviour: a comment says it waits for them.
+  const waits = commentsWait(v, model.left)
   const row = (mixed: boolean) => (r: FindingRow) => (
     <Row key={r.key} task={task} r={r} v={v} editable={editable} mixed={mixed} open={open === r.key} asking={asking === r.key} replies={s.threads?.[threadKey(r)]}
       canNote={notes && r.source === 'found' && !r.carried && !r.comment?.posted} onNote={(said) => saveNote(r, said)}
       // The row asks for a note as it is decided: where the engine keeps it (a finding of Flow's, on a Flow that keeps
       // notes) and on the walkthrough's points, whose note is the comment's words or the decision's why.
       asksNote={(notes && r.source === 'found' && !r.carried) || (editable && r.source === 'point')}
-      together={Boolean(together && r.draftId && together.includes(r.draftId))} onComments={onComments}
+      together={Boolean(together && r.draftId && together.includes(r.draftId))} waits={waits} onComments={onComments}
       onToggle={() => setOpen((o) => (o === r.key ? null : r.key))} onAsk={() => setAsking((a) => (a === r.key ? null : r.key))}
       onDecide={(c, note, said) => {
         landing.current = c === 'undecided' ? { key: r.key, until: 'open', go: null } : r.state === 'open' ? { key: r.key, until: 'decided', go: nextOpen(model, r.key)?.key ?? null } : null
@@ -213,18 +217,21 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
         </div>
       )}
       {changed && <p className="m-0 text-[12px] text-muted" data-testid="findings-changed">{changed}</p>}
-      {model.rows.length > 0 && (
+      {(model.rows.length > 0 || model.claimed.length > 0) && (
         <div className="flex flex-col gap-4" data-testid="findings-list">
           <section className="flex flex-col gap-2" data-testid="findings-needs">
-            {sections.needs.length > 0 ? (
+            {sections.needs.length > 0 && (
               <>
                 <h3 className="m-0 text-[12px] font-medium text-muted" data-testid="findings-needs-label">Needs you · {sections.needs.length}</h3>
                 <div className="flex flex-col gap-3">{list(sections.needs)}</div>
               </>
-            ) : (
+            )}
+            {/* What is left on Behaviour, where a seen failure shows it, with a link to each row; the line for nothing
+                left only once nothing is, anywhere (shared/findings.ts noneLeftLine). */}
+            {model.left.behaviour > 0 ? <LeftOnBehaviour task={task} left={model.left} under={sections.needs.length > 0} /> : sections.needs.length === 0 && (
               <p className="m-0 text-[13px] text-muted" data-testid="findings-needs-none">
-                {tidyLeft ? 'Only the tidy-ups below are left.' : 'All decided.'}
-                {!tidyLeft && model.tally.comments > 0 && onComments && (
+                {noneLeftLine(model.left)}
+                {!model.left.total && model.tally.comments > 0 && onComments && (
                   <>
                     {' '}
                     <Button variant="link" size="sm" className="text-[13px]" onClick={onComments} data-testid="findings-to-comments">
@@ -248,7 +255,7 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
           )}
         </div>
       )}
-      {!listed && (
+      {!listed && !model.claimed.length && (
         <p className="m-0 text-[13px] text-muted" data-testid="findings-none">{v.stage === 'reviewing' ? 'The reviews are still running. What they find lands here.' : 'Flow found nothing worth a comment. Anything you notice, add above.'}</p>
       )}
       {model.tidy.length > 0 && (
@@ -354,7 +361,28 @@ export function FindingChoices({ s, v, model, findingKey, toast, onChanged }: {
     <div className="overflow-hidden rounded-[10px] border border-border bg-surface" data-testid="pane-finding" data-key={r.key}>
       <Row task={task} r={r} v={v} editable={editable} mixed asking={asking} open={open} replies={s.threads?.[threadKey(r)]}
         canNote={notes && !r.carried && !r.comment?.posted} onNote={(said) => saveNote(r, said)} asksNote={notes && !r.carried}
-        together={false} onToggle={() => setOpen((o) => !o)} onAsk={() => setAsking((a) => !a)} onDecide={(c, note, said) => decide(r, c, note, said)} />
+        together={false} waits={commentsWait(v, model.left)} onToggle={() => setOpen((o) => !o)} onAsk={() => setAsking((a) => !a)} onDecide={(c, note, said) => decide(r, c, note, said)} />
+    </div>
+  )
+}
+
+/** What is left on Behaviour (shared/findings.ts Left): the findings a seen failure shows, each decided on its Doesn't
+ * work row there, with a link to each row (its detail opens) and how many it waits on. `under`: below the rows still to
+ * decide here. */
+function LeftOnBehaviour({ task, left, under }: { task: string; left: Left; under: boolean }) {
+  const open = usePublished(task)?.open ?? null
+  return (
+    <div className="flex flex-col gap-1 text-[13px] text-muted" data-testid="findings-on-behaviour" data-count={left.behaviour}>
+      <p className="m-0" data-testid="findings-on-behaviour-line">{behaviourLeftLine(left, under)}</p>
+      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+        {left.rows.map((r) => (
+          <li key={r.key} className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+            <Button variant="link" size="sm" className="min-w-0 whitespace-normal text-left text-[13px] [overflow-wrap:anywhere]"
+              onClick={() => open?.('behaviour', pageEntity(r.key))} data-testid="findings-behaviour-row" data-key={r.key}>{displayText(r.title)}</Button>
+            <span className="text-[12px] text-needs" data-testid="findings-behaviour-left">{rowLeftLine(r.left)}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }
@@ -387,7 +415,7 @@ const STATE_LABEL: Record<FindingRow['state'], string> = { open: '', comment: 'Y
 /** A row: open, what goes wrong and Comment on it or Drop it, each asking in the row for an optional note first;
  * decided, one line with Undo, and opened, the comment's words and where it is posted (Comments), or Posted with its
  * link. `mixed`: decided and undecided rows share its list (the tidy-ups), so a decided one says how. */
-function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote, onNote, asksNote, together, onComments, onToggle, onAsk, onDecide }: {
+function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote, onNote, asksNote, together, waits, onComments, onToggle, onAsk, onDecide }: {
   task: string
   r: FindingRow
   v: ReviewView
@@ -403,6 +431,8 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
   asksNote: boolean
   /** Commented on with all the clear defects: it goes up with them once drafted. */
   together: boolean
+  /** Findings are still to decide, so Flow drafts nothing yet (shared/findings.ts commentsWait). */
+  waits: boolean
   /** Opens Comments, where the drafted comment is posted. */
   onComments?: () => void
   onToggle: () => void
@@ -533,7 +563,7 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
           )}
           {!editing && (
             <div className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted" data-testid="finding-comment-state"
-              data-at={r.comment?.posted ? 'posted' : r.comment?.drafted ? 'drafted' : 'drafting'}>
+              data-at={r.comment?.posted ? 'posted' : r.comment?.drafted ? 'drafted' : waits ? 'waits' : 'drafting'}>
               {r.comment?.posted ? (
                 <>
                   <Badge tone="ready">Posted</Badge>
@@ -548,7 +578,8 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
                   </>
                 )
               ) : (
-                <span>{together ? 'Flow is drafting it; it goes up with the other clear defects.' : 'Flow is drafting it. You post it from Comments once it is drafted.'}</span>
+                <span>{waits ? (together ? 'Flow drafts it once every finding is decided; it goes up with the other clear defects.' : 'Flow drafts it once every finding is decided. You post it from Comments then.')
+                  : together ? 'Flow is drafting it; it goes up with the other clear defects.' : 'Flow is drafting it. You post it from Comments once it is drafted.'}</span>
               )}
               {canEdit && <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setEditing(true)} data-testid="finding-edit">Edit</Button>}
               {noted && !r.said && !noting && <Button variant="link" size="sm" className="text-[12px] text-muted" onClick={() => setNoting(true)} data-testid="finding-note-add">Add a note</Button>}

@@ -22,6 +22,7 @@ import {
   toCommentsPosted,
   type ReviewView
 } from '../../../shared/review'
+import { heldLine, leftLine, type Left } from '../../../shared/findings'
 import { replyToPost, reviewConversations, reviewSince, roundLine, type Conversation, type RoundReply } from '../../../shared/rounds'
 import { ThreadStateBadge, Turns } from './Conversation'
 import type { Draft, TaskStatus } from '../../../shared/types'
@@ -201,7 +202,7 @@ export function useTogether(task: string): [string[] | null, (ids: string[] | nu
  * goes up ("Post 2 comments and 1 reply"), and one confirm sends it: the comments together as one review, the replies
  * in one post. Each then shows its own result, as its own Post would; what failed stays picked.
  */
-export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewChanges, newFindings = 0, onFindings }: {
+export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewChanges, newFindings = 0, onFindings, held = null }: {
   s: TaskStatus
   v: ReviewView
   toast: Toast
@@ -215,6 +216,9 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
   /** Findings new to decide (on the Findings tab), and the way there. */
   newFindings?: number
   onFindings?: () => void
+  /** Your comments waiting for the rest of the findings to be decided (shared/findings.ts heldComments), and what is
+   * left: said at the top, with the way to them (`onFindings`), in place of an empty tab. */
+  held?: { comments: number; left: Left } | null
 }) {
   const task = s.task!.name
   // Save shows the new words at once, laid over the card's status until Flow has them (intent.ts); a failure puts the
@@ -248,7 +252,7 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
   // The round is read and something waits on the person: the tab says what it is for at its top.
   const replying = v.stage === 'round' && open && !checkingRound && (drafted || newFindings > 0 || unposted.length > 0)
 
-  const nothing = !shown.length && !up
+  const nothing = !shown.length && !up && !held
   const raisedOnly = !unposted.length && v.toDraft.length > 0 && v.stage === 'comments'
 
   // Picking several to post at once (opt-in): by draftKey and `reply:<id>`. What can be picked is what its own Post
@@ -306,6 +310,14 @@ export function CommentsPanel({ s, v, toast, onDraft, acting, posting, onViewCha
             </p>
           )}
         </div>
+      )}
+
+      {/* Comments you decided that wait for the rest of the findings: why nothing is drafted yet, and the way to them. */}
+      {held && (
+        <p className="m-0 text-[13px] text-muted" data-testid="comments-held" data-count={held.comments}>
+          {heldLine(held.comments)} {leftLine(held.left)}{' '}
+          {onFindings && <Button variant="link" size="sm" className="text-[13px]" onClick={onFindings} data-testid="comments-held-go">Go through {held.left.total === 1 ? 'it' : 'them'}</Button>}
+        </p>
       )}
 
       {/* Select all, and once something is picked, the one Post for it. Nothing is picked until the person picks it. */}

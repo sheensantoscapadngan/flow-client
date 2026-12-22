@@ -73,7 +73,7 @@ test('Comment on all clear defects: one click, and they go up together once Flow
   await expect(done.getByTestId('comment-all-undo')).toBeVisible()
   await page.getByTestId('findings-comments-toggle').click()
   await row('SEC-1').getByTestId('finding-open').click()
-  await expect(row('SEC-1').getByTestId('finding-comment-state')).toHaveText(/Flow is drafting it; it goes up with the other clear defects\./)
+  await expect(row('SEC-1').getByTestId('finding-comment-state')).toHaveText(/Flow drafts it once every finding is decided; it goes up with the other clear defects\./)
   expect(await posts()).toEqual([])
 
   // The other findings decided (as `flow decide` would): Flow drafts every comment, and the three go up by themselves,

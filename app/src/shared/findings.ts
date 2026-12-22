@@ -7,6 +7,7 @@
 // comments are up (a case you added that fails, a follow-up round's own review) is the next round's, decided the same way.
 import type { ChangeChoice, ChoiceUnder } from './behaviour'
 import { displayText, nameOf } from './display'
+import type { Page } from './page'
 import { fillBlobLinks, LIKELIHOOD_LABEL, type ReviewView } from './review'
 import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding, TaskStatus } from './types'
 
@@ -65,19 +66,41 @@ export interface FindingsModel {
   folded: Set<string>
   tally: Tally
   /** The findings a seen failure also shows (the Behaviour page's `claimed_findings`, shared/page.ts): each is decided
-   * on its broken row there, so it is in neither list nor the tally here; the row's pane reads it from here. */
+   * on its broken row there, so it is in neither list here; the row's pane reads it from here, and the tally and `left`
+   * count it. */
   claimed: FindingRow[]
+  /** What is still to decide, here and on Behaviour: what every place that says what is left reads. */
+  left: Left
   /** How many rows still to decide are about code that changed since Flow checked them (`changed`): said once, above
    * the list (changedLine), never on each row. They sort last among the rows to decide. */
   changed: number
 }
 
+/** Your review so far, wherever each finding is decided (here, or on its Doesn't work row on Behaviour). */
 export interface Tally {
   comments: number
   dropped: number
-  /** Distinct problems still to decide. */
+  /** Distinct problems still to decide: `left.total`. */
   left: number
   total: number
+}
+
+/**
+ * What is still to decide on a review, wherever it is decided: on Findings (Needs you and the tidy-ups), and on
+ * Behaviour, where a finding a seen failure shows is decided on its Doesn't work row. The one count every place that
+ * says what is left reads (the Findings tab, each Doesn't work row, the Next panel, the comments it holds back), so
+ * none says "All decided" while one is left anywhere.
+ */
+export interface Left {
+  total: number
+  /** On Findings: Needs you and the tidy-ups. */
+  findings: number
+  /** Of those, the tidy-ups. */
+  tidy: number
+  /** On Behaviour. */
+  behaviour: number
+  /** The Doesn't work rows still waiting on a decision, in the page's order, each with how many. */
+  rows: { key: string; title: string; left: number }[]
 }
 
 const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 }
@@ -182,13 +205,14 @@ export interface FindingsInput {
   /** Where the engine placed each choice that restates a finding or a risk (the record's `choices`, bin/flow
    * fold_choices); absent from an older engine, when the app matches them itself (matchChoice). */
   under?: Map<string, ChoiceUnder>
-  /** The finding keys the Behaviour page decides on its broken rows (shared/page.ts claimedFindings). */
-  claimed?: Set<string>
+  /** The Behaviour page (shared/page.ts): the findings its Doesn't work rows decide (`claimed`) are left out of the
+   * lists here, and counted with what is left, row by row. */
+  page?: Pick<Page, 'broken' | 'claimed'> | null
 }
 
 const isOwn = (p: DiscussPoint) => !p.finding && !p.round && (p.decision === 'comment' || p.decision === 'ask')
 
-export function findingsModel({ v, points = [], choices = [], answered = () => null, under: placed, claimed: onPage }: FindingsInput): FindingsModel {
+export function findingsModel({ v, points = [], choices = [], answered = () => null, under: placed, page }: FindingsInput): FindingsModel {
   const keys = (['judgment', 'defect', 'cleanup', 'unsure'] as const).flatMap((g) => v.groups[g])
   const found = keys.map((k) => v.findings.get(k)).filter((f): f is Finding => Boolean(f))
   // A comment's text: the draft once written (posted or not), else the point you raise.
@@ -285,19 +309,72 @@ export function findingsModel({ v, points = [], choices = [], answered = () => n
   // Yours newest first: the one just added is at the top, where you added it (in its round).
   const yours = [...mine].reverse()
   // One place per item: a finding a seen failure also shows is the Behaviour page's broken row, decided there.
-  const isClaimed = (r: FindingRow) => Boolean(onPage?.size && r.source === 'found' && onPage.has(r.key))
+  const onPage = new Set(page?.claimed ?? [])
+  const isClaimed = (r: FindingRow) => r.source === 'found' && onPage.has(r.key)
   const claimed = [...sorted, ...tidy].filter(isClaimed)
   const listed = sorted.filter((r) => !isClaimed(r))
   const tidied = tidy.filter((r) => !isClaimed(r))
   const all = [...yours, ...listed].sort(newest).concat(tidied)
+  const left = leftOf(all, claimed, page?.broken ?? [])
+  // Your review is every finding, wherever it is decided.
+  const counted = [...all, ...claimed]
   const tally: Tally = {
-    comments: all.filter((r) => r.state === 'comment').length,
-    dropped: all.filter((r) => r.state === 'drop').length,
-    left: all.filter((r) => r.state === 'open').length,
-    total: all.length
+    comments: counted.filter((r) => r.state === 'comment').length,
+    dropped: counted.filter((r) => r.state === 'drop').length,
+    left: left.total,
+    total: counted.length
   }
-  return { rows: [...yours, ...listed].sort(newest), tidy: tidied, folded, tally, claimed, changed: all.filter(changedOpen).length }
+  return { rows: [...yours, ...listed].sort(newest), tidy: tidied, folded, tally, claimed, left, changed: all.filter(changedOpen).length }
 }
+
+/** What is left (Left): the rows here still open, and the claimed ones still open, by the Doesn't work row that shows
+ * each. */
+function leftOf(here: FindingRow[], claimed: FindingRow[], broken: Pick<Page['broken'][number], 'key' | 'title' | 'findings'>[]): Left {
+  const waiting = new Set(claimed.filter((r) => r.state === 'open').map((r) => r.key))
+  const open = here.filter((r) => r.state === 'open')
+  const rows = broken.map((b) => ({ key: b.key, title: b.title, left: b.findings.filter((k) => waiting.has(k)).length })).filter((b) => b.left > 0)
+  return { total: open.length + waiting.size, findings: open.length, tidy: open.filter((r) => r.tidy).length, behaviour: waiting.size, rows }
+}
+
+/** What a Doesn't work row waits on: "1 finding to decide", "2 findings to decide". */
+export const rowLeftLine = (n: number): string => `${n} finding${n === 1 ? '' : 's'} to decide`
+
+/** How many findings a Doesn't work row still waits on (0 when none, or off a review). */
+export const rowLeft = (l: Left | null | undefined, row: string): number => l?.rows.find((r) => r.key === row)?.left ?? 0
+
+/** What is left on Behaviour, over the links to its rows, on the Findings tab: "2 findings still to decide on
+ * Behaviour, under Doesn't work:", or "And 2 on Behaviour, under Doesn't work:" `under` the rows still to decide here;
+ * null when nothing is left there. */
+export function behaviourLeftLine(l: Left, under: boolean): string | null {
+  if (!l.behaviour) return null
+  return under ? `And ${l.behaviour} on Behaviour, under Doesn't work:`
+    : `${l.behaviour} finding${l.behaviour === 1 ? '' : 's'} still to decide on Behaviour, under Doesn't work:`
+}
+
+/** What Needs you says once it has no rows: null while something is left on Behaviour (behaviourLeftLine says so,
+ * over the links to its rows), the tidy-ups while they are left, and "All decided." only once nothing is left anywhere. */
+export function noneLeftLine(l: Left): string | null {
+  if (l.behaviour) return null
+  return l.tidy ? 'Only the tidy-ups below are left.' : 'All decided.'
+}
+
+/** Whether what is left holds the comments back: Flow drafts them once every finding is decided (bin/flow to_post,
+ * once triage is complete; the card starts drafting at the Comments step), so while something is still to decide at
+ * the Findings step, a comment decided waits for the rest. */
+export const commentsWait = (v: Pick<ReviewView, 'stage'>, l: Left): boolean => l.total > 0 && (v.stage === 'triage' || v.stage === 'ready_to_read')
+
+/** The comments you decided that wait for the rest (commentsWait): not drafted, not posted, none carried over. */
+export function heldComments(m: Pick<FindingsModel, 'rows' | 'tidy' | 'claimed' | 'left'>, v: Pick<ReviewView, 'stage'>): number {
+  if (!commentsWait(v, m.left)) return 0
+  return [...m.rows, ...m.tidy, ...m.claimed].filter((r) => r.state === 'comment' && !r.carried && !r.comment?.drafted && !r.comment?.posted).length
+}
+
+/** What the card says while decisions hold the comments back (heldComments): "Flow drafts your 2 comments once every
+ * finding is decided." */
+export const heldLine = (held: number): string => `Flow drafts ${held === 1 ? 'your comment' : `your ${held} comments`} once every finding is decided.`
+
+/** How many are left, after heldLine where nothing else says it: "3 are still to decide." */
+export const leftLine = (l: Left): string => `${l.total} ${l.total === 1 ? 'is' : 'are'} still to decide.`
 
 /** What a row restating an earlier finding says of the drop that stands for it, with the person's note or the reason:
  * "Dropped in round 1: The author already said it's intended." Your first review is round 1; a follow-up round's own
