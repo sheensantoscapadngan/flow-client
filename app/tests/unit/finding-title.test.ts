@@ -27,7 +27,7 @@ describe('otherPlaces', () => {
         { id: 'QUA-1', key: 'QUA-1@eeeeee', file: null, line: null }
       ]
     }
-    expect(otherPlaces(f)).toEqual([{ file: 'src/coupon-v1.tsx', line: 40 }, { file: 'docs/coupons.md', line: null }])
+    expect(otherPlaces(f)).toEqual([{ file: 'src/coupon-v1.tsx', line: 40, link: null }, { file: 'docs/coupons.md', line: null, link: null }])
     expect(otherPlaces({ file: 'src/a.ts', line: 1 })).toEqual([])
   })
 })

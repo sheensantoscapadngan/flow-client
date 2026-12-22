@@ -1068,8 +1068,8 @@ class Task:
             self._base = self.pr_base()
         return self._base
 
-    def pr_base(self):
-        """Where the branch leaves its base branch, whatever --since says."""
+    def pr_base(self, at="HEAD"):
+        """Where the branch, as it is `at` a commit, leaves its base branch, whatever --since says."""
         review_base = ((self.state or {}).get("review", {}).get("base_ref")
                        or (self.state or {}).get("fixes", {}).get("base_ref"))
         branches = repo_settings(self.worktree)["base_branches"]
@@ -1077,7 +1077,7 @@ class Task:
             ok = repos_lib().looked_up(["git", "rev-parse", "--verify", "-q", cand], cwd=str(self.worktree),
                                        capture_output=True).returncode == 0
             if ok:
-                return sh(["git", "merge-base", "HEAD", cand], cwd=self.worktree).strip()
+                return sh(["git", "merge-base", at, cand], cwd=self.worktree).strip()
         raise FlowError("none of %s exist; set base_branches in the repo's settings" % branches)
 
     def pathspec(self, where=None):
@@ -3701,11 +3701,13 @@ def notes_turn():
     return "p%d-%d" % (os.getpid(), next(_TURN_SEQ))
 
 
-def staged_notes(t, name="discuss-notes.md", turn=None):
+def staged_notes(t, name="discuss-notes.md", turn=None, commits=None):
     """A turn's own copy of a notes file the turn's agent rewrites (lib/flownotes.py stage): the person's decisions and
     Flow's own short writes go to the file itself meanwhile, never waiting for the turn, and merge_notes brings the
     two together when it ends. A copy left by a turn whose process died before it merged is merged first. `turn`: the
     id, when the caller took it first (notes_turn) so that its merge_notes covers a stop that lands while staging.
+    `commits`: {item id: the commit its file and line are of}, which what the turn adds is kept with (`commit`), so its
+    comment goes up there (found_on); on a review, a discussion's points are of the code checked out as it starts.
     Returns (the copy's path, the turn's id)."""
     fn, path = notes_lib(), t.p(name)
     for left in fn.pending_turns(path):
@@ -3713,7 +3715,9 @@ def staged_notes(t, name="discuss-notes.md", turn=None):
         if not pid.isdigit() or not res_lib()._pid_alive(int(pid)):
             fn.finish(path, left)
     turn = turn or notes_turn()
-    return fn.stage(path, turn), turn
+    if commits is None and t.kind == "review" and name == "discuss-notes.md":
+        commits = {"": sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()}
+    return fn.stage(path, turn, commits), turn
 
 
 def merge_notes(t, turn, name="discuss-notes.md"):
@@ -7948,7 +7952,7 @@ def cmd_triage(t, args):
     # The session writes its own copy of the notes; decisions made in the app meanwhile go to the file itself, and
     # the two meet when it ends (merge_notes).
     exists = notes.exists()
-    notes, staged = staged_notes(t, "triage-notes.md")
+    notes, staged = staged_notes(t, "triage-notes.md", commits={f["id"]: finding_commit(t, f) for f in findings})
     inputs = ["- Findings to go through: %s" % t.p("findings.md"),
               "- This list has passed finding confirmation. Raw reports are context only; do not reintroduce "
               "IDs absent from findings.md. Silently drop any candidate you can confidently disprove.",
@@ -8026,21 +8030,55 @@ def triage_stands(t):
                                   and (st.get("inputs") or {}).get("reviews") == t.reviews_hash())
 
 
+def finding_commit(t, f):
+    """The commit one of the review's own findings was found on, which its file and line are of: the code its report
+    read (lib/flowcommits.py report_commit; `of` for one listed from an earlier report, earlier_confirmed), or for a
+    failing test the code its last result is from. Never what the review has read since (read_to)."""
+    fc, stages = commits_lib(), t.state["stages"]
+    if f.get("scenario") and f.get("review") == "test":
+        st = stages.get("test") or {}
+        code = (st.get("scenario_code") or {}).get(str(f["scenario"])) or st.get("code") or {}
+        commit = code.get("head") or fc.read_at(t.state, st.get("finished"))
+    else:
+        commit = ((f.get("of") or {}).get("code") or {}).get("head") or fc.report_commit(t.state, f.get("review"))
+    return fc.standing(t.state, commit)
+
+
+def read_last(t):
+    """What last read the PR on this card, in words: "round 2", or "your review" when the whole review ran since."""
+    known = commits_lib().reads(t.state)
+    return "round %d" % known[-1]["round"] if known and known[-1].get("round") else "your review"
+
+
+def round_commit(t, n):
+    """The commit follow-up round `n` read up to, which its own findings are of; None when there is no such round."""
+    r = next((r for r in ((t.state.get("review") or {}).get("followup") or {}).get("rounds") or []
+              if r.get("round") == n), None)
+    return commits_lib().standing(t.state, r["to"]) if r and r.get("to") else None
+
+
 def found_on(t, d):
     """The commit a comment's decision was found on: what its file and line are of, so the commit its comment goes up
-    anchored to (design.md section 31). One the decision keeps (`commit`, a point of the person's own); a follow-up
-    round's own finding: the commit that round reviewed up to; the review's own findings (triage): the commit the
-    review ran on. Anything else: the code checked out now."""
-    review = t.state.get("review") or {}
+    anchored to (design.md section 31). The one kept with it when it was made (`commit`). One an older Flow kept
+    without it: a follow-up round's own finding, the commit that round read up to; a review's finding, the commit its
+    report was written on; a point from a discussion or a failing test, how far the review had read when it was
+    made. Where the author rewrote the branch with the same change, that commit as the PR has it now."""
+    fc, commit = commits_lib(), None
     if isinstance(d.get("commit"), str) and d["commit"]:
-        return d["commit"]
-    if isinstance(d.get("round"), int):
-        r = next((r for r in (review.get("followup") or {}).get("rounds") or [] if r.get("round") == d["round"]), None)
-        if r and r.get("to"):
-            return r["to"]
-    if not re.match(r"D\d+$", str(d.get("id") or "")) and review.get("head"):
-        return review["head"]
-    return sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()
+        commit = d["commit"]
+    elif isinstance(d.get("round"), int):
+        commit = round_commit(t, d["round"])
+    if not commit:
+        # A decision made on a repeat keeps that repeat's place (carry_decisions).
+        made_as = str(d.get("carried_from") or d.get("id") or "")
+        prefix, point = carry_lib().prefix(made_as), re.match(r"D\d+$", made_as)
+        if point or prefix == "TEST":
+            discussed = (t.state["stages"].get("discuss") or {}).get("finished") if point else None
+            commit = fc.read_at(t.state, d.get("decided") or discussed)
+        else:
+            commit = fc.report_commit(t.state, next((n for n in report_stages(t)
+                                                     if STAGE_SPECS[n]["prefix"] == prefix), None))
+    return fc.standing(t.state, commit) or sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()
 
 
 def to_post(t):
@@ -8254,7 +8292,8 @@ def draft_comments(t, raise_, triage_hash, redraft=False, existing=(), on_pr=Non
         if src:
             c.update({k: src[k] for k in ("page", "screenshot") if src.get(k)})
         # The commit it goes up anchored to, its links' commit too (comment_commit).
-        c["commit"] = comment_commit(t, c, {d["id"]: dict(d, commit=found[d["id"]]) for d in raise_})
+        c["commit"] = comment_commit(t, {k: v for k, v in c.items() if k != "commit"},
+                                     {d["id"]: dict(d, commit=found[d["id"]]) for d in raise_})
         c["body"] = fill_blob_links(c["body"], dict(heads, **({main: c["commit"]} if main else {})))
         # What Flow wrote, so an edit to it shows (edited_draft).
         c["drafted"] = short_hash(c["body"].strip().encode())
@@ -8302,9 +8341,12 @@ def review_repo(t):
 
 
 def comment_commit(t, c, decisions):
-    """The commit a drafted comment goes up anchored to (design.md section 31): the one its decision was found on
-    (found_on; of several, the one whose place it has); one on a linked repository's file, that repository's code as
-    checked out when it was drafted. `decisions`: {id: decision}."""
+    """The commit a drafted comment goes up anchored to (design.md section 31): the one it was drafted for (`commit`),
+    or, not drafted yet or by an older Flow, the one its decision was found on (found_on; of several, the one whose
+    place it has); one on a linked repository's file, that repository's code as checked out when it was drafted.
+    `decisions`: {id: decision}."""
+    if c.get("commit"):
+        return commits_lib().standing(t.state, c["commit"])
     path = c.get("file") or ""
     name = path.split(":", 1)[0] if ":" in path else None
     link = next((l for l in linked(t) if l.get("name") == name and l.get("worktree")), None) if name else None
@@ -8570,9 +8612,9 @@ def cmd_comments(t, args):
     # decision was found on; a linked repository's, the code checked out there.
     decisions = {d["id"]: d for d in todo}
     for i, c in enumerate(comments):
-        if not c.get("commit"):
-            key = target_of(c)[0]
-            comments[i] = dict(c, commit=targets[key]["local"] if key else comment_commit(t, c, decisions))
+        key = target_of(c)[0]
+        comments[i] = dict(c, commit=targets[key]["local"] if key and not c.get("commit")
+                           else comment_commit(t, c, decisions))
     # Where each (repository, commit) takes inline comments: GitHub's own diff of the PR at its head, else the diff
     # from where the commit's branch left the base up to it. A comment whose commit is gone gets its refusal instead.
     anchors, refused = {}, {}
@@ -8750,7 +8792,7 @@ def cmd_comments(t, args):
         review["posted"] = review.get("posted", []) + [
             {"ids": c["ids"], "file": c.get("file"), "line": c.get("line"), "body": c["body"].strip(),
              "keys": [comment_key(d) for d in todo if d["id"] in c["ids"]], "url": url, "at": now(),
-             "round": rnd} for c in keep]
+             "round": rnd, "commit": commit} for c in keep]
         mark_rounds_seen(t, review, rnd)
         t.save()
         total += len(keep)
@@ -10326,8 +10368,10 @@ def assemble_doc(t):
     review = t.kind == "review"
     pr = t.state.get("review", {}).get("pr") if review else None
     link = None
-    if pr and pr.get("owner") and t.state["review"].get("head"):
-        link = "https://github.com/%s/%s/blob/%s/" % (pr["owner"], pr["repo"], t.state["review"]["head"])
+    if pr and pr.get("owner"):
+        # The parts are of the code checked out now (doc_paths), wherever the review's own findings were found.
+        link = "https://github.com/%s/%s/blob/%s/" % (
+            pr["owner"], pr["repo"], sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip())
     data = {
         "title": (pr and pr.get("title")) or t.state.get("ticket") or t.branch,
         "subtitle": ("PR #%d%s" % (pr["number"], " by %s" % pr["author"] if pr.get("author") else "") if pr
@@ -10863,7 +10907,10 @@ def followup_post_replies(t, args):
     hold(t, POST, "running.post", label="post")
     rnd = ((t.state["review"].get("followup") or {}).get("round") or 0) + 1
     posted, failed = [], None
+    # A reply is about what its round read, so a link it left without a commit opens that.
     heads = draft_heads(t)
+    if review_repo(t) in heads and round_commit(t, rnd - 1):
+        heads[review_repo(t)] = round_commit(t, rnd - 1)
     for w in wanted:
         p = by_id[w["id"]]
         text = fill_blob_links((w.get("text") or "").strip(), heads)
@@ -10917,6 +10964,7 @@ def followup_raise(t, args):
             point = {k: v for k, v in {"id": "D%d" % (max(numbers or [0]) + 1), "decision": "comment",
                                        "status": "recorded", "file": f.get("file"), "line": f.get("line"), "note": note,
                                        "summary": f.get("title"), "finding": f["id"], "round": fu["round"],
+                                       "commit": round_commit(t, fu["round"]),
                                        "source": "followup", "decided": now()}.items() if v not in (None, "")}
             write_notes_points(notes, points + [point], "## %s (new in follow-up round %d)\n\n%s\n\nDecision: comment."
                                % (point["id"], fu["round"], note))
@@ -10950,11 +10998,11 @@ def cmd_followup(t, args):
     steps = RoundSteps()
     fu = review.setdefault("followup", {"round": 0})
     forced = getattr(args, "force", False) and fu.get("round")
-    if forced:
-        undo_followup_round(t, fu)
-    checkpoint = fu.get("checkpoint") or review.get("head")
+    # The round starts where the review has read to; one run again, where it started from.
+    checkpoint = undo_followup_round(t, fu) if forced else commits_lib().read_to(t.state)
     if not checkpoint:
         raise FlowError("run `flow review` first")
+    since = read_last(t)
     pr = fetch_pr(t, str(review["pr"]["number"]))
     if not pr:
         raise FlowError("could not read PR #%s from GitHub" % review["pr"]["number"])
@@ -10970,7 +11018,7 @@ def cmd_followup(t, args):
     link_marks = fu.setdefault("links", {})
     moved = followup_links(t, link_marks)
     if head == checkpoint and not moved:
-        print("No new commits since %s." % ("round %d" % fu["round"] if fu["round"] else "your review"))
+        print("No new commits since %s." % since)
         latest = t.p("followup") / ("round-%d.html" % fu["round"])
         if fu["round"] and latest.exists():
             print("Follow-up: %s" % latest)
@@ -11051,12 +11099,13 @@ def cmd_followup(t, args):
     t.write_manifest()
     print("Round %d: %d new commit%s from @%s since %s (merges from %s left out)."
           % (n, len(commits.splitlines()), "" if len(commits.splitlines()) == 1 else "s", pr["author"]["login"],
-             "round %d" % fu["round"] if fu["round"] else "your review", pr["baseRefName"]))
+             since, pr["baseRefName"]))
 
     base, base_note = followup_review_base(t, checkpoint, base_ref, n)
     review_task = Task(kind="review", since=base)
     review_task.init_review()
     write_context(review_task, pr)
+    review_starts(review_task)
     review_task.state["selected"] = configured_lanes(t)
     # The review of one round's new commits: each lens runs when what they touch calls for it (lens_skip).
     review_task.state["review"]["round"] = n
@@ -11176,7 +11225,8 @@ def cmd_followup(t, args):
                                             "review_error": review_result.get("error"),
                                             "current": current,
                                             "covered": round_covers(t, n, head, review_task, current)}]
-    fu.update({"round": n, "checkpoint": head})
+    fu["round"] = n
+    commits_lib().note_read(t.state, head, fu["rounds"][-1]["at"], n)
     note_current(t, head, fu["rounds"][-1]["covered"])
     for name, m in moved.items():
         link_marks[name] = m["to"]
@@ -11238,7 +11288,8 @@ def followup_test(t, args):
 
 def undo_followup_round(t, fu):
     """`--force`: sets the latest round aside (kept as round-N.previous) and puts back the ledger and walkthrough it
-    started from, so the round runs again from scratch."""
+    started from, so the round runs again from scratch. Returns the commit it started from."""
+    commits_lib().forget_round(t.state, fu["rounds"][-1]["round"])
     last = fu["rounds"].pop()
     n = last["round"]
     # What the round kept current is owed to its rerun again (round_covers).
@@ -11268,11 +11319,12 @@ def undo_followup_round(t, fu):
             (shutil.copy if old.is_file() else os.replace)(str(old), str(target))
     if doc_from:
         t.state.setdefault("doc", {})["dir"] = doc_from
-    fu.update({"round": n - 1, "checkpoint": last["from"], "doc_dir": doc_from})
+    fu.update({"round": n - 1, "doc_dir": doc_from})
     for name, mark in (last.get("link_from") or {}).items():
         fu.setdefault("links", {})[name] = mark
     t.save()
     print("Running round %d again; the previous attempt is in %s." % (n, t.p("followup") / ("round-%d.previous" % n)))
+    return last["from"]
 
 
 def followup_links(t, marks):
@@ -11588,7 +11640,7 @@ def render_followup_page(t, n):
     ledger = json.loads((t.p("followup") / "ledger.json").read_text())
     other = json.loads((rdir / "other-changes.json").read_text()) if (rdir / "other-changes.json").exists() else []
     pr = t.state["review"].get("pr") or {}
-    link = "https://github.com/%s/%s/blob/%s/" % (pr["owner"], pr["repo"], fu["checkpoint"]) if pr.get("owner") else None
+    link = "https://github.com/%s/%s/blob/%s/" % (pr["owner"], pr["repo"], round_commit(t, n)) if pr.get("owner") else None
     out = t.p("followup") / ("round-%d.html" % n)
     pages = [{"round": n, "href": out.name}] + [dict(p, href=Path(p["href"]).name) for p in followup_pages(t) if p["round"] != n]
     rec = next((r for r in fu.get("rounds", []) if r["round"] == n), {})
@@ -12877,7 +12929,8 @@ def round_decide(t, items, rows):
                 numbers = [int(m.group(1)) for m in (re.match(r"D(\d+)$", str(p.get("id") or "")) for p in points) if m]
                 point = {k: v for k, v in {"id": "D%d" % (max(numbers or [0]) + 1), "file": f.get("file"),
                                            "line": f.get("line"), "summary": f.get("title"), "finding": f["id"],
-                                           "round": n, "source": "followup"}.items() if v not in (None, "")}
+                                           "round": n, "commit": round_commit(t, n),
+                                           "source": "followup"}.items() if v not in (None, "")}
                 points.append(point)
             note = text or (" ".join(x.strip() for x in (f.get("title"), f.get("fix")) if x)
                             if item["decision"] != "drop" else "dropped in the app")
@@ -12934,7 +12987,10 @@ def triage_decide_now(t, items):
         # New code (a re-review, or a follow-up round): the notes start again, keeping only the decisions on findings
         # that are still here as they were (the same key), such as a failing test you already commented on.
         try:
-            carried = [dict(d, id=by_key[d["key"]]["id"]) for d in last_json(notes).get("decisions") or []
+            # One from before Flow kept its commit takes the finding's place as it is listed now, with its commit.
+            place = lambda f: {"file": f.get("file"), "line": f.get("line"), "commit": finding_commit(t, f)}  # noqa: E731
+            carried = [dict(d, id=by_key[d["key"]]["id"], **({} if d.get("commit") else place(by_key[d["key"]])))
+                       for d in last_json(notes).get("decisions") or []
                        if isinstance(d, dict) and d.get("key") in by_key]
         except FlowError:
             carried = []
@@ -12964,7 +13020,8 @@ def triage_decide_now(t, items):
             continue
         text = (item.get("note") or "").strip()
         d = {"id": f["id"], "key": f["key"], "decision": item["decision"], "file": f.get("file"),
-             "line": f.get("line"), "verdict": "unsure" if f.get("confirmation_verdict") == "unsure" else "valid",
+             "line": f.get("line"), "commit": finding_commit(t, f),
+             "verdict": "unsure" if f.get("confirmation_verdict") == "unsure" else "valid",
              "source": "app", "decided": now(), "decided_in": decided_in(item)}
         if item["decision"] == "drop":
             d["reason"] = text or "dropped in the app"
@@ -20418,15 +20475,19 @@ def update_to_pr_head(t, pr):
     sh(["git", "fetch", "https://github.com/%s/%s.git" % (pr["owner"], pr["repo"]), "pull/%d/head" % pr["number"]],
        cwd=str(t.worktree), env=no_hooks())
     ahead = subprocess.run(["git", "merge-base", "--is-ancestor", local, head], cwd=str(t.worktree)).returncode == 0
+    review = t.state["review"]
+    # The PR's own code as Flow last left it here, by a review or a round (one that stopped too): nobody's own commits.
+    left_here = {r["commit"] for r in commits_lib().reads(t.state)} | {review.get("head"), review.get("brought_to")}
     if ahead:
         sh(["git", "merge", "--ff-only", head], cwd=str(t.worktree), env=no_hooks())
         print("Updated to the PR's latest commit %s." % head[:8])
-    elif t.state["review"].get("head") == local:
+    elif local in left_here:
         sh(["git", "reset", "--hard", head], cwd=str(t.worktree), env=no_hooks())
         print("The PR was force-pushed; moved to its new head %s." % head[:8])
     else:
         print("note: this branch has commits that are not in the PR; reviewing the local branch")
         return
+    review["brought_to"] = head
     # The slot serves the new code only when Flow may run it, judged by this PR's author as GitHub lists them now.
     review = dict(t.state.get("review") or {}, pr=dict((t.state.get("review") or {}).get("pr") or {},
                                                       association=pr.get("association")))
@@ -20509,8 +20570,35 @@ def write_context(t, pr):
                               "Problems noticed in the PR's earlier lines (after `%s`) are reported too, marked as "
                               "earlier in this PR.\n") % t.pr_base())
     t.p("pr-context.md").write_text(text)
-    review["head"] = sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()
+    # Reading the PR again (`flow test`) reviews nothing: only a review moves what the card is at (review_starts).
+    review.setdefault("head", sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip())
     t.save()
+
+
+def review_starts(t):
+    """The card's own review starts on the code checked out now (lib/flowcommits.py review_starts): how far it has read
+    moves there, and the reports on the card stay the ones of the code each was written on until new ones land."""
+    fc, head = commits_lib(), sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()
+    points = [p.get("commit") for p in discuss_points(t)]
+    moved = [c for c in fc.known_commits(t.state, points) if c != head and rewritten(t, c, head)]
+    fc.review_starts(t.state, head, now())
+    if moved:
+        fc.note_same_code(t.state, moved, head)
+    t.save()
+
+
+def rewritten(t, commit, head):
+    """Whether the author rewrote the branch so that `commit` is no longer part of it, with its change the same at
+    `head`: every line the change touches reads there as it did (a rebase, a reworded message)."""
+    if subprocess.run(["git", "merge-base", "--is-ancestor", commit, head], cwd=str(t.worktree),
+                      capture_output=True).returncode != 1:
+        return False
+    try:
+        before, after = [subprocess.run(["git", "diff", "--binary", t.pr_base(c), c] + t.pathspec(), cwd=str(t.worktree),
+                                    capture_output=True, check=True).stdout for c in (commit, head)]
+    except (FlowError, subprocess.CalledProcessError):
+        return False
+    return bool(before) and before == after
 
 
 def slot_lines(t, slot, browser_line=None, may_reset=False):
@@ -24866,6 +24954,13 @@ def carry_lib():
     return flowcarry
 
 
+def commits_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowcommits
+    return flowcommits
+
+
 # A file larger than this is not read to know a decided finding again: it counts as changed.
 CARRY_FILE_BYTES = 2 * 1024 * 1024
 
@@ -25639,6 +25734,7 @@ def cmd_review(_t, args):
     t.state["review"]["blind"] = bool(args.blind)
     t.state["review"]["at"] = at
     write_context(t, pr)
+    review_starts(t)
     for path in getattr(args, "with_paths", None) or []:
         link = link_worktree(t, path)
         if link:
@@ -26597,7 +26693,7 @@ def walkthrough_view(t):
     parts = {s["id"]: rests(fc.named_files(json.dumps(s.get("data") or s.get("md") or "")), any_code=False)
              for s in data.get("sections") or [] if isinstance(s, dict) and s.get("id")}
     return {"json": "walkthrough.json",
-            "generated": data.get("generated"), "diff": data.get("diff"), "code_fresh": code_fresh,
+            "generated": data.get("generated"), "diff": data.get("diff"), "commit": since, "code_fresh": code_fresh,
             "fresh": code_fresh and not tested_since, "parts": parts,
             # The code the choices name, by what stands there (walkthrough_code_keys): what read marks compare.
             "code": walkthrough_code_keys(t, data, since),
@@ -29807,13 +29903,31 @@ def draft_anchor(t, c, decisions, head, live):
     one that is behind goes up on its own commit, and GitHub shows it as outdated where later commits changed its
     lines."""
     try:
-        commit = c.get("commit") or comment_commit(t, c, decisions)
+        commit = comment_commit(t, c, decisions)
     except FlowError:
         return {}
     shas = [x.get("sha") for x in (live or {}).get("commits") or [] if isinstance(x, dict)]
     gone = bool(shas) and len(shas) < 100 and commit not in shas and commit != head
     return {"commit": commit, "behind": bool(head and commit != head),
             **({"gone": anchor_refusal({"commits": set(shas), "head": head}, commit)} if gone else {})}
+
+
+def posted_commit(t, p, draft=None):
+    """The commit a posted comment's file and line are of: the one it went up on (`commit`). One posted by an older Flow:
+    the one its `draft` was written for, else how far the review had read when it went up."""
+    fc = commits_lib()
+    return fc.standing(t.state, p.get("commit") or (draft or {}).get("commit") or fc.read_at(t.state, p.get("at")))
+
+
+def point_commit(t, p, posted):
+    """The commit a followed-up comment's file and line are of: its posted record's (`posted`, each with its commit),
+    else what the review had read when it was raised, after round `raised`."""
+    keys = set(p.get("keys") or [])
+    record = next((x for x in posted if keys & set(x.get("keys") or [])), None)
+    if record:
+        return record["commit"]
+    reads = commits_lib().reads(t.state)
+    return round_commit(t, p.get("raised")) or (commits_lib().standing(t.state, reads[0]["commit"]) if reads else None)
 
 
 def mark_rounds_seen(t, review, rnd):
@@ -29832,13 +29946,14 @@ def review_status(t, out, locks):
     """The review part of `flow status --json` (design.md section 6)."""
     review = t.state.get("review") or {}
     rp = review.get("pr") or {}
-    blob = "https://github.com/%s/%s/blob/%s/" % (rp["owner"], rp["repo"], review.get("head") or rp.get("headRefOid")) \
-        if rp.get("owner") else None
+    fc = commits_lib()
 
-    def link(file, line):
-        if not blob or not file or ":" in file:
+    def link(file, line, commit):
+        """The PR's code at file:line, on the commit the line number is of."""
+        if not rp.get("owner") or not file or ":" in file or not commit:
             return None
-        return blob + file + ("#L%s" % line if line else "")
+        return "https://github.com/%s/%s/blob/%s/%s%s" % (rp["owner"], rp["repo"], commit, file,
+                                                          "#L%s" % line if line else "")
     try:
         findings = cached_findings(t)
         folded = folded_findings(t)
@@ -29852,10 +29967,14 @@ def review_status(t, out, locks):
     shown = []
     for f in findings:
         item = dict(compact_finding(f), key=finding_key(f), unsure=f.get("confirmation_verdict") == "unsure",
-                    link=link(f.get("file"), f.get("line")))
+                    link=link(f.get("file"), f.get("line"), finding_commit(t, f)))
         for k in ("also_found_by", "merged", "scenarios", "scenario", "same_as"):
             if f.get(k):
                 item[k] = f[k]
+        if item.get("merged"):
+            # Where the other reviews found it, each on the commit its own report was of.
+            item["merged"] = [dict(m, link=link(m.get("file"), m.get("line"), finding_commit(t, dict(m, of=f.get("of")))))
+                              for m in item["merged"]]
         if item.get("same_as") and carried_from(t, item["same_as"]):
             item["carried"] = carried_from(t, item["same_as"])
         shown.append(item)
@@ -29936,13 +30055,15 @@ def review_status(t, out, locks):
         mine = draft_pictures(dict(c, screenshot=None), own_points)
         stale = not done and stale_draft(c, prints, sources, threads, talked)
         ids = c.get("ids") or []
+        anchor = draft_anchor(t, c, by_id, head, live)
         drafts.append({"n": n, "ids": ids, "file": c.get("file"), "line": c.get("line"),
                        "body": c.get("body"), "posted": bool(done), "url": done[-1].get("url") if done else None,
                        "stale": stale,
                        **({"stale_reason": "decision" if stale_draft(c, prints, sources) else "conversation",
                            "stale_key": short_hash(json.dumps([[prints.get(i), threads.get(i)] for i in ids]).encode())[:8]}
                           if stale else {}),
-                       "link": link(c.get("file"), c.get("line")),
+                       "link": link(c.get("file"), c.get("line"), posted_commit(t, done[-1], c) if done
+                                    else anchor.get("commit")),
                        # A comment made on a screen of the app: its page and screenshot (in the task's attachments).
                        **({"page": c.get("page"), "screenshot": {"id": shot.get("id"), "name": shot.get("name")}}
                           if shot else {"page": c["page"]} if c.get("page") else {}),
@@ -29950,17 +30071,18 @@ def review_status(t, out, locks):
                        **({"pictures": [{"id": x.get("id"), "name": x.get("name")} for x in mine]} if mine else {}),
                        # Where it goes up: the commit it was found on, whether the author pushed since, and why it
                        # cannot go up when that commit is no longer the PR's (draft_anchor).
-                       **(draft_anchor(t, c, by_id, head, live) if not done else {})})
+                       **(anchor if not done else {})})
     # What is left to draft is what the next drafting would write: neither a decision drafted already, nor one a comment
     # already on the PR raises (draft_comments keeps those as `already_posted` while their decision stands), so a
     # drafting that found nothing new leaves nothing due.
     already = [a for a in cdata.get("already_posted") or [] if isinstance(a, dict) and a.get("ids")
                and not stale_draft(a, prints, sources)]
     drafted = {i for c in drafts + already for i in c["ids"]}
+    written = {tuple(c.get("ids") or []): c for c in cdata.get("comments") or [] if isinstance(c, dict)}
+    went_up = [dict(p, commit=posted_commit(t, p, written.get(tuple(p.get("ids") or [])))) for p in posted_records]
     comments = {"drafts": drafts, "posted": [dict({k: p.get(k) for k in ("ids", "file", "line", "body", "url", "at", "round")},
-                                                  link=link(p.get("file"), p.get("line"))) for p in posted_records],
-                "posted_keys": sorted(posted_keys), "to_draft": [d["id"] for d in todo if d["id"] not in drafted],
-                "pr_moved": bool(head and review.get("head") and head != review["head"])}
+                                                  link=link(p.get("file"), p.get("line"), p["commit"])) for p in went_up],
+                "posted_keys": sorted(posted_keys), "to_draft": [d["id"] for d in todo if d["id"] not in drafted]}
     fu = review.get("followup") or {}
     try:
         path = t.p("followup") / "ledger.json"
@@ -29968,21 +30090,26 @@ def review_status(t, out, locks):
     except ValueError:
         ledger = {}
     rounds = fu.get("rounds") or []
-    last_seen = rounds[-1].get("to") if rounds else review.get("head")
+    # Whether the PR moved is asked of this one value, how far the review has read, and answered in `new_commits` alone.
+    last_seen = fc.read_to(t.state)
     followup = {"rounds": [{"n": r.get("round"), "at": r.get("at"), "from": r.get("from"), "to": r.get("to"),
                             "needs": r.get("needs"), "commits": r.get("commits") or [], "findings": r.get("findings")}
                            for r in rounds],
                 "points": [dict({"id": p.get("id"), "body": p.get("body"), "file": p.get("file"), "line": p.get("line"),
                                  "raised": p.get("raised"), "status": p.get("status"), "history": p.get("history") or [],
-                                 "thread_url": p.get("thread_url"), "link": link(p.get("file"), p.get("line")),
+                                 "thread_url": p.get("thread_url"),
+                                 "link": link(p.get("file"), p.get("line"), point_commit(t, p, went_up)),
                                  "replied": p.get("replied") or []},
                                 thread=live_thread(p, live, (rp.get("author") or {}).get("login")
                                                    if isinstance(rp.get("author"), dict) else rp.get("author")))
                            for p in followup_points(ledger, posted_records, len(rounds))],
                 "author_pushed": bool(head and last_seen and head != last_seen and comments["posted"]),
                 "new_commits": bool(head and last_seen and head != last_seen), "head": head, "seen": last_seen,
-                "since": {"from": last_seen, "round": len(rounds), "commits": commits_after(live, last_seen, head)},
-                "findings": round_findings(t, rounds)}
+                # `round`: the round that read it last, 0 for the review itself (the first, or one run again since).
+                "since": {"from": last_seen, "round": next((r.get("round") for r in fc.reads(t.state)[-1:]), None) or 0,
+                          "commits": commits_after(live, last_seen, head)},
+                "findings": [dict(f, link=link(f.get("file"), f.get("line"), round_commit(t, f["round"])))
+                             for f in round_findings(t, rounds)]}
     # What keeps it your turn after your review is up (review_phase): the latest round's replies not posted yet, and
     # what is new to decide, from the round's own review or since you posted.
     latest = len(rounds)

@@ -244,7 +244,7 @@ the user would post at that decision's file and line:
 - **Names where they help the author check the point.** Don't narrate the code back line by line,
   but do name the function, column, or setting the point turns on when it is what the author would
   look for. When the point depends on code at another place, link it with a GitHub permalink (the
-  PR's repository and the local HEAD commit, `.../blob/<sha>/<path>#L<line>`), never a bare `:190`.
+  PR's repository and the decision's `commit`, `.../blob/<sha>/<path>#L<line>`), never a bare `:190`.
   Do not say how the point was established (traced, reproduced, read in docs); state it plainly. Say
   you are unsure only when you are, in a few words ("I'm not sure the webhook reports partial
   refunds").

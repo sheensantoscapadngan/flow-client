@@ -15,6 +15,10 @@ The merge is three-way, item by item (an item's key is its `finding`, else its `
   prose                                the turn's text, then any section the other side added
 Other values of the JSON block are the turn's, unless only the other side changed them.
 
+On a review of someone else's PR a turn starts with the commits its items' places are of (`commits`), and what it adds
+is kept with its own (stamped): Flow records it, never the agent, so a point goes up as a comment on the code it was
+made about.
+
 Standard library only."""
 import contextlib
 import copy
@@ -209,14 +213,46 @@ def base_path(path, turn_id):
     return path.parent / STAGED / ("%s.%s.base%s" % (path.stem, turn_id, path.suffix))
 
 
-def stage(path, turn_id):
+def commits_path(path, turn_id):
+    path = Path(path)
+    return path.parent / STAGED / ("%s.%s.commits.json" % (path.stem, turn_id))
+
+
+def stamped(text, base, commits):
+    """A turn's text with each item's `commit`: what its file and line are of. One the turn left in its place keeps what
+    it had (an agent writing the file whole can drop the field, or make one up); one it added or moved takes its own
+    from `commits` ({item id: commit}, "" for any other), or none."""
+    prose, obj = split(text)
+    before = {k: _by_key(split(base)[1].get(k)) for k in LISTS}
+    changed = False
+    for name in LISTS:
+        if not isinstance(obj.get(name), list):
+            continue
+        for item in obj[name]:
+            if not isinstance(item, dict):
+                continue
+            was = before[name].get(item_key(item))
+            stayed = was is not None and all(was.get(f) == item.get(f) for f in ("file", "line"))
+            commit = was.get("commit") if stayed else commits.get(str(item.get("id")), commits.get(""))
+            if commit != item.get("commit"):
+                changed = True
+                item.pop("commit", None)
+                if commit:
+                    item["commit"] = commit
+    return join(prose, obj) if changed else text
+
+
+def stage(path, turn_id, commits=None):
     """A turn's own copy of a notes file, to edit for the whole turn: the file as it is now (none when there is none:
-    the turn then writes it new). The file as it was is kept beside it as the merge's base. Returns the copy's path."""
+    the turn then writes it new). The file as it was is kept beside it as the merge's base, and so are the `commits` its
+    items' places are of (stamped), so a turn whose process died is merged with them too. Returns the copy's path."""
     path = Path(path)
     staged, base = staged_path(path, turn_id), base_path(path, turn_id)
     staged.parent.mkdir(parents=True, exist_ok=True)
     with locked(path):
         text = path.read_text() if path.exists() else ""
+        if commits:
+            write(commits_path(path, turn_id), json.dumps(commits))
         write(base, text)
         if path.exists():
             write(staged, text)
@@ -227,17 +263,20 @@ def finish(path, turn_id, keep=False):
     """Merges a turn's staged copy into the notes file as it is now (merge_text), under the file's lock, and drops
     the copy. Returns the merged text, or None when the turn had no staged copy (or it changed nothing)."""
     path = Path(path)
-    staged, base = staged_path(path, turn_id), base_path(path, turn_id)
+    staged, base, places = staged_path(path, turn_id), base_path(path, turn_id), commits_path(path, turn_id)
     if not staged.exists():
         if not keep:
-            try:
-                base.unlink()
-            except OSError:
-                pass
+            for p in (base, places):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
         return None
     try:
         theirs = staged.read_text()
         before = base.read_text() if base.exists() else ""
+        if places.exists():
+            theirs = stamped(theirs, before, json.loads(places.read_text()))
         with locked(path):
             ours = path.read_text() if path.exists() else ""
             if theirs == before:
@@ -247,7 +286,7 @@ def finish(path, turn_id, keep=False):
         return merged
     finally:
         if not keep:
-            for p in (staged, base):
+            for p in (staged, base, places):
                 try:
                     p.unlink()
                 except OSError:

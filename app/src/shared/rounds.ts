@@ -144,7 +144,8 @@ export function looksAddressed(p: FollowupPoint): boolean {
 export function sinceLine(v: Pick<ReviewView, 'followup' | 'pr'>): string {
   const author = v.pr?.author ?? 'The author'
   const commits = v.followup.since?.commits
-  const since = v.followup.rounds.length ? 'since your last round' : 'since your review'
+  // A whole review run again after a round is what read it last (`since.round` 0).
+  const since = (v.followup.since?.round ?? v.followup.rounds.length) ? 'since your last round' : 'since your review'
   const head = `${author} pushed ${commits?.length ? plural(commits.length, 'new commit') : 'new commits'} ${since}`
   const points = v.followup.points
   if (!points.length) return `${head}.`

@@ -689,12 +689,13 @@ Read this before trusting the shapes above. The engine track's report, 2026-12-1
 - **Review status:** `triage.groups` is `[{name, keys}]` (judgment, defect, cleanup, unsure; defect adds
   `by_likelihood`), plus `started`, `undecided`; triage decisions carry `key`, `verdict`. `comments` is
   `{drafts: [{n, ids, file, line, body, posted, url, link, stale, stale_reason?, stale_key?}], posted: [...],
-  posted_keys, to_draft, pr_moved}` (`stale_reason` is `decision | conversation`; both only on a stale draft).
+  posted_keys, to_draft}` (`stale_reason` is `decision | conversation`; both only on a stale draft).
   `followup.rounds` is `[{n, at, from, to, needs}]`; points have `thread_url` (always null for now) and
   `link`; followup has `author_pushed`. `pages` is `[{name, href}]`. `findings` is `{open, folded, stale,
   error}`. Phase `ready_to_read` covers both "triage not started" and "nothing to post". Review stops:
   `review_failed` (with `reviews: [{lane, name, line, cause, says, log}]`, section 24; a build has it too, with
-  action `run`), `test_needs_you`, `pr_moved`.
+  action `run`), `test_needs_you`. Whether the PR moved past what the review has read is `followup.new_commits`
+  alone (section 31).
 - **Review decisions:** `flow decide <key> comment|drop|ask` writes `triage-notes.md` under the triage lock
   and marks triage done when every finding is decided. `flow thread <key>` on a review offers Comment, Ask,
   Drop and runs with editing tools disabled.
@@ -5343,13 +5344,29 @@ drafting waited for any review or round, `flow comments` refused when the PR's h
 `--on-triaged-commit` was passed, and a `pr_moved` stop asked to review the new commits before posting; all of that
 is gone.
 - *Which commit.* Each draft carries its `commit` (bin/flow `comment_commit`, written when it is drafted): the one its
-  decision was found on (`found_on`): a follow-up round's own finding, the commit that round reviewed up to (its
-  `to`); the review's own findings (triage), the commit the review ran on (`review.head`); a finding of your own,
-  the commit it was placed on (kept on the point); a comment on a linked repository's file, that repository's code as
-  checked out. Its file, line and code links are of that commit. Posting sends one review per PR and commit, with
-  `commit_id` that commit and the inline lines GitHub takes there: GitHub's own diff at the PR's head, else the diff
-  from where that commit left the base branch (`commit_hunks`). It is the default; there is no flag to know about
+  decision was found on (`found_on`), kept with the decision when it is made (`commit`): the review's own findings,
+  the commit their report was written on (`finding_commit`), so one decided or drafted while the review runs again, or
+  after that run was stopped, keeps the earlier report's; a follow-up round's own finding, the commit that round read
+  up to (its `to`); a finding of your own, the commit it was placed on; a point from a `flow discuss` session, the
+  commit checked out as the session started (Flow writes it as the session's notes are merged, lib/flownotes.py
+  `stamped`, never the agent); a comment on a linked repository's file, that repository's code as checked out. Its
+  file, line and code links are of that commit. Posting sends one review per PR and commit, with `commit_id` that
+  commit and the inline lines GitHub takes there: GitHub's own diff at the PR's head, else the diff from where that
+  commit left the base branch (`commit_hunks`). It is the default; there is no flag to know about
   (`--on-triaged-commit` is still taken and does nothing).
+- *Two commits, never one (0.5.12).* How far the review has read and what a finding was found on are separate, each
+  with one home in lib/flowcommits.py. `read_to` is the newest commit a review or a round went up to (`review.reads`,
+  oldest first: a review as it starts, a round once it is done). `followup.seen`, `new_commits` and `author_pushed`
+  come from it, and the next round starts there, also when the whole review ran again since the last round.
+  `report_commit` is the commit a review's report was written on (its stage's `code`). A round never moves a finding's
+  commit, and `flow test` moves neither. `comments.pr_moved`, a second answer to "did the PR move", is gone; an older
+  app reads its absence as no. Every link the status gives (a finding's, its other places', a draft's, a posted
+  comment's, a thread's, a round's finding's) opens the commit its line is of, and the walkthrough's links open the
+  code it was written on. A card from before has all of it worked out from its rounds, reports and times.
+- *Rewritten with the same change.* When the author rewrites the branch and its change is the same (a rebase, a
+  reworded message), Review again finds nothing new to read, so what was found on a commit that went stands on the one
+  that replaced it (`rewritten`, `standing`): its draft goes up there and its link opens it. Review again follows the
+  rewritten branch after a round too, not only after a first review (`update_to_pr_head`).
 - *Triage's decisions stand.* A round brings the worktree to the author's new head, so triage is no longer of the code
   as it is; its decisions still stand while the reviews they decided are the ones on record (`triage_stands`): they
   are still drafted and posted. Only reviews run again, which replace the findings, take them back to decide.
@@ -5458,14 +5475,16 @@ Code: `shared/rounds.ts` (conversations, states, the lines, the replies to post)
 (`/followup/replies`, `/followup/raise`, `/decisions`, `diff?since=`). Demo: `main/fixtures-rounds.ts`,
 FLOW_APP_DEMO_REVIEWERS=rounds; `main/fixtures-later.ts`, FLOW_APP_DEMO_LATER=<card> (a case that fails after
 posting). Posting one at a time: bin/flow `cmd_comments` `--only-draft` (`chosen_drafts`), `fill_blob_links`,
-`draft_heads`; lib/flowapi.py `post_comments`; the app's `usePosting` (components/review.tsx), `togetherReady`;
-demo: `__flowPostGate` / `__flowPostFail` in main/fixtures.ts hold a post or refuse one. On the commit it was found
-on: bin/flow `found_on`, `comment_commit`, `commit_hunks`, `anchor_refusal`, `draft_anchor`, `triage_stands`; the
-app's `draftAnchorLine`, `draftPostable` and `commentsFree` (shared/review.ts); demo: `__flowDemoPushedAgain` in
-main/fixtures-rounds.ts has priya push again after round 2. Tests: `tests/run.py doc_test`
-(rounds) and `comments_later_batch_test`, `comments_one_test`, `comments_after_push_test`, `tests/github_test.py`,
-`app/tests/unit/rounds.test.ts`, `findings.test.ts`, `stages.test.ts`, `review.test.ts`, `app/tests/e2e/rounds.spec.mts`
-(docs/ux/rounds-*.png), `later.spec.mts` (docs/ux/later-*.png), `posting.spec.mts` (docs/ux/posting-*.png) and
+`draft_heads`; lib/flowapi.py `post_comments`; the app's `usePosting` (components/review.tsx), `togetherReady`; demo:
+`__flowPostGate` / `__flowPostFail` in main/fixtures.ts hold a post or refuse one. On the commit it was found on:
+lib/flowcommits.py, bin/flow `found_on`, `finding_commit`, `review_starts`, `comment_commit`, `commit_hunks`,
+`anchor_refusal`, `draft_anchor`, `triage_stands`; the app's `draftAnchorLine`, `draftPostable` and `commentsFree`
+(shared/review.ts); demo: `__flowDemoPushedAgain` in main/fixtures-rounds.ts has priya push again after round 2.
+Tests: `tests/run.py doc_test` (rounds) and `comments_later_batch_test`, `comments_one_test`,
+`comments_after_push_test`, `review_commits_test`, `tests/commits_test.py`, `tests/github_test.py`,
+`app/tests/unit/rounds.test.ts`, `findings.test.ts`, `stages.test.ts`, `review.test.ts`,
+`app/tests/e2e/rounds.spec.mts` (docs/ux/rounds-*.png), `later.spec.mts` (docs/ux/later-*.png), `posting.spec.mts`
+(docs/ux/posting-*.png) and
 `post-after-push.spec.mts` (docs/ux/pushed-again-*.png).
 
 ## 32. Findings: what goes into your review

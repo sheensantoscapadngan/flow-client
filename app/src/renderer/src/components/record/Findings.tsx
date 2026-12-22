@@ -654,7 +654,7 @@ function useFindingPlaces(r: FindingRow, v: ReviewView) {
   const onGithub = (link: string | null) => (link ? () => openGithub(link) : null)
   return useCodePlaces([
     { places: f?.file ? [{ path: f.file, line: f.line ?? null, open: onGithub(f.link ?? codeLink(v.pr, f.file, f.line)) }] : [], testid: 'finding-where' },
-    { label: 'Also found at', places: (f ? otherPlaces(f) : []).map((p) => ({ path: p.file, line: p.line, open: onGithub(codeLink(v.pr, p.file, p.line)) })), testid: 'finding-also' }
+    { label: 'Also found at', places: (f ? otherPlaces(f) : []).map((p) => ({ path: p.file, line: p.line, open: onGithub(p.link ?? codeLink(v.pr, p.file, p.line)) })), testid: 'finding-also' }
   ], '-mt-1 px-4 pb-2.5 pl-10')
 }
 

@@ -376,7 +376,7 @@ export interface Finding {
   link?: string | null // the PR's code at file:line
   also_found_by?: string[]
   /** The repeats merged under this finding (bin/flow fold_findings): each one's review and where it was found. */
-  merged?: { id: string; key: string; review?: string | null; title?: string | null; file?: string | null; line?: number | null }[]
+  merged?: { id: string; key: string; review?: string | null; title?: string | null; file?: string | null; line?: number | null; link?: string | null }[]
   /** On a review, the failing end-to-end scenarios that show this finding's problem (bin/flow attach_scenarios): its
    * proof, never findings of their own. */
   scenarios?: FindingScenario[]
@@ -1100,7 +1100,6 @@ export interface ReviewComments {
   posted: PostedComment[]
   posted_keys: string[]
   to_draft: string[] // finding ids raised in triage with no draft yet
-  pr_moved: boolean
 }
 
 export type PointStatus = 'open' | 'addressed' | 'partly' | 'pushed-back' | 'reopened'
@@ -1185,7 +1184,8 @@ export interface Followup {
   rounds: FollowupRound[]
   points: FollowupPoint[]
   author_pushed: boolean
-  /** Since the commit you last reviewed: `round` 0 is your first review; `commits` null when GitHub has not said. */
+  /** Since the commit you last reviewed: `round` 0 is your review (the first, or the whole one run again since a
+   * round); `commits` null when GitHub has not said. */
   since?: { from: string | null; round: number; commits: CommitRef[] | null } | null
   findings?: RoundFinding[]
   /** What keeps it your turn after your review is up: the latest round's replies not posted, and the findings new to

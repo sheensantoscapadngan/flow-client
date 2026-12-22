@@ -12,7 +12,7 @@ const review = (over: Partial<TaskStatus> & Record<string, unknown> = {}): TaskS
   running: [{ lock: 'run', command: 'review', pid: 1 }],
   stages: [{ name: 'review-bugs', status: 'done' }],
   findings: { open: [] },
-  comments: { drafts: [], posted: [], posted_keys: [], to_draft: [], pr_moved: false },
+  comments: { drafts: [], posted: [], posted_keys: [], to_draft: [] },
   followup: { rounds: [], points: [], author_pushed: false },
   ...over
 }) as unknown as TaskStatus
@@ -56,7 +56,7 @@ describe('a later round keeps the last one in view', () => {
   })
 
   it('reviewing again after comments went up updates in place; the first review waits', () => {
-    const posted = { drafts: [], posted: [{ ids: ['BUG-1'] }], posted_keys: [], to_draft: [], pr_moved: false }
+    const posted = { drafts: [], posted: [{ ids: ['BUG-1'] }], posted_keys: [], to_draft: [] }
     expect(runGate(review({ comments: posted } as never), 'review', 'behaviour')).toMatchObject({ state: 'updating', again: 'review' })
     expect(runGate(review(), 'review', 'behaviour').state).toBe('waiting')
   })
