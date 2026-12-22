@@ -11,10 +11,10 @@ pseudo-terminal of its own, its output passed through as it comes, and kept in t
     drop_base_checkouts(task_dir)      removes them, as a card's cleanup removes its other worktrees (lib/flowdone.py)
 
 The file: line 1 the header {version: 2, width, height, duration, command, idle_time_limit, env: {TERM}, flow: {exit,
-duration, cut, base}}, then one [seconds, "o", text] per output event. `flow.exit` is the command's exit code,
+duration, cut, base, run}}, then one [seconds, "o", text] per output event. `flow.exit` is the command's exit code,
 `flow.cut` why the recording stops early ("size", "time", "stopped", else null), `flow.base` the commit a recording on
-the base branch ran on (else null). The header has no time of day: running the same command twice gives the same
-header.
+the base branch ran on (else null), and `flow.run` what running it again takes (kept_run), so the test can be replayed
+(lib/flowcommands.py). The header has no time of day: running the same command twice gives the same header.
 
 Credentials never reach the file: the output goes through hide_secrets (lib/flowscenarios.py) a line at a time (Hider),
 so a token split across two reads of the terminal is whole when it is read. What passes through live to the person or
@@ -32,6 +32,7 @@ import re
 import select
 import shlex
 import signal
+import stat
 import struct
 import sys
 import termios
@@ -90,9 +91,19 @@ class Hider:
     and the value after it are held together, up to HOLD_SECRET_MAX, so a token in a long line of JSON is never let
     out half hidden), else up to its last space (a credential has none)."""
 
-    def __init__(self):
+    def __init__(self, known=()):
+        """`known`: values that are credentials whatever comes before them (the stack's login password)."""
         self.decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
         self.held = ""
+        self.known = [k for k in known if k and len(k) >= 4]
+
+    def hide(self, text):
+        for k in self.known:
+            text = text.replace(k, "<hidden>")
+        return flowscenarios.hide_secrets(text) if text else ""
+
+    def may_hold(self, text):
+        return may_hold_secret(text) or any(text.endswith(k[:i]) for k in self.known for i in range(1, len(k)))
 
     def feed(self, data):
         text = self.held + self.decode(data)
@@ -100,14 +111,14 @@ class Hider:
         if cut < 0 and len(text) > HOLD_MAX:
             cut = forced_cut(text)
         out, held = text[:cut + 1], text[cut + 1:]
-        if held and not may_hold_secret(held):
+        if held and not self.may_hold(held):
             out, held = text, ""
         self.held = held
-        return flowscenarios.hide_secrets(out) if out else ""
+        return self.hide(out)
 
     def end(self):
         text, self.held = self.held + self.decode(b"", final=True), ""
-        return flowscenarios.hide_secrets(text) if text else ""
+        return self.hide(text)
 
 
 def forced_cut(text):
@@ -134,7 +145,16 @@ def exit_code(status):
 
 
 def shown_command(argv):
-    return flowscenarios.hide_secrets(shlex.join(argv))
+    """The command as it is kept and shown: credentials hidden, {{login_password}} (no credential) as it was written."""
+    text, names = shlex.join(argv), []
+
+    def out(m):
+        names.append(m.group(0))
+        return "<login %d>" % len(names)
+    text = flowscenarios.hide_secrets(LOGIN.sub(out, text))
+    for n, name in enumerate(names, 1):
+        text = text.replace("<login %d>" % n, name)
+    return text
 
 
 def marker(cut, max_bytes=MAX_BYTES, max_seconds=MAX_SECONDS):
@@ -202,13 +222,109 @@ def traced(argv):
     return given and i < len(args) and bool(SET_TRACE.search(args[i]))
 
 
+# ------------------------------------------------------------------------------------------ running it again
+
+# The most of a command's standard input a recording keeps, when it is a file.
+INPUT_MAX = 64 * 1024
+# What the terminal, the agent and Flow itself put in the environment: never something the test changed.
+NOT_THE_TESTS = re.compile(r"^(?:_|PWD|OLDPWD|SHLVL|SHELL|TERM.*|COLORTERM|COLUMNS|LINES|TMPDIR|GIT_EDITOR|AI_AGENT|"
+                           r"(?:FLOW|CLAUDE|ANTHROPIC|CODEX|OPENAI|GEMINI|MCP|SSH|XPC|LC)_.*|CLAUDECODE|LANG|.*zsh.*)$", re.I)
+# What macOS's own python3 and git set as they start (their developer tools' folders), whatever the test did.
+XCODES = re.compile(r"/CommandLineTools/|/Xcode[^/]*\.app/")
+XCODE_SETS = {"CPATH", "LIBRARY_PATH", "MANPATH", "SDKROOT"}
+SECRET_NAMED = re.compile(r"token|secret|passw|pwd$|api_?key|access_?key|private_?key|credential|cookie|auth|jwt|session|dsn",
+                          re.I)
+USER_IN_URL = re.compile(r"://[^/@\s]*:[^/@\s]*@")
+LOGIN = re.compile(r"\{\{login_(?:email|password)\}\}")
+
+
+def env_marks(env):
+    """What an environment holds, as one short line that tells no value: each variable's name with a checksum of its
+    value. A test pass is started with it (FLOW_ENV_MARKS, bin/flow Task.env), so its recordings can say what the test
+    itself had changed, and keep nothing else of the machine's environment."""
+    return ";".join("%s=%s" % (k, hashlib.sha256(("%s\0%s" % (k, v)).encode("utf-8", "replace")).hexdigest()[:6])
+                    for k, v in sorted(env.items()) if not NOT_THE_TESTS.match(k) and ";" not in k)
+
+
+def changed_env(env, marks):
+    """What the test had set when it ran a command: ({name: value}, [the PATH's entries, first to last], [the names of
+    what may be a credential, never kept]). Without `marks` (a recording outside a test pass) only an active virtualenv
+    and its PATH are known to be the test's."""
+    was = dict(x.split("=", 1) for x in marks.split(";") if "=" in x) if marks else None
+    now = dict(x.split("=", 1) for x in env_marks(env).split(";") if "=" in x)
+    names = [k for k in now if was.get(k) != now[k]] if was is not None else [k for k in ("VIRTUAL_ENV",) if k in now]
+    path = [p for p in env.get("PATH", "").split(os.pathsep) if p and "/.claude/" not in p]
+    if was is None:
+        path = [p for p in path if env.get("VIRTUAL_ENV") and p.startswith(env["VIRTUAL_ENV"] + "/")]
+    elif "PATH" not in names:
+        path = []
+    kept, withheld = {}, []
+    for k in names:
+        if k == "PATH" or (k in XCODE_SETS and XCODES.search(env[k])):
+            continue
+        if SECRET_NAMED.search(k) or USER_IN_URL.search(env[k]) or hides(env[k]):
+            withheld.append(k)
+        else:
+            kept[k] = env[k]
+    return kept, path, withheld
+
+
+def hides(text):
+    """Whether `text` holds a credential Flow hides. {{login_password}}, the name Flow fills one in by, is none."""
+    text = LOGIN.sub("<login>", text)
+    return flowscenarios.hide_secrets(text) != text
+
+
+def given_input(fd):
+    """What a command's standard input holds, to give it again: its text when it is a small file with no credential in
+    it, read without moving where the command reads from; "" when it has already ended (/dev/null, an empty file, a
+    closed pipe), so a command that reads to the end ends again; None when nothing is known to be in it (a terminal, an
+    open pipe nobody wrote to); False when there is some Flow doesn't keep (a pipe with something in it, a big or binary
+    file)."""
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode):
+            data = os.pread(fd, INPUT_MAX + 1, os.lseek(fd, 0, os.SEEK_CUR))
+            text = data.decode("utf-8")
+            return False if len(data) > INPUT_MAX or hides(text) else text
+        if stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode):
+            if struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, b"\0" * 4))[0]:
+                return False
+            look = select.poll()
+            look.register(fd, select.POLLIN)
+            return "" if any(got & select.POLLHUP for _, got in look.poll(0)) else None
+        if stat.S_ISCHR(st.st_mode) and st.st_rdev == os.stat(os.devnull).st_rdev:
+            return ""
+    except UnicodeDecodeError:
+        return False
+    except OSError:
+        pass
+    return None
+
+
+def kept_run(argv, place, stdin=0, env=None, origins=None):
+    """What running a recorded command again takes, kept with its recording (`flow.run`): {argv (null when it holds a
+    credential), in: `place`, the folder it ran in ({of: worktree | copy | card | elsewhere, path}), env, path, withheld
+    (changed_env), input (given_input), app, api (`origins`, where the app ran)}; what there is none of is left out.
+    A credential is never kept: a command names the stack's login {{login_password}}, which a replay fills in."""
+    env = dict(os.environ if env is None else env)
+    kept, path, withheld = changed_env(env, env.get("FLOW_ENV_MARKS"))
+    given = given_input(stdin) if stdin is not None else None
+    return {"argv": None if hides(shlex.join(argv)) or any(hides(a) for a in argv) else list(argv), "in": place,
+            **({"env": kept} if kept else {}), **({"path": path} if path else {}),
+            **({"withheld": sorted(withheld)} if withheld else {}), **({"input": given} if given is not None else {}),
+            **{k: v for k, v in (origins or {}).items() if v}}
+
+
 def record(argv, cwd, out, cols=COLS, rows=ROWS, max_bytes=MAX_BYTES, max_seconds=MAX_SECONDS, live=1, stdin=0,
-           base=None, clock=time.monotonic):
+           base=None, clock=time.monotonic, run=None, shown=None, secrets=()):
     """Runs `argv` in `cwd` in a pseudo-terminal of `cols` x `rows`, passes its output through to the fd `live` (None:
     nowhere) as it comes, and writes its recording to `out` (credentials hidden; cut at `max_bytes` of output or after
     `max_seconds`, with a marker saying so). Standard input: a terminal's keys are passed on to the command; anything
     else (a pipe, a file) is the command's own standard input, read by it directly. `base` is the commit the run is on,
-    for a recording on the base branch. Returns {exit, duration, cut, bytes}."""
+    for a recording on the base branch, `run` what kept_run gave for it. `shown` is the command as it is kept, where
+    `argv` has a login filled in, and `secrets` the values filled in, hidden in the output wherever they show. Returns
+    {exit, duration, cut, bytes}."""
     if not argv:
         raise CastError("no command to record")
     if traced(argv):
@@ -248,7 +364,7 @@ def record(argv, cwd, out, cols=COLS, rows=ROWS, max_bytes=MAX_BYTES, max_second
                 os._exit(127)
     if given is not None:
         os.close(given)
-    hider, rec = Hider(), Recorder(max_bytes)
+    hider, rec = Hider(secrets), Recorder(max_bytes)
     start = clock()
     status, stop = None, None
     stopping = []
@@ -344,9 +460,9 @@ def record(argv, cwd, out, cols=COLS, rows=ROWS, max_bytes=MAX_BYTES, max_second
         rec.max += 1024
         rec.add(duration, marker(cut, max_bytes, max_seconds))
     code, _ = exit_code(status)
-    header = {"version": 2, "width": cols, "height": rows, "duration": duration, "command": shown_command(argv),
+    header = {"version": 2, "width": cols, "height": rows, "duration": duration, "command": shown_command(shown or argv),
               "idle_time_limit": IDLE_LIMIT, "env": {"TERM": "xterm-256color"},
-              "flow": {"exit": code, "duration": duration, "cut": cut, "base": base}}
+              "flow": {"exit": code, "duration": duration, "cut": cut, "base": base, **({"run": run} if run else {})}}
     write(out, header, rec.events)
     return {"exit": code, "duration": duration, "cut": cut, "bytes": rec.size}
 
