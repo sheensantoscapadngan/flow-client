@@ -5129,11 +5129,13 @@ class Api:
             raise ApiError(500, "flow test printed no JSON: %s" % r.stdout[-300:])
 
     def scenario_unblock(self, name, case, body):
-        """POST /api/tasks/<task>/scenarios/<id>/unblock {kind: stand-in|login, value?}: the person removed what a
+        """POST /api/tasks/<task>/scenarios/<id>/unblock {kind: stand-in|login|sign-in|details, value?, details?}: the person removed what a
         scenario waiting on them (flowscenarios.your_step: `needs-you`, or an older pass's `untestable`) was blocked on, so Flow can do the step itself: a stand-in allowed for
         what it needed (an inbox, a third-party service), or a key or login given (`value`, kept owner-only in the
         card's folder; the agent never sees it: `flow stack env set <NAME> --given <id>` puts it in the slot's
-        environment). Flow then reruns just that scenario (`flow test --only`), told
+        environment), or signed in on this computer with the service's own command. `details` ({id: value}): what the
+        test asked them to name (a project, a bucket; flowscenarios.asks), never a secret: a secret is `value`. Flow
+        then reruns just that scenario (`flow test --only`), told
         what the person did. `scenarios` (optional): the other scenarios the same blocker holds up (Your step's one ask
         per blocker, lib/flowcarry.py step_groups), unblocked alike and rerun in the same pass. Answers {unblocked,
         started}."""
@@ -5144,17 +5146,21 @@ class Api:
         also = body.get("scenarios") if isinstance(body.get("scenarios"), list) else []
         cases = list(dict.fromkeys([case] + [str(x) for x in also]))
         report = flowrecord.test_scenarios(d)
+        waiting = {}
         for c in cases:
             if not re.match(r"^[A-Z]+\d+$", c or ""):
                 raise ApiError(400, "%r is not a scenario id" % c)
             sc = next((x for x in report if isinstance(x, dict) and str(x.get("id")) == c), None)
             if not flowscenarios.your_step(sc):
                 raise ApiError(400, "%s is not waiting on a step from you" % c)
+            waiting[c] = sc
         # What the person gave is kept at once; the rerun waits its turn beside anything else running (flow test).
         try:
             entry = None
             for c in cases:
-                got = flowscenarios.unblock(d, c, body.get("kind"), body.get("value"))
+                got = flowscenarios.unblock(d, c, body.get("kind"), body.get("value"),
+                                            details=flowscenarios.given_details(waiting[c], body.get("details")),
+                                            service=(flowscenarios.asks(waiting[c]) or {}).get("service"))
                 entry = entry or got
         except flowscenarios.ScenarioError as e:
             raise ApiError(400, str(e))

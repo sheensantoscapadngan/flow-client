@@ -566,6 +566,18 @@ short and concrete:
   the person can do it (their own device or security key, a real account only they hold, a code on
   their phone, a judgement). After the pass, Flow tries to set up each `true` one by itself. It
   asks the person first only when its plan needs something from them.
+- `stand_in` (on a `needs-you` scenario you ran against a fake): the name of the service the fake stood in
+  for ("Acme Cloud"), in two or three words. Give it only when the scenario is about that service's real
+  behavior, so the real check is still open; never for a mock the scenario does not depend on being real
+  (a mail catcher that shows an email was sent).
+- `asks` (on a `needs-you` scenario): what you need to run the real check yourself, so the app can ask for exactly
+  that and run this one scenario again: `{"service", "sign_in", "details", "secret"}`, each one optional.
+  `service` is its name as people know it. `sign_in` is the one command the person runs on this computer to sign
+  in to it with its own tool (`acme auth login`): one line, no quotes, pipes or placeholders, and only when that
+  tool is installed here. `details` are the names only the person knows, each `{"id", "label"}` (`{"id": "project",
+  "label": "Project"}`, `{"id": "bucket", "label": "Storage bucket to write to"}`): at most six, never a secret.
+  `secret` says in a few words which key, token or password you need when a sign-in is not enough ("A test API
+  key"). Leave `asks` out when only the person can do the step (a code on their phone, a judgement).
 
 Every scenario ID from the plan must appear. `result` is `pass`, `fail`, `needs-you`, or (only for one the person
 said to skip) `untestable`. Scenarios
@@ -703,7 +715,11 @@ plan (the user's own build) or `pr-context.md` (a PR or branch under review).
      redirected to v1, so the route was dropped from the page's redirect list for that load; the
      redirect itself was not tested").
    - **Say what was faked.** A scenario run against a fake says so in its note, with what the fake
-     stood in for, so the user knows which provider behavior was not exercised for real.
+     stood in for, so the user knows which provider behavior was not exercised for real. When the
+     scenario is about that provider's real behavior, passing against the fake does not pass it: it is
+     `needs-you`, with `stand_in`, the checks the fake could settle marked `pass`, a check for the real
+     thing left without a `result`, and `asks` saying what you need to run it for real. This holds on a
+     rerun of one scenario as on a full pass.
    - **Build what you lack before you call it blocked.** When a tool you tried cannot do the job, the
      scenario is not blocked yet. A client may not check a server's signed replies, a library may lack
      a call, or a CLI may not speak the protocol. Try the other ways, within this card's own scope:

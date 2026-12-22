@@ -57,7 +57,7 @@ VIDEO = (".webm", ".mp4", ".mov")
 
 
 def forget_logins(d):
-    """Takes the logins the person gave out of the task's unblocked.json once given/ is gone, and what Flow set up by
+    """Takes the logins the person gave, and their sign-ins on this computer, out of the task's unblocked.json once given/ is gone, and what Flow set up by
     itself (lib/flowunblock.py) once it is removed: a reopened card's test pass then waits on the person again instead
     of looking for a key or a setup that is not there."""
     path = d / "unblocked.json"
@@ -67,7 +67,7 @@ def forget_logins(d):
         return
     if not isinstance(data, dict):
         return
-    kept = {k: v for k, v in data.items() if not (isinstance(v, dict) and v.get("kind") in ("login", "setup"))}
+    kept = {k: v for k, v in data.items() if not (isinstance(v, dict) and v.get("kind") in ("login", "sign-in", "details", "setup"))}
     if kept != data:
         path.write_text(json.dumps(kept, indent=2) + "\n")
 

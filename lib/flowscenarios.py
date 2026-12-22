@@ -67,7 +67,7 @@ PERSON_STEP = re.compile(
 # what the scenario lacked by itself, in the scenario's own chat (lib/flowunblock.py, Let Flow set it up), with
 # `summary` saying what; never through the unblock route, and gone on Done with what it set up.
 UNBLOCKED = "unblocked.json"
-UNBLOCK_KINDS = ("stand-in", "login")
+UNBLOCK_KINDS = ("stand-in", "login", "sign-in", "details")
 SETUP = "setup"
 
 
@@ -255,6 +255,63 @@ def your_step(sc):
     return sc.get("result") == "untestable" and bool(sc.get("proves")) and not person_skipped(sc)
 
 
+# What a waiting test's real check asks of the person (skills/implement-plan `asks`, `stand_in`): a sign-in they do on
+# this computer with the service's own command, what to use there (a project, a bucket, whatever the test names), a
+# secret. Written by a model and shown as a command to run, so only a plain one-line command is ever kept: nothing a
+# shell would read as more than words.
+SIGN_IN_COMMAND = re.compile(r"^[A-Za-z0-9][\w@%+=:,./ -]{1,199}$")
+DETAIL_ID = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
+DETAILS_MAX = 6
+DETAIL_TEXT = 200
+# A detail named as a secret is one, whatever the pass called it: its value never goes in the clear.
+SECRET_LABEL = re.compile(r"\b(?:password|passphrase|secret|token|private key|api key|access key|credentials?)\b", re.I)
+
+
+def _words(value, limit):
+    return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+
+def asks(sc):
+    """What the real check of a test asks of the person, cleaned: {service?, sign_in?, secret?, details: [{id, label}]},
+    or None when the pass named none of a sign-in, a secret and a detail."""
+    raw = sc.get("asks") if isinstance(sc, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    out = {"service": _words(raw.get("service"), 60), "sign_in": _words(raw.get("sign_in"), 200),
+           "secret": _words(raw.get("secret"), 80)}
+    if not SIGN_IN_COMMAND.match(out["sign_in"]):
+        out["sign_in"] = ""
+    details = {}
+    for d in raw.get("details") if isinstance(raw.get("details"), list) else []:
+        d = d if isinstance(d, dict) else {}
+        label, did = _words(d.get("label"), 80), str(d.get("id") or "")
+        if not label or not DETAIL_ID.match(did):
+            continue
+        if SECRET_LABEL.search(label):
+            out["secret"] = out["secret"] or label
+        elif len(details) < DETAILS_MAX:
+            details.setdefault(did, {"id": did, "label": label})
+    if not (out["sign_in"] or out["secret"] or details):
+        return None
+    return dict({k: v for k, v in out.items() if v}, details=list(details.values()))
+
+
+def stand_in(sc):
+    """What stood in for the real thing in a test that passed with it while its real check waits on the person ("Acme
+    Cloud"), or None."""
+    name = _words(sc.get("stand_in"), 60) if isinstance(sc, dict) else ""
+    return name if name and your_step(sc) and any(
+        isinstance(c, dict) and c.get("result") == "pass" for c in sc.get("checks") or []) else None
+
+
+def settled(sc):
+    """A test's result as it counts: one that passed only with a stand-in, or whose real check asks for something, is
+    not proven, so it waits on the person's step whatever the pass called it. Not one the person settled."""
+    if sc.get("result") == "pass" and sc.get("by") != "you" and (_words(sc.get("stand_in"), 60) or asks(sc)):
+        return dict(sc, result="needs-you")
+    return sc
+
+
 def self_doable(scenario):
     """Whether a scenario waiting on the person (their step) waits on something Flow can do itself."""
     if not your_step(scenario):
@@ -271,16 +328,35 @@ def unblocked(task_dir):
         return {}
 
 
-def unblock(task_dir, sid, kind, value=None, summary=None):
-    """Records what the person did so scenario `sid` can run (a stand-in allowed, or a key or login given), for the
-    next test pass that runs it (step_lines). A given value goes to given/<sid>, readable by the owner only. `setup`
-    with `summary` is Flow's own setup for it (lib/flowunblock.py); it is never one of the kinds a person sends."""
+def given_details(sc, details):
+    """The answers to what test `sc` asks for (asks `details`): [{id, label, value}], each on one line. Only what it
+    asked for is kept; one that names nothing takes what to use in the person's own line (`use`)."""
+    said = details if isinstance(details, dict) else {}
+    out = []
+    for d in (asks(sc) or {"details": [{"id": "use", "label": "What to use"}]}).get("details") or []:
+        value = _words(said.get(d["id"]), DETAIL_TEXT)
+        if value:
+            out.append(dict(d, value=value))
+    return out
+
+
+def unblock(task_dir, sid, kind, value=None, summary=None, details=(), service=None):
+    """Records what the person did so scenario `sid` can run (a stand-in allowed, a key or login given, or signed in on
+    this computer), for the next test pass that runs it (step_lines). A given value goes to given/<sid>, readable by the
+    owner only; `details` (given_details) are the names it asked for, never a secret. `setup` with `summary` is Flow's
+    own setup for it (lib/flowunblock.py); it is never one of the kinds a person sends."""
     if kind not in UNBLOCK_KINDS and not (kind == SETUP and str(summary or "").strip()):
         raise ScenarioError("kind is one of %s" % ", ".join(UNBLOCK_KINDS))
     entry = {"kind": kind, "at": now()}
     if kind == SETUP:
         entry["summary"] = " ".join(str(summary).split())[:600]
-    if kind == "login":
+    if details:
+        entry["details"] = [dict(d) for d in details]
+    if service:
+        entry["service"] = service
+    if kind == "details" and not details:
+        raise ScenarioError("say what Flow should use")
+    if kind == "login" or (kind == "sign-in" and value):
         value = str(value or "").strip()
         if not value or len(value) > 4000:
             raise ScenarioError("give the key or login Flow should use")
@@ -324,11 +400,17 @@ def given_in(task_dir, text):
 
 def step_lines(task_dir, last, only):
     """The test pass's lines for the scenarios it reruns (`only`) that the last pass (its scenarios, `last`) left
-    waiting on the person: the steps Flow can do itself, to do this time, and what the person did for the others."""
-    if not only:
-        return []
-    waiting = {str(s.get("id")): s for s in last or [] if your_step(s) and str(s.get("id")) in only}
+    waiting on the person: the steps Flow can do itself, to do this time, and what the person did for the others. A
+    pass of every scenario is told of their sign-ins and names alone, so a check they made possible is not faked
+    again."""
     given = unblocked(task_dir)
+    if not only:
+        only = [i for i, g in given.items() if isinstance(g, dict) and g.get("kind") in ("sign-in", "details")]
+        last = [s for s in last or [] if str(s.get("id")) in only]
+        only = [str(s.get("id")) for s in last]
+        if not only:
+            return []
+    waiting = {str(s.get("id")): s for s in last or [] if your_step(s) and str(s.get("id")) in only}
     own = [(i, s) for i, s in waiting.items() if self_doable(s) and i not in given]
     lines = []
     if own:
@@ -341,11 +423,22 @@ def step_lines(task_dir, last, only):
         lines.append("- What the person did so these scenarios can run (each waited on it before). Run each for real:")
         for i, g in done:
             was = " ".join(str((waiting.get(i) or {}).get("note") or "").split())[:400]
+            secret = ("which Flow keeps and never shows you: put it in the slot's environment under the variable the "
+                      "app reads with `flow stack env set <NAME> --given %s` from the worktree (a value of several "
+                      "lines sets <NAME>_1, <NAME>_2, ...; run it again after a `flow stack reset`). Never look for, "
+                      "print or copy the value itself" % i)
             if g.get("kind") == "login":
-                what = ("they gave the key or login it needed, which Flow keeps and never shows you: put it in the "
-                        "slot's environment under the variable the app reads with `flow stack env set <NAME> --given "
-                        "%s` from the worktree (a value of several lines sets <NAME>_1, <NAME>_2, ...; run it again "
-                        "after a `flow stack reset`). Never look for, print or copy the value itself" % i)
+                what = "they gave the key or login it needed, " + secret
+            elif g.get("kind") == "sign-in":
+                service = g.get("service") or "the service it needs"
+                what = ("they signed in to %s on this computer for this check, so its own command-line tool works as "
+                        "them. Use that tool, never the stand-in, and only for this check. Never sign in or out, "
+                        "switch account, change the tool's settings, or read, print or copy its credentials; touch "
+                        "nothing there the check does not need, and remove what you made. If it is not signed in "
+                        "after all, leave the scenario `needs-you` and say so in its note" % service)
+                what += "%s, %s" % (". They also gave a secret it needed", secret) if g.get("file") else ""
+            elif g.get("kind") == "details":
+                what = "they said what to use for it"
             elif g.get("kind") == SETUP:
                 what = ("Flow set up what it lacked, for this change only, in the scenario's own chat: %s. Use what "
                         "it set up (its notes are in %s), do not set it up again, and say in its note what stood in "
@@ -354,6 +447,9 @@ def step_lines(task_dir, last, only):
             else:
                 what = ("use a stand-in for what it needed: the stack's own mock (`flow stack mocks --json`) or one "
                         "you add (`flow stack mocks add`), and say in its note what the stand-in replaced")
+            named = [d for d in g.get("details") or [] if isinstance(d, dict) and d.get("value")]
+            if named:
+                what += ". Use exactly what they named: %s" % "; ".join("%s: %s" % (d.get("label"), d["value"]) for d in named)
             lines.append("  - %s: %s.%s" % (i, what, " It waited on: %s" % was if was else ""))
     return lines
 

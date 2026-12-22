@@ -718,9 +718,16 @@ def step_service(text):
 
 
 def step_blocker(sc):
-    """What blocks a scenario waiting on the person, as {kind, service, key}: kind one of flow, code, device, inbox,
-    login, judge, other (step.ts blockerOf, and triedBlocker for one Flow could not run); `key` what folds it with
+    """What blocks a scenario waiting on the person, as {kind, service, key}: kind one of signin, details, flow, code,
+    device, inbox, login, judge, other (step.ts blockerOf, and triedBlocker for one Flow could not run); `key` what folds it with
     others blocked by the same thing, None when nothing but the same words does."""
+    import flowscenarios
+    asked = flowscenarios.asks(sc)
+    if asked:
+        # The pass said what it needs (a sign-in on this computer, a secret, a project): the same ask is one step.
+        kind = "signin" if asked.get("sign_in") else "login" if asked.get("secret") else "details"
+        return {"kind": kind, "service": asked.get("service"), "key": ":".join(
+            [kind, same_words(asked.get("service") or "")] + sorted(d["id"] for d in asked["details"]))}
     note = str(sc.get("note") or sc.get("why") or "")
     buildable = bool(sc.get("buildable"))
     tried = sc.get("result") == "untestable"
