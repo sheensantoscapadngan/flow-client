@@ -371,7 +371,7 @@ export class DemoChats {
         const mine = c.repos.find((x) => x.github === r.github && x.name === r.name)
         const got = r.pr && r.github ? demoPull(r.pr.url) : null
         if (mine?.pr && got?.pr) mine.pr = got.pr
-        for (let pct = 0; !r.repo && pct < 100; pct += 25) {
+        for (let pct = 0; !r.repo && r.github !== 'acme/app' && pct < 100; pct += 25) {
           at.line = { type: 'flow', event: 'clone', repo: r.github, percent: pct }
           await sleep(500 / this.speed)
         }

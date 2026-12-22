@@ -4,13 +4,16 @@
 // proposes it above the box ("Ready to build: …", Build this or Not yet), and Build this is always in the chat's
 // header; Start building makes the card as New change does and opens it in Build. The chat stays, saying what it is
 // building, for more talk.
-import { ChevronDown, ChevronRight, FolderGit2, GitBranch, Hammer, Plus } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { chatOpen, REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatRepo, type RepoChat } from '../../../shared/chats'
+import { ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, GitBranch, GitCommitVertical, Hammer, Plus } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { chatLinks, chatOpen, chatRepoRequest, linkKey, MAX_CHAT_REPOS, PR_QUESTIONS, prChatEmpty, prLine, READ_NEWER, REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatLink, type ChatPr, type ChatRepo, type NewerCommits, type RepoChat } from '../../../shared/chats'
 import { ChatBranchSheet } from '../components/ChatBranch'
 import { couldnt } from '../../../shared/errors'
 import { flow, timeAgo } from '../api'
-import { Chat, useChatSession } from '../components/Chat'
+import type { Attachment } from '../../../shared/chat'
+import { Chat, sendTurn, useChatSession } from '../components/Chat'
+import { LinkChip, PullIcon, usePull } from '../components/ChatPull'
+import { openGithub } from '../components/PrChip'
 import { BrowserSplit, BrowserToggle, usePaneLayout } from '../components/BrowserPane'
 import { ChatPane } from '../components/ChatPane'
 import { useChatOpened } from '../chat-open'
@@ -114,6 +117,64 @@ function Row({ c, active, onOpen }: { c: RepoChat; active: boolean; onOpen: () =
   )
 }
 
+/** The header chip of a pull request the chat reads: it opens what to read; ↗ opens the pull request on GitHub. */
+function PullChip({ r, pr: kept, onOpen }: { r: ChatRepo; pr: ChatPr; onOpen?: () => void }) {
+  // Its title before the chat's code is here to say it.
+  const { found } = usePull(kept.title ? null : kept.url)
+  const pr = found?.pr ?? kept
+  const name = `${repoLabel(r)} #${pr.number}`
+  const body = (
+    <>
+      <PullIcon state={pr.state} className="size-3" />
+      <span className="flex-none text-text">{name}</span>
+      {pr.title && <span className="min-w-0 truncate" data-testid="repo-chat-pr-title">{pr.title}</span>}
+    </>
+  )
+  const tip = [pr.title, prLine(pr)].filter(Boolean).join(' · ') || `Reading ${name} at its newest commit`
+  const look = 'inline-flex h-full min-w-0 items-center gap-1 rounded-l-full pr-1 pl-1.5'
+  return (
+    <span className="inline-flex h-5 max-w-[420px] min-w-0 items-center rounded-full border border-border text-[11px] text-muted" data-testid="repo-chat-repo" data-branch="" data-pr={pr.number}>
+      {onOpen ? (
+        <button type="button" onClick={onOpen} title={`${tip}. Click to read something else.`} data-testid="repo-chat-pr"
+          className={cn(look, 'cursor-pointer outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60')}>{body}</button>
+      ) : <span className={look} title={tip} data-testid="repo-chat-pr">{body}</span>}
+      <button type="button" onClick={() => openGithub(pr.url)} aria-label={`Open ${name} on GitHub`} title="Open on GitHub" data-testid="repo-chat-pr-github"
+        className="inline-flex h-full flex-none cursor-pointer items-center rounded-r-full pr-1.5 pl-0.5 outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+        <ArrowUpRight className="size-3" aria-hidden />
+      </button>
+    </span>
+  )
+}
+
+/** The chat's branches and pull requests with commits Flow has not read for an answer yet: asked when the chat opens,
+ * when the window comes back to it, after each answer, and once a minute while it shows. */
+function useNewer(chat: RepoChat, running: boolean): [NewerCommits[], () => void] {
+  const [newer, setNewer] = useState<NewerCommits[]>([])
+  const reads = chat.repos.map(repoChipLabel).join()
+  const on = !running && !chat.closed && chat.turns > 0 && chat.repos.some((r) => r.branch || r.pr)
+  useEffect(() => {
+    setNewer([])
+    if (!on) return
+    let live = true
+    const ask = () => {
+      if (document.hidden) return
+      void flow().repoChats.newer(chat.id).then((r) => live && r.ok && setNewer(r.value ?? [])).catch(() => {})
+    }
+    ask()
+    const t = setInterval(ask, 60_000)
+    window.addEventListener('focus', ask)
+    return () => {
+      live = false
+      clearInterval(t)
+      window.removeEventListener('focus', ask)
+    }
+  }, [chat.id, chat.turns, reads, on])
+  return [newer, useCallback(() => setNewer([]), [])]
+}
+
+// The links pasted above each chat's box, kept while the person looks at another chat, as what they typed is.
+const pastedLinks = new Map<string, ChatLink[]>()
+
 /** The open chat: its header (title, repositories, what it is building, Build this) and the conversation. */
 function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   chat: RepoChat
@@ -145,6 +206,49 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   const key = `repo-chat:${chat.id}`
   const pane = usePaneLayout(key)
   const opened = useChatOpened(key) > 0
+  const [newer, readNewer] = useNewer(chat, snap.running)
+  // Links pasted in the box: each joins the chat, read from its next answer on, with the message it is sent with.
+  const [links, setLinksState] = useState<ChatLink[]>(() => pastedLinks.get(chat.id) ?? [])
+  const setLinks = (change: (l: ChatLink[]) => ChatLink[]) => {
+    const next = change(pastedLinks.get(chat.id) ?? [])
+    if (next.length) pastedLinks.set(chat.id, next)
+    else pastedLinks.delete(chat.id)
+    setLinksState(next)
+  }
+  // A link taken back is text when it is pasted again.
+  const refused = useRef(new Set<string>())
+  const same = (a: string | null, b: string) => a?.toLowerCase() === b.toLowerCase()
+  const pasted = (text: string): boolean => {
+    if (!chat.prs) return false
+    const found = chatLinks(text).filter((l) => !refused.current.has(linkKey(l))
+      && !chat.repos.some((r) => same(r.github, l.repo) && (l.pr ? r.pr?.number === l.pr : r.branch === l.branch)))
+    if (!found.length) return false
+    const now = pastedLinks.get(chat.id) ?? []
+    // The newest link of a repository is the one read.
+    const next = [...now.filter((l) => !found.some((f) => same(f.repo, l.repo))), ...found.filter((l, i) => !found.slice(i + 1).some((f) => same(f.repo, l.repo)))]
+    const repos = chat.repos.length + next.filter((l) => !chat.repos.some((r) => same(r.github, l.repo))).length
+    if (repos > MAX_CHAT_REPOS) {
+      toast(`A chat is about up to ${MAX_CHAT_REPOS} repositories. Start another chat for ${found.map((l) => l.repo).join(' and ')}.`)
+      return false
+    }
+    setLinks(() => next)
+    // A link on its own becomes the chip; one inside words stays in them too.
+    return !/\s/.test(text.trim())
+  }
+  const addLinks = async (list: ChatLink[]): Promise<string | null> => {
+    const r = await flow().repoChats.addRepos(chat.id, chatRepoRequest(list.map((l) => ({ path: null, github: l.repo, branch: l.branch, pr: l.pr }))))
+    if (r.ok) return refresh(), null
+    setLinks((now) => [...list, ...now])
+    return couldnt(list.length === 1 ? `add ${list[0].repo}` : 'add those', r.error)
+  }
+  const send = (text: string, files: Attachment[] = []) => {
+    const list = links
+    setLinks(() => [])
+    readNewer()
+    if (text || files.length) return void sendTurn(chat.id, 'repo', text, files, list.length ? { before: () => addLinks(list) } : {})
+    void addLinks(list).then((why) => why && toast(why))
+  }
+  const pull = chat.repos.find((r) => r.pr)
   // A turn that ends: the list learns its title, its time, and what it proposes.
   const was = useRef(snap.running)
   useEffect(() => {
@@ -186,10 +290,12 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
               title={`${chat.title} · double-click to rename`} data-testid="repo-chat-heading">{chat.title}</h2>
           )}
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {chat.repos.map((r) => chat.branches && !chat.closed ? (
+            {chat.repos.map((r) => r.pr ? (
+              <PullChip key={repoLabel(r)} r={r} pr={r.pr} onOpen={chat.closed ? undefined : () => setBranchOf(r)} />
+            ) : chat.branches && !chat.closed ? (
               // The branch it reads is changed from here: the next answer reads the one picked (section 37).
               <button key={repoLabel(r)} type="button" onClick={() => setBranchOf(r)} data-testid="repo-chat-repo" data-branch={r.branch ?? ''}
-                title={`${r.branch ? `Reading ${r.branch} of ${repoLabel(r)}, from Flow's own copy` : `Reading ${r.repo ?? repoLabel(r)} as it is checked out`}. Click to read another branch.`}
+                title={`${r.branch ? `Reading ${r.branch} of ${repoLabel(r)}, from Flow's own copy` : `Reading ${r.repo ?? repoLabel(r)} as it is checked out`}. Click to read another branch${chat.prs ? ' or a pull request' : ''}.`}
                 className="inline-flex h-5 max-w-[280px] min-w-0 cursor-pointer items-center gap-1 rounded-full border border-border px-1.5 text-[11px] text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
                 <FolderGit2 className="size-3 flex-none" aria-hidden /><span className="truncate">{repoLabel(r)}</span>
                 {r.branch && <><span className="flex-none" aria-hidden>·</span><GitBranch className="size-3 flex-none" aria-hidden /><span className="min-w-0 truncate text-text" data-testid="repo-chat-branch">{r.branch}</span></>}
@@ -235,8 +341,25 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
       <div className="flex h-full min-h-0 flex-col">
       {/* A closed chat is put away, never locked: sending a message reopens it (bin/flow repo_chat_turn). */}
       <Chat task={chat.id} session="repo" bare autoFocus={!chat.turns && !chat.closed}
-        empty={REPO_CHAT_EMPTY}
-        aboveComposer={chat.closed ? (
+        empty={pull ? prChatEmpty(pull) : REPO_CHAT_EMPTY} suggestions={pull ? PR_QUESTIONS : []}
+        onSend={send} onPasteText={pasted} sendable={links.length > 0}
+        aboveComposer={<>
+          {newer.length > 0 && !snap.running && (
+            <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface px-3 py-2" data-testid="chat-newer">
+              <GitCommitVertical className="size-3.5 flex-none text-muted" aria-hidden />
+              <div className="min-w-0 flex-1 text-[13px] leading-5">
+                <span className="font-medium text-text">{newer.map((n) => n.what).join(' and ')} {newer.length === 1 ? 'has' : 'have'} new commits.</span>{' '}
+                <span className="text-muted">Flow reads them with your next message.</span>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => (readNewer(), void sendTurn(chat.id, 'repo', READ_NEWER))} data-testid="chat-read-newer">Read them now</Button>
+            </div>
+          )}
+          {links.length > 0 && (
+            <div className="mb-2 flex min-w-0 flex-col gap-1.5" data-testid="chat-links">
+              {links.map((l) => <LinkChip key={linkKey(l)} link={l} onRemove={() => (refused.current.add(linkKey(l)), setLinks((now) => now.filter((x) => linkKey(x) !== linkKey(l))))} />)}
+            </div>
+          )}
+          {chat.closed ? (
           <p className="m-0 mb-2 text-[12px] text-muted" data-testid="chat-closed">This chat is closed. Sending a message reopens it.</p>
         ) : proposal && !snap.running ? (
           <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface px-3 py-2.5" data-testid="chat-ready">
@@ -250,7 +373,8 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
               <Button variant="default" size="sm" onClick={() => setSheet({ brief: proposal })} data-testid="chat-ready-build"><Hammer />Build this</Button>
             </div>
           </div>
-        ) : undefined} />
+        ) : null}
+        </>} />
       </div>
       </BrowserSplit>
       </div>
