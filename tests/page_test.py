@@ -547,6 +547,50 @@ def on_base_test():
           "it fails on the base branch too: not the change's, though its path went through a changed part")
 
 
+def new_file_test():
+    print("== a new file is one changed hunk: a failure in it claims only what is linked to it or close to its cause")
+    d, status = task("new-file")
+    new = "src/orders/export.js"
+    # The change adds the whole file: git gives it one hunk, its first line to its last.
+    parts = json.loads((d / "changed-parts.json").read_text())
+    parts["parts"].append({"key": new, "file": new, "function": None, "lines": [[1, 300]]})
+    (d / "changed-parts.json").write_text(json.dumps(parts))
+    # One failing test in it (T4, cause at line 40, its own finding there too) ...
+    report = fr.last_block(d / "test-report.md")
+    t4 = next(s for s in report["scenarios"] if s["id"] == "T4")
+    t4.update(file=new, line=40, parts=[new])
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    by_id = {f["id"]: f for f in status["findings"]["open"]}
+    by_id["TEST-1"].update(file=new, line=40)
+
+    # ... and findings the reviews confirmed across the same file: one a few lines from the cause, three far from it.
+    def found(fid, line, title):
+        return {"id": fid, "key": "%s@e1f2a3" % fid, "review": "bugs", "title": title, "file": new, "line": line,
+                "severity": "medium", "verified": "confirmed", "confirmation_verdict": "valid", "kind": "defect"}
+    status["findings"]["open"] += [found("NEAR-1", 48, "The export skips the order the failing test stopped on"),
+                                   found("FAR-1", 120, "Exported dates leave out the time zone"),
+                                   found("FAR-2", 210, "A cancelled order is exported twice"),
+                                   found("FAR-3", 290, "The export file name has no shop in it")]
+    # A fault the walkthrough states, far down the same file: no failure showed it.
+    walk = json.loads((d / "walkthrough.json").read_text())
+    rule = next(r for s in walk["sections"] for r in (s.get("data") or {}).get("rules") or [] if r["id"] == "R9")
+    rule["evidence"]["refs"] = ["%s:250" % new]
+    (d / "walkthrough.json").write_text(json.dumps(walk))
+    rec, page = build(d, status)
+    row = next((r for r in page["broken"] if "T4/c2" in r["obs"]), None)
+    check(row is not None and sorted(row["findings"]) == ["NEAR-1@e1f2a3", "TEST-1@0d1e2f"],
+          "the failure claims its own test's finding and the one a few lines from its cause, nothing else in the file "
+          "(%r)" % (row or {}).get("findings"))
+    check(not {"FAR-1@e1f2a3", "FAR-2@e1f2a3", "FAR-3@e1f2a3"} & set(page["claimed_findings"]),
+          "the findings far from it stay on Findings to decide (%r)" % page["claimed_findings"])
+    check(not any("R9" in r["items"] for r in page["broken"]),
+          "a fault the walkthrough states far from the failure does not join its row")
+    off = {o["item"]: o for o in rec["attention"]["off_page"]}
+    check("R9" in off and off["R9"]["fault_of"] is None,
+          "nor is it taken for a finding a long way off in the same file: it is its own item to answer (%r)"
+          % off.get("R9"))
+
+
 def older_report_test():
     print("== an older report: one case a scenario, every scenario about the change")
     d, status = task("older")
@@ -659,6 +703,7 @@ def main():
         captions_test()
         fold_pass_test()
         on_base_test()
+        new_file_test()
         older_report_test()
         no_report_test()
         raw_words_test()

@@ -527,22 +527,22 @@ def surfaces(v):
 
 # ---------------------------------------------------------------------------------------------- the three groups
 
-def places(task_dir, status, page):
+def places(status, page):
     """Where the card's known faults are: each confirmed finding's place ({file, line, key}) and each Doesn't work
-    row's causes ({file, line, row}), with the changed parts that make two places one (lib/flowpage.py same_place)."""
+    row's causes ({file, line, row})."""
     import flowpage
     found = [{"file": f.get("file"), "line": f.get("line"), "key": f["key"]}
              for f in ((status or {}).get("findings") or {}).get("open") or []
              if isinstance(f, dict) and f.get("key") and f.get("file") and flowpage.checked(f)]
     rows = [dict(c, row=r["key"]) for r in (page or {}).get("broken") or [] for c in r.get("cause") or []]
-    return found, rows, flowpage.changed_parts(task_dir)
+    return found, rows
 
 
-def at_place(refs, spots, parts, near=False):
+def at_place(refs, spots, near=False):
     """The one of `spots` at the place of one of `refs` ("path:line"), the nearest line first, then in the order given;
     None when none is. With `near`, only one within a few lines of the same file (lib/flowcarry.py CHOICE_LINES, as a
-    walkthrough choice names a finding's code); else the page's one place (lib/flowpage.py same_place: the same changed
-    part, or within PLACE_LINES)."""
+    walkthrough choice names a finding's code); else the page's one place (lib/flowpage.py same_place: within
+    PLACE_LINES)."""
     import flowpage
     hits = []
     for r in refs or ():
@@ -552,7 +552,7 @@ def at_place(refs, spots, parts, near=False):
         for i, s in enumerate(spots):
             far = abs(p["line"] - s["line"]) if isinstance(s.get("line"), int) else None
             if (far is not None and far <= flowcarry.CHOICE_LINES and flowcarry.same_path(p["file"], s.get("file"))) \
-                    if near else flowpage.same_place(p, s, parts):
+                    if near else flowpage.same_place(p, s):
                 hits.append((flowpage.PLACE_LINES if far is None else far, i, s))
     return min(hits, key=lambda h: h[:2])[2] if hits else None
 
@@ -568,12 +568,12 @@ def raise_spots(walk):
     return out
 
 
-def faults(task_dir, decisions, behaviours, status, page, walk):
+def faults(decisions, behaviours, status, page, walk):
     """Marks each walkthrough or deviation choice that is a fault phrased as a choice (`role: fault`), and lists the
     faults no failure showed (`off_page`), each with what it restates (`fault_of`): a confirmed finding at its place, a
     Doesn't work row, a point worth raising at its place, or nothing, when it reaches the person as an item of its
     own (`fault:<id>`, bin/flow open_from_record). Returns (faults, off_page)."""
-    found, rows, parts = places(task_dir, status, page)
+    found, rows = places(status, page)
     raises = raise_spots(walk)
     by_item = {b["id"]: b for b in behaviours}
     on_page = {i: r["key"] for r in (page or {}).get("broken") or [] for i in r.get("items") or []}
@@ -581,7 +581,7 @@ def faults(task_dir, decisions, behaviours, status, page, walk):
     def home(refs, raised=True, near=False):
         """What is at the place of `refs`: a confirmed finding or a Doesn't work row, or (`raised`) a point worth
         raising; the nearest wins. `near`: only a few lines away (at_place)."""
-        hit = at_place(refs, found + rows + (raises if raised else []), parts, near)
+        hit = at_place(refs, found + rows + (raises if raised else []), near)
         return (hit.get("key") or hit.get("row")) if hit else None
     off = []
     for bid, b in by_item.items():
@@ -597,8 +597,8 @@ def faults(task_dir, decisions, behaviours, status, page, walk):
             continue
         about = [a for a in d.get("about") or [] if a in by_item]
         # A choice is a fault when its row says so, when its code is where a known fault is (a few lines from a
-        # confirmed finding or a failure's cause: a whole changed function is not one place here, so a real choice
-        # beside a fault stays a choice), or when it is only about faults.
+        # confirmed finding or a failure's cause, nearer than the page's one place, so a real choice beside a fault
+        # stays a choice), or when it is only about faults.
         place = home(d.get("code"), raised=False, near=True)
         only_faults = bool(about) and all(by_item[a].get("fault") for a in about)
         if not (d.get("_fault") or place or only_faults):
@@ -650,7 +650,7 @@ def build(task_dir, record, status, walk, behaviours, asks=None):
     decisions = record["decisions"]
     page = record.get("page") or {}
     known = {b["id"]: b for b in behaviours}
-    fault_list, off_page = faults(task_dir, decisions, behaviours, status, page, walk)
+    fault_list, off_page = faults(decisions, behaviours, status, page, walk)
     accepted = {a["id"]: a for a in fr.own(task_dir)["accepted"]}
     verdicts, pairs = kept(task_dir, LOOK_FILE), kept(task_dir, SAME_FILE)
     for d in decisions:

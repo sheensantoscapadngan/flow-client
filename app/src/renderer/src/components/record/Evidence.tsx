@@ -2,6 +2,7 @@
 // Test again, Show it working, the step only the person can do, and on a review the choices for a finding a seen failure
 // shows. The page itself is the engine's (`record.page`); this only carries the card's actions to an item's detail.
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import type { Left } from '../../../../shared/findings'
 import { scenariosFor, type CardRecord } from '../../../../shared/record'
 import type { TaskStatus } from '../../../../shared/types'
 import type { YourStep } from '../../../../shared/step'
@@ -25,6 +26,8 @@ export interface ProofSetup {
   /** On a review, a finding's Comment on it, Drop it and Ask (Findings.tsx FindingChoices): what a broken row of the
    * Behaviour page offers for the finding its seen failure shows (behaviour/page/ItemPane.tsx). */
   finding?: ((key: string) => ReactNode) | null
+  /** On a review, what is still to decide (shared/findings.ts Left): each broken row says how many it waits on. */
+  left?: Left | null
 }
 
 /** The card's waiting steps and what they do (YourStep.tsx useYourStep and YourStepPanel). */

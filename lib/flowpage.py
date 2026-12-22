@@ -19,8 +19,9 @@ until then the parts no test went through are one line that counts them, their p
 
 What the page holds, and where everything else is:
 - Seen working: a cell per scenario of the change, from its passing cases.
-- Doesn't work: one row per problem a test or the person saw failing, with the findings it folds; those findings are
-  `claimed_findings`, which the Findings and Decisions tabs leave out.
+- Doesn't work: one row per problem a test or the person saw failing, with the findings it folds (those linked to its
+  tests, and those within a few lines of its cause); those findings are `claimed_findings`, which the Findings and
+  Decisions tabs leave out.
 - Never seen running: the change's items and parts no test went through, and the tests that waited on the person or
   could not run. A finding only read in the code is never here: it stays on Findings or Decisions.
 - One line for the checks on existing behaviour.
@@ -44,7 +45,7 @@ import flowwriting
 V = 1
 # A step that takes this long is worth a reviewer's attention (the person's threshold, 2026-12-19).
 SLOW_MS = 3000
-# Two causes this close in one file, outside any changed part's lines, are one place.
+# Two causes this close in one file are one place.
 PLACE_LINES = 15
 RESULT = {"pass": "works", "fail": "broken", "needs-you": "waits", "untestable": "couldnt"}
 # A case whose every word is no person's (a path, an id) is said by its result alone.
@@ -120,18 +121,14 @@ def changed_parts(task_dir):
             for p in found["parts"]]
 
 
-def same_place(a, b, parts):
-    """Whether two causes ({file, line}) are one place: the same file, and inside one changed hunk of a part, or within
-    PLACE_LINES of each other."""
+def same_place(a, b):
+    """Whether two causes ({file, line}) are one place: the same file, within PLACE_LINES of each other. Closeness is
+    how far apart they are, never what changed around them: a changed hunk can be any length (a new file is one hunk
+    from its first line to its last), so two causes in one hunk may be about nothing in common."""
     if not a or not b or not a.get("file") or a.get("file") != b.get("file"):
         return False
     la, lb = a.get("line"), b.get("line")
-    if not isinstance(la, int) or not isinstance(lb, int):
-        return False
-    for p in parts or ():
-        if p.get("file") == a["file"] and any(lo <= la <= hi and lo <= lb <= hi for lo, hi in p["lines"]):
-            return True
-    return abs(la - lb) <= PLACE_LINES
+    return isinstance(la, int) and isinstance(lb, int) and abs(la - lb) <= PLACE_LINES
 
 
 def part_refs(parts):
@@ -484,7 +481,8 @@ class Builder:
                     if f.get("scenario") == sid:
                         o["finding"] = o["finding"] or f["key"]
         # 2. The place of the cause: where explain-failure found it (the failing test's finding, read against the
-        # code), else where the test pass suspected it; and each finding's file and line.
+        # code), else where the test pass suspected it; and each finding's file and line. A finding no link names
+        # joins a failure only this close to its cause (same_place), wherever the change put both.
         cause = {}
         for o in bad:
             own = o.get("cause")
@@ -497,7 +495,7 @@ class Builder:
         keys = list(cause)
         for i, a in enumerate(keys):
             for b in keys[i + 1:]:
-                if (a.startswith("o:") or b.startswith("o:")) and same_place(cause[a], cause[b], self.parts):
+                if (a.startswith("o:") or b.startswith("o:")) and same_place(cause[a], cause[b]):
                     union(a, b)
         # 3. The fold pass's groups, for failures the links and places leave apart (asked for in the caption pass).
         members = [k for k in parent if k.startswith("o:")]
@@ -579,7 +577,7 @@ class Builder:
                 continue
             place = place_of(b.get("code"))
             row = next((r for r in broken if bid in r["items"]), None) or next(
-                (r for r in broken if place and any(same_place(place, c, self.parts) for c in r["_cause"])), None)
+                (r for r in broken if place and any(same_place(place, c) for c in r["_cause"])), None)
             if row:
                 if bid not in row["items"]:
                     row["items"].append(bid)

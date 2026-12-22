@@ -22,6 +22,8 @@ import { Avatar } from '../components/TicketCard'
 import { toPrDetails } from '../../../shared/github'
 import { CommentsPanel, OverviewPanel, usePosting, useTogether } from '../components/review'
 import { FindingChoices, Findings, firstOpen, useFindings } from '../components/record/Findings'
+import { heldComments } from '../../../shared/findings'
+import { pageEntity } from '../../../shared/page'
 import { Button } from '../ui/button'
 import { Confirm } from '../ui/confirm'
 import { reviewAgainSays } from '../../../shared/owes'
@@ -123,14 +125,15 @@ function storeTab(name: string, t: ReviewTab) {
   }
 }
 
-/** The tabs with something in them; Comments once there is something to post or your review is up. Behaviour always:
- * the author's words are there before Flow has read the PR. */
-function visibleTabs(v: ReviewView, record: { decisions: number; built: boolean; findings: number }): Set<ReviewTab> {
+/** The tabs with something in them; Comments once there is something to post or your review is up, or a comment you
+ * decided waits for the rest to be decided (`held`, where it says so). Behaviour always: the author's words are there
+ * before Flow has read the PR. */
+function visibleTabs(v: ReviewView, record: { decisions: number; built: boolean; findings: number; held: number }): Set<ReviewTab> {
   const tabs = new Set<ReviewTab>(['read', 'conversation'])
   if (triageCounts(v).total || v.followup.findings?.length || v.stage === 'triage' || record.decisions || record.findings || ['ready_to_read', 'comments'].includes(v.stage)) tabs.add('decisions')
   if (record.built) tabs.add('built')
   // Comments holds what is still to post and, once your review is up, each thread with the author and where it stands.
-  if (v.drafts.length || v.toDraft.length || v.posted.length || v.followup.points.length || ['comments', 'round'].includes(v.stage)) tabs.add('comments')
+  if (v.drafts.length || v.toDraft.length || v.posted.length || v.followup.points.length || record.held || ['comments', 'round'].includes(v.stage)) tabs.add('comments')
   return tabs
 }
 
@@ -302,7 +305,9 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   const pr = prRef(v.pr)
   const repos = toCardRepos(s.repos)
   const multi = spansRepos(repos)
-  const visible = visibleTabs(v, { decisions: record?.decisions.length ?? 0, built: howBuilt, findings: findings?.tally.total ?? 0 })
+  // Your comments waiting for the rest of the findings to be decided (shared/findings.ts heldComments).
+  const held = findings ? heldComments(findings, v) : 0
+  const visible = visibleTabs(v, { decisions: record?.decisions.length ?? 0, built: howBuilt, findings: findings?.tally.total ?? 0, held })
   const current = tab && visible.has(tab) ? tab : 'read'
   // A tab the card has, and how to go there (Comments, from a finding's row).
   const inTab = (t: ReviewTab, label: string) => (visible.has(t) ? { label, open: () => setTab(t) } : undefined)
@@ -314,13 +319,16 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
     if ('error' in req) return
     run('record.decision', { ...req }, { target: `${name}/${d.id}` })
   }
-  // What needs the person, as the engine lists it once (shared/open.ts), when it does; else the Findings tab's own.
+  // What needs the person on Findings, as the engine lists it once (shared/open.ts), when it does; else the Findings
+  // tab's own. Without an open list, the faults and conflicts the record says to answer are counted with the findings,
+  // as the tab lists them.
   const opened = openOf(s)
-  // Without an open list, the faults and conflicts the record says to answer are counted with the findings, as the
-  // tab lists them.
   const recordLeft = recordOnlyNeeds(record, s, 'review')
-  const findingsLeft = opened ? tabCount(opened, 'findings') + tabCount(opened, 'decisions')
-    : (findings?.tally.left ?? 0) + recordLeft.faults + recordLeft.conflicts
+  const leftHere = opened ? tabCount(opened, 'findings') + tabCount(opened, 'decisions')
+    : (findings?.left.findings ?? 0) + recordLeft.faults + recordLeft.conflicts
+  // And the findings a seen failure shows, each decided on its Doesn't work row on Behaviour (shared/findings.ts Left).
+  const leftThere = findings?.left.behaviour ?? 0
+  const findingsLeft = leftHere + leftThere
   const author = details?.author ?? (v.pr?.author ? { login: v.pr.author, avatar: null, name: null } : null)
 
   // Where the review is (the same steps as its board column), and the one thing to do next (design.md section 24).
@@ -340,8 +348,15 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
   // Work reported beside a test pass (posting the comments or replies) shows as its own progress when the panel has none.
   const shown = shown0.working ? shown0 : { ...shown0, working: besideWork(s) }
   const needsYou = next.state === 'needs_you' || next.state === 'stopped'
-  // Go through findings: the Findings tab, at the first one not decided, opened.
-  const goFindings = () => (focusEntity(name, firstOpen(findings)), setTab('decisions'))
+  // Go through findings: the first one not decided, opened: on the Findings tab, else on the Doesn't work row on
+  // Behaviour that waits on it.
+  const goFindings = () => {
+    const first = firstOpen(findings)
+    const row = findings?.left.rows[0]
+    if (!first && row) return openView('behaviour', pageEntity(row.key))
+    focusEntity(name, first)
+    setTab('decisions')
+  }
   const onAct = (a: ReviewAct) => {
     if (a.kind === 'details') return setFailLog(!failLog)
     if (a.kind === 'model') return void switchModel(runsOn(name), a, toast).then((ok) => ok && a.then && act(a.then as ActionName))
@@ -494,8 +509,9 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
         tabs={TABS.filter((t) => visible.has(t.id)).map((t) => ({
           ...t,
           testid: `tab-${t.id}`,
-          // Distinct problems still to decide, in any round (what came after your review is up counts too).
-          count: t.id === 'decisions' && !ended ? findingsLeft : 0,
+          // Distinct problems still to decide, in any round (what came after your review is up counts too), where each is
+          // decided: Findings, or Behaviour for one a seen failure shows.
+          count: ended ? 0 : t.id === 'decisions' ? leftHere : t.id === 'read' ? leftThere : 0,
           // What is not read yet, quietly (design.md section 28).
           unread: t.id === 'read' ? reading?.behaviours.unread.length : t.id === 'built' ? reading?.built.unread.length : 0
         }))}
@@ -549,6 +565,7 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
             record, change: { s, kind: 'review' }, retest, setUp,
             // A finding a seen failure shows is decided on its broken row of the Behaviour page, with Findings' choices.
             finding: findings ? (key) => <FindingChoices s={s} v={v} model={findings} findingKey={key} toast={toast} onChanged={refresh} /> : null,
+            left: findings?.left ?? null,
             steps: ended ? null : { steps: step.steps, groups: step.groups, at: step.at, onMarked: refresh,
               onWalk: (st) => (setTab('conversation'), setPending({ message: stepMessage(st), nonce: Date.now(), send: false })),
               onRerun: retest ? (ids) => runTests(ids) : null }
@@ -570,7 +587,8 @@ export function ReviewCard({ name, onBack, onDeleted, toast }: { name: string; o
       {current === 'built' && <RunGate s={s} kind="review" tab="built"><HowBuilt task={name} kind="review" s={s} session="discuss" record={record} /></RunGate>}
       {current === 'comments' && (
         <CommentsPanel s={s} v={v} toast={toast} acting={start?.action === 'draft'} posting={posting} onDraft={() => act('draft')}
-          onViewChanges={() => setChanges('since')} newFindings={findingsLeft} onFindings={goFindings} />
+          onViewChanges={() => setChanges('since')} newFindings={leftHere} onFindings={goFindings}
+          held={held && findings ? { comments: held, left: findings.left } : null} />
       )}
       {/* What others said on the PR's conversation, under your threads with the author. */}
       {current === 'comments' && <PrComments d={details} className="mt-6" />}

@@ -13,7 +13,8 @@
 // they were, the item just seen marked.
 //
 // Only what was seen is here (the person's decision, 2026-12-19): what was only read in the code is on Findings or
-// Decisions, and a finding a seen failure shows is decided on its broken row here, so it is listed in one place.
+// Decisions, and a finding a seen failure shows is decided on its broken row here, so it is listed in one place; on a
+// review the row says how many it still waits on, as the Findings tab counts them.
 // A row that shows a shift says so quietly, and a shift points at its rows: choosing it marks them on the page and
 // brings the first into view. The rows stay evidence: no row carries a before or an after of its own.
 // "Changed since you looked" marks a row whose results changed after the person opened it; there is no Mark read and
@@ -23,9 +24,10 @@ import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { changedSinceLook, goneKey, goneLine, lookHash, lookKey, pageEntity, pageItems, rowSeenOn, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
+import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
-import { ProofRunTests } from '../../record/Evidence'
+import { ProofRunTests, useProof } from '../../record/Evidence'
 import { useReadMarks } from '../../record/ReadMark'
 import { peekFocus, scroller, takeFocus, watchFocus } from '../../record/store'
 import { FrameView } from './Frame'
@@ -97,6 +99,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
   const decisions = useMemo(() => new Map((record?.decisions ?? []).filter((d) => !d.superseded_by && d.chosen !== null).map((d) => [d.id, d])), [record])
   const againstOf = (row: PageRow) => row.against.map((id) => decisions.get(id)).filter((d): d is NonNullable<typeof d> => Boolean(d))
   const parts = strip(page)
+  const left = useProof()?.setup.left ?? null
   const go = (g: PageGroup) => document.querySelector(`[data-testid="evidence-page"] [data-group="${g}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   const action = page.action ? rows.get(page.action.row) ?? null : null
   // The shift whose rows are marked: chosen in The change, cleared by choosing it again. One the page no longer has
@@ -173,6 +176,11 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
                   {againstOf(r).map((d) => (
                     <span key={d.id} className="text-failed" data-testid="item-against" data-entity={d.id}><span className="font-medium">Goes against: </span>{displayText(d.chosen ?? d.title)}</span>
                   ))}
+                  {/* On a review, the findings it shows still to decide: decided in its detail, counted where Findings
+                      counts them (shared/findings.ts Left). */}
+                  {rowLeft(left, r.key) > 0 && (
+                    <span className="text-[12px] font-medium text-needs" data-testid="item-waits" data-count={rowLeft(left, r.key)}>{rowLeftLine(rowLeft(left, r.key))}</span>
+                  )}
                   <Marks row={r} changed={changed(r)} shows={shiftMark(page, r)} />
                 </span>
               </button>

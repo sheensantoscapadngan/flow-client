@@ -252,9 +252,10 @@ detail: {kind, title, before, after, why, refs: ["path:line"], decisions: [decis
    out.
 2. **Doesn't work**: every `broken` observation about the change, folded by problem:
    - existing links: a failing test's finding (`scenario`), a finding's `scenarios` and `also` entries;
-   - the place of the fault: two causes in the same file and one changed hunk of a part, or within 15 lines. A
-     failure's cause is where explain-failure found it (its failing test's finding), else where the test pass
-     suspected it (the scenario's `file` and `line`);
+   - the place of the fault: two causes in the same file within 15 lines of each other (`same_place`; a changed
+     hunk is no measure, a new file being one hunk). A finding no link names joins a failure only there. A failure's
+     cause is where explain-failure found it (its failing test's finding), else where the test pass suspected it (the
+     scenario's `file` and `line`);
    - the fold pass's groups (cached; it only decides members the links leave apart and that share a scenario, an
      item or a file).
    A failure is about the change unless its scenario is an `existing` one and either failed on the base branch too

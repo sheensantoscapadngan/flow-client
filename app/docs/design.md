@@ -412,7 +412,8 @@ The common part as for builds, plus:
 
 `flow comments` and `flow triage` stay interactive in the terminal; the new flags only skip prompts.
 
-**Flow drafts, the person confirms.** Once triage is applied, the card starts drafting by itself:
+**Flow drafts, the person confirms.** Once triage is applied (every finding decided, those on Behaviour's Doesn't
+work rows too; until then the card says that the comments wait for them, section 47), the card starts drafting by itself:
 the Comments tab says "Drafting 3 comments… about 1 min left" over a progress bar (status `drafting`, the progress of
 `flow comments --draft-only`, kept in its own `progress-drafting.json`), where the drafts then appear to read, edit, or
 hold back. Nothing is posted until the person posts it (each draft's own Post since 0.4.1, section 31). When triage
@@ -5130,7 +5131,10 @@ not decided opens in its place and takes the keyboard (`nextOpen`), so the page 
 in Needs you, opened and marked. A link to a row opens the fold it is in; adding a finding of your own opens Your
 comments, where it lands. With nothing left, Needs you is one quiet line: "All decided. 4 comments still to post, each
 from the Comments tab" ("Your comments are up; their threads are on the Comments tab" once all are posted), the link
-opening that tab once the card has it (or "Only the tidy-ups below are left.").
+opening that tab once the card has it (or "Only the tidy-ups below are left."). A finding a failing test shows is
+decided on its Doesn't work row on Behaviour (section 47), not here, and is still counted here: while one is left,
+Needs you says how many and links to their rows, never "All decided" (section 47, "What is left is counted wherever
+it is decided").
 
 **Across rounds (2026-12-17).** Findings is everything to decide in any round: once a follow-up round found something,
 or a test failed after your review went up, each part (Needs you, Your comments, Dropped, Tidy-ups) is grouped by
@@ -7027,7 +7031,24 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it
-  out, so it is listed in one place and counted once.
+  out, so it is listed in one place and counted once. A failure claims only the findings linked to its test (its own,
+  and those that name it) and those within 15 lines of its cause in the same file (`lib/flowpage.py` `same_place`). A
+  changed hunk is no measure of closeness: a new file is one hunk from its first line to its last, and when it was one
+  place, one failing test claimed every finding in the file. The same nearness places a walkthrough fault on a row and
+  a fault phrased as a choice (`lib/flowattention.py`).
+- **What is left is counted wherever it is decided** (reviews; `shared/findings.ts` `Left`, built with the Findings
+  model). Still to decide is the rows on Findings and the claimed findings on their Doesn't work rows, and every place
+  that says what is left reads that one count: each Doesn't work row says "2 findings to decide" in amber (`rowLeft`);
+  the Behaviour tab's count is them, as the Findings tab's is its own; Findings' Needs you says "2 findings still to
+  decide on Behaviour, under Doesn't work:" with a link to each row (its detail opens) and how many it waits on, or
+  "And 2 on Behaviour, …" under its own rows, and "All decided." only once nothing is left anywhere (`noneLeftLine`);
+  the tally ("Your review so far: … · 2 to go") and the Next panel count them too, and Go through findings leads to the
+  first row on Behaviour when nothing is left on Findings. Flow drafts the comments once every finding is decided, so
+  while one is left, a comment already decided waits (`heldComments`): the Comments tab shows, saying "Flow drafts
+  your 2 comments once every finding is decided. 3 are still to decide." with Go through them (never hidden with no
+  reason), and the decided row says "Flow drafts it once every finding is decided." in place of "Flow is drafting it".
+  Tests: `app/tests/unit/left.test.ts` (and its guard that each place reads the shared functions),
+  `tests/page_test.py` `new_file_test`.
 - **Changed since you looked.** Opening a row keeps a `p:<row key>` mark holding a hash of its checks' results
   (`lookHash`); a later round whose results differ says "Changed since you looked" on that row. The page has no Mark
   read and no counter, and the card's reading progress leaves Behaviour out while the page is shown.

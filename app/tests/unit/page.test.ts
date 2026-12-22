@@ -266,7 +266,7 @@ describe('one place per finding', () => {
     expect(buildFindings({ ...s, record: undefined } as TaskStatus).open.map((f) => f.key)).toEqual([BUG, SEC])
   })
 
-  it('leaves it out of a review’s Findings and its tally, and keeps it for the row’s pane', () => {
+  it('leaves it out of a review’s Findings lists, keeps it for the row’s pane, and counts it with what is left', () => {
     const f = (key: string, title: string) => ({ key, id: key.split('@')[0], title, kind: 'defect', severity: 'medium' })
     const v = {
       findings: new Map([[BUG, f(BUG, 'The last full page of results offers Older')], [SEC, f(SEC, "A search without a shop id reads every shop's orders")]]),
@@ -274,10 +274,12 @@ describe('one place per finding', () => {
     } as unknown as Parameters<typeof findingsModel>[0]['v']
     const all = findingsModel({ v })
     expect(all.rows.map((r) => r.key)).toEqual([BUG, SEC])
-    const m = findingsModel({ v, claimed: claimedFindings(s) })
+    const m = findingsModel({ v, page: pageOf(s) })
     expect(m.rows.map((r) => r.key)).toEqual([SEC])
-    expect(m.tally.total).toBe(1)
     expect(m.claimed.map((r) => r.key)).toEqual([BUG])
+    // Your review is both of them: one to decide here, one on its Doesn't work row.
+    expect(m.tally).toMatchObject({ total: 2, left: 2 })
+    expect(m.left).toEqual({ total: 2, findings: 1, tidy: 0, behaviour: 1, rows: [{ key: `problem:${BUG}`, title: page.broken[0].title, left: 1 }] })
   })
 })
 

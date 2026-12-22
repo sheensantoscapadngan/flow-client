@@ -4,7 +4,7 @@
 // work, what was never seen running and the unchanged line, counted in one strip that equals the groups. An item opens
 // in the page's place, one at a time: the arrow keys move through the items, and Esc or "Behaviour" goes back to the
 // page where it was scrolled, the item marked. A finding a seen failure shows is decided in that item's detail and is
-// not on Findings. Before and after boxes wrap their long lines, mark the words that differ, and put a condition
+// not on Findings, which says how many are left there and links to the row; the row says how many it waits on. Before and after boxes wrap their long lines, mark the words that differ, and put a condition
 // comment on its own line, in the detail and in the old view alike. Saved in light and dark to docs/ux/evidence-page-*.png. A command-line test (FLOW_APP_DEMO_CLI, "Export
 // orders as JSON from the command line", recorded by `flow rec`) shows its real terminal, Before and After: the last
 // screen at once on its tile, played in its detail (docs/ux/evidence-cast-*.png).
@@ -111,6 +111,9 @@ for (const theme of ['light', 'dark'] as const) {
     const broken = item(`problem:${BUG}`)
     await expect(broken.getByTestId('item-saw')).toHaveText('Saw: Older was still there on page 2 and opened an empty page 3')
     await expect(broken.getByTestId('item-expected')).toHaveText('Expected: Older is hidden on the last full page')
+    // The findings it shows, decided in its detail, still to decide: counted on the row and on the Behaviour tab.
+    await expect(broken.getByTestId('item-waits')).toHaveText('3 findings to decide')
+    await expect(page.getByTestId('tab-read').locator('.badge')).toHaveText('3')
     // The change in action: its key frames left to right, the recording one click away.
     await expect(page.getByTestId('action-frame')).toHaveCount(2)
     await expect(page.getByTestId('watch-action')).toBeVisible()
@@ -293,6 +296,63 @@ test('deciding the finding in the pane shows at once', async () => {
   await finding.getByTestId('finding-undo').click()
   await expect(finding.getByTestId('finding-row')).toHaveAttribute('data-state', 'open')
   await page.keyboard.press('Escape')
+})
+
+test('what is left on Behaviour is said on Findings, with the way to its row, and counted down as it is decided', async () => {
+  await setTheme('light')
+  await openPage()
+  // Findings lists what was only read in the code, and says what is still to decide on the Doesn't work row.
+  await page.getByTestId('tab-decisions').click()
+  const left = page.getByTestId('findings-on-behaviour')
+  await expect(left.getByTestId('findings-on-behaviour-line')).toHaveText("And 3 on Behaviour, under Doesn't work:")
+  await expect(left.getByTestId('findings-behaviour-left')).toHaveText('3 findings to decide')
+  await expect(page.getByTestId('findings-needs-none')).toHaveCount(0)
+  // Its link opens the row's detail, where they are decided.
+  await left.getByTestId('findings-behaviour-row').click()
+  await expect(page.getByTestId('tab-read')).toHaveAttribute('aria-current', 'page')
+  await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', `problem:${BUG}`)
+  // Deciding one there counts it down at once: on the row, on the tab, and on Findings.
+  const finding = pane().locator(`[data-testid="pane-finding"][data-key="${BUG}"]`)
+  await finding.getByTestId('finding-drop').click()
+  await page.keyboard.press('Enter')
+  await expect(finding.getByTestId('finding-row')).toHaveAttribute('data-state', 'drop')
+  await page.keyboard.press('Escape')
+  await expect(item(`problem:${BUG}`).getByTestId('item-waits')).toHaveText('2 findings to decide')
+  await expect(page.getByTestId('tab-read').locator('.badge')).toHaveText('2')
+  await page.getByTestId('tab-decisions').click()
+  await expect(page.getByTestId('findings-behaviour-left')).toHaveText('2 findings to decide')
+  // Undone, as it was.
+  await page.getByTestId('findings-behaviour-row').click()
+  await finding.getByTestId('finding-undo').click()
+  await expect(finding.getByTestId('finding-row')).toHaveAttribute('data-state', 'open')
+  await page.keyboard.press('Escape')
+  await expect(item(`problem:${BUG}`).getByTestId('item-waits')).toHaveText('3 findings to decide')
+})
+
+test('a comment decided while findings are left waits for them, and the Comments tab says so with the way back', async () => {
+  await setTheme('light')
+  await openPage()
+  await page.getByTestId('tab-decisions').click()
+  const sec = page.locator('[data-testid="finding-row"][data-entity="SEC-1@9f8e7d"]')
+  await sec.getByTestId('finding-comment').click()
+  await sec.getByTestId('finding-choose-go').click()
+  // It moves to Your comments; opened, it says why nothing is drafted yet.
+  await page.getByTestId('findings-comments-toggle').click()
+  await expect(sec).toHaveAttribute('data-state', 'comment')
+  await sec.getByTestId('finding-open').click()
+  await expect(sec.getByTestId('finding-comment-state')).toHaveAttribute('data-at', 'waits')
+  await expect(sec.getByTestId('finding-comment-state')).toContainText('Flow drafts it once every finding is decided.')
+  // The Comments tab is there, saying what it waits on, with the way to it.
+  await page.getByTestId('tab-comments').click()
+  await expect(page.getByTestId('comments-held')).toContainText('Flow drafts your comment once every finding is decided. 7 are still to decide.')
+  await page.getByTestId('comments-held-go').click()
+  await expect(page.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
+  // Undone, as it was.
+  const yours = page.getByTestId('findings-comments-toggle')
+  if ((await yours.getAttribute('aria-expanded')) === 'false') await yours.click()
+  await sec.getByTestId('finding-undo').click()
+  await expect(sec).toHaveAttribute('data-state', 'open')
+  await expect(page.getByTestId('tab-comments')).toHaveCount(0)
 })
 
 test('changed since you looked: only on a row whose results changed after it was opened', async () => {
