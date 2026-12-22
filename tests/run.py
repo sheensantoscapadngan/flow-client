@@ -5797,7 +5797,7 @@ def finding_thread_record_test():
     key = keys["BUG-1"]
     r, lines = turn(e, key, "Is this worth fixing?")
     prompt = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")][-1]["prompt"]
-    check(r.returncode == 0 and "mcp__decide__record_decision" in prompt and "Fix it, Say how, Drop, Note or Later" in prompt
+    check(r.returncode == 0 and "mcp__decide__record_decision" in prompt and "Fix it, Drop or Later" in prompt
           and "Call it only once they have decided" in prompt and "\"Is this worth fixing?\"" in prompt
           and "--mcp-config" in open(e.count + "/thread-turn-args").read(),
           "a finding's thread gives its agent the record_decision tool with the finding's buttons, and says when to "
@@ -5808,7 +5808,7 @@ def finding_thread_record_test():
 
     r, lines = turn(e, key, "Just ignore it", decide={"choice": "Ignore it", "why": "not now"})
     said = open(e.count + "/thread-decide-said").read()
-    check(r.returncode == 0 and "one of the finding's buttons" in said and "Fix it; Say how; Drop; Note; Later" in said
+    check(r.returncode == 0 and "one of the finding's buttons" in said and "Fix it; Drop; Later" in said
           and not flow_events(lines, "recorded") and finding(key).get("open"),
           "a choice that is not one of its buttons is refused, saying which they are, and nothing is recorded (%s)"
           % said.strip())
@@ -5839,13 +5839,14 @@ def finding_thread_record_test():
 
     other = keys["BUG-2"]
     r, lines = turn(e, other, "Fix it by taxing after the discount",
-                    decide={"choice": "Say how", "why": "tax the discounted amount"})
+                    decide={"choice": "Fix it", "why": "tax the discounted amount"})
     rec = flow_events(lines, "recorded")
     f = finding(other)
     check(r.returncode == 0 and rec and rec[0]["finding"]["decision"] == "fix" and f.get("pending_fix")
           and f.get("fix_note") == "tax the discounted amount" and f.get("decided_in") == "thread"
           and rec[0]["fixes_due"] is True,
-          "Say how decides the fix with their line on how, and says the fixes are due now that nothing is left (%s)"
+          "Fix it with their line on how decides the fix with it, and says the fixes are due now that nothing is left "
+          "(%s)"
           % rec)
 
     print("== a review finding decided in its own thread: Comment on it, with the person's note")
@@ -5952,7 +5953,8 @@ def plan_answer_test():
     check("Fable has not approved" in out and "flow plan-answer" in out and d["plan"]["review"]["needed"] == ["PLAN-1"],
           "a finding answered Change that the next round keeps open needs an answer again")
     r = subprocess.run([FLOW, "thread", "plan-review:PLAN-1", "--turn", "--message", "Is this real?"], cwd=e.repo,
-                       env=dict(e.env, FAKE_THREAD_REPLY="It holds.\n\nSay how: reject an empty list before the export"),
+                       env=dict(e.env, FAKE_THREAD_REPLY="It holds.\n\nHow to change the plan: reject an empty list before the "
+                                "export"),
                        capture_output=True, text=True)
     opening = [json.loads(l) for l in open(e.count + "/thread-turn-prompts")][-1]["prompt"]
     d = json.loads(e.flow("status", "--json"))
@@ -5960,7 +5962,7 @@ def plan_answer_test():
           and "misses the empty list" in opening and "flow approve" not in opening
           and d["plan"]["review"]["agreed"] == {"PLAN-1": "reject an empty list before the export"}
           and d["threads"].get("plan-review:PLAN-1") == 1,
-          "Ask opens a thread about that one finding, and the way it settles is kept for Say how")
+          "Ask opens a thread about that one finding, and the way it settles is kept for Change the plan's line")
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
     api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", browser_dir=os.path.join(TMP, "plan-answer-browser"),
@@ -10204,9 +10206,10 @@ def thread_decide_test():
           and "has not read the code" in prompts[0]["prompt"],
           "the first turn carries the finding, the no-edit rule, plain words by default and when asked, and the user's "
           "question")
-    check(all(b in prompts[0]["prompt"] for b in ("Fix it (", "Say how (", "Drop (", "Note (", "Later ("))
-          and "Defer" not in prompts[0]["prompt"] and "\"Say how:\"" in prompts[0]["prompt"],
-          "it names the finding's buttons as the app has them, and asks for a Say how line once a way is settled")
+    check(all(b in prompts[0]["prompt"] for b in ("Fix it (", "Drop (", "Later ("))
+          and "Say how" not in prompts[0]["prompt"] and "Note (" not in prompts[0]["prompt"]
+          and "Defer" not in prompts[0]["prompt"] and "\"How to fix it:\"" in prompts[0]["prompt"],
+          "it names the finding's buttons as the app has them, and asks for a How to fix it line once a way is settled")
     check("--disallowedTools Edit,Write" in open(e.count + "/thread-turn-args").read(),
           "a thread's Claude cannot use the editing tools")
     info = json.load(open(os.path.join(folder, "threads", re.sub(r"[^A-Za-z0-9._-]", "_", key) + ".json")))

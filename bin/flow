@@ -7238,11 +7238,11 @@ def plan_review_thread_finding(t, key):
 # What a plan review finding's thread says about the finding's buttons (components/PlanReviewRows.tsx).
 PLAN_FINDING_BUTTONS = (
     "The user answers with the finding's buttons in the app, which are only these: Change the plan (Flow revises the "
-    "plan for it once every serious finding has an answer, then the plan review checks it again), Say how (Change the "
-    "plan, with a line from the user on how) and Keep the plan (with a short reason, which the next plan review "
-    "reads; a finding kept with a reason counts as answered when they approve the plan). Name no other button and no "
-    "terminal command. Once you and the user have settled on how to change the plan, end your reply with that way as "
-    "one line starting \"Say how:\", short and plain and in the user's terms, ready to paste into Say how. ")
+    "plan for it once every serious finding has an answer, then the plan review checks it again; it takes an optional "
+    "line from the user on how) and Keep the plan (with a short reason, which the next plan review reads; a finding "
+    "kept with a reason counts as answered when they approve the plan). Name no other button and no terminal command. "
+    "Once you and the user have settled on how to change the plan, end your reply with that way as one line starting "
+    "\"How to change the plan:\", short and plain and in the user's terms: Change the plan's line starts from it. ")
 
 
 def plan_review_thread_prompt(t, f):
@@ -12965,7 +12965,7 @@ def thread_prompt(t, f):
         "Context:\n" + context_lines(t, intent_lines(t) + ["- All findings: %s" % t.p("findings.md")]),
         ("Read the code it points at before you answer, and answer plainly: whether it holds, what a user would see, "
          "and what fixing it would take. Do not edit any file. "
-         + FINDING_BUTTONS + finding_decide_rule(t) + " " + choose_rule("Fix it, Drop, Note or Later")
+         + FINDING_BUTTONS + finding_decide_rule(t) + " " + choose_rule("Fix it, Drop or Later")
          if t.kind != "review" else
          "This is someone else's PR, and the user decides whether to raise the finding with its author. Follow the "
          "triage-findings skill's rules for checking and presenting one finding (%s): check it against the code, give "
@@ -12989,10 +12989,10 @@ def finding_decide_rule(t, several=False):
         "Never record your own recommendation unless they agreed to it. If they change their mind later in the "
         "conversation, record the new decision: the newest counts." % (
             "Comment on it or Drop it (asking the author something is Comment on it)" if review
-            else "Fix it, Say how, Drop, Note or Later",
+            else "Fix it, Drop or Later",
             "their note on it in their words: what the comment should say or ask, or why they dropped it" if review
-            else "for Say how the way they want it fixed, for Drop, Note or Later their reason, in their words, and "
-            "empty for Fix it",
+            else "in their words: for Fix it how they want it fixed when they said how, else empty; for Drop why it "
+            "can stay as it is when they said why, else empty; for Later their reason",
             " In `about`, name the finding by its title as the user's message names it." if several else "",
             "\"Let's drop it, nobody sends an empty cart\", \"Ask the author why the limit is 50\", or \"Yes\" to a "
             "comment you put to them" if review else "\"Drop it, nobody sends an empty cart\", \"Fix it the way you "
@@ -13005,15 +13005,18 @@ def finding_decide_rule(t, several=False):
 # line that ends a reply once a way to fix it is settled: Flow keeps it as the thread's `agreed_fix` (agreed_fix_line).
 FINDING_BUTTONS = (
     "The user decides with the finding's buttons in the app, which are only these: Fix it (Flow fixes it, following "
-    "what you and the user settled in this conversation), Say how (Fix it with a line from the user on how to fix it, "
-    "which the fix follows), Drop (it does not need fixing), Note (keep it as a note, not fixed in this change) and "
-    "Later (leave it to fix later). Drop, Note and Later each ask for a short reason. Name no other button, and do not "
-    "ask the user to say what they want anywhere else: they say it here or with these buttons. Once you and the user "
-    "have settled on a way to fix it, end your reply with that way as one line starting \"Say how:\", short and plain "
-    "and in the user's terms, ready for them to paste into Say how (\"Say how: keep the old option working and warn "
-    "once when it is used\"). Flow shows that line as how this finding will be fixed. Leave the line out until a way "
-    "is settled, and write it again whenever it changes. ")
-SAY_HOW_LINE = re.compile(r"^[\s>*_`-]*say how[*_`]*\s*:[*_`]*\s*(.+?)\s*$", re.I | re.M)
+    "what you and the user settled in this conversation; it takes an optional line from the user on how to fix it, "
+    "which the fix follows), Drop (it does not need fixing; it takes an optional note on why) and Later (leave it to "
+    "fix later; it asks for a short reason). Name no other button, and do not ask the user to say what they want "
+    "anywhere else: they say it here or with these buttons. Once you and the user have settled on a way to fix it, end "
+    "your reply with that way as one line starting \"How to fix it:\", short and plain and in the user's terms (\"How "
+    "to fix it: keep the old option working and warn once when it is used\"). Flow shows that line as how this finding "
+    "will be fixed, and Fix it follows it. Leave the line out until a way is settled, and write it again whenever it "
+    "changes. ")
+# The line a reply settles a way with: "How to fix it:" on a finding, "How to change the plan:" on a plan review
+# finding, and "Say how:", the line's name before Fix it and Change the plan took the line themselves (0.5.10).
+SAY_HOW_LINE = re.compile(r"^[\s>*_`-]*(?:say how|how to fix it|how to change the plan)[*_`]*\s*:[*_`]*\s*(.+?)\s*$",
+                          re.I | re.M)
 
 # The line a reply ends with when it recommends how the person answers an item they decide with buttons: the app shows
 # it under the reply as that button with the reason filled in, recorded in one click (app/src/shared/choose.ts reads
@@ -13026,7 +13029,7 @@ CHOOSE_MAX = 2
 
 def choose_rule(buttons, titled=False):
     """What a reply says when it recommends an answer the person gives with buttons (CHOOSE_LINE): `buttons`, the
-    item's buttons in words ("Fix it, Drop, Note or Later"); `titled`, a chat about several items, where each line
+    item's buttons in words ("Fix it, Drop or Later"); `titled`, a chat about several items, where each line
     names its item."""
     form = ("Choose for “<the item's title, as the app shows it>”: <button> · <reason>" if titled
             else "Choose: <button> · <reason>")
@@ -13046,7 +13049,7 @@ def chat_choose_rule(t):
     rows)."""
     if t.kind == "review":
         return None
-    return choose_rule("a finding's Fix it, Drop, Note or Later; a risk's Fix it first or Accept it; a point worth "
+    return choose_rule("a finding's Fix it, Drop or Later; a risk's Fix it first or Accept it; a point worth "
                        "raising's Raise it or Drop it; an open decision's own options", titled=True)
 
 
@@ -13062,8 +13065,10 @@ def choose_lines(reply):
 
 
 def agreed_fix_line(reply):
-    """The way to fix a finding its thread settled: the last line of the agent's reply that starts "Say how:"
-    (FINDING_BUTTONS), without its markdown or quotes, cut to one short line; None when the reply has none."""
+    """The way to fix a finding (or change the plan) its thread settled: the last line of the agent's reply that starts
+    "How to fix it:" (FINDING_BUTTONS), "How to change the plan:" (PLAN_FINDING_BUTTONS) or, in a reply from before
+    those, "Say how:" (SAY_HOW_LINE), without its markdown or quotes, cut to one short line; None when the reply has
+    none."""
     found = SAY_HOW_LINE.findall(reply or "")
     text = found[-1].strip().strip("*_`").strip().strip("\"'“”").strip() if found else ""
     return " ".join(text.split())[:300] or None
@@ -13969,7 +13974,7 @@ def pass_header(t, kind, titles, diff, whole):
             "Context:\n" + context_lines(t, intent_lines(t) + ["- All findings: %s" % t.p("findings.md")]),
             "For each finding, answer plainly: whether it holds, what a user would see, and what fixing it would take. "
             "Do not edit any file. " + FINDING_BUTTONS + finding_decide_rule(t, True) + " "
-            + choose_rule("Fix it, Drop, Note or Later")]
+            + choose_rule("Fix it, Drop or Later")]
     return "\n\n".join(head + [
         PLAIN_BY_DEFAULT, NO_IDS, PLAIN_WORDS,
         ("The change's whole diff:" if whole else "The change's diff, this pass's files:")
@@ -14179,7 +14184,7 @@ def cmd_thread(t, args):
                                        "discussion")
     info.update({"updated": now(), "turns": info.get("turns", 0) + 1})
     # A finding's thread on the person's own change keeps the way to fix it the reply settled, read from its
-    # "Say how:" line (FINDING_BUTTONS); a reply without one leaves the last one standing.
+    # "How to fix it:" line (FINDING_BUTTONS); a reply without one leaves the last one standing.
     # A plan review finding's thread keeps the way to change the plan the same way (PLAN_FINDING_BUTTONS).
     reply = last_reply(stream.path)
     agreed = agreed_fix_line(reply) if (f is not None or plan_f) and t.kind != "review" else None
@@ -14366,12 +14371,12 @@ def thread_decided(t, key, e, info, asked, stream):
 # A finding's buttons as the app has them (components/SuggestedChoice.tsx FINDING_OPTIONS on the person's own change,
 # record/Findings.tsx Row on a review of someone else's PR), each with the decision it records (decide_items): what its
 # thread's record_decision tool takes, word for word (finding_item).
-FINDING_CHOICES = {"build": (("Fix it", "fix"), ("Say how", "fix"), ("Drop", "drop"), ("Note", "note"),
-                             ("Later", "defer")),
+FINDING_CHOICES = {"build": (("Fix it", "fix"), ("Drop", "drop"), ("Later", "defer")),
                    "review": (("Comment on it", "comment"), ("Drop it", "drop"))}
 FINDING_WHY = {
-    "build": "For Say how, how they want it fixed, in one short line in their words; for Drop, Note or Later, their "
-             "reason in one plain sentence; empty for Fix it (the fix follows what this conversation settled).",
+    "build": "For Fix it, how they want it fixed when they said how, in one short line in their words, else empty (the "
+             "fix follows what this conversation settled); for Drop, why it can stay as it is when they said why, else "
+             "empty; for Later, their reason in one plain sentence.",
     "review": "Their note on it, in one plain sentence in their words: what the comment should say or ask the author, "
               "or why they dropped it; empty when they gave none."}
 
@@ -14405,8 +14410,9 @@ def finding_decided(t, key, asked, stream):
         if why:
             item["said"] = why
     else:
-        # Fix it's words say why, not how: the fix follows what the thread settled. Say how's are how.
-        item["note"] = "" if c["choice"] == "Fix it" else why
+        # Fix it's words are how they want it fixed (empty: the fix follows what the thread settled); Drop's and
+        # Later's are why, as the row's line takes them.
+        item["note"] = why
     try:
         with contextlib.redirect_stdout(sys.stderr):
             out = decide_items(t, [item])
@@ -24685,7 +24691,8 @@ def untouched_since(t, name, when):
 
 
 def earlier_choice(p):
-    """The app's choice (Fix it, Drop, Note, Later) a discussion point records (DECISIONS, the other way)."""
+    """The app's choice (Fix it, Drop, Later; Note before 0.5.10) a discussion point records (DECISIONS, the other
+    way)."""
     return {"change": "fix", "drop": "drop"}.get(p.get("decision")) or ("defer" if p.get("deferred") else "note")
 
 

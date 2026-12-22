@@ -2136,17 +2136,24 @@ def root_sandbox_test():
 
 
 def finding_thread_buttons_test():
-    print("== a finding thread names the app's real buttons, and Flow keeps the Say how line its reply settles on")
+    print("== a finding thread names the app's real buttons, and Flow keeps the line on how its reply settles on")
     import inspect
     flow = load_flow()
     words = flow.FINDING_BUTTONS
-    check(all(b in words for b in ("Fix it (", "Say how (", "Drop (", "Note (", "Later (")),
-          "the opening names Fix it, Say how, Drop, Note and Later, the buttons the app has")
+    check(all(b in words for b in ("Fix it (", "Drop (", "Later (")),
+          "the opening names Fix it, Drop and Later, the buttons the app has")
+    check("Say how" not in words and "Note (" not in words and "Note," not in words,
+          "it names neither Say how nor Note: Fix it takes the line on how, and Drop the note (0.5.10)")
+    check([o for o, _ in flow.FINDING_CHOICES["build"]] == ["Fix it", "Drop", "Later"]
+          and "Say how" not in flow.FINDING_WHY["build"] and "Note" not in flow.FINDING_WHY["build"],
+          "the thread's record_decision tool takes the same three buttons")
+    check("Say how" not in flow.PLAN_FINDING_BUTTONS and "\"How to change the plan:\"" in flow.PLAN_FINDING_BUTTONS,
+          "a plan review finding's thread names Change the plan and Keep the plan only, and ends in its own line")
     check("Defer" not in words and "click Fix" not in words and "in the discussion" not in words
           and "reason they can keep" not in words and "Name no other button" in words,
           "it names no button the app lacks, and sends the person nowhere else to say what they want")
-    check("following what you and the user settled in this conversation" in words and "\"Say how:\"" in words,
-          "Fix it follows what the thread settled, and a settled way ends the reply as a Say how line")
+    check("following what you and the user settled in this conversation" in words and "\"How to fix it:\"" in words,
+          "Fix it follows what the thread settled, and a settled way ends the reply as a How to fix it line")
     check("FINDING_BUTTONS" in inspect.getsource(flow.thread_prompt), "the finding thread's opening carries it")
     review = inspect.getsource(flow.thread_prompt)
     check("Comment on it" in review and "Drop it" in review and "Comment, Ask, or Drop" not in review,
@@ -2164,6 +2171,10 @@ def finding_thread_buttons_test():
     check(line("Use Say how to tell Flow how.") is None and line("") is None and line(None) is None,
           "a reply that only mentions Say how, or none, settles nothing")
     check(len(line("Say how: " + "x " * 400)) <= 300, "it is cut to one short line")
+    check(line("It holds.\n\nHow to fix it: keep the old option working") == "keep the old option working"
+          and line("**How to change the plan:** retry twice, then mark it failed") == "retry twice, then mark it failed"
+          and line("How to fix it: an older way\nSay how: the settled one") == "the settled one",
+          "the line's names since 0.5.10 are read too, and an older reply's Say how line still counts")
     path = TMP / "thread-transcript.jsonl"
     said = lambda text: {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
     path.write_text("\n".join(json.dumps(x) for x in [
