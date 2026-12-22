@@ -8775,7 +8775,27 @@ def round_owes_test():
     check(e.n("review-bugs") == 1 and e.n("test") == 1, "the first review runs every review and the test pass")
     round_push(e, "calc.js")
     seen = len(events(e, "review-feature"))
-    out = e.flow("followup")
+
+    def reviewing():
+        try:
+            return any(x["label"] == "Review the new commits" for x in round_progress(e, seen))
+        except ValueError:  # a line being written
+            return False
+    # A round's reviews take minutes and outlast its check of your comments, which runs beside them; with fake agents
+    # both take a moment, and which ends first would be up to how busy the Mac is. So one review runs until the card
+    # shows the review step, as it does on a real round.
+    release, log = os.path.join(TMP, "round-owes-review"), os.path.join(TMP, "round-owes.out")
+    with open(log, "w") as f:
+        p = subprocess.Popen([FLOW, "followup"], cwd=e.repo, stdout=f, stderr=subprocess.STDOUT,
+                             env=dict(e.env, FAKE_SLOW="review-impact", FAKE_SLOW_UNTIL=release, FAKE_SLOW_SECS="300"))
+        wait_for(lambda: p.poll() is not None or reviewing(), 240)
+        open(release, "w").close()
+        try:
+            p.wait(timeout=FLOW_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            check(False, "flow followup did not end within %d s" % FLOW_TIMEOUT_S)
+    out = open(log).read()
     head = e.git("rev-parse", "HEAD")
     st = e.state("review-feature")
     lanes = [n for n in st["selected"]]
