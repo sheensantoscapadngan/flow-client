@@ -429,6 +429,8 @@ export interface Exchange {
   response: string
   /** The HTTP status, or the command's exit code. */
   status?: number
+  /** How long a request Flow made took to answer, in milliseconds (`flow http`, its saved file's `ms`). */
+  ms?: number
 }
 
 export interface Scenario {

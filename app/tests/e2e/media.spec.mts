@@ -52,7 +52,8 @@ test('Behaviour: a test’s screenshots open in the viewer, page through, and cl
   // A test on the evidence page, opened in its pane: what it showed, each screenshot full width.
   await page.getByTestId('evidence-page').locator('[data-testid="page-item"][data-key="scenario:T1"]').click()
   const frames = page.getByTestId('item-pane').getByTestId('pane-frame')
-  await expect(frames).toHaveCount(3)
+  // Its two screenshots, each once: its checks name none, and there are more checks than screenshots.
+  await expect(frames).toHaveCount(2)
   // Its recording first, as the player itself (Video first); the screenshots under it open in the viewer.
   await expect(page.getByTestId('behaviour').locator('video[controls]')).toHaveCount(1)
   await expect(page.getByTestId('item-pane').getByTestId('pane-video-video')).toBeVisible()
@@ -60,7 +61,7 @@ test('Behaviour: a test’s screenshots open in the viewer, page through, and cl
   await frames.first().getByRole('button').click()
   await expect(viewer().getByTestId('viewer-image')).toBeVisible()
   await expect(viewer()).toHaveAttribute('data-at', '0')
-  await expect(viewer().getByTestId('viewer-caption')).toContainText('1 of 3')
+  await expect(viewer().getByTestId('viewer-caption')).toContainText('1 of 2')
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await screenshot(page, join(shots, `media-viewer-behaviour-${theme}.png`))
@@ -70,8 +71,9 @@ test('Behaviour: a test’s screenshots open in the viewer, page through, and cl
   await page.keyboard.press('ArrowRight')
   await expect(viewer()).toHaveAttribute('data-at', '1')
   await page.keyboard.press('ArrowLeft')
+  await expect(viewer()).toHaveAttribute('data-at', '0')
   await page.keyboard.press('ArrowLeft')
-  await expect(viewer()).toHaveAttribute('data-at', '2')
+  await expect(viewer()).toHaveAttribute('data-at', '1')
   // The buttons do the same, for a mouse.
   await viewer().getByTestId('viewer-next').click()
   await expect(viewer()).toHaveAttribute('data-at', '0')

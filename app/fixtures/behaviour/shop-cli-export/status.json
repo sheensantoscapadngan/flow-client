@@ -28,6 +28,78 @@
     "proves": [
      "A3"
     ]
+   },
+   {
+    "id": "T4",
+    "name": "With JSON, --status keeps only the orders in that status",
+    "expected": "--status keeps only the orders in that status",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ]
+   },
+   {
+    "id": "T5",
+    "name": "With JSON, --since keeps the orders placed on or after that day",
+    "expected": "--since keeps the orders placed on or after that day",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ]
+   },
+   {
+    "id": "T6",
+    "name": "With JSON, --email keeps one customer's orders",
+    "expected": "--email keeps one customer's orders",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ]
+   },
+   {
+    "id": "T7",
+    "name": "With JSON, --limit prints at most that many orders",
+    "expected": "--limit prints at most that many orders",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ]
+   },
+   {
+    "id": "T8",
+    "name": "With JSON, --sort total orders them by their total, smallest first",
+    "expected": "--sort total orders them by their total, smallest first",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ]
+   },
+   {
+    "id": "T9",
+    "name": "With JSON, --fields prints only the fields asked for",
+    "expected": "--fields prints only the fields asked for",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ]
+   },
+   {
+    "id": "T10",
+    "name": "With JSON, --quiet prints the orders and nothing else",
+    "expected": "--quiet prints the orders and nothing else",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ]
+   },
+   {
+    "id": "T11",
+    "name": "With JSON, A filter that matches nothing prints an empty list, not an error",
+    "expected": "A filter that matches nothing prints an empty list, not an error",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ]
    }
   ],
   "open_decisions": [
@@ -44,11 +116,20 @@
     "intended": "shop orders export can print the orders as JSON, for scripts that read them.",
     "criteria": [
      "A1",
-     "A2"
+     "A2",
+     "A4"
     ],
     "scenarios": [
      "T1",
-     "T2"
+     "T2",
+     "T4",
+     "T5",
+     "T6",
+     "T7",
+     "T8",
+     "T9",
+     "T10",
+     "T11"
     ]
    },
    "looks": {
@@ -74,7 +155,8 @@
   "acceptance_criteria": [
    "shop orders export --format json prints every order as JSON with its total (T1).",
    "Without --format the export is the same CSV as before (T2).",
-   "An unknown format is refused with a message naming csv and json (T3)."
+   "An unknown format is refused with a message naming csv and json (T3).",
+   "Every option of the export works with JSON as it does with CSV."
   ],
   "criteria": [
    {
@@ -91,6 +173,11 @@
     "id": "A3",
     "text": "An unknown format is refused with a message naming csv and json (T3).",
     "question": "feels"
+   },
+   {
+    "id": "A4",
+    "text": "Every option of the export works with JSON as it does with CSV.",
+    "question": "behaves"
    }
   ]
  },
@@ -101,7 +188,9 @@
  "test": {
   "status": "done",
   "skipped": null,
-  "failed": [],
+  "failed": [
+   "T9"
+  ],
   "report": "test-report.html",
   "scenarios": [
    {
@@ -130,7 +219,7 @@
     "steps": [
      {
       "name": "Run the export",
-      "ms": 990.0
+      "ms": 1060.0
      }
     ],
     "states_seen": [
@@ -146,13 +235,14 @@
       "cast": {
        "src": "test-casts/T1-json.cast",
        "exit": 0,
-       "duration": 0.99,
+       "duration": 1.06,
        "cut": null,
        "base": {
         "src": "test-casts/T1-json.base.cast",
         "exit": 2,
         "duration": 0.3,
-        "cut": null
+        "cut": null,
+        "commit": "ef0f8dc2493d7be8914130bee038f1e39a18dbfd"
        }
       },
       "status": 0
@@ -185,7 +275,7 @@
     "steps": [
      {
       "name": "Run the export",
-      "ms": 810.0
+      "ms": 830.0
      }
     ],
     "states_seen": [
@@ -201,7 +291,7 @@
       "cast": {
        "src": "test-casts/T2-csv.cast",
        "exit": 0,
-       "duration": 0.81,
+       "duration": 0.83,
        "cut": null,
        "base": null
       },
@@ -235,7 +325,7 @@
     "steps": [
      {
       "name": "Run the export",
-      "ms": 140.0
+      "ms": 70.0
      }
     ],
     "states_seen": [
@@ -251,19 +341,421 @@
       "cast": {
        "src": "test-casts/T3-unknown.cast",
        "exit": 2,
-       "duration": 0.14,
+       "duration": 0.07,
        "cut": null,
        "base": {
         "src": "test-casts/T3-unknown.base.cast",
         "exit": 2,
-        "duration": 0.02,
-        "cut": null
+        "duration": 0.05,
+        "cut": null,
+        "commit": "ef0f8dc2493d7be8914130bee038f1e39a18dbfd"
        }
       },
       "status": 2
      }
     ],
     "ran_at": "2026-12-20T10:12:00"
+   },
+   {
+    "id": "T4",
+    "name": "With JSON, --status keeps only the orders in that status",
+    "via": "cli",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ],
+    "did": "Ran shop orders export --format json --status paid",
+    "expected": "--status keeps only the orders in that status",
+    "actual": "Only the two paid orders were printed, ABC-101 and ABC-103",
+    "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "--status keeps only the orders in that status",
+      "result": "pass",
+      "seen": "Only the two paid orders were printed, ABC-101 and ABC-103",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 830.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format json --status paid",
+      "response": "[\n  {\n    \"order\": \"ABC-101\",\n    \"email\": \"tester@example.com\",\n    \"total\": 42.0\n  },\n  {\n    \"order\": \"ABC-103\",\n    \"email\": \"lin@example.com\",\n    \"total\": 7.25\n  }\n]\nExported 2 orders as JSON",
+      "cast": {
+       "src": "test-casts/T4-status.cast",
+       "exit": 0,
+       "duration": 0.83,
+       "cut": null,
+       "base": null
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:13:00"
+   },
+   {
+    "id": "T5",
+    "name": "With JSON, --since keeps the orders placed on or after that day",
+    "via": "cli",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ],
+    "did": "Ran shop orders export --format json --since 2026-12-05",
+    "expected": "--since keeps the orders placed on or after that day",
+    "actual": "Only ABC-103, placed on 10 December, was printed",
+    "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "--since keeps the orders placed on or after that day",
+      "result": "pass",
+      "seen": "Only ABC-103, placed on 10 December, was printed",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 840.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format json --since 2026-12-05",
+      "response": "[\n  {\n    \"order\": \"ABC-103\",\n    \"email\": \"lin@example.com\",\n    \"total\": 7.25\n  }\n]\nExported 1 orders as JSON",
+      "cast": {
+       "src": "test-casts/T5-since.cast",
+       "exit": 0,
+       "duration": 0.84,
+       "cut": null,
+       "base": null
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:14:00"
+   },
+   {
+    "id": "T6",
+    "name": "With JSON, --email keeps one customer's orders",
+    "via": "cli",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ],
+    "did": "Ran shop orders export --format json --email ada@example.com",
+    "expected": "--email keeps one customer's orders",
+    "actual": "Only ada@example.com's order, ABC-102, was printed",
+    "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "--email keeps one customer's orders",
+      "result": "pass",
+      "seen": "Only ada@example.com's order, ABC-102, was printed",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 840.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format json --email ada@example.com",
+      "response": "[\n  {\n    \"order\": \"ABC-102\",\n    \"email\": \"ada@example.com\",\n    \"total\": 18.5\n  }\n]\nExported 1 orders as JSON",
+      "cast": {
+       "src": "test-casts/T6-email.cast",
+       "exit": 0,
+       "duration": 0.84,
+       "cut": null,
+       "base": null
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:15:00"
+   },
+   {
+    "id": "T7",
+    "name": "With JSON, --limit prints at most that many orders",
+    "via": "cli",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ],
+    "did": "Ran shop orders export --format json --limit 2",
+    "expected": "--limit prints at most that many orders",
+    "actual": "The first two orders were printed, ABC-101 and ABC-102",
+    "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "--limit prints at most that many orders",
+      "result": "pass",
+      "seen": "The first two orders were printed, ABC-101 and ABC-102",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 850.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format json --limit 2",
+      "response": "[\n  {\n    \"order\": \"ABC-101\",\n    \"email\": \"tester@example.com\",\n    \"total\": 42.0\n  },\n  {\n    \"order\": \"ABC-102\",\n    \"email\": \"ada@example.com\",\n    \"total\": 18.5\n  }\n]\nExported 2 orders as JSON",
+      "cast": {
+       "src": "test-casts/T7-limit.cast",
+       "exit": 0,
+       "duration": 0.85,
+       "cut": null,
+       "base": null
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:16:00"
+   },
+   {
+    "id": "T8",
+    "name": "With JSON, --sort total orders them by their total, smallest first",
+    "via": "cli",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ],
+    "did": "Ran shop orders export --format json --sort total",
+    "expected": "--sort total orders them by their total, smallest first",
+    "actual": "The orders came smallest total first: 7.25, 18.5, then 42.0",
+    "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "--sort total orders them by their total, smallest first",
+      "result": "pass",
+      "seen": "The orders came smallest total first: 7.25, 18.5, then 42.0",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 860.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format json --sort total",
+      "response": "[\n  {\n    \"order\": \"ABC-103\",\n    \"email\": \"lin@example.com\",\n    \"total\": 7.25\n  },\n  {\n    \"order\": \"ABC-102\",\n    \"email\": \"ada@example.com\",\n    \"total\": 18.5\n  },\n  {\n    \"order\": \"ABC-101\",\n    \"email\": \"tester@example.com\",\n    \"total\": 42.0\n  }\n]\nExported 3 orders as JSON",
+      "cast": {
+       "src": "test-casts/T8-sort.cast",
+       "exit": 0,
+       "duration": 0.86,
+       "cut": null,
+       "base": null
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:17:00"
+   },
+   {
+    "id": "T9",
+    "name": "With JSON, --fields prints only the fields asked for",
+    "via": "cli",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ],
+    "did": "Ran shop orders export --format json --fields order,total",
+    "expected": "--fields prints only the fields asked for",
+    "actual": "Asking for the order and the total only still printed each order's email too",
+    "result": "fail",
+    "why": "--fields is applied to CSV only: the JSON keeps every field",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "--fields prints only the fields asked for",
+      "result": "fail",
+      "seen": "Asking for the order and the total only still printed each order's email too",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 850.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format json --fields order,total",
+      "response": "[\n  {\n    \"order\": \"ABC-101\",\n    \"email\": \"tester@example.com\",\n    \"total\": 42.0\n  },\n  {\n    \"order\": \"ABC-102\",\n    \"email\": \"ada@example.com\",\n    \"total\": 18.5\n  },\n  {\n    \"order\": \"ABC-103\",\n    \"email\": \"lin@example.com\",\n    \"total\": 7.25\n  }\n]\nExported 3 orders as JSON",
+      "cast": {
+       "src": "test-casts/T9-fields.cast",
+       "exit": 0,
+       "duration": 0.85,
+       "cut": null,
+       "base": null
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:18:00"
+   },
+   {
+    "id": "T10",
+    "name": "With JSON, --quiet prints the orders and nothing else",
+    "via": "cli",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ],
+    "did": "Ran shop orders export --format json --quiet",
+    "expected": "--quiet prints the orders and nothing else",
+    "actual": "Only the JSON was printed: no progress line and no summary",
+    "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "--quiet prints the orders and nothing else",
+      "result": "pass",
+      "seen": "Only the JSON was printed: no progress line and no summary",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 850.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format json --quiet",
+      "response": "[\n  {\n    \"order\": \"ABC-101\",\n    \"email\": \"tester@example.com\",\n    \"total\": 42.0\n  },\n  {\n    \"order\": \"ABC-102\",\n    \"email\": \"ada@example.com\",\n    \"total\": 18.5\n  },\n  {\n    \"order\": \"ABC-103\",\n    \"email\": \"lin@example.com\",\n    \"total\": 7.25\n  }\n]",
+      "cast": {
+       "src": "test-casts/T10-quiet.cast",
+       "exit": 0,
+       "duration": 0.85,
+       "cut": null,
+       "base": null
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:19:00"
+   },
+   {
+    "id": "T11",
+    "name": "With JSON, A filter that matches nothing prints an empty list, not an error",
+    "via": "cli",
+    "question": "behaves",
+    "proves": [
+     "A4"
+    ],
+    "did": "Ran shop orders export --format json --status shipped",
+    "expected": "A filter that matches nothing prints an empty list, not an error",
+    "actual": "No order is shipped: it printed an empty list, [], and ended without an error",
+    "result": "pass",
+    "checks": [
+     {
+      "id": "c1",
+      "what": "A filter that matches nothing prints an empty list, not an error",
+      "result": "pass",
+      "seen": "No order is shipped: it printed an empty list, [], and ended without an error",
+      "exchange": 0,
+      "step": 0
+     }
+    ],
+    "steps": [
+     {
+      "name": "Run the export",
+      "ms": 840.0
+     }
+    ],
+    "states_seen": [
+     "success"
+    ],
+    "screenshots": [],
+    "video": null,
+    "exchanges": [
+     {
+      "kind": "cli",
+      "request": "./bin/shop orders export --format json --status shipped",
+      "response": "[]\nExported 0 orders as JSON",
+      "cast": {
+       "src": "test-casts/T11-none.cast",
+       "exit": 0,
+       "duration": 0.84,
+       "cut": null,
+       "base": null
+      },
+      "status": 0
+     }
+    ],
+    "ran_at": "2026-12-20T10:20:00"
    }
   ]
  }

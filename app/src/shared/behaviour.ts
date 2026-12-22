@@ -377,6 +377,9 @@ export interface ContractCard {
   /** A changed contract's shape before and after. */
   before: string | null
   after: string | null
+  /** A changed contract's request and response as they were, apart, when the walkthrough gives them so (`parts` are
+   * them now): its Before shows them as its After shows `parts`. */
+  beforeParts?: ContractPart[]
   who: string | null
   /** Each error with its status or exit code (D2). */
   errors: { status: string; when: string }[]
@@ -544,7 +547,9 @@ const kindOf = (v: unknown, fallback = ''): ChangeKind => (v === 'kept' ? 'same'
 function contractFromJson(c: Record<string, unknown>): ContractCard {
   const method = strOrNull(c.method)
   const path = strOrNull(c.path)
-  const parts = [['Request', c.request], ['Response', c.response]].filter(([, v]) => str(v)).map(([label, v]) => ({ label: label as string, code: str(v), lang: c.kind === 'http' || !c.kind ? 'json' : 'text' }))
+  const lang = c.kind === 'http' || !c.kind ? 'json' : 'text'
+  const partsOf = (x: Record<string, unknown>) => [['Request', x.request], ['Response', x.response]].filter(([, v]) => str(v)).map(([label, v]) => ({ label: label as string, code: str(v), lang }))
+  const parts = partsOf(c)
   const before = obj(c.before)
   const shape = (x: Record<string, unknown>) => [str(x.request), str(x.response)].filter(Boolean).join('\n\n')
   const sib = obj(c.sibling)
@@ -555,6 +560,7 @@ function contractFromJson(c: Record<string, unknown>): ContractCard {
     kind: kindOf(c.change ?? c.kind_of_change), method, path, parts,
     before: c.before ? shape(before) || null : null,
     after: c.before ? shape(c) || null : null,
+    ...(c.before && partsOf(before).length ? { beforeParts: partsOf(before) } : {}),
     who: strOrNull(c.who),
     errors: arr(c.errors).map(obj).map((e) => ({ status: String(e.status ?? e.code ?? ''), when: str(e.when ?? e.message) })),
     byRole: arr(c.fields_by_role).map(obj).map((f) => ({ field: str(f.field), roles: Array.isArray(f.roles) ? f.roles.map(str).join(', ') : str(f.roles) })),

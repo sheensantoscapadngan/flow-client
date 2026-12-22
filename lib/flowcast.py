@@ -3,6 +3,7 @@ pseudo-terminal of its own, its output passed through as it comes, and kept in t
 (test-casts/<name>.cast), so the evidence page plays what really ran instead of showing what the tester typed.
 
     record(argv, cwd, out, ...)        runs the command and writes its recording; {exit, duration, cut, bytes}
+    traced(argv)                       whether it is a shell whose trace the run turns on, which record() refuses
     read(path)                         a recording read back, tolerantly: {header, events}
     plain(cast)                        what it printed, as plain text (no colours, no cursor moves)
     reader(task_dir, holds=None)       rel path -> the exchange a recording (or a saved request, lib/flowhttp.py) says
@@ -167,6 +168,40 @@ class Recorder:
                 self.events.append([at, text])
 
 
+# A shell whose trace the run turns on prints "+ command" before each command it runs, which a person watching the
+# recording reads as the program's own output; and several commands in one recording show as one, with one exit code.
+SHELLS = ("sh", "bash", "zsh", "dash", "ksh", "ash")
+SET_TRACE = re.compile(r"(?:^|[\s;&|({])set\s+(?:-[A-Za-z]*x|-o\s+xtrace\b)")
+TRACED = ("this runs a shell with its trace on (-x, set -x), which prints + lines a person would read as the "
+          "command's own output. Record each command on its own, as a person would type it: flow rec --as T3-1 -- "
+          "<the first command>, then flow rec --as T3-2 -- <the next>. The page plays a test's recordings in order "
+          "as one terminal session")
+
+
+def traced(argv):
+    """Whether `argv` runs a shell with its trace turned on by the run itself: an option (`bash -x`, `sh -xc`, `-o
+    xtrace`) or a `set -x` in the script given with -c. A script file that traces itself is the program's own output,
+    and is recorded as it is."""
+    if not argv or os.path.basename(argv[0]) not in SHELLS:
+        return False
+    args, i, given = argv[1:], 0, False
+    while i < len(args):
+        a = args[i]
+        if a in ("-o", "+o") and i + 1 < len(args):
+            if a == "-o" and args[i + 1] == "xtrace":
+                return True
+            i += 2
+            continue
+        if a.startswith("-") and not a.startswith("--") and len(a) > 1:
+            if "x" in a[1:]:
+                return True
+            given = given or "c" in a[1:]
+        elif not a.startswith(("--", "+")):
+            break
+        i += 1
+    return given and i < len(args) and bool(SET_TRACE.search(args[i]))
+
+
 def record(argv, cwd, out, cols=COLS, rows=ROWS, max_bytes=MAX_BYTES, max_seconds=MAX_SECONDS, live=1, stdin=0,
            base=None, clock=time.monotonic):
     """Runs `argv` in `cwd` in a pseudo-terminal of `cols` x `rows`, passes its output through to the fd `live` (None:
@@ -176,6 +211,8 @@ def record(argv, cwd, out, cols=COLS, rows=ROWS, max_bytes=MAX_BYTES, max_second
     for a recording on the base branch. Returns {exit, duration, cut, bytes}."""
     if not argv:
         raise CastError("no command to record")
+    if traced(argv):
+        raise CastError(TRACED)
     if not os.path.isdir(cwd):
         raise CastError("the folder %s isn't there" % cwd)
     env = dict(os.environ, TERM="xterm-256color", PWD=str(cwd))

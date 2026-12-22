@@ -192,7 +192,7 @@ function Route({ r }: { r: RouteChange }) {
     <ShowRow label={label} detail={detail || undefined} verb={r.contract ? 'Show request and response' : 'Show'}
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
       {...showRowRead(read, { 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}) })}>
-      {r.contract ? <ContractView c={r.contract} /> : (
+      {r.contract ? <ContractView c={r.contract} inRow /> : (
         <Askable about={b} quote={() => ({ text: `${title}: ${r.what}`, where: 'API routes' })} className="pr-[var(--ask-gutter,5rem)] text-[13px]">
           <Inline text={r.what} />
           {r.sibling && <p className="m-0 mt-1 text-[12px] text-muted">Nearest existing route: <Mono>{r.sibling}</Mono></p>}

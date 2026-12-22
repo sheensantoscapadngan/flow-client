@@ -3081,6 +3081,12 @@ def rec_test():
     out = subprocess.run([FLOW, "rec", "--as", "../escape", "--", "true"], cwd=e.repo, env=dict(e.env, FLOW_TASK_DIR=task),
                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
     check(out.returncode != 0 and not os.path.exists(e.work + "/escape.cast"), "a recording's name never leaves the card")
+    out = subprocess.run([FLOW, "rec", "--as", "T2-both", "--", "bash", "-xc", "python3 shop.py; python3 shop.py"],
+                         cwd=e.repo + "/cli", env=dict(e.env, FLOW_TASK_DIR=task), capture_output=True, text=True,
+                         stdin=subprocess.DEVNULL)
+    check(out.returncode != 0 and "Record each command on its own" in out.stderr and "Exported" not in out.stdout
+          and not os.path.exists(task + "/test-casts/T2-both.cast"),
+          "a shell with its trace on is refused before it runs, saying to record each command (%s)" % out.stderr)
     e.flow("delete", "review-feature", "--yes", "--force")
     check("base-checkout" not in e.git("worktree", "list") and not os.path.exists(task),
           "deleting the card removes its base checkout, from the repository's worktree list too")

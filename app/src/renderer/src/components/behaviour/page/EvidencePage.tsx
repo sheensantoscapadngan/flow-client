@@ -22,7 +22,7 @@
 // its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { changedSinceLook, goneKey, goneLine, lookHash, lookKey, pageEntity, pageItems, rowSeenOn, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
+import { changedSinceLook, goneKey, goneLine, isPicture, lookHash, lookKey, pageEntity, pageItems, rowSeenOn, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
@@ -267,8 +267,9 @@ function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: Page
               {s.seen && (
                 <>
                   <span />
-                  <span className="mt-1 block aspect-[16/7] w-full max-w-[640px] overflow-hidden rounded-md border border-border" data-testid="shift-seen">
-                    <FrameView task={task} f={s.seen} />
+                  {/* A screen as a picture in its box; a command or a call as itself, played or opened in place. */}
+                  <span className={cn('mt-1 block w-full max-w-[640px]', isPicture(s.seen) && 'aspect-[16/7] overflow-hidden rounded-md border border-border')} data-testid="shift-seen">
+                    <FrameView task={task} f={s.seen} size={isPicture(s.seen) ? 'cell' : 'full'} />
                   </span>
                 </>
               )}

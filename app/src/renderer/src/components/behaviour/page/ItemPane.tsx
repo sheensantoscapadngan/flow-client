@@ -12,7 +12,7 @@ import { ArrowLeft, MessageSquare } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { framesBeside, isPicture, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, seconds, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, stepItem, UNSEEN_WHY, unseenTag, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -33,6 +33,10 @@ import { typingIn, useEscape } from '../../../ui/escape'
 import { FULL_VIEW } from '../../../ui/tab-view'
 import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
+import { TerminalRunView } from './CastPlayer'
+import { frameGroups } from '../../../../../shared/session'
+import { isChecklist, stepLine } from '../../../../../shared/checklist'
+import { Checklist } from './Checklist'
 import { useCodePlaces, type CodePlace } from '../../CodePlaces'
 
 const TONE: Record<PageObservation['result'], Tone> = { works: 'ready', broken: 'failed', waits: 'needs', skipped: 'neutral', couldnt: 'neutral' }
@@ -182,9 +186,20 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
           <div className="flex flex-col gap-2">{row.findings.map((k) => <div key={k}>{proof.setup.finding!(k)}</div>)}</div>
         </>
       )}
-      <Frames task={task} frames={media.frames} />
-      <Label>What was checked</Label>
-      <ObservationList task={task} obs={obs} pictures={false} />
+      {/* Commands and calls only: each test one line, opening to its terminal or its call (Checklist.tsx); anything
+          looked at (a screen, a video) keeps its frames above the checks. */}
+      {isChecklist(media.frames, media.videos.length) ? (
+        <>
+          <Label>What was checked</Label>
+          <Checklist task={task} obs={obs} frames={media.frames} names={nameOf} />
+        </>
+      ) : (
+        <>
+          <Frames task={task} frames={media.frames} />
+          <Label>What was checked</Label>
+          <ObservationList task={task} obs={obs} pictures={false} />
+        </>
+      )}
       <Detail ids={row.items} page={page} />
       {choices.length > 0 && record && (
         <>
@@ -208,6 +223,7 @@ function RowBody({ task, page, row, record, watch, ended }: { task: string; page
  * pair's Before and After each their own). */
 function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
   const [zoom, setZoom] = useState<Zoomed | null>(null)
+  const groups = useMemo(() => frameGroups(frames), [frames])
   if (!frames.length) return null
   // Pictures open full size; a recording plays where it is.
   const media = picturesOf(frames).map((f) => ({ src: fileUrl(task, f.src!, f.seen), caption: f.caption }))
@@ -216,10 +232,11 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
     <>
       <Label>What it showed</Label>
       <div className={cn('flex w-full flex-col gap-3', FRAME_MAX)} data-testid="pane-frames">
-        {frames.map((f, i) => (
-          <figure key={i} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
-            <FrameView task={task} f={f} size="full" onOpen={open} className={isPicture(f) ? undefined : 'rounded-md border border-border'} />
-            {f.caption && <figcaption className="text-[12px] text-muted">{displayText(f.caption)}</figcaption>}
+        {/* The commands one test ran next to each other are one terminal session (shared/session.ts frameGroups). */}
+        {groups.map((g) => (
+          <figure key={g.key} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
+            {g.kind === 'run' ? <TerminalRunView task={task} run={g.run} size="full" /> : <FrameView task={task} f={g.frame} size="full" onOpen={open} />}
+            {(g.kind === 'run' ? g.run.captions : [g.frame.caption].filter(Boolean)).map((c, i) => <figcaption key={i} className="text-[12px] text-muted">{displayText(c)}</figcaption>)}
           </figure>
         ))}
       </div>
@@ -243,7 +260,7 @@ function ObservationList({ task, obs, pictures = true }: { task: string; obs: Pa
           </div>
           {o.what && o.what !== o.caption && <div className="mt-1 text-[12px] text-muted">Checked: {displayText(o.what)}</div>}
           {o.input && <div className="mt-0.5 text-[12px] text-muted">With: {displayText(o.input)}</div>}
-          {o.step && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(o.step.name)}{o.step.ms != null ? ` · ${seconds(o.step.ms)}` : ''}</div>}
+          {stepLine(o) && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(stepLine(o))}</div>}
           {obsSeenOn(o) && <div className="mt-0.5 text-[12px] text-needs" data-testid="obs-older">{obsSeenOn(o)}</div>}
           {pictures && firstWith(o) && <Recording src={fileUrl(task, o.video!, o.at)} label={displayText(o.caption)} className={cn('mt-2', FRAME_MAX)} />}
           {pictures && framesBeside(o.frames, o.video ? [o.video] : []).length > 0 && (

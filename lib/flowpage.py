@@ -21,7 +21,8 @@ What the page holds, and where everything else is:
 - Seen working: a cell per scenario of the change, from its passing cases.
 - Doesn't work: one row per problem a test or the person saw failing, with the findings it folds (those linked to its
   tests, and those within a few lines of its cause); those findings are `claimed_findings`, which the Findings and
-  Decisions tabs leave out.
+  Decisions tabs leave out. One behaviour is one row: the passing checks of a test that failed, and a cell whose every
+  item a failure is about, are in that failure's row after its failures, never Seen working as well.
 - Never seen running: the change's items and parts no test went through, and the tests that waited on the person or
   could not run. A finding only read in the code is never here: it stays on Findings or Decisions.
 - One line for the checks on existing behaviour.
@@ -186,17 +187,35 @@ def with_twin(frame, twin, stale, steps=None, before=None):
     return dict(frame, base=dict(twin, stale=bool(stale), steps=steps, before=before))
 
 
-def fallback_frames(sc, shots, poster, n_cases, casts=None):
-    """The frames a scenario gives cases that name none: its screenshots in order, then its exchanges (recorded or
-    written down), then its video's poster."""
-    if shots:
-        return [{"kind": "shot", "src": shots[min(i, len(shots) - 1)]} for i in range(n_cases)]
-    ex = flowscenarios.exchanges(sc, casts)
-    if ex:
-        return [frame_of(ex[min(i, len(ex) - 1)]) for i in range(n_cases)]
-    if poster:
-        return [{"kind": "poster", "src": poster}] * n_cases
-    return [None] * n_cases
+def case_frames(found, shots, exchanges, poster):
+    """What a scenario captured, given to its cases ({case id: [frame]}), and the frames that are the test's own, no
+    check's ([frame]); nothing it captured is left out. A scenario with no checks is one case that saw all of it: each
+    screenshot, then each request and command, in the order made, else its video's poster. Otherwise a check has the
+    screenshot and the exchange it names. The frames no check names go one a check, in order, to the checks that name
+    none, only when there are exactly as many of a kind (screenshots first) as such checks: one taken a check. Every
+    other frame is the test's own, in order. A check left with none has the video's poster when the test captured
+    nothing else."""
+    if [c["id"] for c in found] == ["c0"]:
+        every = [{"kind": "shot", "src": src} for src in shots] + [frame_of(x) for x in exchanges]
+        return {"c0": every or ([{"kind": "poster", "src": poster}] if poster else [])}, []
+    by = {c["id"]: ([{"kind": "shot", "src": c["shot"]}] if c["shot"] else []) + (
+        [frame_of(exchanges[c["exchange"]])] if c["exchange"] is not None else []) for c in found}
+    named_shots = {c["shot"] for c in found if c["shot"]}
+    named_ex = {c["exchange"] for c in found if c["exchange"] is not None}
+    left = [("shot", {"kind": "shot", "src": src}) for src in shots if src not in named_shots] + [
+        ("exchange", frame_of(x)) for i, x in enumerate(exchanges) if i not in named_ex]
+    bare = [c["id"] for c in found if not by[c["id"]]]
+    for kind in ("shot", "exchange"):
+        pool = [f for k, f in left if k == kind]
+        if bare and len(pool) == len(bare):
+            for cid, f in zip(bare, pool):
+                by[cid] = [f]
+            left = [(k, f) for k, f in left if k != kind]
+            bare = []
+    if poster and not shots and not exchanges:
+        for cid in bare:
+            by[cid] = [{"kind": "poster", "src": poster}]
+    return by, [f for _, f in left]
 
 
 def pending(task_dir):
@@ -317,10 +336,10 @@ class Builder:
             # A recording counts as a screenshot does: only when made once the scenario's id meant what it means now.
             casts = flowcast.reader(self.folder, lambda p, sid=sid: media_ok(self.folder, reg, sid, p))
             found = flowscenarios.cases(dict(sc, screenshots=shots), poster, casts)
-            backs = fallback_frames(sc, shots, poster, len(found), casts)
             exchanges = flowscenarios.exchanges(sc, casts)
+            given_frames, extra = case_frames(found, shots, exchanges, poster)
             steps = [s for s in sc.get("steps") or [] if isinstance(s, dict)]
-            for case, back in zip(found, backs):
+            for case in found:
                 raw = case.get("result") or sc.get("result")
                 result = "skipped" if skipped else RESULT.get(raw, "couldnt")
                 oid = "%s/%s" % (sid, case["id"])
@@ -335,15 +354,18 @@ class Builder:
                                # What should have held is never what a failure was seen doing.
                                case["what"] if result != "broken" else None) or SAID_NOTHING[result]
                 what = said(case["what"]) or caption
-                if case["shot"]:
-                    frame = {"kind": "shot" if case["shot"] != poster else "poster", "src": case["shot"]}
-                elif case["exchange"] is not None:
-                    frame = frame_of(exchanges[case["exchange"]])
-                else:
-                    frame = back
-                frame = self.twin(frame, case, sid, any_file)
+                # The Before pass's check a case repeats is its first frame's twin; each recorded command has its own
+                # run on the base branch.
+                shown = [self.twin(f, case if n == 0 else dict(case, before=None), sid, any_file)
+                         for n, f in enumerate(given_frames[case["id"]])]
+                twinned = next((f for f in shown if f.get("base")), None)
                 self.paired[oid] = flowbefore.linked(self.befores, case.get("before"), case.get("before_pass"))
-                frames = [dict(frame, caption=caption, obs=oid)] if frame else []
+                frames = [dict(f, caption=caption, obs=oid) for f in shown]
+                if case is found[-1] and extra:
+                    # What the test captured that no check names is its own: on its last check, said in its words.
+                    words = said(sc.get("seen"), fr.plain_words(ev.get("saw_plain")), sc.get("name")) or caption
+                    frames += [dict(self.twin(f, dict(case, before=None), sid, any_file), caption=words, obs=oid)
+                               for f in extra]
                 step = steps[case["step"]] if case["step"] is not None else None
                 self.obs[oid] = {
                     "id": oid, "scenario": sid, "case": case["id"], "source": "test", "kind": kind, "result": result,
@@ -351,8 +373,7 @@ class Builder:
                     "frames": frames, "video": video,
                     # What the same check showed before the change, when it was seen there: the Before pass's check it
                     # repeats, or the base branch's recording of its command (app/docs/shapes-page.md).
-                    "before": {k: frame["base"][k] for k in ("before", "stale", "steps")}
-                    if (frame or {}).get("base") else None,
+                    "before": {k: twinned["base"][k] for k in ("before", "stale", "steps")} if twinned else None,
                     "step": {"name": said(step.get("name")) or "A step", "ms": step.get("ms")} if step else None,
                     "input": said(case["input"]), "items": items_of.get(sid, []), "parts": parts, "parts_how": how,
                     "finding": None, "related": True,
@@ -641,6 +662,30 @@ class Builder:
                 **seen_on(obs),
                 "parts": list(dict.fromkeys(p for o in obs for p in o["parts"]))}
 
+    def joins(self, cell, broken):
+        """The broken row a test's passing cell is the same behaviour as, else None: the row holding a check its own
+        test failed, else the row about every item it shows. Such a cell said "Seen working" of a behaviour that
+        doesn't work, and its passing checks were apart from the failing one. The person's own observations and
+        changed words stay cells of their own."""
+        if not cell["key"].startswith(("scenario:", "item:")):
+            return None
+        sids = {self.obs[o]["scenario"] for o in cell["obs"]}
+        items = set(cell["items"])
+        return next((r for r in broken if sids & {self.obs[o]["scenario"] for o in r["obs"]}), None) or next(
+            (r for r in broken if items and items <= set(r["items"])), None)
+
+    def absorb(self, row, cell):
+        """A broken row with a passing cell's checks after its failures, each part of the same test in the report's
+        order: the row stays where its findings are decided, and now holds every check of what it is about."""
+        order = {str(s["id"]): i for i, s in enumerate(self.report)}
+        obs = [self.obs[o] for o in dict.fromkeys(row["obs"] + cell["obs"])]
+        obs.sort(key=lambda o: (o["result"] != "broken", order.get(o["scenario"], len(order)), o["id"]))
+        row.pop("commit", None)
+        row.update(obs=[o["id"] for o in obs], frames=[f for o in obs for f in o["frames"]],
+                   items=list(dict.fromkeys(row["items"] + cell["items"])),
+                   parts=list(dict.fromkeys(row["parts"] + cell["parts"])), fresh=all(o["fresh"] for o in obs),
+                   **({"older": True} if any(o.get("older") for o in obs) else {}), **seen_on(obs))
+
     # ------------------------------------------------------------------------------------------- the rest
 
     def unseen(self, shown):
@@ -858,7 +903,11 @@ class Builder:
             if d.get("status") in ("current", "open"):
                 for a in (d.get("about") or []) + ([d["subject"]] if d.get("subject") else []):
                     decided.setdefault(a, []).append(d["id"])
-        # A fact is in one place: what a failure is about is in its broken row, not also in a passing case's cell.
+        # One behaviour is one row: a passing cell of a test that also failed, or one whose every item a failure is
+        # about, joins that failure's row (joins, absorb, below). Every other cell keeps what is its own: a fact is in
+        # one place, so what a failure is about is in its broken row, not also in a passing case's cell.
+        joined = [(c, self.joins(c, broken)) for c in working]
+        working = [c for c, into in joined if not into]
         in_broken = {i for r in broken for i in r["items"]}
         for r in working:
             r["items"] = [i for i in r["items"] if i not in in_broken]
@@ -879,6 +928,11 @@ class Builder:
             # Where its failures and findings are, for telling a fault phrased as a choice (lib/flowattention.py).
             r["cause"] = [dict(c) for c in {(c.get("file"), c.get("line")): c for c in r.pop("_cause")
                                             if c.get("file")}.values()]
+        # Its passing checks join a broken row once what the row goes against and where its cause is are settled: those
+        # are its failures' alone.
+        for c, into in joined:
+            if into:
+                self.absorb(into, c)
         action = self.action(broken + working)
         action_rows = [r for r in broken + working if action and r["key"] == action["row"]]
         reached = {p for o in self.obs.values() for p in o["parts"] if o["result"] in ("works", "broken")}

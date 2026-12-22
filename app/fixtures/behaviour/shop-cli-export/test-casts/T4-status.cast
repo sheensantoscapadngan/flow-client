@@ -1,0 +1,6 @@
+{"version": 2, "width": 100, "height": 30, "duration": 0.833, "command": "./bin/shop orders export --format json --status paid", "idle_time_limit": 2.0, "env": {"TERM": "xterm-256color"}, "flow": {"exit": 0, "duration": 0.833, "cut": null, "base": null}}
+[0.055, "o", "\r\u001b[2mReading orders 1/3\u001b[0m"]
+[0.311, "o", "\r\u001b[2mReading orders 2/3\u001b[0m"]
+[0.566, "o", "\r\u001b[2mReading orders 3/3\u001b[0m"]
+[0.826, "o", "\r\u001b[K"]
+[0.827, "o", "[\r\n  {\r\n    \"order\": \"ABC-101\",\r\n    \"email\": \"tester@example.com\",\r\n    \"total\": 42.0\r\n  },\r\n  {\r\n    \"order\": \"ABC-103\",\r\n    \"email\": \"lin@example.com\",\r\n    \"total\": 7.25\r\n  }\r\n]\r\n\u001b[32mExported 2 orders as JSON\u001b[0m\r\n"]

@@ -20,7 +20,7 @@
   ]
  },
  "counts": {
-  "working": 2,
+  "working": 0,
   "broken": 2,
   "unseen": 0,
   "unchanged": 0
@@ -38,17 +38,25 @@
   "video": null,
   "from": "first"
  },
- "working": [
+ "working": [],
+ "broken": [
   {
-   "key": "scenario:X8",
-   "group": "working",
-   "title": "every Newer and Older link carries q=a%2Bb%20%26%20c",
-   "seen": "every Newer and Older link carries q=a%2Bb%20%26%20c",
-   "expected": null,
+   "key": "problem:BUG-2@5e1a0b",
+   "group": "broken",
+   "title": "Search skips the first ten matches",
+   "seen": "The page showed no results and no Older or Newer links",
+   "expected": "the 3 matching notes show",
    "obs": [
+    "T1/c1",
     "X8/c0"
    ],
    "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-no-results.png",
+     "caption": "The page showed no results and no Older or Newer links",
+     "obs": "T1/c1"
+    },
     {
      "kind": "exchange",
      "exchange": {
@@ -59,73 +67,6 @@
      },
      "caption": "every Newer and Older link carries q=a%2Bb%20%26%20c",
      "obs": "X8/c0"
-    }
-   ],
-   "items": [],
-   "findings": [],
-   "decisions": [],
-   "fresh": true,
-   "parts": [],
-   "shifts": []
-  },
-  {
-   "key": "item:C1",
-   "group": "working",
-   "title": "GET /notes/search",
-   "seen": "The search box showed the term as text",
-   "expected": null,
-   "obs": [
-    "T4/c2",
-    "X6/c0"
-   ],
-   "frames": [
-    {
-     "kind": "exchange",
-     "exchange": {
-      "kind": "http",
-      "request": "GET /notes/search?q=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
-      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<form><input name=\"q\" value=\"&lt;img src=x onerror=alert(1)&gt;\"></form>\n<h1>Results for \"<img src=x onerror=alert(1)>\"</h1>",
-      "status": 200
-     },
-     "caption": "The search box showed the term as text",
-     "obs": "T4/c2"
-    },
-    {
-     "kind": "exchange",
-     "exchange": {
-      "kind": "cli",
-      "request": "node scripts/search-as.js --account A zebracorn && node scripts/search-as.js --account B list",
-      "response": "A: A06 shared (body match, query ZEBRACORN)\nB: B secret list",
-      "status": 0
-     },
-     "caption": "each account sees only its own notes, body and case-insensitive matches included",
-     "obs": "X6/c0"
-    }
-   ],
-   "items": [],
-   "findings": [],
-   "decisions": [],
-   "fresh": true,
-   "parts": [],
-   "shifts": []
-  }
- ],
- "broken": [
-  {
-   "key": "problem:BUG-2@5e1a0b",
-   "group": "broken",
-   "title": "Search skips the first ten matches",
-   "seen": "The page showed no results and no Older or Newer links",
-   "expected": "the 3 matching notes show",
-   "obs": [
-    "T1/c1"
-   ],
-   "frames": [
-    {
-     "kind": "shot",
-     "src": "test-shots/T1-2-no-results.png",
-     "caption": "The page showed no results and no Older or Newer links",
-     "obs": "T1/c1"
     }
    ],
    "items": [
@@ -161,7 +102,9 @@
    "seen": "The heading carried the typed <img> tag as markup",
    "expected": "the heading escapes the term",
    "obs": [
-    "T4/c1"
+    "T4/c1",
+    "T4/c2",
+    "X6/c0"
    ],
    "frames": [
     {
@@ -174,6 +117,28 @@
      },
      "caption": "The heading carried the typed <img> tag as markup",
      "obs": "T4/c1"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /notes/search?q=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
+      "response": "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<form><input name=\"q\" value=\"&lt;img src=x onerror=alert(1)&gt;\"></form>\n<h1>Results for \"<img src=x onerror=alert(1)>\"</h1>",
+      "status": 200
+     },
+     "caption": "The search box showed the term as text",
+     "obs": "T4/c2"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "node scripts/search-as.js --account A zebracorn && node scripts/search-as.js --account B list",
+      "response": "A: A06 shared (body match, query ZEBRACORN)\nB: B secret list",
+      "status": 0
+     },
+     "caption": "each account sees only its own notes, body and case-insensitive matches included",
+     "obs": "X6/c0"
     }
    ],
    "items": [
@@ -196,6 +161,10 @@
   }
  ],
  "unseen": {
+  "count": 0,
+  "items": []
+ },
+ "gone": {
   "count": 0,
   "items": []
  },
@@ -413,7 +382,7 @@
  ],
  "sections": [],
  "from": {
-  "report": "fb4540b902fd0183",
+  "report": "7479e36951118757",
   "walkthrough": null
  }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Terminal recordings (lib/flowcast.py, `flow rec`): a real run in a pseudo-terminal of a tiny invented script, the
-credentials it prints hidden even when the terminal splits them, the cut marker, the paths Flow refuses, the base
+credentials it prints hidden even when the terminal splits them, the cut marker, the paths Flow refuses, a shell with its trace on refused, the base
 checkout made once and reused, and the exchange a recording stands for. Nothing here depends on how fast the machine
 is: a split is made by the script itself, waiting between its two writes, and the time cap is checked with a wide
 margin.
@@ -291,8 +291,28 @@ def plain_test():
     check(plain() == "" and bounded(lambda: fc.plain(None)) == "", "no output is an empty text")
 
 
+def traced_test():
+    print("== a shell with its trace on is refused, so no + lines reach a recording")
+    for argv in (["bash", "-xc", "./bin/shop orders export; ./bin/shop orders count"], ["sh", "-x", "export.sh"],
+                 ["/bin/bash", "-e", "-x", "-c", "./bin/shop orders export"], ["zsh", "-o", "xtrace", "-c", "true"],
+                 ["bash", "-c", "set -x; ./bin/shop orders export"], ["sh", "-c", "set -ex\n./bin/shop orders export"],
+                 ["bash", "-c", "true && set -o xtrace && ./bin/shop orders export"]):
+        check(fc.traced(argv), "traced: %r" % argv)
+    for argv in (["bash", "-c", "./bin/shop orders export"], ["sh", "export.sh", "-x"], ["./bin/shop", "-x"],
+                 ["bash", "-c", "./bin/shop --set -x"], ["bash", "--norc", "export.sh"], ["python3", "-x", "a.py"]):
+        check(not fc.traced(argv), "not traced: %r" % argv)
+    out = TMP / "traced.cast"
+    try:
+        fc.record(["bash", "-xc", "echo one; echo two"], str(TMP), out, live=None, stdin=None)
+        refused = False
+    except fc.CastError as e:
+        refused = "Record each command on its own" in str(e)
+    check(refused and not out.exists(), "recording a traced shell stops before it runs, saying to record each command")
+
+
 def main():
     try:
+        traced_test()
         plain_test()
         hider_test()
         record_test()

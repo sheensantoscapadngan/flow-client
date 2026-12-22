@@ -15,7 +15,7 @@
      "kind": "cast",
      "src": "test-casts/T1-json.cast",
      "exit": 0,
-     "duration": 0.99,
+     "duration": 1.06,
      "cut": null,
      "command": "./bin/shop orders export --format json",
      "base": {
@@ -45,13 +45,13 @@
      "kind": "cast",
      "src": "test-casts/T3-unknown.cast",
      "exit": 2,
-     "duration": 0.14,
+     "duration": 0.07,
      "cut": null,
      "command": "./bin/shop orders export --format xml",
      "base": {
       "src": "test-casts/T3-unknown.base.cast",
       "exit": 2,
-      "duration": 0.02,
+      "duration": 0.05,
       "cut": null,
       "kind": "cast",
       "caption": "",
@@ -70,7 +70,7 @@
  },
  "counts": {
   "working": 2,
-  "broken": 0,
+  "broken": 1,
   "unseen": 0,
   "unchanged": 1
  },
@@ -81,7 +81,7 @@
     "kind": "cast",
     "src": "test-casts/T1-json.cast",
     "exit": 0,
-    "duration": 0.99,
+    "duration": 1.06,
     "cut": null,
     "command": "./bin/shop orders export --format json",
     "base": {
@@ -117,7 +117,7 @@
      "kind": "cast",
      "src": "test-casts/T1-json.cast",
      "exit": 0,
-     "duration": 0.99,
+     "duration": 1.06,
      "cut": null,
      "command": "./bin/shop orders export --format json",
      "base": {
@@ -160,13 +160,13 @@
      "kind": "cast",
      "src": "test-casts/T3-unknown.cast",
      "exit": 2,
-     "duration": 0.14,
+     "duration": 0.07,
      "cut": null,
      "command": "./bin/shop orders export --format xml",
      "base": {
       "src": "test-casts/T3-unknown.base.cast",
       "exit": 2,
-      "duration": 0.02,
+      "duration": 0.05,
       "cut": null,
       "kind": "cast",
       "caption": "",
@@ -190,8 +190,130 @@
    ]
   }
  ],
- "broken": [],
+ "broken": [
+  {
+   "key": "problem:T9/c1",
+   "group": "broken",
+   "title": "Asking for the order and the total only still printed each order's email too",
+   "seen": "Asking for the order and the total only still printed each order's email too",
+   "expected": "--fields prints only the fields asked for",
+   "obs": [
+    "T9/c1",
+    "T4/c1",
+    "T5/c1",
+    "T6/c1",
+    "T7/c1",
+    "T8/c1",
+    "T10/c1",
+    "T11/c1"
+   ],
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T9-fields.cast",
+     "exit": 0,
+     "duration": 0.85,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --fields order,total",
+     "base": null,
+     "caption": "Asking for the order and the total only still printed each order's email too",
+     "obs": "T9/c1"
+    },
+    {
+     "kind": "cast",
+     "src": "test-casts/T4-status.cast",
+     "exit": 0,
+     "duration": 0.83,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --status paid",
+     "base": null,
+     "caption": "Only the two paid orders were printed, ABC-101 and ABC-103",
+     "obs": "T4/c1"
+    },
+    {
+     "kind": "cast",
+     "src": "test-casts/T5-since.cast",
+     "exit": 0,
+     "duration": 0.84,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --since 2026-12-05",
+     "base": null,
+     "caption": "Only ABC-103, placed on 10 December, was printed",
+     "obs": "T5/c1"
+    },
+    {
+     "kind": "cast",
+     "src": "test-casts/T6-email.cast",
+     "exit": 0,
+     "duration": 0.84,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --email ada@example.com",
+     "base": null,
+     "caption": "Only ada@example.com's order, ABC-102, was printed",
+     "obs": "T6/c1"
+    },
+    {
+     "kind": "cast",
+     "src": "test-casts/T7-limit.cast",
+     "exit": 0,
+     "duration": 0.85,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --limit 2",
+     "base": null,
+     "caption": "The first two orders were printed, ABC-101 and ABC-102",
+     "obs": "T7/c1"
+    },
+    {
+     "kind": "cast",
+     "src": "test-casts/T8-sort.cast",
+     "exit": 0,
+     "duration": 0.86,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --sort total",
+     "base": null,
+     "caption": "The orders came smallest total first: 7.25, 18.5, then 42.0",
+     "obs": "T8/c1"
+    },
+    {
+     "kind": "cast",
+     "src": "test-casts/T10-quiet.cast",
+     "exit": 0,
+     "duration": 0.85,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --quiet",
+     "base": null,
+     "caption": "Only the JSON was printed: no progress line and no summary",
+     "obs": "T10/c1"
+    },
+    {
+     "kind": "cast",
+     "src": "test-casts/T11-none.cast",
+     "exit": 0,
+     "duration": 0.84,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --status shipped",
+     "base": null,
+     "caption": "No order is shipped: it printed an empty list, [], and ended without an error",
+     "obs": "T11/c1"
+    }
+   ],
+   "items": [
+    "A4"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [],
+   "against": [],
+   "cause": [],
+   "shifts": []
+  }
+ ],
  "unseen": {
+  "count": 0,
+  "items": []
+ },
+ "gone": {
   "count": 0,
   "items": []
  },
@@ -220,7 +342,7 @@
      "kind": "cast",
      "src": "test-casts/T1-json.cast",
      "exit": 0,
-     "duration": 0.99,
+     "duration": 1.06,
      "cut": null,
      "command": "./bin/shop orders export --format json",
      "base": {
@@ -246,7 +368,7 @@
    },
    "step": {
     "name": "Run the export",
-    "ms": 990.0
+    "ms": 1060.0
    },
    "input": null,
    "items": [
@@ -274,7 +396,7 @@
      "kind": "cast",
      "src": "test-casts/T2-csv.cast",
      "exit": 0,
-     "duration": 0.81,
+     "duration": 0.83,
      "cut": null,
      "command": "./bin/shop orders export",
      "base": null,
@@ -286,7 +408,7 @@
    "before": null,
    "step": {
     "name": "Run the export",
-    "ms": 810.0
+    "ms": 830.0
    },
    "input": null,
    "items": [
@@ -314,13 +436,13 @@
      "kind": "cast",
      "src": "test-casts/T3-unknown.cast",
      "exit": 2,
-     "duration": 0.14,
+     "duration": 0.07,
      "cut": null,
      "command": "./bin/shop orders export --format xml",
      "base": {
       "src": "test-casts/T3-unknown.base.cast",
       "exit": 2,
-      "duration": 0.02,
+      "duration": 0.05,
       "cut": null,
       "kind": "cast",
       "caption": "",
@@ -340,11 +462,331 @@
    },
    "step": {
     "name": "Run the export",
-    "ms": 140.0
+    "ms": 70.0
    },
    "input": null,
    "items": [
     "A3"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T4/c1": {
+   "id": "T4/c1",
+   "scenario": "T4",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "--status keeps only the orders in that status",
+   "caption": "Only the two paid orders were printed, ABC-101 and ABC-103",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T4-status.cast",
+     "exit": 0,
+     "duration": 0.83,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --status paid",
+     "base": null,
+     "caption": "Only the two paid orders were printed, ABC-101 and ABC-103",
+     "obs": "T4/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": {
+    "name": "Run the export",
+    "ms": 830.0
+   },
+   "input": null,
+   "items": [
+    "A4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T5/c1": {
+   "id": "T5/c1",
+   "scenario": "T5",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "--since keeps the orders placed on or after that day",
+   "caption": "Only ABC-103, placed on 10 December, was printed",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T5-since.cast",
+     "exit": 0,
+     "duration": 0.84,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --since 2026-12-05",
+     "base": null,
+     "caption": "Only ABC-103, placed on 10 December, was printed",
+     "obs": "T5/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": {
+    "name": "Run the export",
+    "ms": 840.0
+   },
+   "input": null,
+   "items": [
+    "A4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T6/c1": {
+   "id": "T6/c1",
+   "scenario": "T6",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "--email keeps one customer's orders",
+   "caption": "Only ada@example.com's order, ABC-102, was printed",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T6-email.cast",
+     "exit": 0,
+     "duration": 0.84,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --email ada@example.com",
+     "base": null,
+     "caption": "Only ada@example.com's order, ABC-102, was printed",
+     "obs": "T6/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": {
+    "name": "Run the export",
+    "ms": 840.0
+   },
+   "input": null,
+   "items": [
+    "A4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T7/c1": {
+   "id": "T7/c1",
+   "scenario": "T7",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "--limit prints at most that many orders",
+   "caption": "The first two orders were printed, ABC-101 and ABC-102",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T7-limit.cast",
+     "exit": 0,
+     "duration": 0.85,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --limit 2",
+     "base": null,
+     "caption": "The first two orders were printed, ABC-101 and ABC-102",
+     "obs": "T7/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": {
+    "name": "Run the export",
+    "ms": 850.0
+   },
+   "input": null,
+   "items": [
+    "A4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T8/c1": {
+   "id": "T8/c1",
+   "scenario": "T8",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "--sort total orders them by their total, smallest first",
+   "caption": "The orders came smallest total first: 7.25, 18.5, then 42.0",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T8-sort.cast",
+     "exit": 0,
+     "duration": 0.86,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --sort total",
+     "base": null,
+     "caption": "The orders came smallest total first: 7.25, 18.5, then 42.0",
+     "obs": "T8/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": {
+    "name": "Run the export",
+    "ms": 860.0
+   },
+   "input": null,
+   "items": [
+    "A4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T9/c1": {
+   "id": "T9/c1",
+   "scenario": "T9",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "broken",
+   "what": "--fields prints only the fields asked for",
+   "caption": "Asking for the order and the total only still printed each order's email too",
+   "expected": "--fields prints only the fields asked for",
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T9-fields.cast",
+     "exit": 0,
+     "duration": 0.85,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --fields order,total",
+     "base": null,
+     "caption": "Asking for the order and the total only still printed each order's email too",
+     "obs": "T9/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": {
+    "name": "Run the export",
+    "ms": 850.0
+   },
+   "input": null,
+   "items": [
+    "A4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T10/c1": {
+   "id": "T10/c1",
+   "scenario": "T10",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "--quiet prints the orders and nothing else",
+   "caption": "Only the JSON was printed: no progress line and no summary",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T10-quiet.cast",
+     "exit": 0,
+     "duration": 0.85,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --quiet",
+     "base": null,
+     "caption": "Only the JSON was printed: no progress line and no summary",
+     "obs": "T10/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": {
+    "name": "Run the export",
+    "ms": 850.0
+   },
+   "input": null,
+   "items": [
+    "A4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T11/c1": {
+   "id": "T11/c1",
+   "scenario": "T11",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "A filter that matches nothing prints an empty list, not an error",
+   "caption": "No order is shipped: it printed an empty list, [], and ended without an error",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "cast",
+     "src": "test-casts/T11-none.cast",
+     "exit": 0,
+     "duration": 0.84,
+     "cut": null,
+     "command": "./bin/shop orders export --format json --status shipped",
+     "base": null,
+     "caption": "No order is shipped: it printed an empty list, [], and ended without an error",
+     "obs": "T11/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": {
+    "name": "Run the export",
+    "ms": 840.0
+   },
+   "input": null,
+   "items": [
+    "A4"
    ],
    "parts": [],
    "parts_how": null,
@@ -372,12 +814,21 @@
    "why": null,
    "refs": [],
    "decisions": []
+  },
+  "A4": {
+   "kind": "criterion",
+   "title": "Every option of the export works with JSON as it does with CSV.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
   }
  },
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "6e5c3a6f90dd34ad",
+  "report": "83399667450ca51e",
   "walkthrough": null
  }
 }

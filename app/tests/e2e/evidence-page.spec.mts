@@ -6,9 +6,9 @@
 // page where it was scrolled, the item marked. A finding a seen failure shows is decided in that item's detail and is
 // not on Findings, which says how many are left there and links to the row (docs/ux/findings-on-behaviour-*.png); the row
 // says how many it waits on. Before and after boxes wrap their long lines, mark the words that differ, and put a condition
-// comment on its own line, in the detail and in the old view alike. Saved in light and dark to docs/ux/evidence-page-*.png. A command-line test (FLOW_APP_DEMO_CLI, "Export
-// orders as JSON from the command line", recorded by `flow rec`) shows its real terminal, Before and After: the last
-// screen at once on its tile, played in its detail (docs/ux/evidence-cast-*.png).
+// comment on its own line; a changed contract toggles Before and After, the words marked. Saved in light and dark to docs/ux/evidence-page-*.png. A command-line test (FLOW_APP_DEMO_CLI, "Export
+// orders as JSON from the command line", recorded by `flow rec`) is a terminal session: its prompt lines at rest, on its
+// tile and in its detail, played on Play, Before and After over the same window (docs/ux/evidence-terminal-*.png).
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -106,9 +106,9 @@ for (const theme of ['light', 'dark'] as const) {
       'Its title reads "Your orders".'
     ])
     // The strip is the groups' own lengths; the page draws what doesn't work first, then what was seen working.
-    await expect(page.getByTestId('strip-count')).toHaveText(['8 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
+    await expect(page.getByTestId('strip-count')).toHaveText(['6 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
     expect(await view().locator('section[data-group]').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-group')))).toEqual(['broken', 'working', 'unseen', 'unchanged'])
-    await expect(page.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(8)
+    await expect(page.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(6)
     await expect(page.getByTestId('broken-list').getByTestId('page-item')).toHaveCount(1)
     const broken = item(`problem:${BUG}`)
     await expect(broken.getByTestId('item-saw')).toHaveText('Saw: Older was still there on page 2 and opened an empty page 3')
@@ -171,7 +171,7 @@ test('an item opens in the page’s place, back to the page in one step, each sh
   await settled()
   // The detail takes the page's place on the same tab: the page's groups are gone, the card's tabs stay; "Behaviour"
   // goes back to the page, the item just seen marked.
-  for (const key of ['scenario:T1', 'scenario:T4', `problem:${BUG}`]) {
+  for (const key of ['scenario:T1', 'scenario:T5', `problem:${BUG}`]) {
     await item(key).click()
     await expect(pane()).toHaveCount(1)
     await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', key)
@@ -196,8 +196,10 @@ test('an item opens in the page’s place, back to the page in one step, each sh
   await item(`problem:${BUG}`).click()
   // The broken row: what was seen and expected, each check, and its finding's choices.
   await expect(pane().getByTestId('pane-saw')).toContainText('Expected: Older is hidden on the last full page')
-  await expect(pane().getByTestId('pane-case')).toHaveCount(2)
-  await expect(pane().getByTestId('pane-frame')).toHaveCount(2)
+  // One behaviour, one row: its two failures first, then the checks the same tests passed.
+  await expect(pane().getByTestId('pane-case')).toHaveCount(4)
+  expect(await pane().getByTestId('pane-case').evaluateAll((xs) => xs.map((x) => x.getAttribute('data-result')))).toEqual(['broken', 'broken', 'works', 'works'])
+  await expect(pane().getByTestId('pane-frame')).toHaveCount(4)
   // A frame takes the column's width, never past it.
   const [frame, column] = [(await pane().getByTestId('pane-frame').first().boundingBox())!, (await pane().boundingBox())!]
   expect(frame.width).toBeGreaterThan(column.width * 0.9)
@@ -207,7 +209,7 @@ test('an item opens in the page’s place, back to the page in one step, each sh
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:T1')
   await page.keyboard.press('ArrowUp')
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', `problem:${BUG}`)
-  for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowDown')
+  for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowDown')
   await expect(pane().getByTestId('item-pane-body')).toHaveAttribute('data-item', 'scenario:H1')
   await expect(pane()).toHaveCount(1)
   // Back on the page, the item the keys reached is marked, its folded group opened to show it.
@@ -408,19 +410,21 @@ test('before and after wrap, mark the words that differ, and give a condition it
   expect((await line.boundingBox())!.height).toBeGreaterThan(30)
   expect(await sideways('[data-testid="item-pane"]')).toEqual([])
   await page.keyboard.press('Escape')
-  // The old view's contract cards (How it's built on a build card) draw the same boxes.
+  // A changed contract (How it's built on a build card): Before and After over the same request and response, the
+  // words that differ marked on each side.
   await openCard('build', 'Export members as CSV')
   await page.getByTestId('tab-built').click()
   const built = page.getByTestId('how-built')
   for (let i = 0; i < 20; i++) {
     const closed = built.locator('[data-testid="show-row"][aria-expanded="false"]')
-    if (!(await closed.count()) || (await built.getByTestId('contract-diff').count())) break
+    if (!(await closed.count()) || (await built.getByTestId('side-toggle').count())) break
     await closed.first().click()
   }
-  const changed = built.getByTestId('contract-diff').first()
-  await expect(changed).toBeVisible()
-  await expect(changed.getByTestId('diff-after').getByTestId('diff-word').first()).toBeVisible()
-  await expect(changed.getByTestId('diff-after')).toContainText('"members"')
+  const changed = built.getByTestId('contract').filter({ has: page.getByTestId('side-toggle') }).first()
+  await expect(changed.getByTestId('contract-response').getByTestId('diff-word').first()).toBeVisible()
+  await expect(changed.getByTestId('contract-response')).toContainText('"members"')
+  await changed.locator('[data-testid="side-toggle"][data-side="before"]').click()
+  await expect(changed.getByTestId('contract-response')).toContainText('"invoices"')
   expect(await sideways('[data-testid="how-built"]')).toEqual([])
   await expect(built.getByTestId('sibling').first()).toContainText('Compared with the most similar one that already exists')
 })
@@ -590,84 +594,174 @@ test('a check the Before pass saw on the old app shows Before beside After: a sc
   await openCard('review', 'Retry failed card payments')
   await page.getByTestId('tab-read').click()
   await expect(view()).toBeVisible()
-  const api = page.getByTestId('the-change').getByTestId('shift-seen').locator('[data-testid="frame"]')
+  // One line at rest, and opened, the request's line over the answer; Before over the same view, the words marked.
+  const api = page.getByTestId('the-change').getByTestId('shift-seen').locator('[data-testid="frame"][data-kind="exchange"]')
   await expect(api).toHaveAttribute('data-pair', 'true')
-  await expect(api.locator('[data-side="before"]')).toContainText('GET /api/invoices/inv-1203')
-  await expect(api.locator('[data-side="before"]')).toContainText('unpaid')
-  await expect(api.locator('[data-side="after"]')).toContainText('retrying')
+  await expect(api.getByTestId('exchange-summary')).toHaveText(/GET\s*\/api\/invoices\/inv-1203\s*→\s*200 OK\s*· 140 ms/)
+  await expect(api.getByTestId('exchange-panes')).toHaveCount(0)
+  await api.getByTestId('exchange-open').click()
+  await expect(api.getByTestId('exchange-request')).toHaveAttribute('data-body', 'none')
+  await expect(api.getByTestId('exchange-response')).toContainText('retrying')
+  await api.locator('[data-testid="side-toggle"][data-side="before"]').click()
+  await expect(api).toHaveAttribute('data-side', 'before')
+  await expect(api.getByTestId('exchange-response')).toContainText('unpaid')
+  await expect(api.getByTestId('exchange-response').getByTestId('diff-word').first()).toBeVisible()
+  // A behaviour shown by a command and a call is a checklist: a line each, opening one closes the other. The command
+  // two checks name is one session with one command; the one call opens with its line.
+  await item('item:U1').click()
+  const lines = pane().getByTestId('check-line')
+  await expect(lines).toHaveCount(2)
+  await expect(pane().getByTestId('terminal')).toHaveCount(0)
+  await lines.nth(0).getByTestId('check-line-open').click()
+  await expect(pane().getByTestId('terminal')).toHaveCount(1)
+  await expect(pane().getByTestId('terminal-facts')).toHaveText('Exited 0')
+  await lines.nth(1).getByTestId('check-line-open').click()
+  await expect(pane().getByTestId('terminal')).toHaveCount(0)
+  await expect(lines.nth(1).getByTestId('exchange-response')).toContainText('retrying')
+  await page.keyboard.press('Escape')
   await expect(view()).not.toContainText('flow-demo-token')
   expect(await sideways('[data-testid="evidence-page"]')).toEqual([])
 })
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`${theme}: a command-line test shows its real terminal, the base branch's run as Before beside it`, async () => {
+  test(`${theme}: a command-line test is a terminal session: its commands at rest, played on Play, Before and After over the same window`, async () => {
     await setTheme(theme)
     await openCard('build', 'Export orders as JSON from the command line')
     await page.getByTestId('tab-behaviour').click()
     await expect(view()).toBeVisible()
-    // The change: each shift's Was was seen on the base branch, so it shows that recording beside the change's, and
-    // never says "from the code".
+    // At rest every run is its prompt lines as text: no terminal is drawn and no recording read until one is played.
+    await expect(view().getByTestId('terminal-command').first()).toBeVisible()
+    await expect(view().locator('.xterm')).toHaveCount(0)
+    // The change: each shift's Was was seen on the base branch, so its session has Before and After, and never says
+    // "from the code".
     const change = page.getByTestId('the-change')
     await expect(change.getByTestId('shift')).toHaveCount(2)
     await expect(change.getByTestId('shift-seen')).toHaveCount(2)
     await expect(change.getByTestId('shift-from')).toHaveCount(0)
-    await expect(change.getByTestId('shift-seen').first().locator('[data-side="before"] .xterm-rows')).toContainText(/unknown\sformat\s'json'/)
-    await settled()
-    await screenshot(page, join(shots, `evidence-cast-change-${theme}.png`))
-    // The tile: both terminals, their last screen at once, nothing to press.
-    const tile = item('scenario:T1').locator('[data-testid="frame"][data-kind="cast"]')
-    await expect(tile).toHaveAttribute('data-pair', 'true')
-    const [before, after] = [tile.locator('[data-side="before"]'), tile.locator('[data-side="after"]')]
-    await expect(before.getByTestId('cast-screen')).toHaveAttribute('data-ready', 'true')
-    await expect(after.getByTestId('cast-screen')).toHaveAttribute('data-ready', 'true')
-    await expect(before.locator('.xterm-rows')).toContainText(/unknown\sformat\s'json'/)
-    await expect(after.locator('.xterm-rows')).toContainText(/Exported\s3\sorders\sas\sJSON/)
-    await expect(tile.getByTestId('cast-controls')).toHaveCount(0)
-    // An unknown format: the base branch's message beside the new one.
-    await expect(item('scenario:T3').locator('[data-kind="cast"]')).toHaveAttribute('data-pair', 'true')
-    // The pane: Before and After with their exit codes and the command, played together, paused, replayed.
+    const seenBox = change.getByTestId('shift-seen').first()
+    const seen = seenBox.getByTestId('terminal')
+    await expect(seen).toHaveAttribute('data-pair', 'true')
+    await seen.locator('[data-testid="terminal-side"][data-side="before"]').click()
+    // The facts sit in a quiet line under the window, never printed into it.
+    await expect(seenBox.getByTestId('terminal-facts')).toHaveText(/^Before · Exited 2 · \d+\.\d s$/)
+    await seen.getByTestId('terminal-play').click()
+    await expect(seen).toHaveAttribute('data-state', 'ended', { timeout: 15_000 })
+    await expect(seen.locator('.xterm-rows')).toContainText(/unknown\sformat\s'json'/)
+    // The tile: the window at rest with its command, nothing to press, nothing played.
+    const tile = item('scenario:T1').locator('[data-testid="terminal"][data-size="cell"]')
+    await expect(tile.getByTestId('terminal-command')).toHaveText('$ ./bin/shop orders export --format json')
+    await expect(tile.locator('button, .xterm')).toHaveCount(0)
+    // The pane: the command after its prompt, Play, and the facts in a quiet line under the window, not in it.
     await item('scenario:T1').click()
-    const frame = pane().locator('[data-testid="frame"][data-kind="cast"]').first()
-    await expect(frame.getByTestId('cast-label')).toHaveText(['Before', 'After'])
-    // How each ended, in words: the exit code is only in the tooltip.
-    await expect(frame.getByTestId('cast-exit')).toHaveText(['ended with an error', 'ended normally'])
-    await expect(frame.getByTestId('cast-exit').first()).toHaveAttribute('title', 'Exit code 2')
-    // Each terminal fits its side: no line is cut at the column's edge.
-    for (const side of await frame.getByTestId('cast-side').all()) {
-      await expect(side.getByTestId('cast-screen')).toHaveAttribute('data-fitted', 'true')
-      const [box, screen] = [await side.boundingBox(), await side.locator('.xterm-screen').boundingBox()]
-      expect(screen!.x + screen!.width).toBeLessThanOrEqual(box!.x + box!.width + 1)
-    }
-    await expect(frame.getByTestId('cast-command').first()).toContainText('$ ./bin/shop orders export --format json')
-    await expect(frame.getByTestId('cast-screen').first()).toHaveAttribute('data-ready', 'true')
-    await expect(frame.getByTestId('cast-replay')).toHaveCount(0)
+    const term = pane().locator('[data-testid="terminal"][data-size="full"]').first()
+    await expect(term).toHaveAttribute('data-state', 'rest')
+    await expect(term.getByTestId('terminal-command')).toHaveText('$ ./bin/shop orders export --format json')
+    await expect(term.getByTestId('terminal-play')).toHaveAccessibleName('Play the command')
+    const facts = pane().getByTestId('terminal-facts').first()
+    await expect(facts).toHaveText(/^Exited 0 · \d+\.\d s$/)
+    await expect(pane().locator('.xterm')).toHaveCount(0)
     await settled()
-    await screenshot(page, join(shots, `evidence-cast-${theme}.png`))
+    await screenshot(page, join(shots, `evidence-terminal-rest-${theme}.png`))
     expect(await sideways('[data-testid="item-pane"]')).toEqual([])
-    await frame.getByTestId('cast-play').click()
-    await expect(frame.getByTestId('cast-play')).toHaveAttribute('data-playing', 'true')
-    await frame.getByTestId('cast-play').click()
-    await expect(frame.getByTestId('cast-controls')).toContainText(/Paused|Played to the end/)
-    if ((await frame.getByTestId('cast-play').textContent())?.includes('Resume')) await frame.getByTestId('cast-play').click()
-    await expect(frame.getByTestId('cast-controls')).toContainText('Played to the end')
-    for (const screen of await frame.getByTestId('cast-screen').all()) await expect(screen).toHaveAttribute('data-ended', 'true')
-    await expect(frame.locator('[data-side="after"] .xterm-rows')).toContainText(/Exported\s3\sorders\sas\sJSON/)
-    await frame.getByTestId('cast-replay').click()
-    await expect(frame.getByTestId('cast-play')).toHaveAttribute('data-playing', 'true')
-    await expect(frame.getByTestId('cast-controls')).toContainText('Played to the end')
+    // Play answers at once: Pause in the same frame, the session typing and printing behind it.
+    await term.getByTestId('terminal-play').click()
+    await expect(term).toHaveAttribute('data-state', 'playing', { timeout: 300 })
+    await expect(term.getByTestId('terminal-play')).toHaveText('Pause')
+    await expect(term).toHaveAttribute('data-state', 'ended', { timeout: 15_000 })
+    const screen = term.getByTestId('terminal-screen')
+    await expect(screen).toHaveAttribute('data-fitted', 'true')
+    await expect(term.locator('.xterm-rows')).toContainText('$ ./bin/shop orders export --format json')
+    await expect(term.locator('.xterm-rows')).toContainText(/Exported\s3\sorders\sas\sJSON/)
+    // It fits its column: no line is cut at the edge.
+    const [box, drawn] = [await term.boundingBox(), await term.locator('.xterm-screen').boundingBox()]
+    expect(drawn!.x + drawn!.width).toBeLessThanOrEqual(box!.x + box!.width + 1)
+    await settled()
+    await page.screenshot({ path: join(shots, `evidence-terminal-played-${theme}.png`) })
+    // Replay, then Space on the focused terminal pauses and resumes.
+    await term.getByTestId('terminal-play').click()
+    await expect(term).toHaveAttribute('data-state', 'playing')
+    await term.focus()
+    await page.keyboard.press('Space')
+    await expect(term).toHaveAttribute('data-state', /paused|ended/)
+    if ((await term.getAttribute('data-state')) === 'paused') await page.keyboard.press('Space')
+    await expect(term).toHaveAttribute('data-state', 'ended', { timeout: 15_000 })
+    // Before over the same window, shown whole at once to compare, its facts in the line under it.
+    await term.locator('[data-testid="terminal-side"][data-side="before"]').click()
+    await expect(term).toHaveAttribute('data-side', 'before')
+    await expect(term.locator('.xterm-rows')).toContainText(/unknown\sformat\s'json'/)
+    await expect(facts).toHaveText(/^Before · Exited 2 · /)
     await page.keyboard.press('Escape')
     await expect(pane()).toHaveCount(0)
   })
 }
 
-test('a recording clicked keeps the keys for the page: the arrows still move between items, and one Esc closes the pane', async () => {
+for (const theme of ['light', 'dark'] as const) {
+  test(`${theme}: a behaviour proven by many commands is a line a test, a few shown, one terminal open at a time`, async () => {
+    await setTheme(theme)
+    await openCard('build', 'Export orders as JSON from the command line')
+    await page.getByTestId('tab-behaviour').click()
+    // One behaviour, one row: the test that failed and every one that passed are under Doesn't work, together, and
+    // nothing of it is also Seen working.
+    await expect(page.getByTestId('broken-list').getByTestId('page-item')).toHaveCount(1)
+    await expect(page.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(2)
+    await item('problem:T9/c1').click()
+    await expect(pane().getByTestId('item-pane-sub')).toContainText("Doesn't work")
+    const list = pane().getByTestId('checklist')
+    const lines = list.getByTestId('check-line')
+    // At rest: the first four lines, what each saw and the option it tried, and the rest behind Show N more. The test
+    // that failed leads, open, its terminal at rest; no terminal plays.
+    await expect(lines).toHaveCount(4)
+    await expect(list).toHaveAttribute('data-count', '8')
+    await expect(list.getByTestId('checklist-more')).toHaveText('Show 4 more')
+    await expect(lines.first()).toHaveAttribute('data-result', 'broken')
+    await expect(lines.first()).toHaveAttribute('data-open', 'true')
+    await expect(lines.first().getByTestId('check-line-ran')).toHaveText('… --fields order,total')
+    await expect(lines.first().getByTestId('terminal')).toHaveAttribute('data-state', 'rest')
+    await expect(lines.nth(1)).toHaveAttribute('data-result', 'works')
+    await expect(lines.nth(1).getByTestId('check-line-ran')).toHaveText('… --status paid')
+    await expect(lines.nth(1).getByTestId('check-line-ran')).toHaveAttribute('title', './bin/shop orders export --format json --status paid')
+    await expect(pane().getByTestId('terminal')).toHaveCount(1)
+    await expect(pane().locator('.xterm')).toHaveCount(0)
+    await settled()
+    await page.screenshot({ path: join(shots, `evidence-checklist-${theme}.png`) })
+    // One click opens a line and plays its terminal at once; another closes it: one terminal at a time.
+    await lines.nth(2).getByTestId('check-line-open').click()
+    const term = lines.nth(2).getByTestId('terminal')
+    await expect(term).toHaveAttribute('data-state', 'playing', { timeout: 300 })
+    await expect(term).toHaveAttribute('data-state', 'ended', { timeout: 15_000 })
+    await expect(term.locator('.xterm-rows')).toContainText('--since 2026-12-05')
+    await expect(lines.nth(2).getByTestId('check-line-checks')).toContainText('Checked: --since keeps the orders placed on or after that day')
+    // How long it took is said once, in the facts line under the window, never again by its step.
+    await expect(lines.nth(2).getByTestId('terminal-facts')).toHaveText(/^Exited 0 · 0\.8 s$/)
+    await expect(lines.nth(2).getByTestId('check-line-checks')).not.toContainText('Run the export')
+    await expect(lines.first()).not.toHaveAttribute('data-open', 'true')
+    await lines.nth(3).getByTestId('check-line-open').click()
+    await expect(pane().getByTestId('terminal')).toHaveCount(1)
+    await expect(lines.nth(2)).not.toHaveAttribute('data-open', 'true')
+    await expect(lines.nth(3)).toHaveAttribute('data-open', 'true')
+    // The rest, in place; the keys reach every line: Tab to one, Enter opens it.
+    await list.getByTestId('checklist-more').click()
+    await expect(lines).toHaveCount(8)
+    await lines.last().getByTestId('check-line-open').focus()
+    await page.keyboard.press('Enter')
+    await expect(lines.last()).toHaveAttribute('data-open', 'true')
+    await expect(pane().getByTestId('terminal')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+  })
+}
+
+test('a terminal keeps the keys for the page: Enter plays it, the arrows still move between items, and one Esc closes the pane', async () => {
   await openCard('build', 'Export orders as JSON from the command line')
   await page.getByTestId('tab-behaviour').click()
   await expect(view()).toBeVisible()
   await item('scenario:T1').click()
   const body = pane().getByTestId('item-pane-body')
   await expect(body).toHaveAttribute('data-item', 'scenario:T1')
-  const screen = pane().locator('[data-testid="frame"][data-kind="cast"]').first().getByTestId('cast-screen').first()
+  const term = pane().locator('[data-testid="terminal"][data-size="full"]').first()
+  await term.focus()
+  await page.keyboard.press('Enter')
+  await expect(term).toHaveAttribute('data-state', /playing|ended/)
+  const screen = term.getByTestId('terminal-screen')
   await expect(screen).toHaveAttribute('data-fitted', 'true')
   // A click on the terminal gives xterm's hidden input the focus; read-only, it is not where the person types.
   await screen.click()
@@ -676,4 +770,20 @@ test('a recording clicked keeps the keys for the page: the arrows still move bet
   await expect(body).not.toHaveAttribute('data-item', 'scenario:T1')
   await page.keyboard.press('Escape')
   await expect(pane()).toHaveCount(0)
+})
+
+test('with reduced motion, Play shows the whole session at once, nothing typed', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  try {
+    await openCard('build', 'Export orders as JSON from the command line')
+    await page.getByTestId('tab-behaviour').click()
+    await item('scenario:T1').click()
+    const term = pane().locator('[data-testid="terminal"][data-size="full"]').first()
+    await term.getByTestId('terminal-play').click()
+    await expect(term).toHaveAttribute('data-state', 'ended', { timeout: 3000 })
+    await expect(term.locator('.xterm-rows')).toContainText(/Exported\s3\sorders\sas\sJSON/)
+    await page.keyboard.press('Escape')
+  } finally {
+    await page.emulateMedia({ reducedMotion: null })
+  }
 })

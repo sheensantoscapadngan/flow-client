@@ -44,8 +44,8 @@ test('results from before the code changed stay, each with the commit it was see
   await page.getByTestId('tab-read').click()
   await expect(view()).toBeVisible()
   // Nothing left the page: the same rows, counted as before, with their pictures.
-  await expect(page.getByTestId('strip-count')).toHaveText(['8 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
-  await expect(page.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(8)
+  await expect(page.getByTestId('strip-count')).toHaveText(['6 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
+  await expect(page.getByTestId('seen-grid').getByTestId('page-item')).toHaveCount(6)
   await expect(item('scenario:T1').locator('img').first()).toBeVisible()
   // Each row a test showed says the commit it was seen on, in words on the row; what the person saw themselves does not.
   await expect(item('scenario:T1').getByTestId('item-older')).toHaveText(SEEN_ON)

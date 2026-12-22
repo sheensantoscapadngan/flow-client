@@ -141,14 +141,28 @@ def guards_test():
           "no working row holds a failure, a finding or a walkthrough item that states a fault")
     # 3. One problem, one row: two failing cases with one cause and the review finding at that place.
     problem = by_key.get("problem:BUG-1@a1b2c3")
-    check(problem is not None and sorted(problem["obs"]) == ["T4/c2", "T6/c2"]
+    failing = [o for o in (problem or {}).get("obs", []) if obs[o]["result"] == "broken"]
+    check(problem is not None and sorted(failing) == ["T4/c2", "T6/c2"]
           and "BUG-1@a1b2c3" in problem["findings"] and len(page["broken"]) == 1,
           "the two failures with one cause and the finding at that place are one row (%r)"
           % [(r["key"], r["obs"], r["findings"]) for r in page["broken"]])
-    check(problem is not None and {f["obs"] for f in problem["frames"]} == {"T4/c2", "T6/c2"}
+    check(problem is not None and {f["obs"] for f in problem["frames"]} == set(problem["obs"])
+          and problem["frames"][0]["obs"] == "T4/c2"
           and problem["title"] == "The last full page of results offers Older, which opens an empty page"
           and problem["seen"] and problem["expected"] == "Older is hidden on the last full page",
-          "it keeps every member's picture, takes the finding's title, and says what was seen and expected")
+          "it keeps every member's picture, the failure's first, takes the finding's title, and says what was seen and "
+          "expected")
+    # One behaviour is one row: the checks the failing tests passed are in the failure's row, after the failures,
+    # never a Seen working cell of their own that says the behaviour works.
+    check(problem is not None and problem["obs"] == ["T4/c2", "T6/c2", "T4/c1", "T6/c1"]
+          and not {"scenario:T4", "scenario:T6"} & set(by_key),
+          "a test that failed one check has its passing checks in the failure's row, failures first, and no cell of "
+          "its own on Seen working (%r)" % [(r["key"], r["obs"]) for r in rows(page)])
+    broke = {obs[o]["scenario"] for r in page["broken"] for o in r["obs"]}
+    check(not any({obs[o]["scenario"] for o in r["obs"]} & broke for r in page["working"] if r["key"].startswith(
+        ("scenario:", "item:"))),
+          "no Seen working cell holds a check of a test that failed (%r)"
+          % [r["key"] for r in page["working"] if {obs[o]["scenario"] for o in r["obs"]} & broke])
     check(not ({i for r in page["working"] for i in r["items"]} & {i for r in page["broken"] for i in r["items"]}),
           "what a failure is about is in its broken row only, not also in a passing case's cell")
     check(page["headline"] == {"text": "Search your orders, ten at a time", "from": "pr"},
@@ -559,9 +573,40 @@ def fold_pass_test():
     check(groups == [["o:T4/c2", "o:T6/c2"]], "a group with a key it was not given is dropped (%r)" % groups)
     flowplain.keep_captions(d, {"groups": {flowplain.slot_key("groups", ask["given"]): groups}})
     _, page = build(d, status)
-    check(len(page["broken"]) == 1 and sorted(page["broken"][0]["obs"]) == ["T4/c2", "T6/c2"]
-          and len(page["broken"][0]["frames"]) == 2,
+    check(len(page["broken"]) == 1 and page["broken"][0]["obs"][:2] == ["T4/c2", "T6/c2"]
+          and [f["obs"] for f in page["broken"][0]["frames"]][:2] == ["T4/c2", "T6/c2"],
           "one fix makes both go away: one row, with both pictures (%r)" % [r["key"] for r in page["broken"]])
+
+
+def one_row_test():
+    print("== one behaviour, one row: a passing test of what a failure is about is in the failure's row")
+    d, status = task("one-row")
+    # The sign search's test now shows only the search route, which the paging failure is about too.
+    walk = json.loads((d / "walkthrough.json").read_text())
+    for sec in walk["sections"]:
+        block = fr.section_block(sec) or {}
+        for it in (block.get("journeys") or []) + (block.get("contracts") or []):
+            if it.get("id") == "J2":
+                it["scenarios"] = []
+            if it.get("id") == "C1":
+                it["scenarios"] = ["T6", "T5"]
+        for r in block.get("rules") or []:
+            if r.get("id") in ("R3", "R4"):
+                r["evidence"]["scenarios"] = []
+    (d / "walkthrough.json").write_text(json.dumps(walk))
+    _, page = build(d, status)
+    obs = page["observations"]
+    problem = next((r for r in page["broken"] if "T6/c2" in r["obs"]), None)
+    check(obs["T5/c1"]["items"] == ["C1"] and problem is not None
+          and problem["obs"] == ["T4/c2", "T6/c2", "T4/c1", "T5/c1", "T5/c2", "T6/c1"]
+          and not any(o.startswith("T5/") for r in page["working"] for o in r["obs"]),
+          "a test that passed, showing only what a failure is about, is in the failure's row after the failures, not "
+          "Seen working (%r)" % [(r["key"], r["obs"]) for r in rows(page)])
+    check(problem is not None and problem["group"] == "broken" and "BUG-1@a1b2c3" in problem["findings"]
+          and problem["title"] == "The last full page of results offers Older, which opens an empty page"
+          and page["counts"]["working"] == len(page["working"]),
+          "the row stays the one its finding is decided on, with the finding's title, and the counts follow (%r)"
+          % page["counts"])
 
 
 def on_base_test():
@@ -645,8 +690,61 @@ def older_report_test():
     check(obs["T1/c0"]["frames"] and obs["T1/c0"]["frames"][0]["src"] == "test-shots/T1-1-orders.png"
           and obs["T5/c0"]["frames"][0]["kind"] == "exchange",
           "a case with no picture of its own takes its scenario's first screenshot, else its first exchange")
+    # A scenario with no checks is one case, and it saw everything it captured: every call, each its own frame, in the
+    # order made, and every screenshot.
+    calls = [(f["kind"], f["exchange"]["request"].split("\n")[0]) for f in obs["T6/c0"]["frames"]]
+    check(calls == [("exchange", "GET /orders/search?q=lamp"), ("exchange", "GET /orders/search?q=lamp&cursor=c2")]
+          and [f["src"] for f in obs["T1/c0"]["frames"]] == ["test-shots/T1-1-orders.png", "test-shots/T1-2-results.png"]
+          and all(f["obs"] == "T6/c0" for f in obs["T6/c0"]["frames"]),
+          "a scenario with no checks shows every call it made, in order, and every screenshot (%r, %r)"
+          % (calls, [f.get("src") for f in obs["T1/c0"]["frames"]]))
     check(page["counts"]["broken"] >= 2 and page["counts"]["working"] >= 4, "and the page still stands (%r)"
           % page["counts"])
+
+
+def frames_kept_test():
+    print("== nothing a test captured is left out: a frame a check, in order, only where that holds")
+    d, status = task("frames")
+    report = fr.last_block(d / "test-report.md")
+    by = {s["id"]: s for s in report["scenarios"]}
+    call = lambda q: {"kind": "http", "request": "GET /orders/search?q=%s" % q,  # noqa: E731
+                      "response": "HTTP/1.1 200 OK\n\n{\"orders\": []}", "status": 200}
+    # The sign search: its two checks name their calls, and it made a third that no check names.
+    by["T5"]["exchanges"].append(call("%25%25"))
+    # The paging API test: its checks name no call, and it made as many calls as it has checks.
+    for c in by["T6"]["checks"]:
+        c.pop("exchange", None)
+    # The list without a search: one check names its screenshot, two name none, and it took no other.
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    _, page = build(d, status)
+    obs = page["observations"]
+    req = lambda o: [f["exchange"]["request"].split("\n")[0] for f in obs[o]["frames"]]  # noqa: E731
+    check(req("T5/c1") == ["GET /orders/search?q=%25"] and req("T5/c2") == ["GET /orders/search?q=_",
+                                                                             "GET /orders/search?q=%25%25"]
+          and obs["T5/c2"]["frames"][1]["caption"] != obs["T5/c2"]["caption"],
+          "a call no check names is the test's own, on its line after the checks', said in the test's words (%r)"
+          % req("T5/c2"))
+    check(req("T6/c1") == ["GET /orders/search?q=lamp"] and req("T6/c2") == ["GET /orders/search?q=lamp&cursor=c2"],
+          "checks that name no call take one each, in order, when there are as many calls as checks (%r, %r)"
+          % (req("T6/c1"), req("T6/c2")))
+    check([f["src"] for f in obs["X2/c1"]["frames"]] == ["test-shots/X2-1-list.png"]
+          and obs["X2/c2"]["frames"] == [] and obs["X2/c3"]["frames"] == [],
+          "a screenshot one check names is never given to the others as well (%r)"
+          % [(o, [f.get("src") for f in obs[o]["frames"]]) for o in ("X2/c1", "X2/c2", "X2/c3")])
+    every = {f["exchange"]["request"].split("\n")[0] for r in rows(page) for f in r["frames"] if f.get("exchange")}
+    check({"GET /orders/search?q=%25", "GET /orders/search?q=_", "GET /orders/search?q=%25%25"} <= every,
+          "and every call the test made is on the page (%r)" % sorted(every))
+    # More calls than checks that name none: no position is guessed; every call is the test's own.
+    for c in by["T6"]["checks"]:
+        c.pop("exchange", None)
+    by["T6"]["exchanges"].append(call("lamp&cursor=c3"))
+    (d / "test-report.md").write_text("# Test report\n\n```json\n%s\n```\n" % json.dumps(report))
+    _, page = build(d, status)
+    obs = page["observations"]
+    check(req("T6/c1") == [] and req("T6/c2") == ["GET /orders/search?q=lamp", "GET /orders/search?q=lamp&cursor=c2",
+                                                  "GET /orders/search?q=lamp&cursor=c3"],
+          "with more calls than such checks, none is matched by position, and none is left out (%r, %r)"
+          % (req("T6/c1"), req("T6/c2")))
 
 
 def no_report_test():
@@ -741,9 +839,11 @@ def main():
         change_links_test()
         captions_test()
         fold_pass_test()
+        one_row_test()
         on_base_test()
         new_file_test()
         older_report_test()
+        frames_kept_test()
         no_report_test()
         raw_words_test()
         page = app_page_test()

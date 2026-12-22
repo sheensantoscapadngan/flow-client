@@ -125,6 +125,39 @@
      },
      "caption": "No \"Invite your team\" email.",
      "obs": "T2/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "npm run jobs:run -- onboarding-day-1 --user flow-test-owner@example.com",
+      "response": "onboarding-day-1: 1 user due\n  flow-test-owner@example.com: skipped \"Invite your team\" (already invited 1)\n  flow-test-owner@example.com: sent \"Set up your first project\"\ndone in 0.4s",
+      "status": 0
+     },
+     "caption": "No \"Invite your team\" email.",
+     "obs": "T2/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /test/outbox?to=flow-test-owner@example.com",
+      "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{ \"error\": \"outbox_unavailable\" }",
+      "status": 500
+     },
+     "caption": "No \"Invite your team\" email.",
+     "obs": "T2/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /test/outbox?to=flow-test-owner@example.com",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n[\n  { \"subject\": \"Welcome to Acme\", \"sent_at\": \"2026-12-12T09:40:02Z\" },\n  { \"subject\": \"Set up your first project\", \"sent_at\": \"2026-12-12T09:40:05Z\" }\n]",
+      "status": 200
+     },
+     "caption": "No \"Invite your team\" email.",
+     "obs": "T2/c0"
     }
    ],
    "items": [
@@ -156,6 +189,10 @@
     "action": "show"
    }
   ]
+ },
+ "gone": {
+  "count": 0,
+  "items": []
  },
  "unchanged": {
   "count": 0,
@@ -230,6 +267,39 @@
      },
      "caption": "No \"Invite your team\" email.",
      "obs": "T2/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "cli",
+      "request": "npm run jobs:run -- onboarding-day-1 --user flow-test-owner@example.com",
+      "response": "onboarding-day-1: 1 user due\n  flow-test-owner@example.com: skipped \"Invite your team\" (already invited 1)\n  flow-test-owner@example.com: sent \"Set up your first project\"\ndone in 0.4s",
+      "status": 0
+     },
+     "caption": "No \"Invite your team\" email.",
+     "obs": "T2/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /test/outbox?to=flow-test-owner@example.com",
+      "response": "HTTP/1.1 500 Internal Server Error\nContent-Type: application/json\n\n{ \"error\": \"outbox_unavailable\" }",
+      "status": 500
+     },
+     "caption": "No \"Invite your team\" email.",
+     "obs": "T2/c0"
+    },
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /test/outbox?to=flow-test-owner@example.com",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n[\n  { \"subject\": \"Welcome to Acme\", \"sent_at\": \"2026-12-12T09:40:02Z\" },\n  { \"subject\": \"Set up your first project\", \"sent_at\": \"2026-12-12T09:40:05Z\" }\n]",
+      "status": 200
+     },
+     "caption": "No \"Invite your team\" email.",
+     "obs": "T2/c0"
     }
    ],
    "video": null,
@@ -279,7 +349,7 @@
  "claimed_findings": [],
  "sections": [],
  "from": {
-  "report": "1e5729a875d586fc",
+  "report": "7cc7ea999fdaba25",
   "walkthrough": "2026-12-12 09:30"
  }
 }

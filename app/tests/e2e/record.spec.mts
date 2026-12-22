@@ -148,19 +148,41 @@ for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await openCard('build', 'Export members as CSV')
     await tab('behaviour').click()
-    // The test opened in its pane on the evidence page: each request with its status, what was sent and what came back.
+    // The test opened in its pane on the evidence page: each request one line with its status, in the order made,
+    // opening to what was sent beside what came back, the body pretty-printed. A test with no checks of its own shows
+    // every call it made, so the one that proves the behaviour (the second, refused) is there.
     await page.getByTestId('evidence-page').locator('[data-testid="page-item"][data-key="scenario:T5"]').click()
     const pane = page.getByTestId('item-pane')
     const sent = pane.locator('[data-testid=frame][data-kind=exchange]')
-    await expect(sent.first()).toBeVisible()
-    await expect(sent.first().getByTestId('frame-status')).toHaveText('202')
-    await expect(sent.first()).toContainText('POST /api/members/export')
-    await expect(sent.first()).toContainText('{ "include_deactivated": false }')
-    // Credentials never show.
+    await expect(sent).toHaveCount(3)
+    // The test's line says its first call and how many more, the count never cut; every call on hover.
+    const ran = pane.getByTestId('check-line-ran')
+    await expect(ran.getByTestId('check-line-first')).toHaveText('POST /api/members/export')
+    await expect(ran.getByTestId('check-line-more')).toHaveText('+2')
+    await expect(ran).toHaveAttribute('title', 'POST /api/members/export → 202 Accepted\nPOST /api/members/export → 409 Conflict\nGET /api/exports/exp_8f2k → 200 OK')
+    await expect(sent.getByTestId('exchange-path')).toHaveText(['/api/members/export', '/api/members/export', '/api/exports/exp_8f2k'])
+    await expect(sent.getByTestId('exchange-status')).toHaveText(['202 Accepted', '409 Conflict', '200 OK'])
+    await expect(sent.getByTestId('exchange-request')).toHaveCount(0)
+    await pane.screenshot({ path: join(shots, `evidence-exchange-closed-${theme}.png`), animations: 'disabled' })
+    const refused = sent.nth(1)
+    await refused.getByTestId('exchange-open').click()
+    await expect(refused.getByTestId('exchange-method')).toHaveText('POST')
+    await expect(refused.getByTestId('exchange-status')).toHaveAttribute('data-status', '409')
+    await expect(refused.getByTestId('exchange-request')).toContainText('"include_deactivated": false')
+    await expect(refused.getByTestId('exchange-response')).toContainText('"error": "export_running"')
+    await expect(refused.getByTestId('exchange-panes')).toBeVisible()
+    await pane.screenshot({ path: join(shots, `evidence-exchange-open-${theme}.png`), animations: 'disabled' })
+    // Credentials never show, headers opened or not.
+    for (const h of await refused.getByTestId('exchange-headers-toggle').all()) await h.click()
     await expect(pane).not.toContainText(/Bearer (?!<hidden>)/)
     // Narrow, nothing runs off the page.
     await size(720, 860)
     expect(await overflow(page)).toEqual([])
+    // Narrow, the first call gives way and the count stays whole, inside the line.
+    await expect(ran.getByTestId('check-line-more')).toBeVisible()
+    const [col, count] = [(await ran.boundingBox())!, (await ran.getByTestId('check-line-more').boundingBox())!]
+    expect(count.x + count.width).toBeLessThanOrEqual(col.x + col.width + 1)
+    expect(await ran.getByTestId('check-line-more').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
     await screenshot(pane, join(shots, `record-exchanges-${theme}.png`))
     await size(1100, 860)
     // A UI test shows its screenshots instead.

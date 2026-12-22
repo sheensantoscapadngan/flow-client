@@ -249,8 +249,9 @@ function toExchange(v: unknown): Exchange | null {
   const o = obj(v)
   const request = str(o.request)
   if (!request) return null
+  const ms = num(obj(o.http).ms)
   return { kind: o.kind === 'cli' ? 'cli' : 'http', request, response: typeof o.response === 'string' ? o.response : '',
-    ...(typeof o.status === 'number' && Number.isInteger(o.status) ? { status: o.status } : {}) }
+    ...(typeof o.status === 'number' && Number.isInteger(o.status) ? { status: o.status } : {}), ...(ms !== null && ms >= 0 ? { ms } : {}) }
 }
 
 const CUTS = ['size', 'time', 'stopped'] as const

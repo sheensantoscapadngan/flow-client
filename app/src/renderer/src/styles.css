@@ -39,6 +39,12 @@
   --surface-raised: #ffffff;
   --shadow-raised: 0 8px 24px rgb(0 0 0 / 0.12);
   --mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  /* A terminal is dark in both themes (behaviour/page/CastPlayer.tsx), as a terminal window is. */
+  --term-bg: #18181b;
+  --term-bar: #222225;
+  --term-text: #e4e4e7;
+  --term-muted: #8e8e96;
+  --term-border: rgb(0 0 0 / 10%);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -63,6 +69,9 @@
     --overlay: rgb(0 0 0 / 0.64);
     --surface-raised: #1c1c1c;
     --shadow-raised: 0 8px 24px rgb(0 0 0 / 0.5);
+    --term-bg: #121214;
+    --term-bar: #1b1b1e;
+    --term-border: #ffffff17;
     color-scheme: dark;
   }
 }
@@ -105,6 +114,11 @@
   --color-running: var(--running);
   --color-ready: var(--ready);
   --color-failed: var(--failed);
+  --color-term: var(--term-bg);
+  --color-term-bar: var(--term-bar);
+  --color-term-text: var(--term-text);
+  --color-term-muted: var(--term-muted);
+  --color-term-border: var(--term-border);
   --radius-md: 6px;
   --radius-lg: var(--radius);
   --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
