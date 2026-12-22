@@ -13,6 +13,8 @@ import { findingChoice, fixesWaiting, fixHow, fixHowSource, rowDraft } from '../
 import { findingDecided, restates } from '../../../shared/decided'
 import { LEDGER_FOLD, ledgerSummary, ledgerTotals, reviewsLabelFor, screenedLine } from '../../../shared/ledger'
 import { buildFindings } from '../../../shared/rungate'
+import { buildLeft } from '../../../shared/findings'
+import { pageOf } from '../../../shared/page'
 import { checkMark, EXPLAINED_LINE } from '../../../shared/verified'
 import { ASKED_AGAIN, decidedBeforeFold, decidedBeforeLabel, earlierLine, earlierWhyLine, EARLY_MARK, EARLY_TITLE } from '../../../shared/earlier'
 import { fileUrl } from '../api'
@@ -683,7 +685,7 @@ export function Findings({ s, onDecide, onFixNow }: {
     <Button variant="outline" size="sm" onClick={onFixNow} data-testid="fix-now">{waiting === 1 ? 'Make the fix now' : `Make the ${waiting} fixes now`}</Button>
   ) : undefined
   return (
-    <Section label={reviewsLabelFor(s, open, blocking, Boolean(line || s.findings?.error), early)} testid="findings" right={fixNow}>
+    <Section label={reviewsLabelFor(s, open, blocking, buildLeft(s, pageOf(s)).findings, Boolean(line || s.findings?.error), early)} testid="findings" right={fixNow}>
       {s.findings?.error && <Banner className="mb-2">{plainError(s.findings.error)}</Banner>}
       {line && <p className="m-0 mb-3 text-[12px] text-muted" role="status" data-testid="findings-checking">{line}</p>}
       {listed.length > 0 && (

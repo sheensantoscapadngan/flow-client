@@ -43,35 +43,28 @@ export function ledgerSummary(ledger: LedgerEntry[]): LedgerSummary {
 }
 
 /**
- * The section's label: what needs the person, never the totals, which only weigh on them. "Needs you" is
- * the rows' own split: a serious finding (status `findings.blocking`, the row's Needs you chip) not decided yet; the
- * other undecided rows are "to look at". A row whose fix waits needs nothing. `checking`:
- * the reviews still run or their candidates wait for the check (shared/rungate.ts buildFindings), so "nothing needs
- * you" would speak too soon and the label says only "Reviews". `early`: the reviews or the fix rounds still run
- * (shared/rungate.ts buildFindings), so what shows needs nobody yet and nothing is counted.
+ * The section's label: what needs the person, never the totals, which only weigh on them. `need`: the serious findings
+ * still to decide on Decisions, the one count the tab's badge and the Next panel say too (shared/findings.ts buildLeft,
+ * `findings`): a fix waiting needs nothing, and one a seen failure shows is decided on Behaviour. The rest still open
+ * are "to look at": the card's open list's (bin/flow open_items) when the engine sends one, else the undecided rows
+ * that are not serious. `checking`: the reviews still run or their candidates wait for the check (shared/rungate.ts
+ * buildFindings), so "nothing needs you" would speak too soon and the label says only "Reviews". `early`: the reviews
+ * or the fix rounds still run (shared/rungate.ts buildFindings), so what shows needs nobody yet and nothing is counted.
  */
-export function reviewsLabel(open: Pick<Finding, 'key' | 'pending_fix'>[], blocking: ReadonlySet<string>, checking: boolean, early = false): string {
-  const undecided = open.filter((f) => !f.pending_fix)
-  const need = undecided.filter((f) => blocking.has(f.key)).length
-  return reviewsLabelOf({ need, more: undecided.length - need }, checking, early)
+export function reviewsLabelFor(s: Pick<TaskStatus, 'open'>, open: Pick<Finding, 'key' | 'pending_fix'>[], blocking: ReadonlySet<string>,
+  need: number, checking: boolean, early = false): string {
+  const o = openOf(s)
+  const more = o ? findingSplit(o).more : open.filter((f) => !f.pending_fix && !blocking.has(f.key)).length
+  return reviewsLabelOf({ need, more }, checking, early)
 }
 
-/** The label from the card's open list's split (shared/open.ts findingSplit): the same numbers the tab and the chat
- * say. */
-export function reviewsLabelOf({ need, more }: { need: number; more: number }, checking: boolean, early = false): string {
+function reviewsLabelOf({ need, more }: { need: number; more: number }, checking: boolean, early = false): string {
   if (early) return 'Reviews · still running'
   const needs = `${need} need${need === 1 ? 's' : ''} you`
   if (need && more) return `Reviews · ${needs}, ${more} more to look at`
   if (need) return `Reviews · ${needs}`
   if (more) return `Reviews · ${more} to look at`
   return checking ? 'Reviews' : 'Reviews · nothing needs you'
-}
-
-/** The section's label on a card: from the card's open list when the engine sends one (bin/flow open_items), else
- * from the rows as an older engine's status has them. */
-export function reviewsLabelFor(s: Pick<TaskStatus, 'open'>, open: Pick<Finding, 'key' | 'pending_fix'>[], blocking: ReadonlySet<string>, checking: boolean, early = false): string {
-  const o = openOf(s)
-  return o ? reviewsLabelOf(findingSplit(o), checking, early) : reviewsLabel(open, blocking, checking, early)
 }
 
 /** The fold under the rows, closed: no number, which is the big one. */

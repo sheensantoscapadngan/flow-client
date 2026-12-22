@@ -7,7 +7,7 @@
 // comments are up (a case you added that fails, a follow-up round's own review) is the next round's, decided the same way.
 import type { ChangeChoice, ChoiceUnder } from './behaviour'
 import { displayText, nameOf } from './display'
-import { openOf } from './open'
+import { openOf, tabCount } from './open'
 import type { Page } from './page'
 import { fillBlobLinks, LIKELIHOOD_LABEL, type ReviewView } from './review'
 import type { CarriedDecision, DiscussPoint, Finding, FindingScenario, OwnFinding, RoundFinding, TaskStatus } from './types'
@@ -355,6 +355,18 @@ export function buildLeft(s: Pick<TaskStatus, 'open' | 'findings'>, page: Pick<P
   const claimed = new Set(page?.claimed ?? [])
   const waiting = new Set(needs.filter((k) => claimed.has(k)))
   return leftFrom(needs.length - waiting.size, 0, waiting, page?.broken ?? [])
+}
+
+/**
+ * The Decisions tab's count on a build card: the engine's open list's (shared/open.ts tabCount) when it sends one;
+ * else the serious findings left there (`left.findings`, the very number the Reviews label says), once the run lets
+ * them be counted (`counted`, shared/rungate.ts), with what the tab's other parts list (`others`: the open decisions,
+ * the walkthrough's choices, the plan review's findings, the faults and the conflicts). The PR's comments are the
+ * caller's to add.
+ */
+export function buildDecisionsCount(s: Pick<TaskStatus, 'open'>, left: Pick<Left, 'findings'>, counted: boolean, others: number, choicesLeft = 0): number {
+  const o = openOf(s)
+  return o ? tabCount(o, 'decisions', choicesLeft) : (counted ? left.findings : 0) + others
 }
 
 /** What a Doesn't work row waits on: "1 finding to decide", "2 findings to decide". */

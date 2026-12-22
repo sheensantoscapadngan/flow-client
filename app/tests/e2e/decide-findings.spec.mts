@@ -92,6 +92,9 @@ test('Fix it records the choice, the rest are decided at once even while Flow is
   await expect(page.getByTestId('finding').first()).toHaveAttribute('data-decided', 'fix')
   await expect(expanded(row('Rounding drops the last digit'))).toHaveAttribute('aria-expanded', 'true')
   await expect(page.getByTestId('next')).toContainText('2 serious findings need your decision. Flow makes the fix you chose once they are decided.')
+  // The tab's count and the list's label say the same two.
+  await expect(page.getByTestId('findings')).toContainText('Reviews · 2 need you')
+  await expect(page.getByTestId('tab-decisions').locator('.badge')).toHaveText('2')
   // Offered once: on the notice, so not again over the list.
   await oneFixNow('notice')
   await shot('decide-pending')

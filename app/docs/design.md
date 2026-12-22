@@ -2489,7 +2489,12 @@ minimised and opened again.
   undecided rows), "Reviews · 1 needs you", "Reviews · 2 to look at", or "Reviews · nothing needs you". A row whose
   fix waits or whose decision is saved needs nothing. While the reviews still run, or their findings wait for the
   check, it says only "Reviews" rather than "nothing needs you" too soon. Totals ("72 found, 13 fixed") weighed on
-  the person and are gone from the label (shared/ledger.ts `reviewsLabel`).
+  the person and are gone from the label (shared/ledger.ts `reviewsLabelFor`). Its "N need you" and the Decisions
+  tab's count of the findings are one number from one function (0.5.9): what is left to decide there
+  (shared/findings.ts `buildLeft`, `findings`: a fix waiting and a finding decided on Behaviour are not in it), which
+  the badge reads through `buildDecisionsCount`. Before, the badge took `findings.blocking` as it came and the label
+  the rows' or the open list's own split, so a fix chosen while it was still listed serious, or a finding counted on
+  Behaviour, made the two disagree ("Decisions 3", "Reviews · 2 need you").
 - **What Flow's own rounds did, counted once, inside the fold.** Under the rows, **What happened to the rest**
   (no number) opens to the totals in one muted line, "12 found by the reviews in all, 3 fixed by Flow.", then a row
   per finding with what happened to it. The engine's ledger (`run.loop.ledger`) has an entry per finding per round

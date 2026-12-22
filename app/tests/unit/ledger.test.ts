@@ -2,12 +2,21 @@
 // never the totals; inside the fold, each finding is counted once across rounds, with what happened to it
 // last, and the candidates the check threw out are left out of "found".
 import { describe, expect, it } from 'vitest'
-import { LEDGER_FOLD, ledgerSummary, ledgerTotals, reviewsLabel, screenedLine } from '../../src/shared/ledger'
-import type { LedgerEntry } from '../../src/shared/types'
+import { LEDGER_FOLD, ledgerSummary, ledgerTotals, reviewsLabelFor, screenedLine } from '../../src/shared/ledger'
+import { buildLeft } from '../../src/shared/findings'
+import type { LedgerEntry, TaskStatus } from '../../src/shared/types'
 
 const entry = (key: string, round: number, decision: string, title = key): LedgerEntry =>
   ({ key, round, decision, reason: '', id: key.split('@')[0], title, severity: 'medium', review: 'security' })
 const row = (key: string, more: { pending_fix?: boolean } = {}) => ({ key, ...more })
+/** The label a build card's Reviews section shows for these rows, the serious ones among them `blocking` (the
+ * engine's `findings.blocking`, of the open ones), from an older engine's status (no open list): "needs you" is the
+ * shared count of what is left there (shared/findings.ts buildLeft). */
+const reviewsLabel = (open: ReturnType<typeof row>[], serious: Set<string>, checking: boolean) => {
+  const blocking = new Set(open.map((f) => f.key).filter((k) => serious.has(k)))
+  const s = { findings: { open, blocking: [...blocking] } } as unknown as TaskStatus
+  return reviewsLabelFor(s, open, blocking, buildLeft(s, null).findings, checking)
+}
 
 describe('a finding reworded in a later round under a new key (the engine fold, `same`)', () => {
   it('is one row, with what happened to it last, at the first one’s place, and counts once', () => {
