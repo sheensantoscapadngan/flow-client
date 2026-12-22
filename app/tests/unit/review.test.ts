@@ -440,3 +440,19 @@ describe('a comment’s pictures are never posted, and the app says so', () => {
     expect(picturesNotPosted(3, true)).toContain('These pictures were not posted')
   })
 })
+
+describe('what a draft is about', () => {
+  it("names its findings by title, whether the review's own, a round's, or raised from a point; never by key", async () => {
+    const { draftAbout } = await import('@shared/review')
+    const v = {
+      findings: new Map([['k1', { key: 'k1', id: 'F1', title: 'Totals skip the last order' }]]),
+      followup: { findings: [{ id: 'UX-7', key: 'round:ux-7', title: 'The legend is unreadable on hover', file: null, line: null }] }
+    } as unknown as Parameters<typeof draftAbout>[1]
+    const s = { discuss: { points: [{ id: 'D1', finding: 'UX-7' }, { id: 'D2', summary: 'Say why the limit is 50' }] } } as unknown as Parameters<typeof draftAbout>[0]
+    expect(draftAbout(s, v, ['F1'])).toBe('Totals skip the last order')
+    expect(draftAbout(s, v, ['D1'])).toBe('The legend is unreadable on hover')
+    expect(draftAbout(s, v, ['D2'])).toBe('Say why the limit is 50')
+    expect(draftAbout(s, v, ['F1', 'D1'])).toBe('Totals skip the last order; The legend is unreadable on hover')
+    expect(draftAbout(s, v, ['Z9'])).toBe('')
+  })
+})

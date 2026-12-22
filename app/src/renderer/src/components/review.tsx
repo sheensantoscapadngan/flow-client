@@ -18,6 +18,7 @@ import {
   picturesNotPosted,
   postPickedAsk,
   postPickedLabel,
+  draftAbout,
   redraftWhy,
   toCommentsPosted,
   type ReviewView
@@ -37,7 +38,6 @@ import { Checkbox } from '../ui/checkbox'
 import { Confirm } from '../ui/confirm'
 import { cn } from '../ui/cn'
 import { Banner, EmptyState } from '../ui/feedback'
-import { displayTitle } from '../../../shared/display'
 import { openGithub } from './PrChip'
 import { LiveLine, ProgressBar, useNow } from './Progress'
 import { active, latestAction, whenWords } from '../../../shared/progress'
@@ -364,7 +364,7 @@ export function CommentsPanel({ s, v, toast, onDraft, posting, onViewChanges, ne
             const key = draftKey(d)
             const st = posting.state[key]
             return (
-              <DraftCard key={d.n} task={task} d={d} v={v} editable={!d.stale && !d.posted} redrafting={writing}
+              <DraftCard key={d.n} task={task} s={s} d={d} v={v} editable={!d.stale && !d.posted} redrafting={writing}
                 pick={!d.posted && !(key in posting.posted) ? { on: picked.includes(key), can: pickable.has(key) && !st?.busy, set: (on) => pick(key, on) } : null}
                 postedUrl={key in posting.posted ? posting.posted[key] : undefined}
                 // Posting waits only while Flow is still drafting this comment (its words would change). Never while its
@@ -470,8 +470,9 @@ function PickBox({ pick, label, testid }: { pick: Picking; label: string; testid
 
 /** A drafted comment: what it is about and where it goes, its words, and Post (it goes up at once), Edit. Once posted
  * from here: Posted, with its link on GitHub. Its checkbox picks it to post with others. */
-function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedUrl, onPost, onSave, redrafting, pick }: {
+function DraftCard({ task, s, d, v, editable, canPost, posting, why, error, postedUrl, onPost, onSave, redrafting, pick }: {
   task: string
+  s: Pick<TaskStatus, 'discuss'>
   d: Draft
   v: ReviewView
   editable: boolean
@@ -498,7 +499,7 @@ function DraftCard({ task, d, v, editable, canPost, posting, why, error, postedU
     if (!editing) setBody(d.body)
   }, [d.body, editing])
   // What it is about leads: the findings' titles, never their keys.
-  const about = d.ids.map((id) => displayTitle([...v.findings.values()].find((f) => f.id === id)?.title)).filter(Boolean).join('; ')
+  const about = draftAbout(s, v, d.ids)
   const posted = Boolean(d.posted) || postedUrl !== undefined
   const link = posted ? (postedUrl ?? d.url ?? d.link ?? v.pr?.url ?? null) : (d.link ?? codeLink(v.pr, d.file, d.line))
   // Where it goes, behind its `</>` control beside Edit and Post: the place opens on GitHub.

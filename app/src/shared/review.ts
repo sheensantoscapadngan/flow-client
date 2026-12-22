@@ -1,5 +1,6 @@
 // Review cards: the one adapter from what flow says about a review task (`flow status --json`, design.md section 8
 // "as built") to what the app shows, and the review board's logic.
+import { displayTitle } from './display'
 import { asked } from './intent'
 import { active, toWorking, type Working } from './progress'
 import { runs } from './running'
@@ -562,4 +563,21 @@ export function pointCounts(points: FollowupPoint[]) {
   const counts: Record<string, number> = {}
   for (const p of points) counts[p.status] = (counts[p.status] ?? 0) + 1
   return counts
+}
+
+/**
+ * What a draft is about, as its row leads with it: the titles of the findings it raises, never their keys. A draft can
+ * name the review's own findings, a follow-up round's, or a point it was raised from (a round's finding raised, or one
+ * of the person's own), which says it through its finding or, with none, in its own words.
+ */
+export function draftAbout(s: Pick<TaskStatus, 'discuss'>, v: Pick<ReviewView, 'findings' | 'followup'>, ids: string[]): string {
+  const finding = (id: string) => [...v.findings.values()].find((f) => f.id === id || f.key === id)?.title
+    ?? (v.followup.findings ?? []).find((f) => f.id === id || f.key === id)?.title
+  const titled = (id: string): string | undefined => {
+    const own = finding(id)
+    if (own) return own
+    const p = (s.discuss?.points ?? []).find((x) => x.id === id)
+    return (p?.finding && finding(p.finding)) || p?.summary || undefined
+  }
+  return ids.map((id) => displayTitle(titled(id))).filter(Boolean).join('; ')
 }

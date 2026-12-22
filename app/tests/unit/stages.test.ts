@@ -403,6 +403,9 @@ describe('the Next panel on a review', () => {
       { code: 'no_stack', title: "Flow can't run this yet", action: 'stack_init', blocks: false }])
     expect(quiet.primary?.label).toBe('Read them')
     expect(quiet.notes).toEqual([{ text: "It didn't start for the tests, so only the code was reviewed", tab: 'behaviour', needs: true }])
+    // Every stop's line is a whole sentence, alone or after what is owed first.
+    for (const code of ['added_test_failed', 'decision_not_followed'] as const)
+      expect(at([{ code, title: 'x', action: 'decide', items: [{ key: 'H1', label: 'Saving an empty order' }] }]).says).toMatch(/[.!?…]$/)
   })
 
   it("someone else's PR Flow has not run is a note to Behaviour, where Run their code is; it never holds the review", () => {

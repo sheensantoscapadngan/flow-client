@@ -1000,7 +1000,13 @@ function waitingWords(v: ReviewView, list = reviewConversations(v)): string {
 }
 
 /** A review's stop: its sentence and the button that settles it. */
-function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: TaskStatus): { says: string; act: ReviewAct | null; second?: ReviewAct | null; working?: boolean } {
+/** A stop's line on a review, always a whole sentence: it shows alone and is joined after what is owed first. */
+function reviewStopSays(n: NonNullable<TaskStatus['needs_you']>[number], s: TaskStatus): ReturnType<typeof reviewStopWords> {
+  const x = reviewStopWords(n, s)
+  return x.says && !/[.!?…]$/.test(x.says.trim()) ? { ...x, says: stripEnd(x.says) + '.' } : x
+}
+
+function reviewStopWords(n: NonNullable<TaskStatus['needs_you']>[number], s: TaskStatus): { says: string; act: ReviewAct | null; second?: ReviewAct | null; working?: boolean } {
   const many = n.items?.length ?? 1
   switch (n.code) {
     case 'review_failed':
