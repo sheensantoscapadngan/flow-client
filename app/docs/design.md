@@ -6407,10 +6407,11 @@ program is running there is not known, so closing a remote terminal never asks.
 Linux, Ctrl with a letter (Ctrl+K, Ctrl+N, Ctrl+T, Ctrl+B are the shell's) never reach the page. Ctrl+` stays the
 panels', ⌘ shortcuts stay the app's on a Mac, and Ctrl with a digit or a comma on Linux. Copy and paste are ⌘C and ⌘V
 on a Mac, Ctrl+Shift+C and Ctrl+Shift+V on Linux; on Linux Ctrl+V pastes a picture too, and is the shell's Ctrl+V when
-the clipboard holds none.
+the clipboard holds none. On a Mac, Ctrl+V does the same in a terminal on another machine (Claude Code's own picture
+key, which there could only read that machine's empty clipboard); in a terminal on this Mac it stays the program's.
 
-**Pictures and files.** A picture, or any file, pasted (⌘V on a Mac; Ctrl+Shift+V or Ctrl+V on Linux; the paste
-event) or dropped onto a terminal goes to the machine where that terminal's shell runs, and Flow types its path there
+**Pictures and files.** A picture, or any file, pasted (⌘V on a Mac, and Ctrl+V there for a shell on another machine;
+Ctrl+Shift+V or Ctrl+V on Linux; the paste event) or dropped onto a terminal goes to the machine where that terminal's shell runs, and Flow types its path there
 at the prompt, followed by a space, never Enter. Claude Code reads a pasted image path as the image, and any program
 can read the file. This is what makes a screenshot reach Claude Code in a card's terminal on another machine: Claude
 Code's own image paste reads the clipboard of the machine it runs on, which is empty on a headless server, and a

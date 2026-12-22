@@ -45,8 +45,9 @@ async function readClipboard(): Promise<Files> {
 
 /**
  * A terminal's files. `attach` gives an xterm (and the box it is drawn in) its paste and drop, once, when it is made;
- * `paste` is the keys' paste on Linux (Ctrl+Shift+V pastes text as before; Ctrl+V sends the clipboard's picture, and
- * stays the shell's Ctrl+V when there is none); `note` is drawn by the terminal.
+ * `paste` is the keys' paste (on Linux Ctrl+Shift+V pastes text as before; Ctrl+V, on a Mac too for a shell on another
+ * machine, sends the clipboard's picture, and stays the shell's Ctrl+V when there is none); `remote` says the shell runs
+ * on another machine; `note` is drawn by the terminal.
  */
 export function useTermFiles(id: string, machine: string | null, running: boolean) {
   const [note, setNote] = useState<Note | null>(null)
@@ -150,5 +151,9 @@ export function useTermFiles(id: string, machine: string | null, running: boolea
       </div>
     )
   )
-  return { attach, paste, note: shown }
+  // On another machine, Claude Code's own Ctrl+V reads that machine's clipboard, which never has the picture: there Flow
+  // takes Ctrl+V on a Mac too (paste, with ctrlV). Here it is left to the program, which reads this Mac's clipboard itself.
+  const remote = useCallback(() => Boolean(at.current.machine), [])
+
+  return { attach, paste, remote, note: shown }
 }

@@ -207,7 +207,7 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
   const pane = info?.pane ?? null
   const { attach: linkUp, note: linkNote } = useTermLinks(pane === null || pane === HOME_PANE ? null : pane)
   // Pictures and other files pasted or dropped onto it go where its shell runs (TermFiles.tsx).
-  const { attach: filesUp, paste: pasteKeys, note: filesNote } = useTermFiles(id, info?.machine ?? null, info?.state === 'running')
+  const { attach: filesUp, paste: pasteKeys, remote: onAnotherMachine, note: filesNote } = useTermFiles(id, info?.machine ?? null, info?.state === 'running')
   const shown = useRef(visible)
   shown.current = visible
   // Attached: its size is the shell's to know from then on.
@@ -246,8 +246,9 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
         } else void pasteKeys(term, false).catch(() => {})
         return false
       }
-      // Ctrl+V on Linux sends the clipboard's picture; with none it is the shell's Ctrl+V, as before.
-      if (OS !== 'mac' && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyV') {
+      // Ctrl+V sends the clipboard's picture (on Linux; on a Mac only for a shell on another machine, whose own Ctrl+V
+      // could never reach this Mac's clipboard); with none it is the shell's Ctrl+V, as before.
+      if ((OS !== 'mac' || onAnotherMachine()) && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyV') {
         e.preventDefault()
         void pasteKeys(term, true).catch(() => {})
         return false
@@ -315,7 +316,7 @@ export function TerminalView({ id, visible }: { id: string; visible: boolean }) 
       xterm.current = null
       term.dispose()
     }
-  }, [id, linkUp, filesUp, pasteKeys])
+  }, [id, linkUp, filesUp, pasteKeys, onAnotherMachine])
 
   // Shown again: fitted to the box as it is now, and the keyboard.
   useEffect(() => {
