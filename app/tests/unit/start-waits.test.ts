@@ -124,7 +124,7 @@ describe('a Cancel on a waiting change that Flow refuses', () => {
     // The demo's queue refuses the same way: one that started, one cancelled already, one never queued.
     vi.stubEnv('FLOW_APP_DEMO_FREE_MS', '1')
     try {
-      const demo = new DemoMachines('full', 50, async () => 'archive-old-orders')
+      const demo = new DemoMachines('full', 50, async () => 'archive-old-orders', async () => [])
       for (const description of ['Archive old orders', 'Rename teams'])
         await demo.create({ repo: '/src/shop', github: 'acme/shop', description, machine: 'auto' } as never, () => {})
       await new Promise((r) => setTimeout(r, 5))
