@@ -507,6 +507,7 @@ READERS = {
     "flowcast.Hider": hider,
     "flowcast.may_hold_secret": lambda m, s: m.may_hold_secret(s),
     "flowcast.forced_cut": lambda m, s: m.forced_cut(s),
+    "flowcast.traced": lambda m, s: m.traced(["bash", "-c", s]),
     "flowscenarios.person_skipped": lambda m, s: m.person_skipped({"result": "needs-you", "note": s, "by": s}),
     "flowscenarios.hide_secrets": lambda m, s: m.hide_secrets(s),
     "flowscenarios.cases": lambda m, s: m.cases({"id": "T1", "name": s, "did": s, "saw": s, "result": "pass", "checks": [
