@@ -3,7 +3,7 @@
 // their mouse and keys into Input.dispatch* calls. No Electron here, so it runs under vitest against a real Chrome.
 
 import type { LiveFrame, LiveInput, LiveStatus } from '../shared/types'
-import { httpFetch } from './http'
+import { httpFetch, refused } from './http'
 
 export type { LiveFrame, LiveInput, LiveStatus }
 
@@ -72,8 +72,9 @@ export class LiveBrowser implements LiveSource {
     private endpoint: string,
     private onFrame: (f: LiveFrame) => void,
     private onStatus: (s: LiveStatus) => void,
-    /** `pin`: one tab only (a replay's, by its target id): never another, and said when it is gone. */
-    private opts: { maxWidth?: number; maxHeight?: number; quality?: number; pin?: string } = {}
+    /** `pin`: one tab only (a replay's, by its target id): never another, and said when it is gone. `again`: the
+     * endpoint asked for again when nothing listens at it (another machine's, whose forward was lost). */
+    private opts: { maxWidth?: number; maxHeight?: number; quality?: number; pin?: string; again?: () => Promise<string> } = {}
   ) {}
 
   private setStatus(patch: Partial<LiveStatus>) {
@@ -104,6 +105,16 @@ export class LiveBrowser implements LiveSource {
   }
 
   private async targets(): Promise<Target[]> {
+    try {
+      return await this.list()
+    } catch (e) {
+      if (!this.opts.again || !refused(e)) throw e
+      this.endpoint = await this.opts.again()
+      return this.list()
+    }
+  }
+
+  private async list(): Promise<Target[]> {
     // node:http, not fetch: see http.ts.
     const r = await httpFetch(`${this.endpoint.replace(/\/$/, '')}/json/list`, { signal: AbortSignal.timeout(3000) })
     return (await r.json()) as Target[]

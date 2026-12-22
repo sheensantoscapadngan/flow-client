@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { controlPathFits, lastLine, SshManager } from '../../src/main/ssh'
 import { isLoopback, MachineResolvers, remotePartition, SshResolver, type ProxyCredential, type ProxySettings } from '../../src/main/preview-ssh'
 import { appCursorStore, cardKey, fileCursorStore, Homes, machineSource, mergedSource, parseKey } from '../../src/main/homes'
-import { throughEndpoint } from '../../src/main/cdp'
+import { LiveBrowser, throughEndpoint, type LiveStatus } from '../../src/main/cdp'
 import { zonedSource, type MachineZone } from '../../src/main/machinetime'
 import type { DataSource } from '../../src/main/datasource'
 import type { EngineSlot } from '../../src/shared/browser'
@@ -54,6 +54,43 @@ function until(check: () => boolean | Promise<boolean>, ms = 8000): Promise<void
     }
     void tick()
   })
+}
+
+/** How often ssh was asked to place (or cancel) a forward on `host`. */
+const asked = (host: string, what: 'forward' | 'cancel') =>
+  readFileSync(join(state, 'calls.log'), 'utf8').split('\n').filter((l) => l.startsWith(`-O ${what} `) && l.endsWith(` ${host}`)).length
+
+/** Loses a host's forward while its connection stays up: `cancelled` at ssh by someone else, or `deaf`, where ssh stops
+ * listening on it (and on the host's others) and still lists it. */
+async function lose(how: 'cancelled' | 'deaf', host: string, local: number, remote: number) {
+  if (how === 'cancelled') {
+    execFileSync(join(fakeBin, 'ssh'), ['-O', 'cancel', '-L', `127.0.0.1:${local}:127.0.0.1:${remote}`, '-o', `ControlPath=${join(dir, 'cm', '%h')}`, host],
+      { env: { ...process.env, FAKE_SSH_DIR: state } })
+  } else {
+    writeFileSync(join(state, `deaf-${host}`), '')
+    await until(() => !existsSync(join(state, `deaf-${host}`)))
+  }
+  await expect(get(local)).rejects.toThrow()
+}
+
+/** A flow home on the machine with one card, and the app's source for it; `asks`: how often its address was asked. */
+async function flowHomeOn(host: string, extra: Partial<ConstructorParameters<typeof SshManager>[0]> = {}) {
+  const token = 'tok-9'
+  const remote = await serve((req, res) => {
+    // As flow home does: no connection is kept, so each call goes through the forward anew.
+    res.shouldKeepAlive = false
+    if (req.headers.authorization !== `Bearer ${token}`) return void res.writeHead(401).end('{}')
+    if (req.url === '/api/machine') return void res.end(JSON.stringify({ flow_version: 't' }))
+    res.end(JSON.stringify({ tasks: [{ name: 'export-csv', kind: 'build', title: 'Export members', phase: 'building',
+      branch: 'export-csv', worktree: '/w', running: [], needs_you: [], progress: { done: 1, total: 4 }, stages: [] }] }))
+  })
+  const log: string[] = []
+  const at = { asks: 0 }
+  const m = manager({ homeInfo: async () => (at.asks++, { host, remote_port: remote, token }), log: (l) => log.push(l), ...extra })
+  const src = machineSource(host, m)
+  const cards = async () => (await src.tasks()).map((t) => t.name)
+  expect(await cards()).toEqual(['export-csv'])
+  return { m, src, cards, remote, local: m.localPort(host, remote)!, log, at, server: servers.at(-1)! }
 }
 
 const get = async (port: number, path = '/') => (await fetch(`http://127.0.0.1:${port}${path}`)).text()
@@ -138,9 +175,7 @@ describe('the SSH connection', () => {
   })
 
   it('after a sleep, wake() drops a connection that no longer answers and makes it again now', async () => {
-    const m = manager()
-    const remote = await serve()
-    const local = await m.forward('box', remote)
+    const { m, cards, remote, local } = await flowHomeOn('box')
     const moved: { local: number; was: number }[] = []
     m.on('forward', (f) => moved.push(f))
     // A master frozen as if the laptop slept: it still exists and holds its forward's port, but answers nothing.
@@ -154,7 +189,8 @@ describe('the SSH connection', () => {
       const now = m.localPort('box', remote)!
       expect(now).not.toBe(local)
       expect(moved[0]).toMatchObject({ host: 'box', remotePort: remote, local: now, was: local })
-      expect(JSON.parse(await get(now)).path).toBe('/')
+      // Its flow home is asked there now, not at the old port, which takes a connection and never answers.
+      expect(await cards()).toEqual(['export-csv'])
     } finally {
       process.kill(frozen, 'SIGKILL')
     }
@@ -224,6 +260,101 @@ describe('the SSH connection', () => {
     expect(() => manager().connect('-oProxyCommand=boom')).toThrow(/Not a machine name/)
     expect(lastLine('Warning: Permanently added x\nssh: connect to host box port 22: Connection refused\n')).toBe(
       'ssh: connect to host box port 22: Connection refused')
+  })
+})
+
+describe('a forward lost while its connection stays up', () => {
+  for (const how of ['cancelled', 'deaf'] as const) {
+    it(`is put back by the next call, on the same port (${how})`, async () => {
+      const { m, cards, remote, local, log } = await flowHomeOn('lostbox')
+      const master = masterPid('lostbox')
+      const placed = asked('lostbox', 'forward')
+      await lose(how, 'lostbox', local, remote)
+      expect(await cards()).toEqual(['export-csv'])
+      expect(m.localPort('lostbox', remote)).toBe(local)
+      expect(asked('lostbox', 'forward')).toBe(placed + 1)
+      // The connection was never touched, and the log says what happened without naming the machine.
+      expect(masterPid('lostbox')).toBe(master)
+      expect(log).toEqual([expect.stringMatching(new RegExp(
+        `^A forward was lost while its connection stayed up, \\d+ s after it was placed \\(ssh ${how === 'deaf' ? 'still' : 'no longer'} listed it\\): put back on the same port\\.$`))])
+    })
+
+    it(`is put back by wake(), and so is every other one (${how})`, async () => {
+      const { m, cards, remote, local, log } = await flowHomeOn('wakebox')
+      const app = await serve()
+      const appAt = await m.forward('wakebox', app)
+      const fine = await m.forward('wakebox', await serve())
+      const master = masterPid('wakebox')
+      const placed = asked('wakebox', 'forward')
+      await lose(how, 'wakebox', local, remote)
+      if (how === 'cancelled') await lose(how, 'wakebox', appAt, app)
+      await m.wake()
+      expect(await get(appAt, '/x')).toContain('/x')
+      expect(await get(fine, '/y')).toContain('/y')
+      expect((await fetch(`http://127.0.0.1:${local}/api/machine`)).status).toBe(401)
+      expect(masterPid('wakebox')).toBe(master)
+      // The one that still worked was left alone; `deaf` lost it too.
+      const lost = how === 'deaf' ? 3 : 2
+      expect(asked('wakebox', 'forward')).toBe(placed + lost)
+      expect(log).toHaveLength(lost)
+      expect(await cards()).toEqual(['export-csv'])
+      expect(asked('wakebox', 'forward')).toBe(placed + lost)
+    })
+  }
+
+  it('is not what a Flow that is down looks like: that fails after one retry, and its forward is left alone', async () => {
+    const { cards, remote, local, log, at, server, m } = await flowHomeOn('quietbox')
+    const placed = asked('quietbox', 'forward')
+    server.closeAllConnections()
+    await new Promise((ok) => server.close(ok))
+    const before = at.asks
+    await expect(cards()).rejects.toThrow("Can't reach Flow on that machine.")
+    expect(at.asks).toBe(before + 1)
+    await new Promise((r) => setTimeout(r, 500))
+    expect(at.asks).toBe(before + 1)
+    expect(asked('quietbox', 'forward')).toBe(placed)
+    expect(asked('quietbox', 'cancel')).toBe(0)
+    expect(m.localPort('quietbox', remote)).toBe(local)
+    expect(log).toEqual([])
+  })
+
+  it('is put back once for everyone who needs it at the same time', async () => {
+    const { m, cards, remote, local, log } = await flowHomeOn('busybox')
+    const placed = asked('busybox', 'forward')
+    await lose('cancelled', 'busybox', local, remote)
+    const got = await Promise.all([m.forward('busybox', remote), cards(), m.wake(), m.forward('busybox', remote), cards()])
+    expect([got[0], got[3]]).toEqual([local, local])
+    expect(got[1]).toEqual(['export-csv'])
+    expect(asked('busybox', 'forward')).toBe(placed + 1)
+    expect(log).toHaveLength(1)
+    // A new one asked for twice at once is one forward too.
+    const app = await serve()
+    const [a, b] = await Promise.all([m.forward('busybox', app), m.forward('busybox', app)])
+    expect(a).toBe(b)
+    expect(asked('busybox', 'forward')).toBe(placed + 2)
+  })
+
+  it('that ssh will not put back, on a connection that no longer answers, gets a new connection', async () => {
+    const { cards, remote, local, log } = await flowHomeOn('gonebox')
+    const master = masterPid('gonebox')
+    await lose('cancelled', 'gonebox', local, remote)
+    // The process stays, so it still looks up; nothing answers at its control socket.
+    unlinkSync(join(dir, 'cm', 'gonebox'))
+    await expect(cards()).rejects.toThrow("Couldn't connect to it on gonebox. Try again in a moment.")
+    expect(log[0]).toMatch(/ssh would not put it back\.$/)
+    await until(async () => (await cards().catch(() => [])).length === 1, 15000)
+    expect(masterPid('gonebox')).not.toBe(master)
+  }, 30000)
+
+  it('unforward takes one away for good: a wake does not put it back', async () => {
+    const m = manager()
+    const app = await serve()
+    const local = await m.forward('awaybox', app)
+    await m.unforward('awaybox', app)
+    await expect(get(local)).rejects.toThrow()
+    await m.wake()
+    await expect(get(local)).rejects.toThrow()
+    expect(m.localPort('awaybox', app)).toBeNull()
   })
 })
 
@@ -328,6 +459,80 @@ describe('the ssh preview resolver', () => {
     const ok = await viaTunnel(port, `slot1.localhost:${web}`, cred)
     expect(ok.status).toMatch(/ 200 /)
     expect(ok.body).toContain(`slot1.localhost:${web}`)
+    r.dispose()
+  })
+
+  for (const how of ['cancelled', 'deaf'] as const) {
+    it(`the page and the agent browser carry on when their forward is lost and the connection stays up (${how})`, async () => {
+      const log: string[] = []
+      const m = manager({ log: (l) => log.push(l) })
+      // The app answers with what it was sent; the browser has no page open.
+      const web = await serve((req, res) => {
+        res.shouldKeepAlive = false
+        let body = ''
+        req.on('data', (d) => (body += d))
+        req.on('end', () => res.end(`${req.method} ${req.url} ${body}`))
+      })
+      const cdp = await serve((_req, res) => res.end('[]'))
+      const a = auth()
+      let proxyRules = ''
+      const r = new SshResolver('box', m, async (_p, s) => void (proxyRules = s.proxyRules), a)
+      await r.resolve({ state: 'running', url: `http://slot1.localhost:${web}`, stack: 'acme', slot: 1 })
+      const proxy = Number(/:(\d+)$/.exec(proxyRules)![1])
+      const cred = a.given[0].cred
+      const local = m.localPort('box', web)!
+      const placed = asked('box', 'forward')
+      // A page load, many requests at once: one forward put back, on the same port.
+      await lose(how, 'box', local, web)
+      const pages = await Promise.all(['/a', '/b', '/c'].map((p) => viaProxy(proxy, `http://slot1.localhost:${web}${p}`, cred)))
+      expect(pages).toEqual(['/a', '/b', '/c'].map((p) => ({ status: 200, body: `GET ${p} ` })))
+      expect(m.localPort('box', web)).toBe(local)
+      expect(asked('box', 'forward')).toBe(placed + 1)
+      // A form sent just then keeps its body.
+      await lose(how, 'box', local, web)
+      const posted = await new Promise<string>((ok, fail) => {
+        const req = request({ host: '127.0.0.1', port: proxy, method: 'POST', path: `http://slot1.localhost:${web}/orders/42`, agent: false,
+          headers: { Host: `slot1.localhost:${web}`, 'Proxy-Authorization': basic(cred) } }, (res) => {
+          let body = ''
+          res.on('data', (d) => (body += d))
+          res.on('end', () => ok(body))
+        })
+        req.on('error', fail)
+        req.end('qty=3')
+      })
+      expect(posted).toBe('POST /orders/42 qty=3')
+      expect(asked('box', 'forward')).toBe(placed + 2)
+      // A tunnel (a websocket goes the same way).
+      await lose(how, 'box', local, web)
+      const tunnel = await viaTunnel(proxy, `slot1.localhost:${web}`, cred)
+      expect(tunnel.status).toMatch(/ 200 /)
+      expect(tunnel.body).toContain('GET / ')
+      expect(asked('box', 'forward')).toBe(placed + 3)
+      // The live view of the agent browser asks again where it is, and hears that browser's own answer.
+      const at = await r.cdpEndpoint(`http://127.0.0.1:${cdp}`)
+      await lose(how, 'box', m.localPort('box', cdp)!, cdp)
+      const said: LiveStatus[] = []
+      const live = new LiveBrowser(at, () => {}, (x) => said.push(x), { again: () => r.cdpEndpoint(`http://127.0.0.1:${cdp}`) })
+      await live.start()
+      expect(said.at(-1)).toMatchObject({ state: 'none', message: 'The agent’s browser has no page open.' })
+      await live.stop()
+      expect(log.every((l) => /put back on the same port\.$/.test(l))).toBe(true)
+      r.dispose()
+    })
+  }
+
+  it('an app that is down there is not a lost forward: the page says so and nothing is placed again', async () => {
+    const m = manager()
+    const web = await serve()
+    const a = auth()
+    let proxyRules = ''
+    const r = new SshResolver('box', m, async (_p, s) => void (proxyRules = s.proxyRules), a)
+    await r.resolve({ state: 'running', url: `http://slot1.localhost:${web}`, stack: 'acme', slot: 1 })
+    const proxy = Number(/:(\d+)$/.exec(proxyRules)![1])
+    const placed = asked('box', 'forward')
+    await new Promise((ok) => servers.at(-1)!.close(ok))
+    expect((await viaProxy(proxy, `http://slot1.localhost:${web}/`, a.given[0].cred)).status).toBe(502)
+    expect(asked('box', 'forward')).toBe(placed)
     r.dispose()
   })
 

@@ -1081,7 +1081,8 @@ app.whenReady().then(() => {
   // A card on another machine (section 13) goes through that machine's SSH connection: made when its app is first
   // asked for, checked again when the Mac wakes.
   // FLOW_APP_SSH_CONTROL: the connections' ControlPath, for tests (a stand-in ssh; never the person's ~/.ssh).
-  const ssh = new SshManager({ env: loginEnv, flow: getEngine()?.flow, controlPath: process.env.FLOW_APP_SSH_CONTROL || undefined })
+  const ssh = new SshManager({ env: loginEnv, flow: getEngine()?.flow, controlPath: process.env.FLOW_APP_SSH_CONTROL || undefined,
+    log: (line) => logError(logFile(), 'connection', line) })
   const resolvers = new MachineResolvers(new LocalResolver(), ssh)
   const previews = new Previews(ds, resolvers)
   registerPreviewIpc(previews, streamed)

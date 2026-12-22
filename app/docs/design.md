@@ -1000,6 +1000,18 @@ live pane go through the same forwards. A laptop that sleeps loses nothing: runs
 and the app catches up from `events.jsonl` with its cursor. Machines are added in the app (what
 `flow machine add` does), and listed on a **Machines** page grown from This Mac.
 
+**A lost forward comes back by itself.** ssh can lose a forward and keep the connection, so having placed one once says
+nothing about now. Before a forward is handed out (each time the app connects to a machine's Flow, opens a card's app or
+shows the agent browser there), and after a wake, the app checks that something still listens on its local port. When
+nothing does, it takes the forward off ssh's list, places it again on the same connection, on the same local port if it
+can, and carries on: the card is back at its next read, with nothing to do. Callers at the same time share one go. A page
+is hundreds of requests, so the pane's proxy uses the forward as it is, and asks for the check, once, when a connection to
+it is refused. A forward that takes a connection and then ends it is not lost: the service at its other end is down, which
+fails with its plain line and places nothing again. When ssh won't place it and nothing answers for the connection either,
+the connection is made again. A forward that had to move is followed by whoever uses it. Each one put back is a
+`[connection]` line in the app's log: how long it had been in place and whether ssh still listed it, with no machine named
+(`src/main/ssh.ts` `ensure`; tests: `tests/unit/ssh.test.ts`, `tests/e2e/homes.spec.mts`).
+
 **Times from another machine show in the person's own time zone.** The engine writes its times in its own clock's
 local time with no zone (`2026-12-17T13:52:18`), which is right on This Mac and hours off from a machine whose clock
 is in another zone (a server on UTC, the person on UTC+8: a reply at 9:52 PM showed as 1:52 PM). So the app learns

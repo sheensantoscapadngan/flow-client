@@ -24,6 +24,7 @@ import type { Duplex } from 'node:stream'
 import { app, session, type WebContents } from 'electron'
 import { firstPage, partitionFor, type EngineSlot } from '../shared/browser'
 import { toStackPages } from '../shared/pane-tabs'
+import { refused } from './http'
 import type { PreviewResolver, Resolved } from './preview'
 import type { MachineStatus, SshManager } from './ssh'
 
@@ -93,8 +94,16 @@ export function isLoopback(host: string): boolean {
 }
 
 /** Where a request for host:port goes: a local port (a forward), 'direct' (as it is), or 'refuse'. `tunnel`: a
- * CONNECT or an upgrade, as opposed to a plain request. */
-export type Route = (host: string, port: number, tunnel: boolean) => Promise<number | 'direct' | 'refuse'>
+ * CONNECT or an upgrade, as opposed to a plain request. `again`: nothing listened at the port given just before, so the
+ * forward is checked and put back. */
+export type Route = (host: string, port: number, tunnel: boolean, again: boolean) => Promise<number | 'direct' | 'refuse'>
+
+interface Hop {
+  host: string
+  port: number
+  /** Through a forward, which is asked for once more when nothing listens there. */
+  forward: boolean
+}
 
 function defaultPort(protocol: string) {
   return protocol === 'https:' || protocol === 'wss:' ? 443 : 80
@@ -143,10 +152,10 @@ export class SlotProxy {
     return got.length === this.expected.length && timingSafeEqual(got, this.expected)
   }
 
-  private async where(host: string, port: number, tunnel: boolean): Promise<{ host: string; port: number }> {
-    const r = await this.route(host, port, tunnel)
+  private async where(host: string, port: number, tunnel: boolean, again = false): Promise<Hop> {
+    const r = await this.route(host, port, tunnel, again)
     if (r === 'refuse') throw new Refused(403, 'This proxy only reaches the card’s app.')
-    return r === 'direct' ? { host, port } : { host: '127.0.0.1', port: r }
+    return r === 'direct' ? { host, port, forward: false } : { host: '127.0.0.1', port: r, forward: true }
   }
 
   private async plain(req: IncomingMessage, res: ServerResponse) {
@@ -159,34 +168,37 @@ export class SlotProxy {
       res.writeHead(407, { 'Proxy-Authenticate': 'Basic realm="flow"', 'Content-Type': 'text/plain' }).end('Proxy authentication required.')
       return
     }
-    let url: URL
-    let to: { host: string; port: number }
-    try {
-      url = new URL(req.url!)
-      to = await this.where(url.hostname, Number(url.port || defaultPort(url.protocol)), false)
-    } catch (e) {
-      res.writeHead(e instanceof Refused ? e.status : 502, { 'Content-Type': 'text/plain' }).end(String((e as Error).message))
-      return
-    }
     const headers = { ...req.headers }
     delete headers['proxy-connection']
     delete headers['proxy-authorization']
-    const out = httpRequest({ host: to.host, port: to.port, method: req.method, path: `${url.pathname}${url.search}`, headers }, (up) => {
-      res.writeHead(up.statusCode ?? 502, up.headers)
-      up.pipe(res)
-    })
-    out.on('error', (e) => {
-      if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'text/plain' })
-      res.end(String(e.message))
-    })
-    req.pipe(out)
+    const failed = (e: unknown) => {
+      if (!res.headersSent) res.writeHead(e instanceof Refused ? e.status : 502, { 'Content-Type': 'text/plain' })
+      res.end(String((e as Error).message))
+    }
+    const send = async (again: boolean) => {
+      const url = new URL(req.url!)
+      const to = await this.where(url.hostname, Number(url.port || defaultPort(url.protocol)), false, again)
+      const out = httpRequest({ host: to.host, port: to.port, method: req.method, path: `${url.pathname}${url.search}`, headers }, (up) => {
+        res.writeHead(up.statusCode ?? 502, up.headers)
+        up.pipe(res)
+      })
+      out.on('error', (e) => (to.forward && !again && refused(e) ? void send(true).catch(failed) : failed(e)))
+      // The body only once it is connected: a request nothing took still has its body to send again.
+      const body = () => (req.destroyed ? out.destroy() : req.pipe(out))
+      out.on('socket', (s) => (s.connecting ? s.once('connect', body) : body()))
+    }
+    await send(false).catch(failed)
   }
 
-  /** Where a CONNECT or an upgrade may go, or the status line that refuses it. */
-  private async tunnelTarget(req: IncomingMessage, host: string, port: number): Promise<{ host: string; port: number } | string> {
+  /** The connection a CONNECT or an upgrade may have, or the status line that refuses it. */
+  private async tunnelTarget(req: IncomingMessage, host: string, port: number): Promise<Socket | string> {
     if (!this.authorized(req)) return 'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="flow"\r\n\r\n'
     try {
-      return await this.where(host, port, true)
+      const to = await this.where(host, port, true)
+      return await dial(to).catch(async (e) => {
+        if (!to.forward || !refused(e)) throw e
+        return dial(await this.where(host, port, true, true))
+      })
     } catch (e) {
       return e instanceof Refused ? 'HTTP/1.1 403 Forbidden\r\n\r\n' : 'HTTP/1.1 502 Bad Gateway\r\n\r\n'
     }
@@ -194,15 +206,10 @@ export class SlotProxy {
 
   private async tunnel(req: IncomingMessage, socket: Duplex, head: Buffer) {
     const [host, portText] = splitHostPort(req.url ?? '')
-    const to = await this.tunnelTarget(req, host, Number(portText || 443))
-    if (typeof to === 'string') return void socket.end(to)
-    const up = connect(to.port, to.host, () => {
-      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-      if (head.length) up.write(head)
-      up.pipe(socket)
-      socket.pipe(up)
-    })
-    this.track(up, socket)
+    socket.on('error', () => socket.destroy())
+    const up = await this.tunnelTarget(req, host, Number(portText || 443))
+    if (typeof up === 'string') return void socket.end(up)
+    this.join(up, socket, 'HTTP/1.1 200 Connection Established\r\n\r\n', head)
   }
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
@@ -214,22 +221,18 @@ export class SlotProxy {
       socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
       return
     }
-    const to = await this.tunnelTarget(req, url.hostname, Number(url.port || defaultPort(url.protocol)))
-    if (typeof to === 'string') return void socket.end(to)
-    const up = connect(to.port, to.host, () => {
-      const lines = [`${req.method} ${url.pathname}${url.search} HTTP/1.1`]
-      for (let i = 0; i < req.rawHeaders.length; i += 2) {
-        if (!/^proxy-/i.test(req.rawHeaders[i])) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`)
-      }
-      up.write(`${lines.join('\r\n')}\r\n\r\n`)
-      if (head.length) up.write(head)
-      up.pipe(socket)
-      socket.pipe(up)
-    })
-    this.track(up, socket)
+    const up = await this.tunnelTarget(req, url.hostname, Number(url.port || defaultPort(url.protocol)))
+    if (typeof up === 'string') return void socket.end(up)
+    const lines = [`${req.method} ${url.pathname}${url.search} HTTP/1.1`]
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      if (!/^proxy-/i.test(req.rawHeaders[i])) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`)
+    }
+    up.write(`${lines.join('\r\n')}\r\n\r\n`)
+    this.join(up, socket, '', head)
   }
 
-  private track(up: Socket, socket: Duplex) {
+  /** The two ends of a tunnel joined, `first` said to the client; one ending ends the other. */
+  private join(up: Socket, socket: Duplex, first: string, head: Buffer) {
     this.sockets.add(up)
     const end = () => {
       up.destroy()
@@ -242,6 +245,12 @@ export class SlotProxy {
       socket.destroy()
     })
     socket.on('close', () => up.destroy())
+    // The client can have left while the connection was made.
+    if (socket.destroyed) return void up.destroy()
+    if (first) socket.write(first)
+    if (head.length) up.write(head)
+    up.pipe(socket)
+    socket.pipe(up)
   }
 
   dispose() {
@@ -250,6 +259,17 @@ export class SlotProxy {
     this.server?.close()
     this.server = null
   }
+}
+
+/** A connection to `to`, once it is made. */
+function dial(to: Hop): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const s = connect(to.port, to.host, () => {
+      s.off('error', reject)
+      resolve(s)
+    })
+    s.once('error', reject)
+  })
 }
 
 function splitHostPort(text: string): [string, string] {
@@ -283,8 +303,12 @@ export class SshResolver implements PreviewResolver {
     this.closedHandlers.push(f)
   }
 
-  private route: Route = async (host, port, tunnel) => {
-    if (isLoopback(host)) return this.mapped.has(port) ? this.ssh.forward(this.machine, port) : 'refuse'
+  private route: Route = async (host, port, tunnel, again) => {
+    if (isLoopback(host)) {
+      if (!this.mapped.has(port)) return 'refuse'
+      // A page is hundreds of requests: each goes to the forward as it is, which is checked only when nothing took one.
+      return (again ? null : this.ssh.localPort(this.machine, port)) ?? this.ssh.forward(this.machine, port)
+    }
     // Elsewhere (an outside sign-in) as it is; a tunnel only ever goes to the app.
     return tunnel ? 'refuse' : 'direct'
   }

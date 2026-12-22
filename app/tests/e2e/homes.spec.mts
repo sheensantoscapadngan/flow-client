@@ -43,7 +43,8 @@ test.beforeAll(async () => {
     const url = new URL(req.url ?? '/', 'http://x')
     calls.push(`${req.method} ${url.pathname}`)
     const send = (code: number, body: unknown) => {
-      res.writeHead(code, { 'Content-Type': 'application/json' })
+      // Flow home keeps no connection, so every call goes through the forward anew.
+      res.writeHead(code, { 'Content-Type': 'application/json', Connection: 'close' })
       res.end(JSON.stringify(body))
     }
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: 'unauthorized' })
@@ -119,4 +120,19 @@ test('the machine’s card opens from its own home, its head says where it runs,
   // The cursor is saved (debounced) in the user data folder, per machine.
   const file = join(dir, 'user-data', 'machine-cursors.json')
   await expect.poll(() => existsSync(file) && JSON.parse(readFileSync(file, 'utf8'))[HOST]?.['gpu-search'], { timeout: 10_000 }).toBe(3)
+})
+
+test('a forward lost while the connection stays up is put back by itself: the open card reads on, with nothing left to say', async () => {
+  const master = readFileSync(join(dir, 'ssh', `master-${HOST}`), 'utf8')
+  // The stand-in ssh stops listening on the forward and keeps the connection.
+  const deaf = join(dir, 'ssh', `deaf-${HOST}`)
+  writeFileSync(deaf, '')
+  await expect.poll(() => existsSync(deaf), { timeout: 5_000 }).toBe(false)
+  calls.length = 0
+  await expect.poll(() => calls.includes('GET /api/tasks/gpu-search'), { timeout: 20_000 }).toBe(true)
+  await expect(page.getByTestId('card-offline')).toHaveCount(0)
+  // On the same connection, and the app's log says what happened without naming the machine.
+  expect(readFileSync(join(dir, 'ssh', `master-${HOST}`), 'utf8')).toBe(master)
+  const lines = readFileSync(join(dir, 'user-data', 'logs', 'main.log'), 'utf8').split('\n').filter((l) => l.includes('[connection]'))
+  expect(lines).toEqual([expect.stringMatching(/A forward was lost while its connection stayed up, \d+ s after it was placed \(ssh still listed it\): put back on the same port\.$/)])
 })

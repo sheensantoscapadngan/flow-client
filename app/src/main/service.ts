@@ -100,7 +100,8 @@ export class ServiceSource implements DataSource {
   busy = false
 
   /** `endpoint`: where the service is when it is not this Mac's flow home (another machine's, through an SSH
-   * forward); `fresh` asks again after the first connect (it restarted, or its token changed). */
+   * forward); `fresh` asks again after the first connect (it restarted, or its token changed). Its port is read at
+   * each request, since a forward can move. */
   constructor(private flow: string, private endpoint?: (fresh: boolean) => Promise<Endpoint>) {}
 
   /** Starts (or finds) the service. Throws ServiceUnavailable when this flow has no app API. Callers at the same time
@@ -136,7 +137,8 @@ export class ServiceSource implements DataSource {
       } catch (e) {
         throw new ServiceUnavailable(String((e as Error)?.message ?? e))
       }
-      // Not retried: a forward that does not answer would reconnect forever.
+      // Not retried: the endpoint comes with a forward just checked, and put back if it was lost (ssh.ts), so no answer
+      // here is Flow's own, and trying again would reconnect forever.
       const probe = await this.request('/api/machine', {}, false).catch(() => null)
       drop(probe)
       if (!probe?.ok) throw new ServiceUnavailable(probe ? `flow's app API answered ${probe.status}` : "Can't reach Flow on that machine.")
