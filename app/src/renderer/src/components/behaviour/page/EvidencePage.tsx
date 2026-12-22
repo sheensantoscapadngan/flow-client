@@ -27,6 +27,7 @@ import { displayText } from '../../../../../shared/display'
 import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
+import { Near } from '../../../ui/near'
 import { ProofRunTests, useProof } from '../../record/Evidence'
 import { useReadMarks } from '../../record/ReadMark'
 import { peekFocus, scroller, takeFocus, watchFocus } from '../../record/store'
@@ -153,7 +154,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
             {(page.action.frames.length ? page.action.frames : action.frames).map((f, i) => (
               <li key={i} className="w-[200px] flex-none">
                 <button type="button" onClick={() => openItem(action.key)} className="flex w-full cursor-pointer flex-col gap-1 rounded-md p-0 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60" data-testid="action-frame">
-                  <span className="block aspect-[16/10] w-full overflow-hidden rounded-md border border-border"><FrameView task={task} f={f} /></span>
+                  <Near fixed className="aspect-[16/10] w-full overflow-hidden rounded-md border border-border"><FrameView task={task} f={f} /></Near>
                   <span className="line-clamp-2 text-[12px] text-muted">{displayText(f.caption)}</span>
                 </button>
               </li>
@@ -169,7 +170,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
               <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
                 className={cn('flex min-w-0 cursor-pointer items-start gap-3 p-3 text-left outline-none transition-[background-color,opacity] duration-150 first:rounded-t-[10px] last:rounded-b-[10px] hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60',
                   (at?.key === r.key || lit(r) === 'on') && 'bg-hover', lit(r) === 'off' && 'opacity-50')}>
-                <span className="block aspect-[16/10] w-36 flex-none overflow-hidden rounded-md border border-border"><Cover task={task} f={r.frames[0] ?? null} /></span>
+                <Near fixed className="aspect-[16/10] w-36 flex-none overflow-hidden rounded-md border border-border"><Cover task={task} f={r.frames[0] ?? null} /></Near>
                 <span className="flex min-w-0 flex-1 flex-col gap-1 text-[13px]">
                   <span className="font-medium" data-testid="item-title">{displayText(r.title)}</span>
                   <span data-testid="item-saw"><span className="text-muted">Saw: </span>{displayText(r.seen)}</span>
@@ -198,7 +199,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
               <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
                 className={cn('flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-[10px] border border-border bg-surface p-0 text-left outline-none transition-[border-color,opacity] duration-150 hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/60',
                   (at?.key === r.key || lit(r) === 'on') && 'border-ring', lit(r) === 'off' && 'opacity-50')}>
-                <span className="block aspect-[16/10] w-full overflow-hidden border-b border-border"><Cover task={task} f={r.frames[0] ?? null} /></span>
+                <Near fixed className="aspect-[16/10] w-full overflow-hidden border-b border-border"><Cover task={task} f={r.frames[0] ?? null} /></Near>
                 <span className="flex min-h-[3.5rem] flex-col gap-1 px-2.5 py-2">
                   <span className="line-clamp-2 text-[13px] leading-snug" data-testid="item-title">{displayText(r.title)}</span>
                   <Marks row={r} changed={changed(r)} shows={shiftMark(page, r)} />
@@ -270,7 +271,7 @@ function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: Page
                 <>
                   <span />
                   <span className="mt-1 block aspect-[16/7] w-full max-w-[640px] overflow-hidden rounded-md border border-border" data-testid="shift-seen">
-                    <FrameView task={task} f={s.seen} />
+                    <Near fixed className="size-full"><FrameView task={task} f={s.seen} /></Near>
                   </span>
                 </>
               )}

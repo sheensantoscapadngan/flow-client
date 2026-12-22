@@ -7203,9 +7203,22 @@ Never seen running is never a fault or a finding: what was only read in the code
   (shared/page.ts `rowMedia`). One component does this everywhere a recording is the proof of what is open
   (components/Media.tsx `Recording`: the item's detail, a check's pictures, Your step's details), so none puts it
   behind a click again. Page weight: its box has a video's shape from the start, so nothing below it moves when it
-  loads, and the player is made only once its box is on screen, reading the file's length and first frame (`preload`
-  metadata) until it plays: a page of recordings reads only the ones scrolled to. Lists keep the small poster.
-  Tests: `app/tests/unit/page.test.ts`, `app/tests/e2e/evidence-page.spec.mts`.
+  loads, and the player is made only once its box is near the part in view (below), reading the file's length and
+  first frame (`preload` metadata) until it plays: a page of recordings reads only the ones scrolled near. Lists keep
+  the small poster. Tests: `app/tests/unit/page.test.ts`, `app/tests/e2e/evidence-page.spec.mts`.
+- **A page of many is light** (0.5.9). A page of dozens of recordings, pictures and requests shows its structure at
+  once and takes a click at any moment. Each heavy thing (a terminal recording, a picture, a request and its answer,
+  a video's player) is made only near the part in view: what is in view first, then what is within half a screen of
+  it, one at a time, each in a slice of the main thread of its own, so no single task holds the window however many
+  there are; once made it stays. Until its turn it is its box, at its size, shaded. One helper does this for every
+  frame on the page and in the detail and for `Recording` (`ui/near.tsx`: `Near`, `useNear`). A tile holds its thing
+  in a contained box (`contain: strict`), so a terminal measuring its letters lays out that box alone, never the page.
+  Coming back draws nothing again: Back from an item shows the page that stayed, hidden, while the item was open, at
+  its scroll, with no frame made or file read again; a tab or a card left and come back to shows the page from what
+  was read (the recordings from memory), its frames filling in near the view. Before, a page of 52 items held the
+  window for seconds on every open and every Back, sometimes until it crashed: every recording was made at once, and
+  the tab's `:has()` rule made each of a terminal's letter measurements look through the whole tab. Tests:
+  `app/tests/unit/near.test.ts`.
 - **A seen failure is decided on its row.** A finding a broken row shows (`claimed_findings`, and each broken row's own
   `finding`) is decided in that row's detail with Comment on it, Drop it and Ask, by the Findings tab's own code
   (`FindingChoices`); the Findings tab (reviews) and Decisions (builds, `shared/rungate.ts` `buildFindings`) leave it

@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { posterOf } from '../../../shared/page'
 import { cn } from '../ui/cn'
+import { useNear } from '../ui/near'
 import { isFlat } from '../ui/shot'
 
 /** A recording, whether or not the caller said so: some callers pass only its address (a .webm from the test pass). */
@@ -103,8 +104,9 @@ export function OpenableImage({ src, alt, className, testid, label = 'Open the s
  * beside it, bin/flow video_poster) or its first frame, the first thing its detail shows. Every place that shows a
  * recording this way uses this, so none puts it behind a click. It never plays by itself, unless the person asked to
  * watch it (`play`: "Watch the recording" opened the detail). Page weight: its box keeps a video's shape from the start,
- * so nothing below moves when it loads, and the player is made only once the box is on screen, reading the file's
- * length and first frame (preload metadata) until it plays; a page of recordings reads only those scrolled to.
+ * so nothing below moves when it loads, and the player is made only once the box is near the part in view
+ * (ui/near.tsx), reading the file's length and first frame (preload metadata) until it plays; a page of recordings
+ * reads only those scrolled near.
  */
 export function Recording({ src, play = false, label, className, testid = 'recording' }: {
   src: string
@@ -115,15 +117,7 @@ export function Recording({ src, play = false, label, className, testid = 'recor
   testid?: string
 }) {
   const box = useRef<HTMLDivElement>(null)
-  const [shown, setShown] = useState(play)
-  useEffect(() => {
-    const el = box.current
-    if (shown || !el) return
-    if (typeof IntersectionObserver === 'undefined') return void setShown(true)
-    const seen = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setShown(true))
-    seen.observe(el)
-    return () => seen.disconnect()
-  }, [shown])
+  const shown = useNear(box, play)
   return (
     <div ref={box} className={cn('relative aspect-video w-full flex-none overflow-hidden rounded-md border border-border bg-black', className)}
       data-testid={testid} data-shown={shown}>

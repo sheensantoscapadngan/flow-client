@@ -20,6 +20,7 @@ import { fileUrl } from '../../../api'
 import { Badge, type Tone } from '../../../ui/badge'
 import { Button } from '../../../ui/button'
 import { cn } from '../../../ui/cn'
+import { Near } from '../../../ui/near'
 import { MediaViewer, Recording, type Zoomed } from '../../Media'
 import { RetestLink } from '../../record/Retest'
 import { ShowItSlot } from '../../record/ShowIt'
@@ -221,7 +222,7 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
       <div className={cn('flex w-full flex-col gap-3', FRAME_MAX)} data-testid="pane-frames">
         {frames.map((f, i) => (
           <figure key={i} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
-            <FrameView task={task} f={f} size="full" onOpen={open} className={isPicture(f) ? undefined : 'rounded-md border border-border'} />
+            <Near><FrameView task={task} f={f} size="full" onOpen={open} className={isPicture(f) ? undefined : 'rounded-md border border-border'} /></Near>
             {f.caption && <figcaption className="text-[12px] text-muted">{displayText(f.caption)}</figcaption>}
           </figure>
         ))}

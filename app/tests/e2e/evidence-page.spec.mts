@@ -73,6 +73,11 @@ async function settled() {
       if (!img.complete) await new Promise((r) => ((img.onload = r), (img.onerror = r)))
     }
   })
+  // Every frame in view has drawn: each mounts once it is near the part in view (ui/near.tsx).
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-near="waiting"]')].every((el) => {
+    const r = el.getBoundingClientRect()
+    return r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth
+  }))
   await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))))
 }
 
@@ -609,6 +614,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.screenshot({ path: join(shots, `evidence-cast-change-${theme}.png`) })
     // The tile: both terminals, their last screen at once, nothing to press.
     const tile = item('scenario:T1').locator('[data-testid="frame"][data-kind="cast"]')
+    await item('scenario:T1').scrollIntoViewIfNeeded()
     await expect(tile).toHaveAttribute('data-pair', 'true')
     const [before, after] = [tile.locator('[data-side="before"]'), tile.locator('[data-side="after"]')]
     await expect(before.getByTestId('cast-screen')).toHaveAttribute('data-ready', 'true')
