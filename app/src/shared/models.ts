@@ -26,7 +26,7 @@ export interface ModelsRole {
   group?: string | null
   label: string
   hint: string
-  /** What this machine's settings say, or null: a step follows its group, a group is Flow's pick. */
+  /** What this machine's settings say, or null: a step follows its group, a group what the engine chooses for it. */
   set: ModelSpec | null
   /** What runs today: `source` stage | role (the step is set) | group (its group is) | flow. Null for the second look
    * where it is off, or where no other model than the checker's is set up. */
@@ -171,6 +171,12 @@ export function modelWords(spec: ModelSpec, view: ModelsView): string {
 const sameModel = (a: ModelSpec | null | undefined, b: ModelSpec | null | undefined) =>
   Boolean(a && b) && a!.runner === b!.runner && (a!.model || null) === (b!.model || null)
 
+/** Whether a row with nothing set on it runs on what its group runs on. */
+function followsGroup(r: ModelsRole, view: ModelsView): boolean {
+  const group = r.group ? view.roles.find((x) => x.id === r.group) : null
+  return Boolean(group && !r.second && (!r.pick || sameModel(r.pick, group.effective)))
+}
+
 /** What one group or step shows (design.md section 33): what runs, set or not. */
 export interface ModelRow {
   id: string
@@ -182,11 +188,12 @@ export interface ModelRow {
   words: string
   /** What runs: the tool and model; null where nothing does. */
   runs: ModelSpec | null
-  /** Set here, rather than Flow's pick or its group's. */
+  /** Set here, rather than what it runs on by itself. */
   chosen: boolean
-  /** The first choice in its list, back to what it follows: "Same as Checks the work", or "Flow's pick" (a group, or a
-   * step for which Flow picks another model than its group's), and what that is. */
-  back: { label: string; words: string }
+  /** For a step that follows its group: the first choice in its list, "Same as Checks the work", and what that is. Null on
+   * a group, and on a step that runs on another model than its group's by itself: there the list ticks what runs, and
+   * picking what it runs on by itself puts it back (patchFor). */
+  back: { label: string; words: string } | null
   second: boolean
   /** The efforts the tool takes, and the one set ('' for auto; `auto`: what that is today, when Flow says). */
   efforts: string[]
@@ -204,7 +211,7 @@ export interface ModelRow {
 
 export function modelRow(r: ModelsRole, view: ModelsView): ModelRow {
   const group = r.group ? view.roles.find((x) => x.id === r.group) ?? null : null
-  // Set to a model that can't run (the second look on what already checks), Flow's pick runs: the row says what runs.
+  // Set to a model that can't run (the second look on what already checks), another one runs: the row says what runs.
   const runs = r.off ? null : r.effective ?? r.set
   const tool = view.tools.find((t) => t.id === runs?.runner)
   const pick = r.pick ?? null
@@ -218,8 +225,7 @@ export function modelRow(r: ModelsRole, view: ModelsView): ModelRow {
     words: r.off ? 'Off' : runs ? modelWords(runs, view) : 'Needs a second AI tool',
     runs: runs ? { runner: runs.runner, model: runs.model ?? null, effort: runs.effort ?? null } : null,
     chosen,
-    back: { label: group && !r.second && (!pick || sameModel(pick, group.effective)) ? `Same as ${group.label}` : "Flow's pick",
-      words: pick ? modelWords(pick, view) : '' },
+    back: followsGroup(r, view) ? { label: `Same as ${group!.label}`, words: pick ? modelWords(pick, view) : '' } : null,
     second: Boolean(r.second),
     efforts: runs ? tool?.efforts ?? [] : [],
     effort: kept ? r.set?.effort ?? '' : '',
@@ -250,15 +256,15 @@ export interface ModelOption {
   current?: boolean
 }
 
-/** A row's list: back to what it follows first, untitled (and Off, for the second look), then each tool's models as the tool
- * offers them, narrowed by what is typed; last, a name no tool offers can be tried on each. A tool that isn't set up on the
- * machine offers nothing (`setUp`). */
+/** A row's list: first, untitled, the group a step follows (or Off, for the second look), then each tool's models as the tool
+ * offers them, narrowed by what is typed; last, a name no tool offers can be tried on each. What runs is ticked, whether it
+ * was set or not. A tool that isn't set up on the machine offers nothing (`setUp`). */
 export function modelOptions(row: ModelRow, view: ModelsView, query = ''): { title: string; options: ModelOption[]; setUp: ToolId | null }[] {
   const q = query.trim().toLowerCase()
   const hit = (...words: (string | null | undefined)[]) => !q || words.some((w) => w?.toLowerCase().includes(q))
-  const set = row.chosen ? row.runs : null
+  const now = row.chosen || !row.back ? row.runs : null
   const first: ModelOption[] = [
-    { key: 'back', label: row.back.label, ...(row.back.words ? { detail: row.back.words } : {}), current: !row.chosen },
+    ...(row.back ? [{ key: 'back', label: row.back.label, ...(row.back.words ? { detail: row.back.words } : {}), current: !row.chosen }] : []),
     ...(row.second ? [{ key: 'off', label: 'Off', detail: 'Bugs get one look', current: row.chosen && !row.runs }] : [])
   ].filter((o) => hit(o.label))
   const known = view.tools.some((t) => ready(t) && (t.offers ?? []).some((m) => m.id.toLowerCase() === q || m.name?.toLowerCase() === q))
@@ -267,12 +273,12 @@ export function modelOptions(row: ModelRow, view: ModelsView, query = ''): { tit
     ...view.tools.map((t) => {
       if (!ready(t)) return { title: t.title, options: [], setUp: q ? null : t.id }
       const offers = t.offers ?? t.models.map((id): ModelOffer => ({ id }))
-      const here = set?.runner === t.id
-      const own = here && set?.model && !offers.some((m) => m.id === set.model) ? [{ id: set.model } as ModelOffer] : []
+      const here = now?.runner === t.id
+      const own = here && now?.model && !offers.some((m) => m.id === now.model) ? [{ id: now.model } as ModelOffer] : []
       const options = [
-        ...(hit(t.title, 'default') ? [{ key: t.id, label: t.title, detail: 'Its own default model', current: here && !set?.model }] : []),
+        ...(hit(t.title, 'default') ? [{ key: t.id, label: t.title, detail: 'Its own default model', current: here && !now?.model }] : []),
         ...[...offers, ...own].filter((m) => hit(t.title, m.id, m.name, m.resolves)).map((m) => ({ key: `${t.id}:${m.id}`, label: modelName(m.id, t),
-          ...(offerNote(m) ? { detail: offerNote(m) } : {}), current: here && set?.model === m.id }))
+          ...(offerNote(m) ? { detail: offerNote(m) } : {}), current: here && now?.model === m.id }))
       ]
       return { title: t.title, options, setUp: null }
     }),
@@ -328,10 +334,15 @@ export function checkLine(c: ModelCheck): { text: string; tone: 'muted' | 'needs
 }
 
 /** What a change to one row sends: its new setting (null: back to what it follows), and, when it names a tool this
- * machine doesn't use yet, that tool added to the ones it uses (so its checks ask for it). */
-export function patchFor(view: ModelsView, id: string, choice: ModelChoice): ModelsPatch {
+ * machine doesn't use yet, that tool added to the ones it uses (so its checks ask for it). A row that follows no group
+ * says only what runs, so set to what it runs on by itself it is no setting at all: what looks the same is the same.
+ * `settled` false while another row's change is still being saved: what this one runs on by itself may move with it, so
+ * the choice is sent as it was made. */
+export function patchFor(view: ModelsView, id: string, choice: ModelChoice, settled = true): ModelsPatch {
   if (!choice || choice.runner === 'off') return { roles: { [id]: choice } }
   const clean = { runner: choice.runner, model: choice.model?.trim() || null, effort: choice.effort || null }
+  const r = view.roles.find((x) => x.id === id)
+  if (settled && r?.pick && !clean.effort && !followsGroup(r, view) && sameModel(clean, r.pick)) return { roles: { [id]: null } }
   return { roles: { [id]: clean }, ...(view.used.includes(clean.runner) ? {} : { tools: [...view.used, clean.runner] }) }
 }
 

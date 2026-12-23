@@ -122,7 +122,7 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
   const steps = groups.some((g) => g.steps.length)
   const item = (row: ModelRow, step: boolean) => (
     <ModelItem key={row.id} row={row} step={step} view={view} where={where} error={rowError?.id === row.id ? rowError.text : null}
-      onChange={(choice) => void save(row.id, patchFor(view, row.id, choice))} onCheck={check}
+      onChange={(choice) => void save(row.id, patchFor(view, row.id, choice, Object.keys(choices).every((id) => id === row.id)))} onCheck={check}
       onSetUp={onSetUp ? (tool) => void setUp(tool) : undefined} />
   )
   return (
@@ -199,7 +199,7 @@ function ModelItem({ row, step, view, where, error, onChange, onCheck, onSetUp }
         <div className="flex min-w-[200px] flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-baseline gap-2">
             <span className="font-medium">{row.label}</span>
-            {step && row.chosen && (
+            {step && row.chosen && row.back && (
               <Button variant="link" className="h-auto p-0 text-[12px] text-muted" onClick={() => pick('back')} data-testid="models-back">{row.back.label}</Button>
             )}
           </span>

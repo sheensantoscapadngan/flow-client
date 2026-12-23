@@ -6067,13 +6067,15 @@ boards' sign-in banner and a card's stop cover all three tools.
 
 **Models in Settings.** The AI tools on This Mac (set up, not signed in, not installed; used or not), then the three
 groups, one field each, always saying what runs ("Claude Code · Opus"; the tool alone where the model is its own
-choice). The field opens one list (`components/Picker.tsx`): back to Flow's pick first, then each tool's models by
-name, what a moving name stands for today under it; typing narrows it, and a name no tool offers can be tried on each
-tool set up here. A tool that isn't set up says so there, with Set up.
+choice). The field opens one list (`components/Picker.tsx`): each tool's models by
+name, what a moving name stands for today under it, and a tick on what runs, set or not. Nothing there is called Flow's
+pick: picking what a row runs on by itself is what puts it back (`patchFor`), so what looks the same is the same.
+Typing narrows the list, and a name no tool offers can be tried on each tool set up here. A tool that isn't set up says
+so there, with Set up.
 
 *Change a single step*, closed until asked for, lists every step under its group with its own field and its effort. A
 step that follows its group is quiet, and says what it runs on; one set on its own shows so, with "Same as Checks the
-work" beside its name to put it back, and the closed line counts them ("1 set on its own"). Its effort reads "Auto ·
+work" beside its name (and first in its list) to put it back, and the closed line counts them ("1 set on its own"). Its effort reads "Auto ·
 medium" while it is Flow's or the group's. A group's effort shows by its name there once the group is set. Efforts are
 only here: the three fields are the choice, and an effort is a detail of it. Only the second look can be Off.
 

@@ -18,9 +18,9 @@ const MACHINE_TOOLS: Record<string, Partial<Record<ToolId, { installed: boolean;
   'inference-2': { codex: { installed: true, signed_in: true } }
 }
 
-/** The engine's one rule (lib/flowrunners.py resolve): a step's own setting, else its group's, else Flow's pick, which
- * for the work is the main tool, for the checks another tool than the one that builds, for the small jobs the light
- * model of the work's tool, and for the second look another tool than the one that reviews the code, or none. */
+/** The engine's one rule (lib/flowrunners.py resolve): a step's own setting, else its group's, else the engine's own
+ * choice, which for the work is the main tool, for the checks another tool than the one that builds, for the small jobs
+ * the light model of the work's tool, and for the second look another tool than the one that reviews the code, or none. */
 function settle(view: ModelsView) {
   const role = (id: string) => view.roles.find((r) => r.id === id)!
   const here = TOOLS.filter((t) => view.used.includes(t) && view.tools.find((x) => x.id === t)?.installed)
@@ -28,7 +28,7 @@ function settle(view: ModelsView) {
   const work = role('default').set ?? { runner: here[0] ?? 'claude' }
   const light = (id: string, runner: ToolId) => from({ runner, ...(runner === 'claude' ? { model: 'sonnet', effort: id === 'small_checks' ? 'low' : 'xhigh' } : {}) }, 'flow')
   const checker = SECOND.find((t) => here.includes(t) && t !== (role('build').set ?? work).runner) ?? work.runner
-  const flow = (id: string) => id === 'default' ? from({ runner: work.runner }, 'flow')
+  const flow = (id: string) => id === 'default' ? from({ runner: here[0] ?? 'claude' }, 'flow')
     : id === 'code_review' ? from(checker === work.runner ? work : { runner: checker }, 'flow') : light('walkthrough', work.runner)
   for (const g of view.roles.filter((r) => !r.group)) {
     g.pick = flow(g.id)

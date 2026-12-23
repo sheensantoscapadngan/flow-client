@@ -98,13 +98,14 @@ test("Settings' Models: one field for each kind of work, and a single step on it
     await expect(steps).toHaveText('Change a single stepShow')
     await shot(app, page, 'this-mac')
 
-    // The list: back to Flow's pick, then each tool's own models by name, and the tool that isn't set up here.
+    // The list: each tool's own models by name, what runs ticked, and the tool that isn't set up here.
     let list = await open('default')
-    await expect(list.getByTestId('models-pick-section').locator('> div:first-child')).toHaveText([/^Flow's pick/, 'Claude Code', 'Codex', 'Gemini CLI'])
-    await expect(list.getByTestId('models-pick-option')).toHaveText(["Flow's pickClaude Code", 'Claude CodeIts own default model',
+    await expect(list.getByTestId('models-pick-section').locator('> div:first-child')).toHaveText(['Claude Code', 'Codex', 'Gemini CLI'])
+    await expect(list.getByTestId('models-pick-option')).toHaveText(['Claude CodeIts own default model',
       'OpusFollows the newest, now Opus 5.5', 'SonnetFollows the newest, now Sonnet 5.5', 'HaikuFollows the newest, now Haiku 5.5', 'FableFollows the newest, now Fable 5.2',
       'Opus 5claude-opus-5', 'Sonnet 5claude-sonnet-5', 'CodexIts own default model', 'GPT-5.5gpt-5.5', 'GPT-5.5 minigpt-5.5-mini'])
     await expect(list.getByLabel('Chosen')).toHaveCount(1)
+    await expect(list.getByTestId('models-pick-option').first().getByLabel('Chosen')).toBeVisible()
     await expect(list.getByTestId('models-pick-note')).toHaveText('Not set up')
     await shotOpen(app, page, 'model-list')
     await page.keyboard.press('Escape')
@@ -156,14 +157,16 @@ test("Settings' Models: one field for each kind of work, and a single step on it
 
     // The second look can be off, and only it.
     list = await open('second_look')
-    await expect(list.getByTestId('models-pick-option').nth(1)).toHaveText('OffBugs get one look')
-    await list.getByTestId('models-pick-option').nth(1).click()
+    await expect(list.getByTestId('models-pick-option').first()).toHaveText('OffBugs get one look')
+    await list.getByTestId('models-pick-option').first().click()
     await expect(words('second_look')).toHaveText('Off')
     await expect(effort('second_look')).toHaveCount(0)
     const lanes = page.getByTestId('lanes')
     await lanes.getByTestId('lanes-one-by-one').click()
     await expect(lanes.locator('[data-testid=lane][data-lane=review-bugs-codex]').getByTestId('lane-runs-on')).toHaveText('Turned off, under Models')
-    await row('second_look').getByTestId('models-back').click()
+    await expect(row('second_look').getByTestId('models-back')).toHaveCount(0)
+    await pick('second_look', 'claude')
+    await expect(row('second_look')).not.toHaveAttribute('data-set')
     await expect(words('second_look')).toHaveText('Claude Code')
     await expect(lanes.locator('[data-testid=lane][data-lane=review-bugs-codex]').getByTestId('lane-runs-on')).toHaveText('Runs on the second look: Claude Code')
 
@@ -196,8 +199,8 @@ test("Settings' Models: one field for each kind of work, and a single step on it
     await shotOpen(app, page, 'model-list-last')
     await page.keyboard.press('Escape')
 
-    // Back to Flow's pick, from the list.
-    await pick('code_review', 'back')
+    // Picking what it runs on by itself puts it back.
+    await pick('code_review', 'codex')
     await expect(words('code_review')).toHaveText('Codex')
     await expect(row('code_review')).not.toHaveAttribute('data-set')
     await expect(page.getByTestId('settings-not-everywhere')).toHaveCount(0)
@@ -250,7 +253,7 @@ test("Settings' Models follow the tool: a typed model is checked with it and sav
     await expect(row('default').getByTestId('models-pick-option').first()).toHaveText('FableFollows the newest, now Fable 5.2')
     await page.keyboard.press('Escape')
 
-    // A typed model the tool doesn't offer: said in plain words, and not saved (the row is still Flow's pick).
+    // A typed model the tool doesn't offer: said in plain words, and not saved (nothing is set on the row).
     await attempt('claude-typo-9')
     await expect(check).toHaveAttribute('data-state', 'unknown')
     await expect(check).toHaveText("Claude Code doesn't offer a model named claude-typo-9 to this account. Check the spelling, or pick one it offers. Not saved.")
