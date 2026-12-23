@@ -257,7 +257,7 @@ export interface NextContext {
   comments?: number
   /** The PR on GitHub: can it merge now, and if not why (lib/flowmerge.py). */
   merge?: { ready: boolean; why: string | null } | null
-  /** The PR merged or closed on GitHub, not cleaned up yet. */
+  /** The PR merged on GitHub and not cleaned up yet, or closed there without merging (closedView). */
   closed?: 'merged' | 'closed' | null
   /** It changes what lies under the screens (the walkthrough's What changed underneath). */
   underneath?: { database: boolean; api: boolean } | null
@@ -623,6 +623,23 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
  * pull request is one line of its list, with what it waits for and Cancel (shared/running.ts waitingRun).
  */
 export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | null = null): NextView {
+  const v = openNextView(s, ctx, ended)
+  return ctx.closed === 'closed' && !ended && !s.replan?.open ? closedView(v, 'Its pull request was closed without merging.', 'This change') : v
+}
+
+/**
+ * The panel of a card whose PR was closed without merging (design.md section 23): nothing ends by itself, so it says so
+ * and leads with Mark done. What it would lead with otherwise (Stop while Flow works on it, the comments to go through)
+ * is the button beside it, with its sentence as the first note when it asks something of the person.
+ */
+function closedView<A, V extends { state: NextState; says: string; notes: NextNote[]; primary: A | { kind: 'clean'; label: string } | null; secondary: A | null }>(
+  v: V, closed: string, card: string): V {
+  const says = v.state === 'running' ? `${v.says} ${closed}` : `${closed} ${card} stays here until you mark it done.`
+  const asked: NextNote[] = v.state === 'needs_you' || v.state === 'stopped' ? [{ text: stripEnd(v.says) }] : []
+  return { ...v, says, notes: [...asked, ...v.notes], primary: { kind: 'clean', label: 'Mark done' }, secondary: v.state === 'running' ? v.secondary ?? v.primary : v.primary ?? v.secondary }
+}
+
+function openNextView(s: TaskStatus, ctx: NextContext, ended: string | null): NextView {
   if (ended) return changeNextView(s, ctx, ended)
   const v = withLast(changeNextView(s, ctx, ended), s, ctx.plainError)
   const pr = runs(s).find((r) => r.command === 'pr')
@@ -834,7 +851,7 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
         primary: { kind: 'action', label: 'Open the pull request', action: 'finish' }, secondary: prove }
     }
     case 'in_review': {
-      if (ctx.closed) return { ...base, state: 'ready', notes, says: `${ctx.closed === 'merged' ? 'Merged' : 'Closed'} on GitHub. Clean up its worktree and test files; the record stays.`, primary: { kind: 'clean', label: 'Clean up' } }
+      if (ctx.closed === 'merged') return { ...base, state: 'ready', notes, says: 'Merged on GitHub. Mark it done to remove its worktree and test files; the record stays.', primary: { kind: 'clean', label: 'Mark done' } }
       if (ctx.merge?.ready) return { ...base, state: 'ready', notes, says: 'Approved, checks pass, no conflicts.', primary: { kind: 'merge', label: 'Merge' }, secondary: prLink(s) }
       const why = ctx.merge?.why ? ` ${stripEnd(ctx.merge.why)}.` : ''
       // Conflicts with its base branch hold the merge up: Flow resolves them here, in one click (design.md section 36).
@@ -890,11 +907,13 @@ export interface ReviewNextView {
  * A review page's Next panel (design.md section 24), in the same four states as a change's: what Flow is doing, the
  * one thing the person does next on the pull request, or what it waits for. It never posts: each comment and reply
  * goes up from its own Post on Comments, so the panel says what is left to look at and leads there. `merge` and
- * `closed` are the review's end, when the person can merge it or GitHub merged it.
+ * `closed` are the review's end, when the person can merge it, GitHub merged it, or it was closed without merging.
  */
 export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: ReviewNextContext = {}, ended: string | null = null): ReviewNextView {
   const view = reviewStepView(s, v, ctx, ended)
-  return ended ? view : withLast(view, s, ctx.plainError)
+  if (ended) return view
+  const last = withLast(view, s, ctx.plainError)
+  return ctx.closed === 'closed' ? closedView(last, 'The pull request was closed without merging.', 'This review') : last
 }
 type ReviewNextContext = NonNullable<Parameters<typeof reviewStepView>[2]>
 
@@ -967,7 +986,7 @@ function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
     }
     return { ...base, state, says, primary: retry, ...fixStopped(st, retry) }
   }
-  if (ctx.closed) return { ...base, state: 'ready', says: `${ctx.closed === 'merged' ? 'Merged' : 'Closed'} on GitHub. Mark it done to remove its worktree and test files; the record stays.`, primary: { kind: 'clean', label: 'Mark done' } }
+  if (ctx.closed === 'merged') return { ...base, state: 'ready', says: 'Merged on GitHub. Mark it done to remove its worktree and test files; the record stays.', primary: { kind: 'clean', label: 'Mark done' } }
 
   // The review's stops (bin/flow review_status): one that holds it is the sentence; one that does not is a note. No way
   // to run the app is the page's own line in the panel, with Set up and Not needed.

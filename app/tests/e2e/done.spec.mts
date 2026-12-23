@@ -5,7 +5,8 @@
 // done right away; the cleanup shows its steps, then one quiet line; a worktree with work not pushed stays until
 // Delete anyway (a second confirm); Reopen takes a change out of Done before a merge. A done change offers no more
 // stage work: no Next panel, nothing of it in ⌘K or ⋯ that needs its worktree, every step ticked, and nothing counted
-// as waiting. Views go to docs/ux/done-*.png in light and dark.
+// as waiting. Mark done on a card Flow works on says what it stops first, in a confirm that can be closed meanwhile; a PR
+// closed without merging leaves its card on the board, with Mark done leading. Views go to docs/ux/done-*.png in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,7 +20,9 @@ const PLAN = {
   'members-csv': 'unpushed',
   'average-empty-lists': 'waiting',
   'review-csv-import': 'merged',
-  'review-dark-mode': 'cannot'
+  'review-dark-mode': 'cannot',
+  'review-search-filters': 'stops',
+  'review-billing-retries': 'closed'
 }
 let app: ElectronApplication
 let page: Page
@@ -301,4 +304,40 @@ test('a review merged on GitHub offers Mark done right away; one the person cann
   await page.getByTestId('more').click()
   await expect(page.getByTestId('menu-mark-done')).toBeVisible()
   await page.keyboard.press('Escape')
+})
+
+test('Mark done while Flow works on the card says what it stops, and can be closed while it goes on', async () => {
+  await open('review', 'Add filters to search')
+  await expect(page.getByTestId('next')).toHaveAttribute('data-state', 'running')
+  await page.getByTestId('more').click()
+  await page.getByTestId('menu-mark-done').click()
+  await expect(dialog()).toContainText('Flow then stops what it is doing on it and removes its worktree')
+  await dialog().getByTestId('finish-ok').click()
+  await expect(dialog().getByTestId('finish-progress')).toHaveText('Stopping the review…')
+  await shot('stopping')
+  // Closed: the work goes on, the card says where it is, and a toast says how it ended.
+  await expect(dialog().getByTestId('finish-close')).toBeEnabled()
+  await dialog().getByTestId('finish-close').click()
+  await expect(dialog()).toHaveCount(0)
+  await expect(strip()).toContainText('Removing the stack… 2 of 4', { timeout: 15_000 })
+  await expect(page.getByTestId('toast')).toContainText('Done. Removed the worktree', { timeout: 15_000 })
+  await expectDone(/^Marked done/)
+})
+
+test('a PR closed without merging leaves its card on the board until Mark done, which leads', async () => {
+  await page.getByTestId('nav-review').click()
+  await expect(tile('Retry failed card payments')).toHaveCount(1)
+  await open('review', 'Retry failed card payments')
+  await expect(strip()).toHaveCount(0)
+  const next = page.getByTestId('next')
+  await expect(next.getByTestId('next-says')).toHaveText('The pull request was closed without merging. This review stays here until you mark it done.')
+  await expect(next.getByTestId('primary')).toHaveText('Mark done')
+  await shot('closed')
+  await next.getByTestId('primary').click()
+  await expect(dialog().getByTestId('still-open')).toHaveCount(0)
+  await dialog().getByTestId('finish-ok').click()
+  await expect(dialog()).toHaveCount(0, { timeout: 15_000 })
+  await expectDone(/^Closed/)
+  await page.getByTestId('nav-review').click()
+  await expect(tile('Retry failed card payments')).toHaveCount(0)
 })

@@ -4,12 +4,14 @@
 //   waiting   open, waiting for an approval (no strip; Mark done in ⋯ says it stays open, and why)
 //   cannot    open on a review the person can't merge in: no Merge, the card waits for GitHub
 //   merged    merged on GitHub, not cleaned up yet: Mark done right away
+//   closed    closed on GitHub without merging: it stays on its board until Mark done
+//   stops     open, waiting for an approval, with Flow at work on it: Mark done stops that first
 //   unpushed  open, ready; its cleanup keeps the worktree (2 commits not pushed) until Delete anyway
 //   done      already done: the quiet line
 // Unset, a demo card's PR can merge when its details say approved, checks passing and no conflicts, and otherwise waits.
 import type { StreamLine, TaskStatus } from '../shared/types'
 
-type Plan = 'ready' | 'waiting' | 'cannot' | 'merged' | 'unpushed' | 'done'
+type Plan = 'ready' | 'waiting' | 'cannot' | 'merged' | 'closed' | 'stops' | 'unpushed' | 'done'
 type Raw = Record<string, unknown>
 
 /** An unplanned card's PR: ready when its details say approved, checks passing and no conflicts. */
@@ -57,7 +59,7 @@ export class DemoDone {
 
   constructor(private speed = 1) {
     for (const [name, plan] of plans())
-      this.cards.set(name, { plan, pr: plan === 'merged' || plan === 'done' ? 'merged' : 'open',
+      this.cards.set(name, { plan, pr: plan === 'merged' || plan === 'done' ? 'merged' : plan === 'closed' ? 'closed' : 'open',
         done: plan === 'done' ? doneView('merged', false, false, 2 * 3600) : null, cleared: new Set() })
   }
 
@@ -115,6 +117,13 @@ export class DemoDone {
   }
 
   private async cleanup(c: Ending, why: string, force: boolean, onLine: (l: StreamLine) => void) {
+    if (c.plan === 'stops') {
+      // What ran on it is stopped before the first step (lib/flowres.py ended).
+      const label = 'Stopping the review'
+      c.done = { state: 'running', why, step: { n: 0, of: STEPS.length, label, name: 'stop' }, line: null, kept: null, can_force: false, worktree_removed: false, browser: [], error: null }
+      onLine({ type: 'flow', event: 'stopping', label })
+      await this.wait(3000)
+    }
     for (const [i, label] of STEPS.entries()) {
       const step = { n: i + 1, of: STEPS.length, label }
       c.done = { state: 'running', why, step, line: null, kept: null, can_force: false, worktree_removed: false, browser: [], error: null }
@@ -137,6 +146,7 @@ export class DemoDone {
     const c = this.card(name)
     if (c.pr === 'merged') throw new Error('It is merged; a follow-up is a new change.')
     c.done = null
+    c.plan = c.plan === 'stops' ? 'waiting' : c.plan
   }
 
   browserCleared(name: string, stack: string, slot: number) {

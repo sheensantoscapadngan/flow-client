@@ -1,13 +1,15 @@
 // A card's end (design.md section 23): Done means merged. The person merges from the app when GitHub says they can
-// (`flow merge`), or marks the card done; either way, and when GitHub reports the PR merged or closed by anyone, Flow
-// cleans up after the card (`flow done`, lib/flowdone.py): the stack, test files, the worktree and its branch. The
-// record stays. No Node, no DOM: unit-tested.
+// (`flow merge`), or marks the card done; either way, and when GitHub reports the PR merged by anyone, Flow stops what it
+// runs on the card, then cleans up after it (`flow done`, lib/flowdone.py): the stack, test files, the worktree and its
+// branch. The record stays. A PR closed without merging ends nothing by itself: the card goes on until it is marked
+// done. No Node, no DOM: unit-tested.
 import type { PrRef, TaskSummary } from './types'
 
 export interface DoneView {
   state: 'running' | 'done' | 'failed'
   why: 'merged' | 'closed' | 'marked' | null
-  /** While it runs: the step, as "Removing the stack… 2 of 4". */
+  /** While it runs: the step, as "Removing the stack… 2 of 4"; `n` 0 while what ran on the card is being stopped, before
+   * the first step ("Stopping the review…"). */
   step: { n: number; of: number; label: string } | null
   /** What was removed and the space freed, in one quiet line. */
   line: string | null
@@ -62,7 +64,7 @@ export function toDone(raw: unknown): DoneView | null {
   return {
     state,
     why: r.why === 'merged' || r.why === 'closed' || r.why === 'marked' ? r.why : null,
-    step: step && num(step.n) && num(step.of) ? { n: num(step.n)!, of: num(step.of)!, label: str(step.label) ?? 'Cleaning up' } : null,
+    step: step && num(step.n) !== null && num(step.of) ? { n: num(step.n)!, of: num(step.of)!, label: str(step.label) ?? 'Cleaning up' } : null,
     line: str(r.line),
     kept: str(r.kept),
     canForce: r.can_force === true,
@@ -99,9 +101,10 @@ export function prsClosed(pr: PrRef | null | undefined, repos?: { pr?: PrRef | n
   return [...seen.values()].every((s) => s === 'merged') ? 'merged' : 'closed'
 }
 
-/** A card is in Done once its PRs are merged or closed, or the person marked it done (its cleanup has started). */
+/** A card is in Done once every PR it has is merged, or the person marked it done (its cleanup has started). One closed
+ * without merging is as live as before: it stays on the board, with Mark done offered. */
 export function isDone(t: Pick<TaskSummary, 'pr' | 'repos' | 'done'>): boolean {
-  return Boolean(t.done) || prsClosed(t.pr, t.repos) !== null
+  return Boolean(t.done) || prsClosed(t.pr, t.repos) === 'merged'
 }
 
 /** The card's folder is there to work in: until its cleanup starts, however its PR ended, and after one that kept the
@@ -115,7 +118,7 @@ export type EndOffer =
   | { kind: 'none' }
   /** The PR is open: Merge when ready (and, on a review, when the person can), else the line saying what is missing. */
   | { kind: 'open' }
-  /** Merged or closed on GitHub, not cleaned up yet: Mark done right away. */
+  /** Merged on GitHub and not cleaned up yet, or closed there without merging: Mark done right away. */
   | { kind: 'closed'; state: 'merged' | 'closed' }
   | { kind: 'done' }
 
@@ -137,10 +140,11 @@ export function endWords(t: Pick<TaskSummary, 'pr' | 'repos' | 'done'>, ago: (at
   return [why === 'merged' ? 'Merged' : 'Closed', at].filter(Boolean).join(' ')
 }
 
-/** The running cleanup's words: "Removing the stack… 2 of 4". */
+/** The running cleanup's words: "Stopping the review…", then "Removing the stack… 2 of 4". */
 export function stepWords(done: DoneView | null): string | null {
   if (!done || done.state !== 'running') return null
-  return done.step ? `${done.step.label}… ${done.step.n} of ${done.step.of}` : 'Cleaning up…'
+  if (!done.step) return 'Cleaning up…'
+  return done.step.n ? `${done.step.label}… ${done.step.n} of ${done.step.of}` : `${done.step.label}…`
 }
 
 /** A Reopen is offered while the work is not merged: a merged card's follow-up is a new card. */
@@ -149,7 +153,8 @@ export function canReopen(t: Pick<TaskSummary, 'pr' | 'repos' | 'done'>): boolea
 }
 
 /** A line of `flow merge`/`flow done --json` as progress for the dialog: a cleanup step {label, n, of}, with what
- * the step counts ("3 of 5 containers", the stack's teardown) as `detail`, or a PR merging/merged. */
+ * the step counts ("3 of 5 containers", the stack's teardown) as `detail`; what it stops before the first (`n` 0); or a
+ * PR merging/merged. */
 export function progressOf(line: Raw): { label: string; n: number; of: number; detail: string | null } | { merged: string } | { merging: string } | null {
   if (line.type !== 'flow') return null
   if (line.event === 'progress' && num(line.step) && num(line.of)) {
@@ -157,6 +162,7 @@ export function progressOf(line: Raw): { label: string; n: number; of: number; d
     const detail = count && num(count.of) ? `${num(count.done) ?? 0} of ${num(count.of)} ${str(count.unit) ?? ''}`.trim() : null
     return { label: str(line.label) ?? 'Cleaning up', n: num(line.step)!, of: num(line.of)!, detail }
   }
+  if (line.event === 'stopping') return { label: str(line.label) ?? 'Stopping what runs on it', n: 0, of: 0, detail: null }
   if (line.event === 'merging') return { merging: `${str(line.repo) ?? ''}#${num(line.number) ?? ''}` }
   if (line.event === 'merged') return { merged: `${str(line.repo) ?? ''}#${num(line.number) ?? ''}` }
   return null

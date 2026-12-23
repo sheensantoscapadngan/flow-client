@@ -38,8 +38,10 @@ export function machineIdOf(t: Card, list: readonly Named[]): string {
  * has no route for it, so its rows offer only Change it or Comment on it.
  * `signedInStep`: I'm signed in on Your step (a test's unblock of kind `sign-in`): an older Flow refuses it, so its step
  * takes only a key or login pasted in.
+ * `endsWork`: Mark done and Merge stop what runs on the card (design.md section 23): an older Flow waits for it to finish
+ * first and says nothing meanwhile, so the confirm says that it waits.
  */
-export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, feed: 22, liveSessions: 23, keepChoice: 25, signedInStep: 30 } as const
+export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, feed: 22, liveSessions: 23, keepChoice: 25, signedInStep: 30, endsWork: 31 } as const
 export type ApiFeature = keyof typeof NEEDS_API
 
 /** What the Flow a card runs on can do, and that machine's name, for "Update Flow on <machine> to use this." */

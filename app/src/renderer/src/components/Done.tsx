@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { canReopen, endOffer, endWords, hasFolder, isDone, METHOD_LABEL, progressOf, stepWords, type DoneView, type MergeMethod, type MergeReadiness } from '../../../shared/done'
 import { summarize } from '../../../shared/logic'
+import { runsNow } from '../../../shared/running'
 import type { StreamLine, TaskStatus, TaskSummary } from '../../../shared/types'
 import { flow, timeAgo } from '../api'
 import { useIntent } from '../intent'
@@ -16,8 +17,9 @@ import type { Toast } from '../intent'
 import type { MenuItem } from '../ui/menu'
 import type { RecordSummary } from '../../../shared/record'
 import { MERGE_WAIT, mergeAfterCheck } from '../../../shared/waiting'
+import { useCardEngine } from './Machines'
 
-type Ending = Pick<TaskSummary, 'name' | 'kind' | 'title' | 'pr' | 'repos' | 'done'>
+type Ending = Pick<TaskSummary, 'name' | 'kind' | 'title' | 'pr' | 'repos' | 'done' | 'running' | 'settingUp'>
 
 /** What a merge check says for the card, asked when the strip shows an open PR. */
 export function useReadiness(name: string, ask: boolean) {
@@ -38,9 +40,10 @@ export function useReadiness(name: string, ask: boolean) {
 }
 
 /** The strip under a card's header for its end. It shows only when there is something to do or to know: Merge (when
- * GitHub says the person can merge now; on a review only then) with Mark done beside it, Mark done on a PR merged or
- * closed on GitHub, the cleanup's progress, and once done its line with Delete anyway and Reopen. An open PR that
- * can't merge yet shows nothing here: its review is still the card's work, and Mark done waits in ⋯ (useMarkDone). */
+ * GitHub says the person can merge now; on a review only then) with Mark done beside it, Mark done on a PR merged on
+ * GitHub, the cleanup's progress, and once done its line with Delete anyway and Reopen. An open PR that can't merge yet
+ * shows nothing here: its review is still the card's work, and Mark done waits in ⋯ (useMarkDone). Nor does one closed
+ * without merging, whose Next panel offers Mark done (shared/stages.ts closedView). */
 export function EndStrip({ t, stale, onChanged, toast }: { t: Ending; stale?: boolean; onChanged: () => void; toast: Toast }) {
   const offer = endOffer(t)
   const { ready } = useReadiness(t.name, offer.kind === 'open')
@@ -74,7 +77,7 @@ export function EndStrip({ t, stale, onChanged, toast }: { t: Ending; stale?: bo
       </>
     )
   } else if (offer.kind === 'closed') {
-    words = <span>{offer.state === 'merged' ? 'Merged on GitHub.' : 'Closed on GitHub.'} Marking it done removes its worktree and test files; the record stays.</span>
+    words = <span>{offer.state === 'merged' ? 'Merged on GitHub.' : 'Closed on GitHub without merging.'} Marking it done removes its worktree and test files; the record stays.</span>
     actions = <Button variant="default" size="sm" onClick={() => setDialog('done')} data-testid="mark-done">Mark done</Button>
   } else if (offer.kind === 'open') {
     // Only Merge is filled: Mark done leaves the PR open, so it is never the strong choice.
@@ -98,7 +101,7 @@ export function EndStrip({ t, stale, onChanged, toast }: { t: Ending; stale?: bo
   )
 }
 
-/** The card is in Done: its PRs merged or closed, or marked done. */
+/** The card is in Done: its PRs merged, or marked done. */
 export const cardEnded = (s: TaskStatus) => {
   const t = summarize(s)
   return Boolean(t && isDone(t))
@@ -110,12 +113,12 @@ export const cardHasFolder = (s: TaskStatus) => {
   return !t || hasFolder(t)
 }
 
-/** Mark done for a card whose PR is open, in its ⋯ menu (`item`), with the confirm it opens (`dialog`): the confirm
- * says the PR stays open, and why it can't merge yet. */
+/** Mark done for a card whose PR is open or was closed without merging, in its ⋯ menu (`item`), with the confirm it
+ * opens (`dialog`): for an open one it says the PR stays open, and why it can't merge yet. */
 export function useMarkDone(s: TaskStatus | undefined, onChanged: () => void, toast: Toast): { item: MenuItem | null; dialog: React.ReactNode } {
   const t = useMemo(() => (s ? summarize(s) : null), [s])
   const [open, setOpen] = useState(false)
-  const item = t && endOffer(t).kind === 'open' ? { label: 'Mark done…', onSelect: () => setOpen(true), testid: 'menu-mark-done' } : null
+  const item = t && !isDone(t) && ['open', 'closed'].includes(endOffer(t).kind) ? { label: 'Mark done…', onSelect: () => setOpen(true), testid: 'menu-mark-done' } : null
   const dialog = open && t ? <FinishDialog t={t} mode="done" onClose={() => setOpen(false)} onFinished={onChanged} toast={toast} /> : null
   return { item, dialog }
 }
@@ -139,22 +142,24 @@ type Run = { label: string; n?: number; of?: number; detail?: string }
 
 /**
  * The confirm a card's end goes through: Merge (with the method, the PRs in the order they merge), Mark done (saying
- * the PR stays open when it is), or Delete anyway (what is lost). Once confirmed it shows the work as it goes, then
- * closes on the result.
+ * the PR stays open when it is), or Delete anyway (what is lost). Once confirmed it shows the work as it goes ("Stopping
+ * the review…", then the cleanup's steps), then closes on the result. It can be closed meanwhile: the work goes on, the
+ * card's strip shows it, and how it ended is a toast.
  */
-export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
+export function FinishDialog({ t, mode, onClose, onFinished, onMerged, toast }: {
   t: Ending
   mode: 'merge' | 'done' | 'force'
   onClose: () => void
   onFinished: () => void
+  /** Merged and cleaned up with the confirm still open: said by the caller, in place of the toast. */
+  onMerged?: () => void
   toast?: Toast
 }) {
-  const offer = endOffer(t)
-  const open = offer.kind === 'open'
+  // What Flow does on the card is stopped first; an older Flow waits for it to end, and says nothing while it does.
+  const stops = useCardEngine(t.name).has('endsWork')
+  const working = runsNow(t)
+  const now = endOffer(t)
   const { ready, error: checkError, check } = useReadiness(t.name, false)
-  useEffect(() => {
-    if (open && mode !== 'force') check(true)
-  }, [open, mode, check])
   const review = t.kind === 'review'
   const merging = mode === 'merge'
   const [method, setMethod] = useState<MergeMethod | null>(null)
@@ -164,17 +169,26 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
   useEffect(() => () => {
     live.current = false
   }, [])
-  useEscape(() => {
-    if (!run) onClose()
-  })
+  // The cleanup under way changes the card under the confirm: what it was confirmed on is what it goes on showing.
+  const asked = useRef(now)
+  if (!run) asked.current = now
+  const open = asked.current.kind === 'open'
+  useEffect(() => {
+    if (open && mode !== 'force') check(true)
+  }, [open, mode, check])
+  useEscape(onClose)
   const go = async () => {
     setError(null)
-    setRun({ label: merging ? 'Merging…' : 'Starting…' })
+    setRun({ label: working && !stops ? WAITS_FOR_WORK : merging ? 'Merging…' : working ? 'Stopping what runs on it…' : 'Starting…' })
     let finished: DoneView | null = null
     let failure: string | null = null
+    let merged = false
     const onLine = (l: StreamLine) => {
       const p = progressOf(l)
-      if (p && 'merging' in p) setRun({ label: `Merging ${p.merging}…` })
+      if (p && 'merged' in p) merged = true
+      if (!live.current) {
+        // Closed meanwhile: only how it ends is still said.
+      } else if (p && 'merging' in p) setRun({ label: `Merging ${p.merging}…` })
       else if (p && 'merged' in p) setRun({ label: `Merged ${p.merged}` })
       else if (p && 'label' in p) setRun({ label: `${p.label}…`, n: p.n, of: p.of, detail: p.detail ?? undefined })
       if (l.type === 'flow' && l.event === 'done' && l.done && typeof l.done === 'object') finished = l.done as DoneView
@@ -182,17 +196,28 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
     }
     const r = merging ? await flow().merge(t.name, method ?? ready?.method ?? null, onLine)
       : await flow().markDone(t.name, mode === 'force', onLine)
-    if (!live.current) return
     onFinished()
     if (!r.ok || failure) {
-      setRun(null)
-      setError(plainError(r.error ?? failure))
+      const why = plainError(r.error ?? failure)
+      // Merged, and only the cleanup stopped: there is nothing left to merge, and the card's strip has Try again.
+      if (live.current && !merged) {
+        setRun(null)
+        setError(why)
+        return
+      }
+      toast?.(merged ? `Merged, but the cleanup stopped: ${why}` : why, 'error')
+      if (live.current) onClose()
+      return
+    }
+    if (merging && onMerged && live.current) {
+      onMerged()
+      onClose()
       return
     }
     const d = finished as DoneView | null
     const line = (d as { line?: string } | null)?.line
     toast?.([merging ? 'Merged.' : 'Done.', line, (d as { kept?: string } | null)?.kept].filter(Boolean).join(' '), 'info')
-    onClose()
+    if (live.current) onClose()
   }
   const checking = open && mode !== 'force' && !ready && !checkError
   // Merge clicked while GitHub is asked whether it can merge: taken at once, it merges once the check says it can, or
@@ -215,9 +240,10 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
   }
   const prs = ready?.prs ?? []
   const title = mode === 'force' ? 'Delete anyway?' : merging ? 'Merge and finish?' : 'Mark done?'
-  const what = 'Flow then removes its worktree, its branch, its stack and data, and test files. The record stays: behaviours, decisions, findings, the walkthrough, the chat and the evidence.'
+  const removes = 'removes its worktree, its branch, its stack and data, and test files. The record stays: behaviours, decisions, findings, the walkthrough, the chat and the evidence.'
+  const what = !working ? `Flow then ${removes}` : stops ? `Flow then stops what it is doing on it and ${removes}` : `Flow waits for what it is doing on it to finish, then ${removes}`
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !run && onClose()}>
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="alertdialog" aria-label={title} className="dialog w-[460px] max-w-[calc(100vw-32px)]" data-testid="finish-dialog" data-mode={merging ? 'merge' : mode} data-intent-region="">
         <h2 className="m-0 text-[15px] font-semibold">{title}</h2>
         <div className="flex flex-col gap-2 text-[13px] text-muted">
@@ -272,7 +298,7 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
           {error && <p className="m-0 text-failed" data-testid="finish-error">{error}</p>}
         </div>
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={Boolean(run)}>{error ? 'Close' : 'Cancel'}</Button>
+          <Button variant="ghost" onClick={onClose} data-testid="finish-close">{error || run ? 'Close' : 'Cancel'}</Button>
           <Button variant="default" autoFocus loading={Boolean(run)} data-phase={waiting ? 'saved' : undefined}
             onClick={click} data-testid="finish-ok" data-intent={merging ? 'done.merge' : 'done.mark'}>
             {mode === 'force' ? 'Delete anyway' : merging ? 'Merge' : 'Mark done'}
@@ -283,6 +309,7 @@ export function FinishDialog({ t, mode, onClose, onFinished, toast }: {
   )
 }
 
+const WAITS_FOR_WORK = 'Waiting for what Flow is doing on it to finish…'
 const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1)
 const lastLine = (s: string) => (s.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '').replace(/^flow: /, '')
 

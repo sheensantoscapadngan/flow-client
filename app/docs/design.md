@@ -2375,7 +2375,7 @@ when you ask, Test again), once the push has been quiet for the same settle wind
 When the author last pushed is the newest new commit's date (the PR lookup reads the commits once the head moved),
 never later than when Flow first saw the new head, so a push made overnight is reviewed as soon as Flow opens. It only
 reads GitHub: nothing is posted, commented, approved or pushed. It waits while anything runs for the card, a chat turn
-included, never runs on a card that has ended (done, merged or closed) or on a review pinned to an earlier commit, and
+included, never runs on a card that is done or whose PR is merged or closed, or on a review pinned to an earlier commit, and
 runs one card at a time per machine, once per push: a try that leaves the push unread is not repeated until the author
 pushes again. The walkthrough's own update waits for it, as the review or round rewrites it (lib/flowautoreview.py,
 Api.review_later, `followup.auto` in the status, tests/autoreview_test.py). On the page, the round is then not the
@@ -4206,9 +4206,41 @@ in `tests/unit_test.py`, `app/tests/e2e/parity.spec.mts`. Shots: `docs/ux/parity
 
 ## 23. A card's end: Done means merged
 
-**Done is merged, or marked done.** A change is done when every PR it has is merged or closed on GitHub, whoever
-did it, or when the person marks it done. Flow notices merged and closed PRs when it refreshes them. Since
-section 24 there is no Done column: a done change leaves the board, and the board's quiet **Done · N** lists it.
+**Done is merged, or marked done.** A change is done when every PR it has is merged on GitHub, whoever did it, or when
+the person marks it done. Flow notices a merged PR when it refreshes it. Since section 24 there is no Done column: a
+done change leaves the board, and the board's quiet **Done · N** lists it.
+
+| What happens | What Flow does |
+| --- | --- |
+| Every PR of the card is merged | Stops everything running on the card, then cleans up. No click. |
+| **Mark done** (or **Merge** in the app, once merged) | The same, at once. |
+| A PR is closed without merging | Nothing: the card, what runs on it, its stack and its worktree stay until Mark done. |
+
+**Closed without merging is the person's to end.** The work landed nowhere, and stopping what runs and removing a
+worktree can't be taken back, where one click can always follow. The card stays where it is on its board, its Next panel
+says "Its pull request was closed without merging. This change stays here until you mark it done." and leads with **Mark
+done**, with what it would lead with otherwise beside it (Stop while Flow works on it). A card across repositories follows the
+same reading: it ends by itself only when every PR is merged and none of its repositories holds work with no PR yet.
+What the person decides on such a card is still carried out; Flow checks no new commits and rewrites no walkthrough there
+by itself. A card cleaned up after a close, by a Flow from before, stays in Done.
+
+**Its work ends first (lib/flowres.py `ended`).** Merge, Mark done and Delete share one way to stop what runs on a card
+and to know it has stopped:
+- From before it looks until the cleanup is over, nothing takes a resource of the card, so nothing saved, waiting its
+  turn or due starts in between. What was asked before then is taken back, as Stop takes it back.
+- What is going up to GitHub finishes first (comments, replies, a push and its PR), for two minutes at most. Everything
+  else on the card's registry stops: Ctrl+C, then SIGTERM, then SIGKILL, with its agents. So do a session in a terminal,
+  Try it, and a chat's agent kept running between messages. Only processes the registry names, and what they started,
+  are ever stopped, never one found by its name.
+- The cleanup starts once all of it has gone. When something will not go, nothing is removed, and the card says so:
+  "Flow couldn't stop the review, so nothing was removed. Try again in a moment." It goes on by itself once that is gone.
+- Each is stopped on purpose, so none reads as a failure, an interruption or a stop that needs the person.
+- Two at once (the service sees the merge as the person clicks) are one cleanup: the second joins the first. A delete
+  asked for during a cleanup waits for it, then deletes.
+
+The confirm says what it is doing ("Stopping the review…", then the cleanup's steps) and can be closed meanwhile: the
+work goes on, the strip shows it, and a toast says how it ended. A Flow below API level 31, on another machine, waits
+for what runs to finish instead and says nothing while it does, so there the confirm says that it waits.
 
 **Merge, from the card.** The card asks GitHub (`GET /api/tasks/<id>/merge`, lib/flowmerge.py) whether the person
 can merge every open PR of the card now. A strip under the header shows only when there is something to do there
@@ -4226,24 +4258,25 @@ stays for a card that has ended):
   are still running"). The strip and the stage line read the same state: a PR whose line says approved is the one
   the strip offers to merge.
 - On a review card, Merge shows only when the person can merge. Otherwise the card goes to Done once the PR is
-  merged or closed, and says nothing about it until then.
+  merged, and says nothing about it until then.
 - The confirm names the PRs in the order they merge: the card's other repositories first, then its own. It offers
   the methods every repository allows, starting with the repository's default (`viewerDefaultMergeMethod`).
 - Confirming runs `flow merge <task> --yes` with the person's own gh. Each PR is checked again just before it
   merges and is merged at that head (`--match-head-commit`), never with `--admin` or `--auto`. The first failure
   stops it and says which PRs merged.
-- Then the cleanup runs, in the same stream.
+- Then what runs on the card stops and the cleanup runs, in the same stream. A merge GitHub refuses stops nothing.
 
 **Mark done.** Next to Merge, alone, or in ⋯:
-- On a PR merged or closed on GitHub, it is the strip's filled button, offered right away.
+- On a PR merged on GitHub and not cleaned up yet, it is the strip's filled button. On one closed without merging, it is
+  the Next panel's.
 - On an open PR that can't merge yet, it is in the card's ⋯ ("Mark done…"). The confirm says once that the PR is
   still open and why it can't merge, and that it stays open on GitHub.
 - Nothing on the boards is draggable (there is no Done column to drag to, section 24).
 
 **The cleanup (`flow done [--force]`, lib/flowdone.py).** One command, behind `POST /api/tasks/<id>/done`. The same
-command runs by itself, detached, when the service sees every PR merged or closed. Its four steps are kept in the
-task folder's `done.json` as each one finishes, so it is idempotent and picks up after a crash. A lock lets only
-one run at a time.
+command runs by itself, detached, when the service sees every PR merged. Once the card's work has ended (above), its four
+steps are kept in the task folder's `done.json` as each one finishes, so it is idempotent and picks up after a crash. A
+lock lets only one run at a time.
 1. **Keeping the record.** `flow record --save`, and the status as it is now (`status-final.json`). The card shows
    that status once its worktree is gone.
 2. **Removing the stack.** `flow stack teardown --holder <worktree>`, per repository. It removes the slot's
@@ -4302,9 +4335,9 @@ first, as Stop does, and the confirm says so. Focus starts on Cancel, since it c
   profile for the slot it gave back is cleared, as on Done. An engine without the route (API level below 14) gets
   "Update Flow there first" in the confirm, and nothing is deleted.
 
-Demo data: `FLOW_APP_DEMO_DONE='{"<card>": "ready|waiting|cannot|merged|unpushed|done"}'`; a demo change being built
-with no PR open has 2 commits not pushed when deleted. Tests: `tests/done_test.py`, `app/tests/unit/done.test.ts`,
-`app/tests/e2e/done.spec.mts`, `app/tests/e2e/delete-card.spec.mts`. Shots: `docs/ux/done-*-{light,dark}.png`,
+Demo data: `FLOW_APP_DEMO_DONE='{"<card>": "ready|waiting|cannot|merged|closed|stops|unpushed|done"}'`; a demo change
+being built with no PR open has 2 commits not pushed when deleted. Tests: `tests/done_test.py`, `tests/ended_test.py`,
+`ended_card_test` in `tests/owner_test.py`, `app/tests/unit/done.test.ts`, `app/tests/e2e/done.spec.mts`, `app/tests/e2e/delete-card.spec.mts`. Shots: `docs/ux/done-*-{light,dark}.png`,
 `docs/ux/delete-card-*-{light,dark}.png`.
 
 ## 24. Where it is, and what to do next
@@ -4374,7 +4407,7 @@ the PR now, below) show as skipped, a dashed circle with a dash.
   **Change the decision** (Record a decision, open on that row to replace it).
 - **ready:** what comes next and its button: **Open the pull request** once built and tested (with **Prove it**
   when a behaviour isn't proven); **Merge** when GitHub says the person can, else why the PR waits and a link to
-  it; **Clean up** once the PR was merged or closed elsewhere. A behaviour not proven is one short note, never the
+  it; **Mark done** once the PR was closed without merging (section 23). A behaviour not proven is one short note, never the
   tests' names or Flow's reasons (those are the row's): "1 behaviour needs you to try it" (a test Flow couldn't run,
   Your step), opening Behaviour at that row, where the step is, unless the step stop already says it; else "1
   behaviour isn't proven yet". Tests the code moved past since are said instead: "The code changed after the last
@@ -4546,8 +4579,8 @@ when GitHub says the person can. Once the review is up it never says Waiting on 
 decide: "1 new finding since you posted." with **Go through them**, then "1 more comment drafted. Read it, then
 post." with **Post 1 more comment** (section 31); the tile is in Your turn meanwhile. A stop that holds the review is its sentence (a review that didn't finish, the PR
 moving past what was triaged); one that doesn't is a note. No way to run the app is a line inside the panel with
-**Set up how to run it** and **Not needed for this review**. A review merged or closed on GitHub ticks every step and
-offers Mark done under them, as a change does.
+**Set up how to run it** and **Not needed for this review**. A review merged on GitHub ticks every step and offers Mark
+done under them, as a change does; one closed without merging stays where it is, with Mark done leading (section 23).
 
 **The Next panel offers what the card owes** (bin/flow `card_owes`, status `owes`; shared/owes.ts). The engine keeps
 one account of what a card owes for the code as it is: `reviews` (the reviews that are not current), `reviews_changed`
@@ -7305,7 +7338,7 @@ card last changed. Every page shows it from the card's requests (`s.intents`); `
 fails if an effect in the renderer starts work.
 
 The service's upkeep is the owner's too (`Api.upkeep`, after each status it builds): the PR and ticket looked up again
-(and the card cleaned up after once its PR merged or closed), the base branch fetched, and, once nothing the person
+(and the card cleaned up after once its PR merged), the base branch fetched, and, once nothing the person
 asked for waits, Flow's own check of a PR's new commits and the walkthrough written again, each with its own rate limits
 and settle windows. A status read starts none of it. With nobody looking, the owner looks at every card each
 `UPKEEP_S` (60 s), building its status again only when what it is built from changed (the upkeep reads the time
@@ -7414,9 +7447,9 @@ those lines with raw words and checks only the app's reach the turn.
 
 ### What still waits, and what is gone
 
-- **Mark done and merge** wait for everything running on the card to finish (`wait_for_card`: the exclusive modes of
-  what its entries hold or want), saying so once.
-- **Deleting a card or a repository chat** stops what runs on it, after the confirmation says so.
+- **Mark done, Merge and Delete** wait for nothing but what is going up to GitHub: they stop the rest, and nothing starts
+  on the card until they are over (section 23, `ended`).
+- **Deleting a repository chat** stops what runs on it, after the confirmation says so.
 - **Gone**: every "already running", "once it ends" and busy 409 refusal (R1–R28 of the owner design); the show-it
   queue files and `started_test`; `CHAT_BUSY`, `REPAIR_WAIT_S`, the stack-setup and PR-now bounded waits; `card_busy`,
   `lock_holder`, `acquire_lock`. A run of the person's own terminal (Try) still answers 409 while their previous
