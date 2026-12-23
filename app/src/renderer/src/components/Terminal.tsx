@@ -429,7 +429,11 @@ export function TerminalView({ id, visible, keyboard, replay }: {
   return (
     <div className={cn('absolute inset-0 flex flex-col bg-bg', !visible && 'invisible')} data-testid="terminal" data-id={id}
       data-state={info?.state ?? 'starting'} data-visible={visible || undefined} data-locked={locked || undefined}>
-      <div ref={box} className="min-h-0 flex-1 overflow-hidden py-1.5 pl-2.5 [&_.xterm-viewport]:!bg-transparent" data-testid="terminal-screen" />
+      {/* The space around it is a box of its own: xterm fits its columns to the whole width of the one it is in, padding
+          too, and the last ones would sit under its scrollbar. */}
+      <div className="min-h-0 flex-1 py-1.5 pl-2.5">
+        <div ref={box} className="size-full overflow-hidden [&_.xterm-viewport]:!bg-transparent" data-testid="terminal-screen" />
+      </div>
       {!replay && info?.state === 'starting' && (
         <div className="pointer-events-none absolute top-2 right-3 flex items-center gap-1.5 text-xs text-muted" data-testid="terminal-starting">
           <Loader2 className="size-3.5 animate-spin" />{info.machine ? `Connecting to ${info.machine}…` : 'Starting…'}

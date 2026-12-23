@@ -101,6 +101,10 @@ test('Replay plays a test’s commands one after the other in a terminal, beside
   // Until it is taken over, nothing typed reaches it.
   await type('echo not-mine')
   await expect.poll(states).toEqual(['done', 'current', 'todo'])
+  // Every column shows: none under the scrollbar.
+  const box = pane().getByTestId('terminal-screen')
+  const [right, columns] = await box.evaluate((el) => [el.getBoundingClientRect().right, el.querySelector('.xterm-screen')!.getBoundingClientRect().right])
+  expect(columns).toBeLessThanOrEqual(right - 14)
   await shot('replay-terminal-playing')
   await finished()
   await expect.poll(states).toEqual(['done', 'done', 'done'])
@@ -226,11 +230,17 @@ test('Replay is on the recording too: its terminal’s bar runs the commands aga
   // Watching what was recorded is another thing, in other words.
   await term.getByTestId('terminal-play').click()
   await expect(term).toHaveAttribute('data-state', 'ended', { timeout: 30_000 })
-  await expect(term.getByTestId('terminal-play')).toHaveText('Play again')
+  await expect(term.getByTestId('terminal-play')).toHaveText('Watch again')
   await shot('replay-recording')
+  await demo('gap')
   await term.getByTestId('replay-quiet').click()
   await expect(pane()).toBeVisible()
-  await finished()
+  // While it plays, the detail says so in words once; on the recording it is the mark alone, and shows the same replay.
+  await expect(page.getByTestId('item-pane').getByTestId('replay')).toHaveText('Show the replay')
+  await expect(term.getByTestId('replay-quiet')).toHaveText('')
+  await expect(term.getByTestId('replay-quiet')).toHaveAccessibleName(/^Show the replay: /)
+  await demo('plain')
   await closeTab()
+  await expect(term.getByTestId('replay-quiet')).toHaveText('Replay')
   await page.getByTestId('item-back').click()
 })

@@ -121,6 +121,10 @@ test('the terminal button beside Try it opens a terminal in the card\'s folder, 
   await expect(button()).toHaveAttribute('aria-pressed', 'true')
   await expect(tab('Terminal')).toHaveAttribute('aria-selected', 'true')
   await expect(shown()).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
+  // Every column shows: none under the scrollbar, whatever space is around the terminal.
+  const [right, columns] = await shown().getByTestId('terminal-screen').evaluate((el) =>
+    [el.getBoundingClientRect().right, el.querySelector('.xterm-screen')!.getBoundingClientRect().right])
+  expect(columns).toBeLessThanOrEqual(right - 14)
   // Where it runs, on the panel's strip: the demo's throwaway folder for this card.
   await expect(panel().getByTestId('terminal-place-line')).toContainText('flow-demo-terminals/members-csv')
   await typeIn(shown(), 'pwd')

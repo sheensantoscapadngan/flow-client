@@ -118,7 +118,7 @@ function setSaysAt(of: string, place: string | null) {
   for (const on of [...sayers]) on()
 }
 
-const PLAYS = 'Plays this test again, step by step. Pause and take over at any point to use it yourself.'
+const RUNS = 'Runs this test again in front of you, step by step. Take over at any point to use it yourself.'
 
 /**
  * A test's Replay, beside its recording: why it can't be replayed, in words on the page (never only on hover), when it
@@ -153,7 +153,7 @@ export function Replay({ task, scenario, label, named, more, testAgainBeside, cl
   if (offer.kind === 'checking') return <ReplayLine className={cn('animate-[fade-in_200ms_ease-out_400ms_backwards]', className)} testid="replay-checking" say="Checking whether this test can be replayed…" quiet />
   return (
     <span className={cn('inline-flex max-w-[260px] flex-col items-start gap-1 self-center', className)}>
-      <Button variant="outline" size="sm" loading={busy} onClick={() => void press()} data-testid="replay" data-intent="replay.start" title={PLAYS}>
+      <Button variant="outline" size="sm" loading={busy} onClick={() => void press()} data-testid="replay" data-intent="replay.start" title={RUNS}>
         {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.playing ? 'Show the replay' : named ? `Replay ${short(offer.name)}` : label ?? 'Replay'}
       </Button>
       {!elsewhere && said}
@@ -186,8 +186,10 @@ export function useQuietReplay(task: string, scenarios: string[], { inDetail = f
   return {
     press: (
       <button type="button" onClick={(e) => (e.stopPropagation(), go())} aria-busy={busy || undefined} data-testid="replay-quiet" data-scenario={scenario} data-intent="replay.start"
-        aria-label={`${offer.playing ? 'Show the replay' : 'Replay'}: ${offer.name}`} title={PLAYS} className={cn(QUIET, className)}>
-        {busy ? <Loader2 className="animate-spin" aria-hidden /> : <MonitorPlay aria-hidden />}{waits ? 'Waiting its turn' : offer.playing ? 'Show the replay' : 'Replay'}
+        aria-label={`${offer.playing ? 'Show the replay' : 'Replay'}: ${offer.name}`} title={offer.playing ? 'Playing now. Show it.' : RUNS} className={cn(QUIET, className)}>
+        {/* While it plays, the detail's own button says so in words; on its recording the mark alone does. */}
+        {busy ? <Loader2 className="animate-spin" aria-hidden /> : <MonitorPlay className={cn(offer.playing && 'text-running')} aria-hidden />}
+        {waits ? 'Waiting its turn' : !offer.playing ? 'Replay' : inDetail ? null : 'Show the replay'}
       </button>
     ),
     said: pressed === scenario && (!inDetail || at === place) ? said : null
