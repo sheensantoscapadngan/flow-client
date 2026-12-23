@@ -23,6 +23,9 @@ picks up where it was:
                 <repository>-worktrees/, where Flow puts them), and only with nothing uncommitted and nothing
                 unpushed; otherwise it is kept and the card says why, until `--force` ("Delete anyway")
 
+What another card on this machine still uses stays, whatever is asked: a worktree it records, that worktree's branch and
+its slot (`in_use`). They go when the last card that uses them ends.
+
 Nothing here prunes (no `git worktree prune`, no `docker * prune`, no filters): every removal names exactly what it
 removes. `reopen` takes a card out of Done; its worktrees come back when work starts on it (`restore`). `delete` takes a
 card off this machine altogether, at any stage, with the same app and worktree steps (`flow delete`).
@@ -275,6 +278,56 @@ def kept_words(dirty, unpushed):
     return " and ".join(parts)
 
 
+# ------------------------------------------------------------------------------------------------ shared worktrees
+
+def reached(rec, step):
+    """Whether a card's cleanup (its done.json) got as far as `step`, finished or not: its work has ended by then, so it
+    no longer uses what that step removes."""
+    if not isinstance(rec, dict):
+        return False
+    names = [name for name, _ in STEPS]
+    at = (rec.get("step") or {}).get("name")
+    return bool(rec.get("finished")) or step in (rec.get("steps") or []) or \
+        (at in names and names.index(at) >= names.index(step))
+
+
+def in_use(task_dir, state, worktrees, step):
+    """{worktree (resolved): the title of another card that uses it} for those of `worktrees` another card on this
+    machine records, as its own or as a linked one, and has not let go of: its own cleanup has not reached `step`. So of
+    two cards that share a worktree and end together, the last to get there removes it. The card's own other task
+    folders (`siblings`) are not another card."""
+    import flowtickets
+    d = Path(task_dir)
+    wanted = {os.path.realpath(wt) for wt in worktrees if wt}
+    own = set(siblings(d, state)) | {d}
+    out = {}
+    for f in sorted(d.parent.glob("*/state.json")) if wanted else []:
+        other = read_json(f) if f.parent not in own else None
+        if not isinstance(other, dict):
+            continue
+        links = [l.get("worktree") for l in other.get("linked") or [] if isinstance(l, dict)]
+        shared = {os.path.realpath(wt) for wt in [other.get("worktree")] + links if wt} & wanted - set(out)
+        if shared and not reached(load(f.parent), step):
+            title = flowtickets.card_title(other, f.parent) or other.get("ticket") or other.get("branch") or f.parent.name
+            out.update({wt: title for wt in shared})
+    return out
+
+
+def let_go(task_dir, state, rec):
+    """Whether a finished cleanup kept a worktree for another card that no longer uses it, and it is still there: that
+    card was unlinked from it, or kept it for work not pushed. The cleanup looks at it again then."""
+    if not isinstance(rec, dict) or not rec.get("finished"):
+        return False
+    kept = [r["worktree"] for r in rec.get("repos") or [] if r.get("used_by") and Path(r["worktree"]).is_dir()]
+    return bool(kept) and len(in_use(task_dir, state, kept, "worktrees")) < len(kept)
+
+
+def as_now(repos):
+    """A cleanup's repositories, with a worktree it kept for another card as gone once that card's end removed it."""
+    return [dict(r, worktree_state="gone", kept_why=None, used_by=None)
+            if r.get("used_by") and not Path(r["worktree"]).is_dir() else r for r in repos or []]
+
+
 # ------------------------------------------------------------------------------------------------ done.json
 
 def load(task_dir):
@@ -297,8 +350,10 @@ def view(task_dir):
     running = not rec.get("finished") and alive(rec.get("pid"))
     state = "done" if rec.get("finished") else "running" if running else "failed"
     step = rec.get("step") if running else None
-    repos = rec.get("repos") or []
+    repos = as_now(rec.get("repos"))
     kept = [r for r in repos if r.get("worktree_state") == "kept"]
+    # One another card uses is not this card's to delete: "Delete anyway" is about the others.
+    own = [r for r in kept if not r.get("used_by")]
     removed_wt = [r for r in repos if r.get("worktree_state") in ("removed", "gone")]
     line = None
     if rec.get("finished"):
@@ -322,7 +377,7 @@ def view(task_dir):
         kept_line = "; ".join("Kept %s: %s" % ("the %s worktree" % r.get("name") if many else "the worktree",
                                                  r.get("kept_why")) for r in kept)
     return {"state": state, "why": rec.get("why"), "step": step, "line": line, "kept": kept_line,
-            "can_force": bool(kept) and not [r for r in kept if not r.get("made")],
+            "can_force": bool(own) and not [r for r in own if not r.get("made")],
             "worktree_removed": bool(removed_wt) and not kept, "freed": rec.get("freed") or 0,
             "browser": [b for b in rec.get("browser") or [] if not b.get("cleared")],
             "finished": rec.get("finished"), "error": rec.get("error") if state == "failed" or rec.get("error") else None}
@@ -375,6 +430,7 @@ class Cleanup:
         self.rec = None
         self.progress = None
         self.repo = None
+        self.held = False
 
     def emit_progress(self, ev):
         self.put(dict(ev, type="flow", event="progress"))
@@ -431,17 +487,21 @@ class Cleanup:
                 raise DoneError("there is no task in %s" % self.d, "no_task")  # deleted meanwhile
             prs = card_prs(self.d, state)
             rec = load(self.d) or {}
-            if rec.get("finished") and not force:
+            again = let_go(self.d, state, rec)
+            if rec.get("finished") and not force and not again:
                 self.rec = rec
                 return view(self.d)
             pr_state = prs_closed(prs)
             self.rec = dict(rec, why=why or rec.get("why") or pr_state or "marked", pr_state=pr_state,
-                            force=bool(force or rec.get("force")), started=rec.get("started") or now(),
+                            # What "Delete anyway" was said to holds until that run is over, not for a later look.
+                            force=bool(force or (rec.get("force") and not rec.get("finished"))),
+                            started=rec.get("started") or now(),
                             finished=None, pid=os.getpid(), error=None, still=None, steps=rec.get("steps") or [],
                             # Requests made before this are taken back (lib/flowowner.py drain).
                             ended_ns=time.time_ns())
-            if force:
-                self.rec["steps"] = [s for s in self.rec["steps"] if s != "worktrees"]
+            if force or again:
+                redo = ("app", "worktrees") if again else ("worktrees",)
+                self.rec["steps"] = [s for s in self.rec["steps"] if s not in redo]
             self.rec["repos"] = rec.get("repos") or []
             self.save()
             emit(self.d, "done", status="start", why=self.rec["why"], force=bool(force))
@@ -502,6 +562,38 @@ class Cleanup:
             out.append(r)
         return out
 
+    @contextlib.contextmanager
+    def alone(self):
+        """The card's worktrees held while it looks who else uses them and removes them, so two cards that share one and
+        end together do that one after the other: the last one sees the first has let go. The folder itself is the lock
+        (the nearest one above it when it is gone); several are taken in one order, so no two cards wait on each other."""
+        if self.held:
+            yield
+            return
+        folders = {}
+        try:
+            for r in self.rec["repos"]:
+                where, fd = Path(r["worktree"]), None
+                while fd is None:
+                    try:
+                        fd = os.open(str(where), os.O_RDONLY)
+                    except (FileNotFoundError, NotADirectoryError):
+                        where = where.parent
+                st = os.fstat(fd)
+                if folders.setdefault((st.st_dev, st.st_ino), fd) != fd:
+                    os.close(fd)
+            for _, fd in sorted(folders.items()):
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            self.held = True
+            yield
+        finally:
+            self.held = False
+            for fd in folders.values():
+                os.close(fd)
+
+    def used(self, state, step):
+        return in_use(self.d, state, [r["worktree"] for r in self.rec["repos"]], step)
+
     # -- 1: the record, and the status the app shows once the worktree is gone
     def step_record(self, state):
         own = next((r for r in self.rec["repos"] if r.get("primary")), None)
@@ -532,16 +624,19 @@ class Cleanup:
     # -- 2: the app's slot, in each repository with a stack
     def step_app(self, state):
         done = {a.get("worktree") for a in self.rec.get("app") or []}
-        for r in self.rec["repos"]:
-            main = r.get("main")
-            if not main or not Path(main).is_dir():
-                continue
-            # The worktree's slot, then each slot one of the card's base checkouts holds (the Before pass's old app,
-            # lib/flowbefore.py): their data is the card's, and a holder line left behind would name a folder that is
-            # about to go.
-            for holder in [r["worktree"]] + self.checkout_holders(main):
-                if holder not in done and self.teardown(r, main, holder) is not None:
-                    done.add(holder)
+        with self.alone():
+            used = self.used(state, "app")
+            for r in self.rec["repos"]:
+                main = r.get("main")
+                if not main or not Path(main).is_dir():
+                    continue
+                # The worktree's slot, unless another card uses it (a slot is held by its worktree, so they share it),
+                # then each slot one of the card's base checkouts holds (the Before pass's old app, lib/flowbefore.py):
+                # their data is the card's, and a holder line left behind would name a folder that is about to go.
+                own = [] if os.path.realpath(r["worktree"]) in used else [r["worktree"]]
+                for holder in own + self.checkout_holders(main):
+                    if holder not in done and self.teardown(r, main, holder) is not None:
+                        done.add(holder)
         # What Let Flow set it up started outside the slot (lib/flowunblock.py): its containers and clusters, by the
         # card's label and name. Best effort; a run that stops halfway removes the rest on its next go.
         if (self.d / "unblock").is_dir():
@@ -681,40 +776,56 @@ class Cleanup:
         # person's in them, so they always go, from their repository's worktree list too.
         import flowcast
         flowcast.drop_base_checkouts(self.d)
-        force = self.rec.get("force")
-        for r in self.rec["repos"]:
-            if r.get("worktree_state") in ("removed", "gone") and not (r.get("branch") and not r.get("branch_deleted")
-                                                                       and r.get("made")):
-                continue
-            wt, main = r["worktree"], r.get("main")
-            if not r.get("made"):
-                r.update(worktree_state="kept", kept_why="Flow didn't make it, so it stays")
-                continue
-            if not main or not Path(main).is_dir():
-                r.update(worktree_state="kept", kept_why="its repository's main checkout is gone")
-                continue
-            here = Path(wt).is_dir()
-            dirty, unpushed = repo_pending(r)
-            if (dirty or unpushed) and not force:
-                r.update(worktree_state="kept", kept_why=kept_words(dirty, unpushed), dirty=dirty, unpushed=unpushed)
-                continue
-            if here:
-                size = folder_bytes(wt)
-                g = git(["worktree", "remove"] + (["--force", "--force"] if force or dirty else []) + [wt], main,
-                        timeout=600)
-                if g.returncode != 0 and Path(wt).is_dir():
-                    raise DoneError("git worktree remove %s failed: %s" % (wt, (g.stderr or g.stdout).strip()[-300:]))
-                r.update(worktree_state="removed", freed=(r.get("freed") or 0) + size, kept_why=None)
-            else:
-                r.update(worktree_state=r.get("worktree_state") if r.get("worktree_state") == "removed" else "gone",
-                         kept_why=None)
-            branch = r.get("branch")
-            if branch and git(["rev-parse", "--verify", "-q", "refs/heads/%s" % branch], main).returncode == 0:
-                if git(["branch", "-D", branch], main).returncode == 0:
-                    r["branch_deleted"] = True
-            elif branch:
-                r["branch_deleted"] = r.get("branch_deleted") or False
-            self.save()
+        with self.alone():
+            used = self.used(state, "worktrees")
+            for r in self.rec["repos"]:
+                self.remove_worktree(r, used.get(os.path.realpath(r["worktree"])))
+                self.save()
+            # Forgotten only with the step over (run saves both at once): one cut short here still knows what
+            # "Delete anyway" left out.
+            for r in self.rec["repos"]:
+                if os.path.realpath(r["worktree"]) not in used:
+                    r.pop("used_by", None)
+
+    def remove_worktree(self, r, user):
+        """Removes one repository's worktree and its local branch, or says why they stay (`kept_why`). `user`: the title
+        of another card that still uses it."""
+        # "Delete anyway" was said to the work the card named: never to a worktree it left out as another card's.
+        force = self.rec.get("force") and not r.get("used_by")
+        if r.get("worktree_state") in ("removed", "gone") and not (r.get("branch") and not r.get("branch_deleted")
+                                                                   and r.get("made")):
+            return
+        wt, main = r["worktree"], r.get("main")
+        if not r.get("made"):
+            r.update(worktree_state="kept", kept_why="Flow didn't make it, so it stays")
+            return
+        if user:
+            r.update(worktree_state="kept", kept_why="another card still uses it: %s" % user, used_by=user)
+            return
+        if not main or not Path(main).is_dir():
+            r.update(worktree_state="kept", kept_why="its repository's main checkout is gone")
+            return
+        here = Path(wt).is_dir()
+        dirty, unpushed = repo_pending(r)
+        if (dirty or unpushed) and not force:
+            r.update(worktree_state="kept", kept_why=kept_words(dirty, unpushed), dirty=dirty, unpushed=unpushed)
+            return
+        if here:
+            size = folder_bytes(wt)
+            g = git(["worktree", "remove"] + (["--force", "--force"] if force or dirty else []) + [wt], main,
+                    timeout=600)
+            if g.returncode != 0 and Path(wt).is_dir():
+                raise DoneError("git worktree remove %s failed: %s" % (wt, (g.stderr or g.stdout).strip()[-300:]))
+            r.update(worktree_state="removed", freed=(r.get("freed") or 0) + size, kept_why=None)
+        else:
+            r.update(worktree_state=r.get("worktree_state") if r.get("worktree_state") == "removed" else "gone",
+                     kept_why=None)
+        branch = r.get("branch")
+        if branch and git(["rev-parse", "--verify", "-q", "refs/heads/%s" % branch], main).returncode == 0:
+            if git(["branch", "-D", branch], main).returncode == 0:
+                r["branch_deleted"] = True
+        elif branch:
+            r["branch_deleted"] = r.get("branch_deleted") or False
 
 
 def poster(video):
@@ -749,7 +860,7 @@ def reopen(task_dir):
         write_json(d / REOPENED, rec)
         (d / FILE).unlink()
     emit(d, "done", status="reopened")
-    return {"reopened": True, "restore": [r["worktree"] for r in rec.get("repos") or [] if not Path(r["worktree"]).is_dir()
+    return {"reopened": True, "restore": [r["worktree"] for r in as_now(rec.get("repos")) if not Path(r["worktree"]).is_dir()
                                           and r.get("worktree_state") in ("removed", "gone")]}
 
 
@@ -802,15 +913,19 @@ def auto_due(task_dir, state):
     removing its worktree cannot be taken back, where one click can always follow. So "closed" only for a cleanup that
     was started and cut short (a crash, a closed laptop).
 
+    A finished one is due again, for what ended it then, once no other card uses a worktree it kept for one (let_go).
+
     None too when a cleanup has finished or runs, when one failed (the card says why; the person tries again), unless
     it failed on work that would not stop and that is gone now, and when the card was reopened since for this same
     state."""
     d = Path(task_dir)
+    rec = load(d)
+    if let_go(d, state, rec):
+        return rec.get("why") or "marked"
     prs = card_prs(d, state)
     closed = prs_closed(prs)
     if not closed:
         return None
-    rec = load(d)
     begun = isinstance(rec, dict)
     if begun and (rec.get("finished") or alive(rec.get("pid"))):
         return None
@@ -837,7 +952,7 @@ def ended_ns(task_dir):
 # stopped first, as for a cleanup (card_ended), then its app's slot is given back and its worktrees and local branches
 # are removed as the cleanup removes them (only the ones Flow made), its record leaves the repository's store, and its
 # task folder goes, with its chats. Nothing is asked of GitHub: its PR, and its branch there, stay as they are. Work not
-# committed or not pushed is never lost without `force`.
+# committed or not pushed is never lost without `force`, and what another card still uses (in_use) stays with it.
 DELETE_STEPS = [("app", "Removing the stack", 40), ("worktrees", "Removing the worktree", 10),
                 ("card", "Removing the card", 2)]
 # The other task folders Flow keeps for the same card: a review's later rounds and the change's address and fixes tasks.
@@ -865,19 +980,24 @@ def siblings(task_dir, state):
 
 def delete_repos(task_dir, state):
     """The card's repositories as the cleanup works through them (Cleanup.repos), with what an earlier cleanup or a
-    reopen learned about a worktree that is gone."""
+    reopen learned about a worktree that is gone, each with the title of another card that still uses its worktree
+    (`used_by`) or None."""
     d = Path(task_dir)
     before = [r for rec in (load(d), read_json(d / REOPENED)) if isinstance(rec, dict) for r in rec.get("repos") or []]
-    return Cleanup(d, [], None).repos(state, card_prs(d, state), before)
+    repos = Cleanup(d, [], None).repos(state, card_prs(d, state), before)
+    used = in_use(d, state, [r["worktree"] for r in repos], "worktrees")
+    for r in repos:
+        r["used_by"] = used.get(os.path.realpath(r["worktree"])) if r["made"] else None
+    return repos
 
 
 def pending_words(repos):
     """Work deleting would lose, in one line ("2 commits not pushed", or per repository when there are several), or
-    None. Only a worktree Flow made counts: one it didn't make stays."""
+    None. Only a worktree that goes counts: one Flow didn't make, or another card uses, stays."""
     many = len(repos) > 1
     parts = []
     for r in repos:
-        if not r.get("made"):
+        if not r.get("made") or r.get("used_by"):
             continue
         words = kept_words(*repo_pending(r))
         if words:
@@ -886,9 +1006,10 @@ def pending_words(repos):
 
 
 def delete_check(task_dir):
-    """What deleting the card removes, for its confirm: {task, kind, repos: [{name, worktree, branch, made, here,
-    dirty, unpushed}], pending (pending_words), kept: [the worktrees Flow didn't make, which stay], prs: [its PRs still
-    open on GitHub, which stay open], also: [the other task folders that go with it]}."""
+    """What deleting the card removes, for its confirm: {task, kind, repos: [{name, worktree, branch, made, used_by
+    (the title of another card that still uses it, so it stays), here, dirty, unpushed}], pending (pending_words),
+    kept: [the worktrees Flow didn't make, which stay], prs: [its PRs still open on GitHub, which stay open], also:
+    [the other task folders that go with it]}."""
     d = Path(task_dir)
     state = read_json(d / "state.json")
     if not isinstance(state, dict):
@@ -898,7 +1019,8 @@ def delete_check(task_dir):
     for r in repos:
         dirty, unpushed = repo_pending(r) if r.get("made") else (0, 0)
         rows.append({"name": r.get("name"), "worktree": r.get("worktree"), "branch": r.get("branch"),
-                     "made": bool(r.get("made")), "here": bool(r.get("worktree") and Path(r["worktree"]).is_dir()),
+                     "made": bool(r.get("made")), "used_by": r.get("used_by"),
+                     "here": bool(r.get("worktree") and Path(r["worktree"]).is_dir()),
                      "dirty": dirty, "unpushed": unpushed})
     return {"task": d.name, "kind": state.get("kind") or "build", "repos": rows, "pending": pending_words(repos),
             "kept": [r["worktree"] for r in rows if r["here"] and not r["made"]],
@@ -937,28 +1059,30 @@ def delete(task_dir, flow_cmd, stack_cmd, force=False, put=lambda line: None, st
             c.rec = {"repos": delete_repos(d, state), "force": True, "app": [], "browser": []}
             c.repo = next((Path(r["main"]).name for r in c.rec["repos"] if r.get("primary") and r.get("main")), None)
             c.progress = flowprogress.Progress("delete", DELETE_STEPS, emit=c.emit_progress, repo=c.repo)
-            try:
-                c.step_app(state)
-                c.progress.step(2)
-                c.step_worktrees(state)
-                c.progress.step(3)
-            except Exception as e:  # the card stays, saying why; deleting again picks up what is left
-                c.progress.end("failed")
-                if c.progress.n == 1:
-                    # A card holding no slot never gets here (teardown reads only the slot list then); one that does
-                    # needs Docker to remove its containers and volumes.
-                    raise DoneError("Flow couldn't remove its app's stack (%s). Start Docker, then delete again."
-                                    % str(e).rstrip("."), "stack")
-                raise DoneError("%s: %s" % (DELETE_STEPS[c.progress.n - 1][1], e), "failed")
-            also = siblings(d, state)
-            records = []
-            import flowrecord
-            for name in [d.name] + [s.name for s in also]:
-                for store in stores:
-                    if flowrecord.forget_card(store, name):
-                        records.append(str(store))
-            for folder in also + [d]:
-                shutil.rmtree(str(folder), ignore_errors=True)
+            # Until its folder is gone: another card that shares a worktree and ends now finds it either here or gone.
+            with c.alone():
+                try:
+                    c.step_app(state)
+                    c.progress.step(2)
+                    c.step_worktrees(state)
+                    c.progress.step(3)
+                except Exception as e:  # the card stays, saying why; deleting again picks up what is left
+                    c.progress.end("failed")
+                    if c.progress.n == 1:
+                        # A card holding no slot never gets here (teardown reads only the slot list then); one that does
+                        # needs Docker to remove its containers and volumes.
+                        raise DoneError("Flow couldn't remove its app's stack (%s). Start Docker, then delete again."
+                                        % str(e).rstrip("."), "stack")
+                    raise DoneError("%s: %s" % (DELETE_STEPS[c.progress.n - 1][1], e), "failed")
+                also = siblings(d, state)
+                records = []
+                import flowrecord
+                for name in [d.name] + [s.name for s in also]:
+                    for store in stores:
+                        if flowrecord.forget_card(store, name):
+                            records.append(str(store))
+                for folder in also + [d]:
+                    shutil.rmtree(str(folder), ignore_errors=True)
             c.progress.end("done")
     repos = c.rec["repos"]
     return {"deleted": d.name, "also": [s.name for s in also],

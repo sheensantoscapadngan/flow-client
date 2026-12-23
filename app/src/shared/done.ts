@@ -175,6 +175,8 @@ export interface DeleteCheck {
   worktrees: { worktree: string; branch: string | null }[]
   /** Checkouts Flow didn't make, which stay as they are. */
   kept: string[]
+  /** Worktrees another card on the machine still uses, which stay with their branch and the app's stack: that card's title. */
+  shared: string[]
   /** Work deleting loses ("2 commits not pushed"), or null; only then is a second confirm asked. */
   pending: string | null
   /** Its PRs still open on GitHub, which stay open. */
@@ -189,8 +191,9 @@ export function toDeleteCheck(raw: unknown): DeleteCheck {
   const repos = (Array.isArray(r.repos) ? r.repos : []).map(obj).filter((x): x is Raw => Boolean(x && str(x.worktree)))
   return {
     kind: r.kind === 'review' ? 'review' : 'build',
-    worktrees: repos.filter((x) => x.made === true).map((x) => ({ worktree: str(x.worktree)!, branch: str(x.branch) })),
+    worktrees: repos.filter((x) => x.made === true && !str(x.used_by)).map((x) => ({ worktree: str(x.worktree)!, branch: str(x.branch) })),
     kept: strs(r.kept),
+    shared: strs(repos.map((x) => x.used_by)),
     pending: str(r.pending),
     prs: strs(r.prs),
     running: strs(r.running)
@@ -203,10 +206,17 @@ export function deleteWords(c: DeleteCheck): { goes: string; running: string | n
   const tree = !c.worktrees.length ? null
     : c.worktrees.length > 1 ? `its ${c.worktrees.length} worktrees and their local branches`
       : branches.length ? `its worktree and the local branch ${branches[0]}` : 'its worktree'
-  const goes = `Deletes the ${c.kind === 'review' ? 'review' : 'card'}, its chats and its record on this machine${tree ? `, ${tree},` : ''} and its app’s stack and data.`
+  // The app's stack belongs to the worktree it runs from, so it stays with one that stays for another card.
+  const stack = c.worktrees.length || !c.shared.length ? `${tree ? `, ${tree},` : ''} and its app’s stack and data` : ''
+  const goes = `Deletes the ${c.kind === 'review' ? 'review' : 'card'}, its chats and its record on this machine${stack}.`
+  const users = [...new Set(c.shared)].join(', ')
+  const shared = !c.shared.length ? null
+    : c.shared.length > 1 ? `${c.shared.length} of its worktrees stay, as other cards still use them: ${users}.`
+      : `${c.worktrees.length ? 'One of its worktrees' : 'Its worktree'} stays, as another card still uses it: ${users}.`
   const pr = c.prs.length > 1 ? 'its PRs stay open' : c.prs.length ? (c.kind === 'review' ? 'the PR stays open and comes back to Review as waiting' : 'its PR stays open') : null
   const stays = [`Nothing changes on GitHub${pr ? `: ${pr}` : ''}${c.kind === 'build' && branches.length ? `${pr ? ', and' : ':'} any branch you pushed stays there` : ''}.`,
-    ...(c.kept.length ? [`Your own checkout${c.kept.length > 1 ? 's stay' : ' stays'} as ${c.kept.length > 1 ? 'they are' : 'it is'}: ${c.kept.join(', ')}.`] : [])].join(' ')
+    ...(c.kept.length ? [`Your own checkout${c.kept.length > 1 ? 's stay' : ' stays'} as ${c.kept.length > 1 ? 'they are' : 'it is'}: ${c.kept.join(', ')}.`] : []),
+    ...(shared ? [shared] : [])].join(' ')
   const running = c.running.length ? `Flow is working on it (${c.running.map((x) => `flow ${x}`).join(', ')}); deleting stops that first.` : null
   const lost = c.pending ? `Its worktree has ${c.pending}. Deleting loses that work for good.` : null
   return { goes, running, stays, lost }

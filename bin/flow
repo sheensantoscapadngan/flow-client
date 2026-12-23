@@ -34727,7 +34727,11 @@ def cmd_delete(argv):
         else:
             print("Deletes %s%s, its record and chats on this machine%s." % (
                 d.name, " (and %s)" % ", ".join(check["also"]) if check["also"] else "",
-                "" if not [r for r in check["repos"] if r["made"]] else ", its worktree and local branch"))
+                "" if not [r for r in check["repos"] if r["made"] and not r["used_by"]]
+                else ", its worktree and local branch"))
+            for r in check["repos"]:
+                if r["used_by"]:
+                    print("%s stays: another card still uses it: %s." % (r["worktree"], r["used_by"]))
             if check["pending"]:
                 print("It has %s; `flow delete --force` loses that work." % check["pending"])
         return 0
