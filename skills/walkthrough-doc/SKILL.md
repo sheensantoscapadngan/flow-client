@@ -6,7 +6,7 @@ description: Write the parts of a change's walkthrough, unattended, that the Flo
 # Walkthrough doc
 
 flow builds the change's walkthrough from parts you write one at a time, and the Flow app shows them:
-the Behaviour page leads with the Client surface part's shifts and shows its items beside the tests
+the Behavior page leads with the Client surface part's shifts and shows its items beside the tests
 that ran them; How it's built shows what changed underneath, the contracts, the design choices and
 the journeys' diagrams; Decisions asks the person about each risk to decide and each point worth
 raising; the chapters are its "Details by area". Your prompt names the part. Nobody reads your output
@@ -293,7 +293,7 @@ JSON block alone (see "Each part has one shape"):
 **The change** (`change`) is what someone who knew the product before this change would notice is
 different, in their terms: what they see, get, or have to do, never how the code does it. Each
 difference is one **shift**: a **Was** and a **Now**. The app puts these at the top of the change's
-Behaviour page, and everything else is the proof, so this is the core of the change said once, not a
+Behavior page, and everything else is the proof, so this is the core of the change said once, not a
 summary of the walkthrough. Find them by picturing someone who used the product before the change and
 uses it after: a shift is what they would tell apart. The kinds:
 

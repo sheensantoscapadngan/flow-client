@@ -328,7 +328,7 @@ def lint_behaviours(texts):
         quoted = sum(len(q) for q in QUOTED.findall(text))
         if text and quoted >= 0.6 * len(text):
             flags.append({"kind": "label", "text": clip(text),
-                          "note": "a quoted message is not a behaviour: say who meets it and what happens; the "
+                          "note": "a quoted message is not a behavior: say who meets it and what happens; the "
                                   "message goes in the criterion's copy or the row's before and after"})
     return flags
 

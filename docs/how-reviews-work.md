@@ -45,7 +45,7 @@ another. The short code is what a finding's ID starts with:
   every new column, field, and enum value with the existing name for the same idea.
 - **Impact (`IMP`):** consumers of changed contracts, other services sharing the database, external clients, rolling
   deploys, a deploy ledger of who breaks the moment it ships (existing data, old clients still in use, self-hosted
-  upgrades, stricter validation, silent behaviour changes, stored references), a drift ledger of what the change
+  upgrades, stricter validation, silent behavior changes, stored references), a drift ledger of what the change
   leaves stale (docs, claims in comments, response fields nothing reads, siblings changed on one side only), whether
   the tests would fail if the code broke, and the final verification suites.
 - **Usability (`UX`):** what users touch (API, Terraform, CLI, UI, docs, errors): clear, consistent, round-trippable,
@@ -128,7 +128,7 @@ review`, then Claude (`implement-plan`, mode `review-fix`) decides every confirm
 
 - **applied:** the problem is real and the fix belongs in the change. The default, at any severity.
 - **deferred:** the fix needs you: it goes against an answered plan decision, changes the scope, or settles product
-  behaviour, an API shape, or what users see that the plan left open.
+  behavior, an API shape, or what users see that the plan left open.
 - **rejected:** the claim does not hold, with evidence.
 
 Along with the findings and the review reports, it gets the shared review rules and the skill of each review that
@@ -187,7 +187,7 @@ is made and applied, the reviews (`fix_check_reviews`, all of them by default; w
 triggers match) read only what the session changed, against that snapshot, with the rest of the branch as context.
 They look in particular for fixes that stop halfway: applied on create but not edit, in the UI but not the API, at one
 caller but not the others. They search the whole branch for those other paths, even ones the session left unchanged,
-but only in behaviour the branch added or altered: a path that behaves as it does on the base branch is never raised.
+but only in behavior the branch added or altered: a path that behaves as it does on the base branch is never raised.
 The confirmation pass and the review-fix loop follow, exactly as in `flow run`. What predates the change is judged
 against the branch's base, not the snapshot before the session, so a problem the branch introduced earlier goes to you
 instead of being set aside; what is already on the base branch is printed as a follow-up, never put in front of you as
@@ -226,7 +226,7 @@ each scenario needs, and covers:
 - what the change is for: the plan's scenarios, or the PR's verification steps; when the PR has none, Claude works
   them out from the diff and the stated intent;
 - negative cases for each changed endpoint or permission;
-- existing behaviour the changed code touches, so nothing broke, plus the existing unit and E2E specs for the changed
+- existing behavior the changed code touches, so nothing broke, plus the existing unit and E2E specs for the changed
   code (narrowed with `SPEC=`);
 - a related client (a CLI, an SDK) run from its checkout against the slot, when the change depends on it;
 - the UI, driven through the Playwright MCP the way a user would, signed in with the stack's test login, with a
@@ -274,13 +274,13 @@ pass.
 
 ## The walkthrough
 
-The walkthrough is what the app shows on a change's Behaviour, How it's built and Decisions tabs, so you can approve
+The walkthrough is what the app shows on a change's Behavior, How it's built and Decisions tabs, so you can approve
 the change, and comment on it, without reading the code line by line or testing it yourself. Flow writes it as
-`walkthrough.json` in the task folder; it has no page of its own, and `flow doc` prints the card's Behaviour page as
+`walkthrough.json` in the task folder; it has no page of its own, and `flow doc` prints the card's Behavior page as
 text. Its parts:
 
 - **Client surface**: what someone who knew the product would notice is different (each shift as a Was and a Now,
-  which the Behaviour page leads with), every client-facing change with why and who is affected, each API, CLI, or
+  which the Behavior page leads with), every client-facing change with why and who is affected, each API, CLI, or
   Terraform contract as its real shape beside the closest existing one, what changes for existing users, and sample
   payloads.
 - **How it works**: diagrams that read top to bottom as one story, each titled as the question it answers, every
@@ -357,7 +357,7 @@ pass: the reviews already done are kept.
 
 Merging the base branch into your branch can break it without touching a line the reviews read: a conflict resolved
 the wrong way, a fix of yours dropped in a resolution, docs or comments on your branch that the incoming changes made
-false, a caller main added that still expects your helper's old behaviour, or a helper main just added that your
+false, a caller main added that still expects your helper's old behavior, or a helper main just added that your
 branch now duplicates. `flow merge-check` looks for exactly that, and nothing else. It is not another review of the
 whole change: your change already had its reviews, and main's changes had theirs.
 

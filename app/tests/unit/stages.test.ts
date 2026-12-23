@@ -109,7 +109,7 @@ describe('the Next panel', () => {
     expect(v.primary).toMatchObject({ kind: 'action', action: 'finish', label: 'Open the pull request' })
     expect(v.secondary).toEqual({ kind: 'prove', label: 'Prove it', behaviour: 'A4' })
     // One short line, never the test's name or Flow's reason (those are the row's): it opens Behaviour at the row.
-    expect(v.notes.map((n) => n.text)).toEqual(["1 behaviour isn't proven yet", 'It changes the database'])
+    expect(v.notes.map((n) => n.text)).toEqual(["1 behavior isn't proven yet", 'It changes the database'])
     expect(v.notes[0]).toMatchObject({ tab: 'behaviour', focus: 'A4' })
     // Routine counts are not news: nothing proven-and-fine is mentioned.
     expect(nextView(status('6-ready-to-test')).notes).toEqual([])
@@ -121,11 +121,11 @@ describe('the Next panel', () => {
       { id: 'A4', title: 'v2 valid submission', why, fails: false, yours: true },
       { id: 'A5', title: 'v2 empty name', why, fails: false }
     ] })
-    expect(v.notes.map((n) => n.text)).toEqual(['1 behaviour needs you to try it', "1 behaviour isn't proven yet"])
+    expect(v.notes.map((n) => n.text)).toEqual(['1 behavior needs you to try it', "1 behavior isn't proven yet"])
     expect(v.notes[0]).toMatchObject({ tab: 'behaviour', focus: 'A4', needs: true })
     expect(v.notes.map((n) => n.text).join(' ')).not.toMatch(/“|holds|redirect|preview|Flow couldn't/)
     const two = nextView(status('6-ready-to-test'), { unproven: [{ id: 'A4', title: 'a', why: null, fails: false, yours: true }, { id: 'A5', title: 'b', why: null, fails: false, yours: true }] })
-    expect(two.notes[0].text).toBe('2 behaviours need you to try them')
+    expect(two.notes[0].text).toBe('2 behaviors need you to try them')
     // The step stop already says it: the sentence, and See what it needs; no second line.
     const stop = { code: 'test_needs_you', title: 'Test scenarios need a step only you can do', action: 'test', scenarios: ['T2'] }
     const s = status('6-ready-to-test')

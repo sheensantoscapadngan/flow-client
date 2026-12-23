@@ -111,7 +111,7 @@ be reached, Claude fetches the ticket with its own tools or asks you for it.
 
 When a planning session ends with every decision settled, another agent reviews `plan.md` against the code before
 anything is built (skill `review-plan`, read-only): what the approach would break, callers and existing data it
-misses, edge cases with no planned behaviour, reuse that does not do what the plan says, and acceptance criteria or
+misses, edge cases with no planned behavior, reuse that does not do what the plan says, and acceptance criteria or
 inputs with no test scenario. It writes `plan-review.md` (earlier rounds in `plan-review/round-N.md`) with a verdict:
 `approve` when no high or medium finding is open, `revise` otherwise.
 
@@ -189,16 +189,16 @@ finding is decided and one is a fix. While a discussion turn or the check of fix
 
 ### Search what was decided before: `flow record`
 
-`flow record [--repo OWNER/NAME] [--json] [QUERY...]` searches the living record of a repository: the behaviours of
+`flow record [--repo OWNER/NAME] [--json] [QUERY...]` searches the living record of a repository: the behaviors of
 every card (what the plan intended, what was built, what a finding threatens), the decisions people made with their
 whys and the words they came from, and the evidence for each, finished cards included. Questions work ("why does an
 empty list average to 0?"). A card's record is kept in `repos/<name>/record/` in the private folder when it finishes,
 when its PR opens or is pushed, when its review is done, and again when its PR merges, so it outlives the task folder.
-When it is kept, each behaviour the card built is linked to the earlier cards' behaviours it continues, changes or
-replaces ("invites expire after 7 days" changes "invites never expire"), so the record shows a behaviour's history
+When it is kept, each behavior the card built is linked to the earlier cards' behaviors it continues, changes or
+replaces ("invites expire after 7 days" changes "invites never expire"), so the record shows a behavior's history
 across cards; `flow record --link [--again]` in a task does it now. A decision recorded from the app, made with `flow
 decide`, or answered in the plan is checked against the card's other decisions, its plan, and the repository's record,
-decisions on the same behaviour's history first, by a cheap Claude pass (the `check-decision` entry in
+decisions on the same behavior's history first, by a cheap Claude pass (the `check-decision` entry in
 `claude_models`), in the background for `flow decide` and the plan's answers; a conflict waits on you until a later
 decision supersedes one side, which may be another card's decision.
 
@@ -211,9 +211,9 @@ or a repository whose base Flow can't tell are refused in one line, and nothing 
 
 A clean merge is checked with `review-merge` (as `flow merge-check` would) and pushed to the pull request when there
 is one. When the merge stops on conflicts, an agent (`implement-plan`, mode `resolve-conflicts`) is told what the
-change is for (its plan, behaviours and decisions) and what main did to each conflicted file, and resolves them
+change is for (its plan, behaviors and decisions) and what main did to each conflicted file, and resolves them
 judging each file by what both sides intend. A file main deleted that the change edited is deleted too when the
-change's behaviour lives elsewhere, moved when main moved it, and kept otherwise; every file the agent deleted, and
+change's behavior lives elsewhere, moved when main moved it, and kept otherwise; every file the agent deleted, and
 anything it is unsure of, is listed first for you with its reason. The resolved merge is then checked, and it waits:
 each file has a sentence for what the change did, what main did and what was kept, with its diff. `flow update-base
 --push` sends it to the pull request; `--undo` resets the branch to where it was before the update.
@@ -437,7 +437,7 @@ replies` shows the same note. Run `flow review` without `--since` before you ask
 
 Each comparison commit has its own reports, walk notes, and triage decisions in
 `~/work/review-<branch>-since-<full-commit-id>/`. Repeat `--since` on subsequent commands to select that scope.
-Commands without it keep their usual full-change behaviour and saved progress. The flag also works with `flow status`,
+Commands without it keep their usual full-change behavior and saved progress. The flag also works with `flow status`,
 `flow findings`, `flow logs`, `flow next`, and `flow ui`. It can be combined with review options such as `--only
 security,bugs`, `--light`, and `--no-test`.
 

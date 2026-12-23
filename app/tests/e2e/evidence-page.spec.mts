@@ -129,7 +129,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByTestId('never-seen-list')).toHaveCount(0)
     await page.getByTestId('never-seen-toggle').click()
     await expect(page.getByTestId('never-seen-list').getByTestId('unseen-tag')).toHaveText(['Waits on your step', 'Read in the code', 'Read in the code', 'Read in the code', 'Changed code no test ran'])
-    await expect(page.getByTestId('unchanged-toggle')).toContainText('Nothing else changed: 5 checks on existing behaviour, all work')
+    await expect(page.getByTestId('unchanged-toggle')).toContainText('Nothing else changed: 5 checks on existing behavior, all work')
     // Nothing raw: no test ids, no finding keys, no file paths in what the page says.
     const words = await view().innerText()
     expect(words).not.toMatch(/\b(T\d|X\d|H\d|BUG-1|TEST-\d|SEC-1)\b|src\/|\.jsx?\b/)
@@ -182,7 +182,7 @@ test('an item opens in the page’s place, back to the page in one step, each sh
     await expect(view().getByTestId('page-list')).toBeHidden()
     await expect(view().locator('section[data-group]').first()).toBeHidden()
     await expect(page.getByTestId('tab-read')).toBeVisible()
-    await expect(pane().getByTestId('item-back')).toHaveText('Behaviour')
+    await expect(pane().getByTestId('item-back')).toHaveText('Behavior')
     await pane().getByTestId('item-back').click()
     await expect(pane()).toHaveCount(0)
     await expect(item(key)).toHaveAttribute('data-open', 'true')
@@ -342,7 +342,7 @@ test('what is left on Behaviour is said on Findings, with the way to its row, an
   // Findings lists what was only read in the code, and says what is still to decide on the Doesn't work row.
   await page.getByTestId('tab-decisions').click()
   const left = page.getByTestId('findings-on-behaviour')
-  await expect(left.getByTestId('findings-on-behaviour-line')).toHaveText("And 3 on Behaviour, under Doesn't work:")
+  await expect(left.getByTestId('findings-on-behaviour-line')).toHaveText("And 3 on Behavior, under Doesn't work:")
   await expect(left.getByTestId('findings-behaviour-left')).toHaveText('3 findings to decide')
   await expect(page.getByTestId('findings-needs-none')).toHaveCount(0)
   // Needs you with the line under its own rows, in both themes (docs/ux/findings-on-behaviour-*.png).
@@ -525,7 +525,7 @@ test('Ask in the pane opens the item’s own thread, which is given everything t
     const lines = await (window as unknown as { flow: { transcript: (n: string, s: string) => Promise<{ type: string; event?: string; text?: string }[]> } }).flow.transcript('review-shop-orders', `thread:${k}`)
     return lines.find((l) => l.type === 'flow' && l.event === 'turn_start')?.text ?? ''
   }, key)
-  expect(first).toContain('About this passage (Behaviour · Seen working)')
+  expect(first).toContain('About this passage (Behavior · Seen working)')
   expect(first).toContain('> Results come ten at a time, newest first')
   expect(first).toContain('> Works: Page 1 showed orders 24 to 15, newest first')
   expect(first).toContain('> A page of results holds at most ten orders')

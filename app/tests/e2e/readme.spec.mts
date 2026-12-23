@@ -1,10 +1,11 @@
 // The README's pictures (../README.md): docs/ux/readme-*.png, each in light and dark, from the demo data. One change is
-// carried through them, "Export members as CSV": its plan before the build, an open question, what it does with the
-// proof, and a test replayed; then a review and a chat. They are drawn at 2x whatever the screen, in a window narrow
-// enough to read at the width GitHub gives a README (about 900 px). The sidebar's note that this is demo data is hidden
-// here, never in the app. To refresh them: npm run test:e2e -- tests/e2e/readme.spec.mts
+// carried through them, "Let admins remove a member" (src/main/fixtures-remove.ts): what the idea touches, its plan, what
+// it does with the evidence, its decisions and a test replayed; then a command-line test replayed, and a review. They are
+// drawn at 2x whatever the screen, in a window narrow enough to read at the width GitHub gives a README (about 900 px).
+// The sidebar's note that this is demo data is hidden here, never in the app. To refresh them:
+// npm run test:e2e -- tests/e2e/readme.spec.mts
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
@@ -14,29 +15,34 @@ import { settle } from '../helpers/settle.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = process.env.FLOW_APP_UX_SHOTS || join(root, 'docs', 'ux')
-const CHANGE = 'Export members as CSV'
+const CHANGE = 'Let admins remove a member'
 let app: ElectronApplication
 let page: Page
 let userData: string
 
-test.beforeAll(async () => {
+test.afterAll(() => quit())
+
+/** The app started again with the demo card a picture needs, at the stage it shows. */
+async function again(extra: Record<string, string>) {
+  await quit()
   userData = mkdtempSync(join(tmpdir(), 'flow-app-readme-'))
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root, '--force-device-scale-factor=2'],
     cwd: root,
     env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
-      FLOW_APP_DEMO_REPLAY: 'manual', FLOW_APP_BROWSER_ENDPOINT: '', FLOW_APP_DEMO_SHOP: '1' } as Record<string, string>
+      FLOW_APP_DEMO_REPLAY: 'manual', FLOW_APP_BROWSER_ENDPOINT: '', ...extra } as Record<string, string>
   })
   page = await app.firstWindow()
   page.on('pageerror', (e) => console.log('pageerror:', (e.stack ?? e.message).slice(0, 1500)))
   await ready()
-})
+}
 
-test.afterAll(async () => {
+async function quit() {
+  if (!app) return
   await closeApp(app)
   rmSync(userData, { recursive: true, force: true })
-})
+}
 
 /** The window up, without the note that this is demo data and the scrollbar of a scrolled page, and with a thin edge:
  *  a light picture has none of its own on GitHub's white page. */
@@ -74,60 +80,46 @@ async function open(board: 'build' | 'review', title: string) {
   await expect(page.getByTestId('head-row')).toBeVisible()
 }
 
+test('what an idea touches: a question the plan raises, and what each answer means', async () => {
+  await again({ FLOW_APP_DEMO_REMOVE: 'deciding' })
+  await open('build', CHANGE)
+  await page.getByTestId('tab-decisions').click()
+  await expect(page.getByText('What happens to the scheduled reports a removed member owns?')).toBeVisible()
+  await shot('decide', 760)
+})
+
 test('the plan: what will be true, waiting to be approved', async () => {
-  // The demo's change is built, so its plan is shown on a card of its own, in the built one's place until this is done.
-  const { plan } = JSON.parse(readFileSync(join(root, 'fixtures', 'behaviour', 'members-csv', 'status.json'), 'utf8'))
-  await app.evaluate((_e, [title, plan]) => {
-    type Card = { name: string }
-    const f = (globalThis as unknown as { __flowFixtures: { cards: Map<string, Card>; overlays: Map<string, unknown>
-      task: (n: string) => Promise<{ task: Record<string, unknown> }> } }).__flowFixtures
-    const built = f.cards.get('members-csv')!
-    f.cards.delete('members-csv')
-    f.overlays.set('members-plan', { plan })
-    f.cards.set('members-plan', { ...structuredClone(f.cards.get('webhook-retries')!), name: 'members-plan', title } as Card)
-    const task = f.task.bind(f)
-    f.task = async (n) => {
-      const s = await task(n)
-      if (n === 'members-plan') s.task.branch = 'members-csv'
-      return s
-    }
-    ;(globalThis as unknown as { __planDone: () => void }).__planDone = () => {
-      f.task = task
-      f.cards.delete('members-plan')
-      f.cards.set('members-csv', built)
-    }
-  }, [CHANGE, plan] as const)
-  await page.reload()
-  await ready()
+  await again({ FLOW_APP_DEMO_REMOVE: 'planned' })
   await open('build', CHANGE)
   await page.getByTestId('tab-behaviour').click()
   await expect(page.getByTestId('q-plan')).toBeVisible()
   await expect(page.getByTestId('primary')).toContainText('Approve plan')
   await shot('plan', 640)
-  await app.evaluate(() => (globalThis as unknown as { __planDone: () => void }).__planDone())
-  await page.reload()
-  await ready()
 })
 
 test('the change: what it does now, seen working', async () => {
+  await again({ FLOW_APP_DEMO_REMOVE: 'built' })
   await open('build', CHANGE)
   await page.getByTestId('tab-behaviour').click()
   await expect(page.getByTestId('evidence-page')).toBeVisible()
   await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
-  // From "The change" down: the card's header is in the decision's picture, the proof is this one's.
-  await size(1080, 750)
+  // From "The change" down: the card's header is in the plan's picture, the proof is this one's.
+  await size(1080, 860)
   await page.getByTestId('evidence-page').getByText('The change', { exact: true }).evaluate((el) => {
     let box = el.parentElement!
     while (box.scrollHeight <= box.clientHeight || !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement!
     box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 12
   })
-  await shot('change', 750)
+  await shot('change', 860)
 })
 
-test('a decision: the question, what Flow recommends and why', async () => {
-  await page.getByTestId('tab-decisions').click()
-  await expect(page.getByText('Should the email carry the file, or only a link?')).toBeVisible()
-  await shot('decision', 640)
+test('changing direction: what to do differently, said on the built change', async () => {
+  await page.getByTestId('tab-conversation').click()
+  await page.getByTestId('change-what-open').click()
+  await page.getByTestId('change-what-box').fill('Let the admin choose who takes over each report')
+  await expect(page.getByTestId('change-what')).toContainText('Nothing is planned or approved again.')
+  await shot('direction', 640)
+  await page.getByTestId('change-what-cancel').click()
 })
 
 test('a replay: the steps beside the page, one click from taking over', async () => {
@@ -138,28 +130,34 @@ test('a replay: the steps beside the page, one click from taking over', async ()
   await page.getByTestId('item-pane').getByTestId('replay').click()
   const pane = page.getByTestId('browser-pane')
   // Setting up, signing in, then its first two steps.
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     await app.evaluate(() => (globalThis as unknown as { flowDemoReplay: (op: string) => unknown }).flowDemoReplay('next'))
     await page.waitForTimeout(300)
   }
-  await expect(pane.getByTestId('replay-words')).toContainText('step 2 of 5')
+  await expect(pane.getByTestId('replay-words')).toContainText('step 3 of 5', { timeout: 20_000 })
   await pane.getByTestId('pane-expand').click()
   await page.mouse.move(0, 0)
   await shot('replay', 700, 1200)
-  await pane.getByTestId('pane-expand').click()
-  await pane.locator('[data-testid=pane-tab][data-kind=replay]').getByTestId('close-tab').click()
 })
 
 test('a review: what is wrong, for whom, and your choice', async () => {
+  await again({ FLOW_APP_DEMO_SHOP: '1' })
   await open('review', 'Search your orders')
   await page.getByTestId('tab-decisions').click()
   await expect(page.getByTestId('finding-row').first()).toBeVisible()
   await shot('review', 760)
 })
 
-test('a chat: an idea talked through, ready to build', async () => {
-  await page.getByTestId('nav-chat').click()
-  await page.getByTestId('repo-chat-row').filter({ hasText: 'Could people download' }).click()
-  await expect(page.getByTestId('chat-ready')).toContainText('Ready to build')
-  await shot('chat', 640)
+test('a command-line replay: the steps beside a terminal, one click from taking over', async () => {
+  await again({ FLOW_APP_DEMO_CLI: '1' })
+  await size(1200, 700)
+  await open('build', 'Export orders as JSON from the command line')
+  await page.getByTestId('tab-behaviour').click()
+  await openItem(page, 'scenario:T1')
+  await page.getByTestId('item-pane').getByTestId('replay').click()
+  const pane = page.getByTestId('browser-pane')
+  await pane.getByTestId('pane-expand').click()
+  await page.mouse.move(0, 0)
+  await expect(pane.getByTestId('replay-words')).toContainText('step 2 of 3', { timeout: 20_000 })
+  await shot('terminal', 700, 1200)
 })

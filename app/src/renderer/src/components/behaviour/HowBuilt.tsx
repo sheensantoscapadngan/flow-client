@@ -47,7 +47,7 @@ import { UnderneathView } from './Underneath'
 import { useCodePlaces, type CodePlace } from '../CodePlaces'
 
 /** What the tab opens with: what it is, in one line. */
-export const HOW_BUILT_LEAD = 'How the code does it: what it touches underneath, the choices made while building and why, and how the parts fit together. What people see is on Behaviour.'
+export const HOW_BUILT_LEAD = 'How the code does it: what it touches underneath, the choices made while building and why, and how the parts fit together. What people see is on Behavior.'
 
 /** What reads it before the page has its status: nothing, and nothing is read. */
 const NO_STATUS = {} as TaskStatus

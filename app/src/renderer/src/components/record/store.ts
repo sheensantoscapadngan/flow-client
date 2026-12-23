@@ -75,7 +75,7 @@ export function takeFocus(task: string): string | null {
 
 /** The tabs a row can send the person from to another (each a Shell, behaviour/Behaviour.tsx), by the Shell's testid. */
 const FROM: Record<string, { view: RecordView; label: string }> = {
-  behaviour: { view: 'behaviour', label: 'Back to Behaviour' },
+  behaviour: { view: 'behaviour', label: 'Back to Behavior' },
   'how-built': { view: 'built', label: 'Back to How it’s built' }
 }
 

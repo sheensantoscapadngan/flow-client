@@ -5,7 +5,7 @@ Building, testing and packaging the app, for people who work on it. To use Flow,
 
 The app runs on macOS and Linux. It takes each change from a plan to a merged pull request, and each pull request you
 are asked to review from the inbox to your posted comments, with AI agents doing the line-by-line work. Every change
-is shown by how it behaves: its behaviours, the decisions made along the way, and the evidence that each one holds.
+is shown by how it behaves: its behaviors, the decisions made along the way, and the evidence that each one holds.
 
 - **Build board.** Start a change from a description or a Linear ticket, across one or more repositories. Its stages
   are Planning, Building, Discussion and In review; the top of each page says where it is and what to do next.
@@ -246,9 +246,9 @@ data source, adding the token for the service and passing `Range` through for vi
 [docs/design.md](docs/design.md) describes each screen and the reasons behind it. In short:
 
 - **A change's page** (`views/Card.tsx`): the full name, its repositories and branch, the labelled stages and the
-  Next panel at the top, then the tabs Chat, Behaviour (what it does, each behaviour with its proof), Decisions and How
+  Next panel at the top, then the tabs Chat, Behavior (what it does, each behavior with its proof), Decisions and How
   it’s built, each shown when it has something in it (design.md sections 17 to 19 and 24).
-- **A review's page** (`views/ReviewCard.tsx`): the pull request first, then the tabs Chat, Behaviour, Findings (each
+- **A review's page** (`views/ReviewCard.tsx`): the pull request first, then the tabs Chat, Behavior, Findings (each
   becomes your comment on the PR or is dropped), How it’s built and Comments, and review rounds with what changed
   since your last one (sections 6, 31 and 32).
 - **Try it** (`components/TryIt.tsx`, `components/BrowserPane.tsx`): one browser pane for the change's running app,

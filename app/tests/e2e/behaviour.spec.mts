@@ -151,7 +151,7 @@ for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: a build card before the build shows the plan's intended behaviour as one list`, async () => {
     await setTheme(theme)
     await openCard('build', 'Add retries to webhook delivery')
-    await page.locator('.tabs .tab').filter({ hasText: /^Behaviour/ }).click()
+    await page.locator('.tabs .tab').filter({ hasText: /^Behavior/ }).click()
     const view = page.getByTestId('intended')
     await expect(view).toBeVisible()
     // One list, never headed by the question each criterion answers (QA 2026-12-13); its decisions are Decisions'.
@@ -165,7 +165,7 @@ for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await openCard('build', 'Export members as CSV')
     // Ready to test: the card opens on Behaviour, the evidence page.
-    await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behaviour/)
+    await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behavior/)
     await expect(page.getByTestId('evidence-page')).toBeVisible()
     // One Try it, the top bar's, on every tab (QA fresh P1). It opens the change beside the page.
     await page.getByTestId('try-it-header').click()

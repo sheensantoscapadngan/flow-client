@@ -591,15 +591,15 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
   const yours = unproven.filter((b) => !b.fails && b.yours)
   const gaps = unproven.filter((b) => !b.fails && !b.yours)
   if (fails.length)
-    notes.push({ text: fails.length === 1 ? `1 behaviour fails (${fails[0].title})` : `${fails.length} behaviours fail`, tab: 'behaviour', focus: fails[0].id, needs: true })
+    notes.push({ text: fails.length === 1 ? `1 behavior fails (${fails[0].title})` : `${fails.length} behaviors fail`, tab: 'behaviour', focus: fails[0].id, needs: true })
   // A test Flow couldn't run is the person's to try: one short line, opening Behaviour at the first such row (Your
   // step is open inside it). Never the tests' names or Flow's reasons: those are the row's and the step's. Unless the
   // card's step stop already says it (the sentence and See what it needs).
   if (yours.length && !skip.has('test_needs_you'))
-    notes.push({ text: yours.length === 1 ? '1 behaviour needs you to try it' : `${yours.length} behaviours need you to try them`, tab: 'behaviour', focus: yours[0].id, needs: true })
+    notes.push({ text: yours.length === 1 ? '1 behavior needs you to try it' : `${yours.length} behaviors need you to try them`, tab: 'behaviour', focus: yours[0].id, needs: true })
   // The rest: one short line, never why.
   if (gaps.length && (stage === 'discussion' || stage === 'in_review'))
-    notes.push({ text: gaps.length === 1 ? "1 behaviour isn't proven yet" : `${gaps.length} behaviours aren't proven yet`, tab: 'behaviour', focus: gaps[0].id })
+    notes.push({ text: gaps.length === 1 ? "1 behavior isn't proven yet" : `${gaps.length} behaviors aren't proven yet`, tab: 'behaviour', focus: gaps[0].id })
   if (ctx.notFollowed?.length && !skip.has('not_followed'))
     notes.push({ text: ctx.notFollowed.length === 1 ? `A decision isn't followed (${ctx.notFollowed[0].title})` : `${ctx.notFollowed.length} decisions aren't followed`, tab: 'decisions', focus: ctx.notFollowed[0].id, needs: true })
   if (ctx.conflicts && !skip.has('decision_conflict'))

@@ -216,7 +216,7 @@ function AddAsEvidence({ task, repo, text, page, line, onClose, onRecorded }: {
           </select>
         </label>
       ) : (
-        <p className="m-0 text-[12px] text-muted">This change has no behaviours to prove yet.</p>
+        <p className="m-0 text-[12px] text-muted">This change has no behaviors to prove yet.</p>
       ))}
       {editing && (
         <label className="flex flex-col gap-1 text-[12px] text-muted">

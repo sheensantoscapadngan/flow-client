@@ -54,7 +54,7 @@ Shared (`config.json`) or per repository (`repo.json`):
 | `related_repos` | `[{"repo", "when", "paths", "local", "about"}]`: another repository reviews should read when changed paths match `when`. |
 | `codex_model`, `codex_effort` | The model and reasoning effort for stages that run on Codex, where their role sets none. |
 | `codex_fix_effort` | The reasoning effort for reviews of fixes that run on Codex: a fixes check, and the reviews a review-fix round reruns on its fixes (default `high`; empty uses `codex_effort`). |
-| `claude_models` | `{"<stage label or prefix>": {"model", "effort"}}`: the Claude model and effort for a stage, by exact label or the longest prefix that matches. By default the walkthrough (`doc-`, `followup-`) runs on Sonnet at xhigh effort, `confirm-findings` and `merge-check` on Opus, `plan-review` on Fable, and the record's `check-decision` (the conflict check, and `check-decision-links`, which links a card's behaviours to earlier cards') on Sonnet at low effort, as does the Review inbox's `glance-pr` (what a waiting PR changes, from its diff), and the writing check's passes (`writing-`); other stages use your default Claude model. A stage's writer and its revisions must share one entry, since a revision continues the writer's cached session. |
+| `claude_models` | `{"<stage label or prefix>": {"model", "effort"}}`: the Claude model and effort for a stage, by exact label or the longest prefix that matches. By default the walkthrough (`doc-`, `followup-`) runs on Sonnet at xhigh effort, `confirm-findings` and `merge-check` on Opus, `plan-review` on Fable, and the record's `check-decision` (the conflict check, and `check-decision-links`, which links a card's behaviors to earlier cards') on Sonnet at low effort, as does the Review inbox's `glance-pr` (what a waiting PR changes, from its diff), and the writing check's passes (`writing-`); other stages use your default Claude model. A stage's writer and its revisions must share one entry, since a revision continues the writer's cached session. |
 | `autopilot` | `true` (default): `flow approve` starts `flow run`, which runs to "ready to test" and stops only for what needs you, and a passing `flow finish` commits, pushes, and opens the PR. `false` stops after each command and leaves committing and `flow pr` to you. |
 | `run_doc` | `false` (default): `flow run` skips the walkthrough on your own builds (`flow run --doc` or `flow doc` writes it). `true` writes it beside the test pass. |
 | `walkthrough_settle_minutes` | `30` (default): `flow home` writes a build or review card's out-of-date walkthrough again by itself (`flow doc`) once the card's code has been quiet this long and nothing else runs for it. While it writes, it gives way to anything you start on the card and tries again a window later. On a review card whose PR's author pushed, it also runs `flow followup` (you posted comments) or `flow review` (you did not) once the push has been quiet this long, with no test pass; both only read GitHub. Nothing else runs by itself: tests run when you ask (Test again) or `flow finish`. |
@@ -67,7 +67,7 @@ Shared (`config.json`) or per repository (`repo.json`):
 | `walk_lookahead`, `address_batch_size`, `address_lint_every` | Pacing of the interactive sessions. |
 | `formatters` | `[{"dir", "package", "files", "args"}]`: an npm formatter flow runs on changed files under `dir` (matching `files`) after implementing and after each fix round, at the version in that folder's `package-lock.json`. |
 | `doc_verify`, `test_interactive` | Whether the walkthrough is checked by the main reviewer (Code review's tool), and whether the test pass runs as an interactive session in the terminal (default `false`: it runs unattended and leaves the steps only you can do for `flow test`). |
-| `before_pass` | (also per repository, in its repo.json) Whether a build or a review first sees the existing behaviour its change alters on the app as it was (the Before pass), in the card's slot before the change's app starts (default `true`). `flow before` runs it whenever you ask. |
+| `before_pass` | (also per repository, in its repo.json) Whether a build or a review first sees the existing behavior its change alters on the app as it was (the Before pass), in the card's slot before the change's app starts (default `true`). `flow before` runs it whenever you ask. |
 | `stack` | In `repo.json` only: `{"use": "<other repo>"}` borrows another repository's stack. |
 
 Machine-only (`machine.json`):
@@ -222,7 +222,7 @@ clean up; only what is going up to GitHub finishes first.
   check through it (skills/implement-plan); each pass has its own cookies and saved values, so nothing the old app
   answered is sent to the change's app. Your own `flow http` keeps the card's.
 - `flow before [task]`: the Before pass now. It chooses, from the plan (a review: the PR and its diff), only the
-  checks of existing behaviour the change alters, and when there are any, stops the change's app (its data kept),
+  checks of existing behavior the change alters, and when there are any, stops the change's app (its data kept),
   starts the app as it was (the base branch's commit, from `base-checkout/`) on the baseline data in a slot that
   holds no one's data (never the card's own slot once it has data, nor another card's), sees each check there
   (screens through the browser, API checks through `flow http`, commands through `flow rec --base`), stops it, and
@@ -232,7 +232,7 @@ clean up; only what is going up to GitHub finishes first.
   runs, and stop one a stopped pass left running. A build runs the pass by itself beside the code being written, and
   a review beside its reviews, before the test pass, which waits for it and names on each check the before it
   repeats; the evidence page shows each such pair as Before and After, only with that run's before. Run by itself, it
-  leaves a running change's app alone (you may be trying it) and says so. A change that only adds behaviour has none,
+  leaves a running change's app alone (you may be trying it) and says so. A change that only adds behavior has none,
   and no app starts. Stop ends the pass at once, and it runs again next time. Once the base moves on
   (`flow update-base`), the befores show as seen on an older base until the next pass. `"before_pass": false` turns
   the automatic pass off.
@@ -301,15 +301,15 @@ clean up; only what is going up to GitHub finishes first.
   `flow doc` and after a decision is recorded, only when something is left to say.
 - `flow record --attention [--json]`: the card's decisions by what needs you (app/docs/shapes-decisions.md): what
   needs you, what is worth a second look and why, the rest in one line, the notes about the work, and the faults the
-  Behaviour page does not show. Built from the card's files on every status read, no model. `flow record --keep ID`
+  Behavior page does not show. Built from the card's files on every status read, no model. `flow record --keep ID`
   keeps a choice made without you as it is (Keep it, Fine as is): it leaves Worth a second look until it changes. A
   fault the walkthrough read in the code that no test showed is its own item to answer (`fault:<id>`), on the
   Decisions tab: Raise it or Drop it on a build (Raise it makes a pending fix), Comment on it or Drop it on a review
   (Comment on it drafts a comment). The answer is a recorded decision on the subject `fault:<id>`.
-- `flow record --page [--json]`: the evidence page of the Behaviour tab (app/docs/shapes-page.md): the change (the
+- `flow record --page [--json]`: the evidence page of the Behavior tab (app/docs/shapes-page.md): the change (the
   few shifts someone who knew the product before would notice, each a Was and a Now, as the walkthrough's Client
   surface part names them, each with the rows that show it), what was seen working, what doesn't work (with the
-  findings folded into each problem), what was never seen running, and the checks on existing behaviour. Built from
+  findings folded into each problem), what was never seen running, and the checks on existing behavior. Built from
   the card's files on every status read, no model.
 - A review that did not finish: `flow status` shows why beside it, in plain words, and where its log is; `flow
   status --json` lists each on the `review_failed` stop as `{lane, name, line, cause, says, log}` (on a review card

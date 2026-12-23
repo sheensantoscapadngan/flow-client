@@ -68,7 +68,7 @@ export function showWhy(error: string): ShowWhy {
   if (/slot/i.test(e) && /(in use|free|busy|could not start)/i.test(e)) return { text: "Every app slot is in use. Stop another change's app, then try again.", fix: null }
   if (/could not write a test|draft pass failed|could not turn/i.test(e)) return { text: "Flow couldn't write a test for it this time. Try again.", fix: null }
   // The engine's own words name ids and commands: never shown. What it means, where it is known; else plainly that it didn't.
-  if (/takes the ids of the card's behaviours/i.test(e)) return { text: "Flow's record of this change has moved on since this page was made. Test again to bring the page up to date.", fix: null }
+  if (/takes the ids of the card's behaviou?rs/i.test(e)) return { text: "Flow's record of this change has moved on since this page was made. Test again to bring the page up to date.", fix: null }
   return { text: "Flow couldn't show it working this time. Try again.", fix: null }
 }
 

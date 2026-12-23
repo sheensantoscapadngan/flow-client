@@ -67,7 +67,7 @@ test("the Next panel's short note leads to the test; its pane needs you to try i
   const next = page.getByTestId('next')
   // One short line: no test's name, no reason, no quotes.
   const note = next.getByTestId('next-note').filter({ hasText: /needs? you to try/ })
-  await expect(note).toHaveText(/^\d behaviours? needs? you to try (it|them)$/)
+  await expect(note).toHaveText(/^\d behaviors? needs? you to try (it|them)$/)
   await expect(next).not.toContainText(/“|isn't proven \(|holds|Storage failures/)
   await expect(next).not.toContainText(MACHINERY)
   await page.getByTestId('head-row').evaluate((el) => el.scrollIntoView({ block: 'start' }))

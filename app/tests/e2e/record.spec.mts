@@ -105,10 +105,10 @@ for (const theme of ['light', 'dark'] as const) {
     // The Chat first, the tab a card opens on while Flow works on it; How it's built last (2026-12-14); no Activity tab
     // and no Evidence tab, its proof on Behaviour (2026-12-18).
     await expect(page.getByTestId('record-summary')).toHaveCount(0)
-    await expect(page.locator('.tabs .tab')).toHaveText([/^Chat/, /^Behaviour/, /^Decisions/, /^How it’s built/])
+    await expect(page.locator('.tabs .tab')).toHaveText([/^Chat/, /^Behavior/, /^Decisions/, /^How it’s built/])
     const notes = page.getByTestId('next').getByTestId('next-note')
     // Only what was seen running proves: A8 (no proof) and R2 (only a code check) are not proven.
-    await notes.filter({ hasText: "2 behaviours aren't proven yet" }).click()
+    await notes.filter({ hasText: "2 behaviors aren't proven yet" }).click()
     // Behaviour, its evidence page.
     await expect(tab('behaviour')).toHaveAttribute('aria-current', 'page')
     await expect(page.getByTestId('evidence-page')).toBeVisible()
@@ -249,7 +249,7 @@ for (const theme of ['light', 'dark'] as const) {
     await setTheme(theme)
     await openCard('review', 'Fix average')
     // Comments is there while the comment you decided waits for the rest, saying so.
-    await expect(page.locator('.tabs .tab')).toHaveText([/^Chat/, /^Behaviour/, /^Findings/, /^How it’s built/, /^Comments/])
+    await expect(page.locator('.tabs .tab')).toHaveText([/^Chat/, /^Behavior/, /^Findings/, /^How it’s built/, /^Comments/])
     // No count line here either: the Next panel says what is left and the tab counts it.
     await expect(page.getByTestId('record-summary')).toHaveCount(0)
     await expect(page.getByTestId('next-says')).toHaveText(/^Your review so far: 1 comment · \d+ to go\.$/)
