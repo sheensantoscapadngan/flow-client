@@ -7189,7 +7189,7 @@ not what the pane reads, since the view already holds the step, the tab and how 
 **A replay with commands** is the same tab with a terminal in the page's place (0.5.12): the step list beside it, the
 same words and controls, "Waiting its turn: <test>" with what for and Cancel while other work goes first. The terminal
 is read-only until it is taken over; then the keys are the person's, and closing the tab ends it. A test with both shows
-the page or the terminal, whichever its step is in, with a switch to the other. A part that isn't played is said under the toolbar ("This plays the
+the page or the terminal, whichever its step is in, with a switch between them once nothing plays. A part that isn't played is said under the toolbar ("This plays the
 test's commands only. What it did in the page can't be replayed: …"), and a command that ended otherwise than when the
 test ran is said once the replay is over ("Step 2 ended differently: it works now, and it failed when the test ran."),
 with "A replay changes no result. Test again to check it." A replay whose terminal has ended has nothing to take over.
