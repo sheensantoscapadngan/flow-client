@@ -57,6 +57,8 @@ export interface RunOptions {
   line?: boolean
   /** The request's own streamed call, sent instead of an intent. */
   via?: Via
+  /** Sent once this ends, its result shown from the click all the same: an answer that takes back the one before it. */
+  after?: Promise<unknown>
   /** Told the engine's answer once it is in (an address view to show, a decision's outcome). */
   onAnswer?: (a: IntentAnswer) => void
 }
@@ -377,6 +379,7 @@ function notNeeded(r: Rec, reason: Reason | null) {
 // ------------------------------------------------------------------------------------------------ sending
 
 async function send(r: Rec): Promise<IntentAnswer> {
+  if (r.o.after) await r.o.after.catch(() => undefined)
   if (r.o.via) {
     const res = await r.o.via().catch((e: unknown) => ({ ok: false, error: String((e as Error)?.message ?? e) }))
     return res.ok ? { id: r.id, state: 'done' } : { id: r.id, state: 'failed', error: res.error }

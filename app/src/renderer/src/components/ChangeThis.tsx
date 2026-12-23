@@ -4,7 +4,7 @@
 // and as it would be; and the line on the item wherever it shows (ItemChanges), saying what becomes of it.
 import { Check, CirclePause, Loader2, PencilLine, TriangleAlert } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { changeLine, offerNote, type ChangeLine, type ProposedChange } from '../../../shared/changethis'
+import { changeLine, offerNote, stillSaid, type ChangeLine, type ProposedChange } from '../../../shared/changethis'
 import { displayText } from '../../../shared/display'
 import { reworded } from '../../../shared/worddiff'
 import { dismissChange, makeChange, undoChange, useChangeTurns, useOffer } from '../changeThis'
@@ -86,7 +86,7 @@ function Shape({ p }: { p: ProposedChange }) {
           <span className="flex-1">{!p.after ? 'Goes away' : !p.before ? 'New' : now ? 'As it is now' : 'As it would be'}</span>
           {both && <button type="button" onClick={() => setNow(!now)} className={act} data-testid="change-diagram-flip">{now ? 'Show the change' : 'Show how it is now'}</button>}
         </div>
-        <Mermaid code={now || !p.after ? p.before : p.after} />
+        <Mermaid code={now || !p.after ? p.before : p.after} zoomOnly />
       </div>
     )
   }
@@ -116,20 +116,22 @@ export function ChangeOffer({ task, thread, about }: { task: string; thread: str
   const turnOf = useChangeTurns(task, s)
   const [error, setError] = useState<string | null>(null)
   const [shown, setShown] = useState(false)
-  if (!offer || offer.change.state === 'dismissed' || (offer.change.state === 'open' && s && cardEnded(s))) return null
+  if (!offer) return null
   const { p, change: c, adjusting } = offer
   const open = c.state === 'open'
   const answer = async (how: () => Promise<string | null>) => {
     setError(null)
     setError(await how())
   }
-  const line = open ? null : changeLine(c, { s, record: pub?.record }, turnOf(c.id))
+  const line = changeLine(c, { s, record: pub?.record }, turnOf(c.id))
+  // Put aside, taken over by a later decision, or not going to happen any more on a finished card.
+  if (!stillSaid(line, Boolean(s && cardEnded(s)))) return null
   const note = open ? offerNote(s) : null
   return (
     <div className="rounded-[10px] border border-border bg-surface px-3 py-2.5 text-[13px] leading-5" data-testid="change-offer" data-state={c.state} data-form={p.form} data-intent-region="">
       {open && <div className="mb-1 flex items-start gap-2 font-medium text-text"><PencilLine className="mt-[3px] size-3.5 flex-none text-muted" aria-hidden /><span className="min-w-0 [overflow-wrap:anywhere]" data-testid="change-summary">{displayText(p.summary)}</span></div>}
-      {line && <Line task={task} l={line} />}
-      {(line || adjusting) && <button type="button" onClick={() => setShown(!shown)} aria-expanded={shown} className="mt-1 cursor-pointer text-[12px] text-faint outline-none hover:text-text focus-visible:underline" data-testid="change-show">{shown ? 'Hide what changes' : 'Show what changes'}</button>}
+      {!open && <Line task={task} l={line} />}
+      {(!open || adjusting) && <button type="button" onClick={() => setShown(!shown)} aria-expanded={shown} className="mt-1 cursor-pointer text-[12px] text-faint outline-none hover:text-text focus-visible:underline" data-testid="change-show">{shown ? 'Hide what changes' : 'Show what changes'}</button>}
       {((open && !adjusting) || shown) && (
         <div className="mt-1.5 flex flex-col gap-2" data-testid="change-shape">
           <Shape p={p} />

@@ -99,7 +99,8 @@ export function Askable({ quote, about, attrs, children, className, actions }: {
 export function PartChanges({ q, className }: { q: Quote; className?: string }) {
   const c = useBehaviour()
   const lines = c.changes?.get(threadKey(q))
-  return lines ? <ItemChanges task={c.task} lines={lines} onRead={() => c.ask(q, 'ask')} className={className} /> : null
+  // A row laid out across keeps it on a line of its own, under what the row says.
+  return lines ? <ItemChanges task={c.task} lines={lines} onRead={() => c.ask(q, 'ask')} className={cn('basis-full', className)} /> : null
 }
 
 function AskButton({ label, onClick, children, testid }: { label: string; onClick: () => void; children: ReactNode; testid: string }) {

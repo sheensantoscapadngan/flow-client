@@ -8,6 +8,7 @@
 // the engine's (bin/flow thread_change). No I/O: unit tested.
 import { changeStatus, CHANGE_QUESTION, isBuilt } from './change'
 import type { BehaviourRef } from './behaviour'
+import { asked } from './intent'
 import { conversationName, followedOf, passageKey, type CardRecord, type DecisionRequest } from './record'
 import type { StreamLine, TaskStatus } from './types'
 import type { AnswerTurn } from './planquestions'
@@ -116,7 +117,7 @@ export type PlanTurn = AnswerTurn | 'opening'
 
 /** The card a change is on: its status, and its record made once for all of them. */
 export interface ChangeCard {
-  s: Pick<TaskStatus, 'discuss'> | null | undefined
+  s: Partial<TaskStatus> | null | undefined
   record: Pick<CardRecord, 'decisions' | 'evidence'> | null | undefined
 }
 
@@ -128,7 +129,10 @@ export function changeLine(c: ItemChange, { s, record }: ChangeCard, turn: PlanT
     case 'open':
       return line('offer', 'Proposed', null, 'read')
     case 'waits':
-      return line('waiting', 'Changing to', 'Flow makes it once the build it is writing is done.', 'cancel')
+      if (!s || firstBuild(s)) return line('waiting', 'Changing to', 'Flow makes it once the build it is writing is done.', 'cancel')
+      // Written: Flow makes it now, beside what else it does; with nothing at work any more, it could not.
+      if (isBuilt(s)) return c.clicked || atWork(s) ? line('making', 'Changing to', 'Flow is making it.') : line('stuck', 'Changing to', 'Flow couldn’t make it.', 'retry')
+      return line('stuck', 'Changing to', 'The build it waited for isn’t running.', 'resend')
     case 'plan':
       if (turn === 'queued') return line('waiting', 'Changing to', 'Flow updates the plan with it after the reply it is on.', 'cancel')
       if (turn === 'opening') return line('making', 'Changing to', 'Flow is opening the plan to change it.')
@@ -165,12 +169,21 @@ export function itemLines(all: readonly ItemChange[] | undefined, card: ChangeCa
   return going.length ? going : said.slice(-1)
 }
 
+/** Whether a line still says something on a finished card (`ended`): what was changed, never what is no longer going
+ * to happen or could be answered. */
+export const stillSaid = (l: ChangeLine | null, ended: boolean): l is ChangeLine => Boolean(l) && (!ended || l!.state === 'made' || l!.state === 'unseen')
+
 /** Every item's lines, by conversation: worked out once per status for every row that shows one. Null when the card has
- * no change, which is what a row asks first. */
-export function cardLines(s: TaskStatus | null | undefined, record: ChangeCard['record'], turnOf: (id: string) => PlanTurn): ReadonlyMap<string, ChangeLine[]> | null {
-  const all = Object.entries(changesOf(s))
-  return all.length ? new Map(all.map(([key, list]) => [key, itemLines(list, { s, record }, turnOf)])) : null
+ * no change to say, which is what a row asks first. */
+export function cardLines(s: TaskStatus | null | undefined, record: ChangeCard['record'], turnOf: (id: string) => PlanTurn, ended = false): CardLines | null {
+  const all = Object.entries(changesOf(s)).map(([key, list]) => [key, itemLines(list, { s, record }, turnOf).filter((l) => stillSaid(l, ended))] as const).filter(([, l]) => l.length)
+  return all.length ? new Map(all) : null
 }
+export type CardLines = ReadonlyMap<string, ChangeLine[]>
+
+/** The lines as they were while they say the same, so a status that changes something else redraws no row for them. */
+export const keptLines = (was: CardLines | null, now: CardLines | null): CardLines | null =>
+  was && now && JSON.stringify([...was]) === JSON.stringify([...now]) ? was : now
 
 /** A change's line in the two or three words a tile has room for. */
 export const changeMark = (l: ChangeLine): string =>
@@ -193,19 +206,28 @@ export function changeAnswerRequest(task: string, c: Pick<ItemChange, 'id' | 'ke
 
 /** Whether the card waits on nothing to plan: its plan is approved and not open to change (as ChatPlan.tsx
  * canChangePlan has it). */
-const planSettled = (s: TaskStatus): boolean => Boolean(s.plan?.exists) && s.plan?.approved !== false && !s.replan?.open && s.phase !== 'planning'
-/** Whether the change is being built for the first time: what a change said yes to now waits for. */
-const firstBuild = (s: TaskStatus): boolean => !isBuilt(s) && planSettled(s)
-  && ((s.running ?? []).some((r) => ['run', 'approve', 'next'].includes(r.command ?? '')) || (s.stages ?? []).some((x) => x.name === 'implement' && x.status === 'running'))
+const planSettled = (s: Partial<TaskStatus>): boolean => Boolean(s.plan?.exists) && s.plan?.approved !== false && !s.replan?.open && s.phase !== 'planning'
+/** Whether the change is being built for the first time, as the engine has it (bin/flow first_build): what a change said
+ * yes to now waits for. The approval itself counts, whose checks come before the plan reads as approved, and so does
+ * either one asked for and not started yet. */
+function firstBuild(s: Partial<TaskStatus>): boolean {
+  if (isBuilt(s)) return false
+  const going = new Set([...(s.running ?? []).map((r) => r.command), ...asked(s).map((a) => a.command)])
+  return going.has('approve') || (planSettled(s) && (going.has('run') || going.has('next')))
+}
+/** Anything at work on the card, or about to be. */
+const atWork = (s: Partial<TaskStatus>): boolean => Boolean(s.running?.length || s.entries?.length)
 
 /** The card's status with a change answered at the click, as the engine will show it. Converges: once the card holds the
- * answer (or a later state of it), the status is returned as it is. */
+ * answer (or a later state of it), the status is returned as it is. One said yes to and not made yet can be said yes to
+ * again (Try again, Update the plan): it goes where it goes now, and says so from the click. */
 export function withChangeAnswered(s: TaskStatus, c: ItemChange, answer: ChangeAnswer): TaskStatus {
   const all = changesOf(s)
   const mine = all[c.key] ?? []
   const now = mine.find((x) => x.id === c.id)
   // Not listed yet: its reply just ended, and the click is ahead of the card.
-  if (now ? (answer === 'undo' ? !['plan', 'waits'].includes(now.state) : now.state !== 'open') : answer === 'undo') return s
+  const waiting = now?.state === 'plan' || now?.state === 'waits'
+  if (now ? (answer === 'undo' ? !waiting : now.state !== 'open' && !(answer === 'make' && waiting && !now.clicked)) : answer === 'undo') return s
   const state: ChangeState = answer === 'dismiss' ? 'dismissed' : answer === 'undo' ? 'open' : isBuilt(s) ? 'decision' : firstBuild(s) ? 'waits' : 'plan'
   const next: ItemChange = { ...(now ?? c), state, clicked: true }
   return { ...s, changes: { ...all, [c.key]: now ? mine.map((x) => (x === now ? next : x)) : [...mine, next] } }

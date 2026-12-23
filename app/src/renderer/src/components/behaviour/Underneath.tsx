@@ -17,11 +17,11 @@ import { alsoKey, DB_KEY, NO_ALSO, NO_ALSO_KEY, NO_ROUTES, NO_ROUTES_KEY, routeK
 import type { ReadRow } from '../record/ReadMark'
 import { builtRowAttrs, showRowRead, useBuiltRow } from './BuiltRead'
 import { Badge } from '../../ui/badge'
-import { Askable, rowAttrs } from './context'
+import { Askable, PartChanges, rowAttrs } from './context'
 import { ShowRow, ShowRows } from './More'
 import { Inline, Md } from './Md'
 import { RowFacets } from './Facets'
-import { ContractView, KindBadge, Part } from './Parts'
+import { contractRef, ContractView, KindBadge, Part } from './Parts'
 import { Trailing } from './slots'
 
 const AREA: Record<UnderneathArea, string> = {
@@ -187,10 +187,13 @@ function Route({ r }: { r: RouteChange }) {
       <span className="truncate font-mono text-[12px]">{title}</span>
     </span>
   )
+  // Folded, it says what becomes of a change asked of what is inside it: its request and response, or what it does.
+  const inside = r.contract ? contractRef(r.contract) : b
   const detail = [r.what, r.kind === 'new' && r.sibling ? `nearest: ${r.sibling}` : null].filter(Boolean).join(' · ')
   return (
     <ShowRow label={label} detail={detail || undefined} verb={r.contract ? 'Show request and response' : 'Show'}
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
+      closed={<PartChanges q={{ text: title, where: 'API routes', about: inside, item: null }} className="mt-0 pb-2 pl-5" />}
       {...showRowRead(read, { 'data-testid': 'underneath-route', ...rowAttrs(b), ...(r.contract ? { 'data-entity': `touch:${r.contract.id ?? r.contract.title}` } : {}) })}>
       {r.contract ? <ContractView c={r.contract} inRow /> : (
         <Askable about={b} quote={() => ({ text: `${title}: ${r.what}`, where: 'API routes' })} className="pr-[var(--ask-gutter,5rem)] text-[13px]">

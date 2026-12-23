@@ -22,7 +22,7 @@ import { couldnt } from '../../../../shared/errors'
 import { reviewReading } from '../../../../shared/stages'
 import { behaviourShows, pageOf } from '../../../../shared/page'
 import { docWriting } from '../../../../shared/built'
-import { cardLines, threadKey } from '../../../../shared/changethis'
+import { threadKey } from '../../../../shared/changethis'
 import { cardRecord, passagePreface, type CardRecord } from '../../../../shared/record'
 import { testsSeen } from '../../../../shared/tests'
 import { AUTHOR_OPEN_KEY, authorWords, readAuthorOpen, storeAuthorOpen, toPrDetails } from '../../../../shared/github'
@@ -33,7 +33,7 @@ import { walkthrough } from '../../resources'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
-import { useChangeTurns } from '../../changeThis'
+import { useCardChanges } from '../../changeThis'
 import { useCardEngine } from '../Machines'
 import { usePublished } from '../record/store'
 import { ProofProvider, ProofRunTests, type ProofSetup } from '../record/Evidence'
@@ -175,9 +175,7 @@ export function Shell({ task, kind, session, w, seen, openChapter, ended = false
   // Change, beside every Ask on the person's own change, and what becomes of each: worked out once for the whole view.
   const engine = useCardEngine(task)
   const change = kind === 'build' && !ended && Boolean(inline) && engine.has('changeThis')
-  const s = pub?.s
-  const turnOf = useChangeTurns(task, s)
-  const changes = useMemo(() => (kind === 'build' ? cardLines(s, record ?? pub?.record, turnOf) : null), [kind, s, record, pub?.record, turnOf])
+  const changes = useCardChanges(task, record, kind === 'build')
   const ctx: BehaviourCtx = useMemo(() => ({
     task, kind, w, seen, change, changes,
     openRef: (r) => (setAsking(null), setCode(r)),

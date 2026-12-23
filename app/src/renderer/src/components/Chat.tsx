@@ -283,10 +283,12 @@ export function unqueue(task: string, session: string, key: string) {
   q.onUnqueue?.()
 }
 
-/** Cancel on a plan question's answer still waiting in the queue: out of the queue, and taken back with it. */
-export function unqueueAnswer(task: string, session: string, answers: string) {
+/** Cancel on a plan question's answer still waiting in the queue: out of the queue, and taken back with it. False when
+ * it is not waiting there. */
+export function unqueueAnswer(task: string, session: string, answers: string): boolean {
   const q = sessionOf(task, session).queue.find((x) => x.answers === answers)
   if (q) unqueue(task, session, q.key)
+  return Boolean(q)
 }
 
 // The box taking focus gets the conversation's next turn and its agent ready (design.md section 45), so Send pays no

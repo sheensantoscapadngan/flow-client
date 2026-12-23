@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 import { createPortal } from 'react-dom'
 import { barAt, fitView, HIT, nearestBox, partAt, STEP, viewBoxSize, wheelFactor, zoomAt, type Part, type Size, type View } from '../../../../shared/diagram'
 import { Button } from '../../ui/button'
+import { cn } from '../../ui/cn'
 import { passEscape, useEscape } from '../../ui/escape'
 import { useSplitLayout } from '../splitLayout'
 import { AskToolbar } from '../InlineAsk'
@@ -52,8 +53,9 @@ export function DiagramView({ svg, title, where, from, onAsk, onChange, onRaise,
   where?: string
   /** The diagram on the page: the view covers the page around it. */
   from: RefObject<HTMLElement | null>
-  /** A part was asked about: the panel beside `at`. */
-  onAsk: (part: Part<Element>, at: Element) => void
+  /** A part was asked about: the panel beside `at`. Without it the drawing is only looked at, and the view sits over the
+   * panel its diagram is in. */
+  onAsk?: (part: Part<Element>, at: Element) => void
   /** On the person's own change: a part is to be changed. With it, a click on a part offers both, as a highlight does. */
   onChange?: (part: Part<Element>, at: Element) => void
   /** On a review: a part was raised as a finding, offered the same way. */
@@ -178,7 +180,7 @@ export function DiagramView({ svg, title, where, from, onAsk, onChange, onRaise,
   }, [])
   const partOf = (target: EventTarget | null): Part<Element> | null => {
     const s = drawing()
-    return s && target instanceof Element && s.contains(target) && target !== s ? partAt<Element>(target, s, ends) : null
+    return onAsk && s && target instanceof Element && s.contains(target) && target !== s ? partAt<Element>(target, s, ends) : null
   }
   const mark = (p: Part<Element> | null, attr: 'data-hot' | 'data-picked') => {
     stage.current?.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr))
@@ -216,12 +218,12 @@ export function DiagramView({ svg, title, where, from, onAsk, onChange, onRaise,
     mark(d.part, 'data-picked')
     // The panel sits beside the part's topmost piece (a message's words, a participant's top box).
     const at = [...d.part.els].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0]
-    if (!onRaise && !onChange) return onAsk(d.part, at)
+    if (!onRaise && !onChange) return onAsk?.(d.part, at)
     // The highlight's bar at the part: over it, or under it when the view's header is in the way.
     const box = dialog.current!.getBoundingClientRect()
     setPicked({ part: d.part, at, bar: barAt(d.part.els.map((el) => el.getBoundingClientRect()), box, HEAD) })
   }
-  const ask = () => picked && (setPicked(null), onAsk(picked.part, picked.at))
+  const ask = () => picked && (setPicked(null), onAsk?.(picked.part, picked.at))
   const change = () => picked && onChange && (setPicked(null), onChange(picked.part, picked.at))
   const raise = () => picked && onRaise && (setPicked(null), onRaise(picked.part))
   // `a` asks about the part whose bar is showing, as it asks about a highlight.
@@ -232,7 +234,7 @@ export function DiagramView({ svg, title, where, from, onAsk, onChange, onRaise,
   const verb = onRaise ? 'ask about or raise' : onChange ? 'ask about or change' : 'ask about'
   return createPortal(
     // Over the page, under the Ask panel and the sheets (z-30); the top bar above the page stays in reach.
-    <div className="fixed z-[29] flex bg-[var(--overlay)] p-6 [animation:fade-in_140ms_ease-out]" data-testid="diagram-backdrop"
+    <div className={cn('fixed flex bg-[var(--overlay)] p-6 [animation:fade-in_140ms_ease-out]', onAsk ? 'z-[29]' : 'z-[31]')} data-testid="diagram-backdrop"
       style={{ left: area.left, top: area.top, width: area.width, height: area.height }}
       onMouseDown={(e) => e.target === e.currentTarget && onClose()} onClick={(e) => e.stopPropagation()}
       // Its keys never reach the page under it, Esc included, so Esc goes to the layers from here (the bar, the view).
@@ -260,7 +262,7 @@ export function DiagramView({ svg, title, where, from, onAsk, onChange, onRaise,
             dangerouslySetInnerHTML={{ __html: svg }} />
           <div className="pointer-events-none absolute bottom-3 left-1/2 max-w-[calc(100%-32px)] -translate-x-1/2 truncate rounded-full border border-border bg-surface-raised px-3 py-1 text-[12px] text-muted shadow-[var(--shadow-raised)]"
             data-testid="diagram-hint">
-            {hot ? <>Click to {verb} <span className="text-text">{hot.label}</span></> : `Drag to move · pinch or ${keys('⌘ ')}scroll to zoom · click any part to ${verb} it`}
+            {hot ? <>Click to {verb} <span className="text-text">{hot.label}</span></> : `Drag to move · pinch or ${keys('⌘ ')}scroll to zoom${onAsk ? ` · click any part to ${verb} it` : ''}`}
           </div>
         </div>
         {/* Outside the canvas, which takes the pointer for a drag, so its buttons get their clicks. */}

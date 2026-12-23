@@ -2,7 +2,7 @@
 // it stands on the item, and the card as the click shows it at once.
 import { reworded } from '../../src/shared/worddiff'
 import { describe, expect, it } from 'vitest'
-import { cardLines, changeAnswerRequest, changeLine, changeMessage, itemLines, offerNote, offerOf, proposedIn, threadKey, withChangeAnswered, type ItemChange } from '../../src/shared/changethis'
+import { cardLines, changeAnswerRequest, keptLines, changeLine, changeMessage, itemLines, offerNote, offerOf, proposedIn, threadKey, withChangeAnswered, type ItemChange } from '../../src/shared/changethis'
 import { beforeAfter } from '../../src/shared/worddiff'
 import { itemAsk, itemThread, type Page, type PageItem } from '../../src/shared/page'
 import { cardRecord, passageKey } from '../../src/shared/record'
@@ -54,6 +54,15 @@ describe('where a change stands on its item', () => {
     expect(at({ state: 'planned' })).toMatchObject({ state: 'made', act: null })
     expect(at({ state: 'dismissed' })).toBeNull()
   })
+  it('said yes to during the first build: waits for it, is made once it is written, and never waits on a build that is not there', () => {
+    const run = [{ lock: 'run', command: 'run', pid: 1 }]
+    const approved = { phase: 'building', plan: { exists: true, approved: true } }
+    const on = (s: TaskStatus) => at({ state: 'waits' }, null, { s, record: null })
+    expect(on(planning({ ...approved, running: run }))).toMatchObject({ state: 'waiting', act: 'cancel' })
+    expect(on(built({ running: run }))).toMatchObject({ state: 'making', act: null })
+    expect(on(built())).toMatchObject({ state: 'stuck', act: 'retry' })
+    expect(on(planning(approved))).toMatchObject({ state: 'stuck', act: 'resend' })
+  })
   it('then says what its decision says: being made, held, already so, made, or not what a test saw', () => {
     const decided = (d: Record<string, unknown>, fix?: string) => {
       const s = built({ record: { decisions: [{ id: 'rec:1', question: 'What should be different?', chosen: 'x', source: 'recorded', status: 'current', after_build: 'asked', ...d }], evidence: [] },
@@ -72,6 +81,21 @@ describe('where a change stands on its item', () => {
     expect(itemLines([made, change()], none).map((l) => l.id)).toEqual(['ch-0000000001'])
     expect(itemLines([change({ id: 'ch-0000000003', state: 'planned' }), made, change({ state: 'dismissed' })], none).map((l) => l.id)).toEqual(['ch-0000000002'])
     expect(cardLines({ changes: {} } as TaskStatus, null, () => null)).toBeNull()
+  })
+  it('on a finished card says only what was changed', () => {
+    const s = (state: ItemChange['state']) => ({ changes: { 'ask:one': [change({ state })] } }) as unknown as TaskStatus
+    for (const state of ['open', 'waits', 'plan'] as const) {
+      expect(cardLines(s(state), null, () => null)?.size).toBe(1)
+      expect(cardLines(s(state), null, () => null, true)).toBeNull()
+    }
+    expect(cardLines(s('planned'), null, () => null, true)?.size).toBe(1)
+  })
+  it('are the same value while they say the same, so a status that changes something else redraws no row', () => {
+    const s = (summary: string) => cardLines({ changes: { 'ask:one': [change({ summary })] } } as unknown as TaskStatus, null, () => null)
+    const was = s('One')
+    expect(keptLines(was, s('One'))).toBe(was)
+    expect(keptLines(was, s('Two'))).not.toBe(was)
+    expect(keptLines(was, null)).toBeNull()
   })
   it('offers one change per conversation, the newest: an earlier one never answered was replaced by it', () => {
     const newer = change({ id: 'ch-0000000002', summary: 'Adjusted' })
@@ -101,6 +125,21 @@ describe('the click', () => {
     expect(withChangeAnswered(built({ changes: { 'ask:one': [change({ state: 'decision' })] } }), change(), 'undo').changes!['ask:one'][0].state).toBe('decision')
     // Yes before the card listed it (its reply just ended).
     expect(withChangeAnswered(built({ changes: {} }), change(), 'make').changes!['ask:one']).toHaveLength(1)
+  })
+  it('waits for the first build from the moment the plan is being approved, as the engine has it', () => {
+    const to = (over: Record<string, unknown>) => withChangeAnswered(planning(over), change(), 'make').changes!['ask:one'][0].state
+    expect(to({ running: [{ lock: 'run', command: 'approve', pid: 1 }] })).toBe('waits')
+    // Asked for and not started yet: the owner keeps its place.
+    expect(to({ entries: [{ id: 'e1', reserve: true, kind: 'start.approve', what: { code: 'running.approve' } }] })).toBe('waits')
+    // A plan still being written is changed, whatever else runs.
+    expect(to({ running: [{ lock: 'run', command: 'plan', pid: 1 }] })).toBe('plan')
+  })
+  it('said yes to again (Try again, Update the plan) shows from the click, once', () => {
+    const stuck = planning({ changes: { 'ask:one': [change({ state: 'plan' })] } })
+    expect(changeLine(stuck.changes!['ask:one'][0], { s: stuck, record: null })).toMatchObject({ state: 'stuck' })
+    const again = withChangeAnswered(stuck, change(), 'make')
+    expect(changeLine(again.changes!['ask:one'][0], { s: again, record: null })).toMatchObject({ state: 'making' })
+    expect(withChangeAnswered(again, change(), 'make')).toBe(again)
   })
   it('names the decision it makes on a built change, so the card shows it as every change after the build', () => {
     expect(changeAnswerRequest('t', change(), 'make', built(), ['A1'])).toMatchObject({ thread_change: { id: 'ch-0000000001', answer: 'make', about: ['A1'] }, chosen: 'The total is in the answer', after_build: 'asked' })

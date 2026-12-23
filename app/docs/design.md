@@ -8458,24 +8458,28 @@ Flow shows what a change does and how it's built, and the person shapes both. Un
 on those tabs and change it only in a chat or a box at the top, saying again what they were looking at. Now:
 
 **Ask or Change on everything in a build, Ask or Raise on everything in a review.** One rule with no list of what it
-covers: a behavior, a line of The change, a choice, a difference from the plan, an API's request and response, a table, a
-diagram or one part of it, any words highlighted. What offers Ask offers Change (`Askable`, the opened item's header, the
-bar over a highlight, a diagram's part), from one switch (`BehaviourCtx.change`, `InlineAsk change`), so a new part of
-the page has both without being told. A review is someone else's change: Ask and Raise, an opened behavior included. A
-finished change is changed by a new one: Ask alone, and the engine refuses the rest (`change_ended`).
+covers: a behavior, a line of The change, a choice, a difference from the plan, an API's request and response, a table,
+a diagram or one part of it, a risk to decide, any words highlighted. What offers Ask offers Change (`Askable`, the
+opened item's header, the bar over a highlight, a diagram's part, a risk's row), from one switch (`BehaviourCtx.change`,
+`InlineAsk change`), so a new part of the page has both without being told. A review is someone else's change: Ask and
+Raise, an opened behavior included. A finished change is changed by a new one: Ask alone, and the engine refuses the
+rest (`change_ended`).
 
 **Change is a prompt.** It opens the item's own conversation, the one Ask opens, at "What should be different?". The
 item's agent works it out against the plan and the code and gives it to Flow with a tool, `propose_change`
 (lib/flowdecidemcp.py), never in words Flow would have to read. Flow shows **the same thing back, changed**, as the last
-word of the conversation: a sentence as a sentence, JSON as JSON, both with the words that differ marked (a sentence said
-another way altogether is shown as two, not as a page of marks), a diagram drawn as it would be with Show how it is now;
-then what else changes with it, what stays the same, and who it breaks when it breaks someone. **Make this change** or
-**Not now**. Saying more adjusts it: the offer folds to its line while the reply is worked out, still there to say yes
-to, and the newer one takes its place. A conversation offers one change, the newest.
+word of the conversation: a sentence as a sentence, JSON as JSON, both with the words that differ marked (a sentence
+said another way altogether is shown as two, not as a page of marks), a diagram drawn as it would be with Show how it is
+now; then what else changes with it, what stays the same, and who it breaks when it breaks someone. **Make this change**
+or **Not now**. Saying more adjusts it: the offer folds to its line while the reply is worked out, still there to say
+yes to, and the newer one takes its place. A conversation offers one change, the newest. It stays Change until something
+is said, minimized to the dock or not; after that it is a conversation like any other, and Change asks again. The offer
+is the last thing in the transcript (`atEnd`, Chat.tsx), so however tall it is, its buttons and the box stay in reach.
+Its diagram opens full size to look at only (`zoomOnly`): the offer is answered as a whole.
 
-**Asking is not changing.** "What if it kept the old name?" gets an answer and no offer; "Yes, let's do that" in the same
-conversation gets the same offer Change does. The agent decides which it was (bin/flow `CHANGE_RULE`), and nothing is
-made before the click either way. What the record's draft would propose from the same turn is not proposed twice
+**Asking is not changing.** "What if it kept the old name?" gets an answer and no offer; "Yes, let's do that" in the
+same conversation gets the same offer Change does. The agent decides which it was (bin/flow `CHANGE_RULE`), and nothing
+is made before the click either way. What the record's draft would propose from the same turn is not proposed twice
 (`proposed_since`); what it proposes that a thread used to drop without a word (a change to the plan, a note for the
 pull request) shows there as it does in a chat.
 
@@ -8487,24 +8491,32 @@ pull request) shows there as it does in a chat.
   test saw something else".
 - *Before the build*: into the plan, by the plan's own conversation, which is told the change and not asked about it
   again. An approved plan is opened first and approved once more; the offer says so before the click (`offerNote`).
-- *While the first build is being written*: it waits, with Cancel, and is made as soon as that build is
-  (`changes_after_first_build`). Nothing is refused and nothing stops the build.
+- *While the first build is being written*, from the approval that starts it (`first_build`): it waits, with Cancel, and
+  is made as soon as that build is (`changes_after_first_build`, in the background as `record --changes`). Nothing is
+  refused and nothing stops the build. When the build it waited for is no longer running, its line says so and offers to
+  put it in the plan.
+
+One said yes to and not made yet can be said yes to again (Try again, Update the plan): it goes where it goes now. The
+answers to one change reach Flow in the order they were given (`after`, intent.ts), so a Cancel never overtakes the yes
+it takes back; Cancel on one waiting in the plan's queue takes its message out too, so the plan is never told of it.
 
 **Where it stands is on the item**, wherever the item shows, from the click on: Proposed (Read it), Changing to … (Flow
 is making it, or what it waits for, with Cancel), In the plan now, Changed to …, held because it changes what the change
-is for, or not seen as agreed. A tile says the same in two words. The margin's marker shows a change was made there. The
-click shows it at once by the shared click mechanism (section 46; `withChangeAnswered`), and a second click never makes a
-second decision (`flowchange.settle` moves it once, under a lock).
+is for, or not seen as agreed. A row folded as read, or folded shut, still says it. A finished card says only what was
+changed. A tile says the same in two words. The margin's marker shows a change was made there. The click shows it at
+once by the shared click mechanism (section 46; `withChangeAnswered`), and a second click never makes a second decision
+(`flowchange.settle` moves it once, under a lock).
 
 **What it costs.** A status carries one line a change (`changes`, lib/flowchange.py `shown`: one small file, the settled
 ones kept to the newest 60), never the proposal, which its conversation has. The app works each item's line out once per
-status for the whole page (`cardLines`), and reads the plan's conversation only while a change is on its way into it
-(`useChangeTurns`). A card with no change pays one lookup a row.
+status for the whole page (`cardLines`, the same value while the lines say the same), and reads the plan's conversation
+only while a change is on its way into it (`useChangeTurns`). A card with no change pays one lookup a row.
 
 **Only on a Flow that has it**: route level 32 (`changeThis`, shared/fleet.ts). An older machine's cards offer Ask, as
 before, until flow home updates it.
 
 Shapes: shapes-decisions.md, "Change on anything". Tests: `tests/change_test.py` (the tool, the store, each way it is
-made, two clicks, the first build), `app/tests/unit/changethis.test.ts`, `app/tests/e2e/change-anything.spec.mts` (every
-Ask on a build has its Change; the offer in each form; its buttons and the box in sight however tall; at once on the
-row). Screenshots: `docs/ux/change-anything-{offer,making,diagram,page,plan,narrow}-{light,dark}.png`.
+made, two clicks, the first build), `app/tests/unit/changethis.test.ts`, `changethis-clicks.test.ts` (the order answers
+go in), `app/tests/e2e/change-anything.spec.mts` (every Ask on a build has its Change; the offer in each form; its
+buttons and the box in sight however tall; at once on the row). Screenshots:
+`docs/ux/change-anything-{offer,making,diagram,api,read,page,plan,narrow}-{light,dark}.png`.

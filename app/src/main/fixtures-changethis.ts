@@ -41,7 +41,7 @@ export class DemoChangeThis {
       after: diagram ? `${diagram}\n  Note over ${/participant (\w+)/.exec(diagram)?.[1] ?? 'A'}: ${words.replace(/[;:#]/g, ' ')}` : code ? `${code}\n// ${words}`
         : api ? '{\n  "file": "orders.csv",\n  "rows": 1204,\n  "total": 48210\n}' : `${words}.`,
       also: ['The test for it checks the new behavior'], stays: ['Everything else on this page'],
-      breaks: api ? 'Nothing that reads the answer today breaks: it only gains a field.' : ''
+      breaks: api ? 'A client that refuses fields it does not know has to allow this one first.' : ''
     }
     for (const c of this.of(name)) if (c.key === key && c.state === 'open') c.state = 'dismissed'
     this.of(name).push({ id: change.id, key, state: 'open', summary: words, at: new Date().toISOString() })

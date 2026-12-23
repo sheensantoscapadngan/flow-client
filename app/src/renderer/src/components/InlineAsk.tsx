@@ -19,17 +19,17 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { createPortal } from 'react-dom'
 import type { AskAt, AskPlace, DockThread, SavedAsk } from '../../../shared/askdock'
 import { plain, type BehaviourRef, type RowKind } from '../../../shared/behaviour'
-import { cardLines, CHANGE_ADJUST, CHANGE_THIS, changeMessage } from '../../../shared/changethis'
+import { CHANGE_ADJUST, CHANGE_THIS, changeMessage } from '../../../shared/changethis'
+import { displayText } from '../../../shared/display'
 import { passageKey, passageOf, passagePreface, repliesLine } from '../../../shared/record'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
-import { useChangeTurns, useOffer } from '../changeThis'
+import { useCardChanges, useOffer } from '../changeThis'
 import { Chat, sendTurn, sessionLines } from './Chat'
 import { CommentSheet } from './behaviour/Side'
 import { useBehaviourSlots } from './behaviour/slots'
 import type { Quote } from './behaviour/context'
-import { usePublished } from './record/store'
 import { askDock, useFrontHost, usePendingAsk } from './ask-dock'
 
 /**
@@ -48,12 +48,10 @@ export interface InlineTarget extends Omit<SavedAsk, 'quote' | 'conversation'> {
   conversation?: NonNullable<SavedAsk['conversation']> & { end?: ReactNode }
   /** Closing the panel (×, not minimizing) ends it: Repair with Claude checks the machine again. */
   onClose?: () => void
-  /** Opened by Change: it asks what should be different, and the first thing said is that change. */
-  change?: boolean
 }
 
 /** What the dock keeps of a thread: all of it but its live parts. */
-function saved({ range: _range, onClose: _onClose, change: _change, conversation, ...t }: InlineTarget): SavedAsk {
+function saved({ range: _range, onClose: _onClose, conversation, ...t }: InlineTarget): SavedAsk {
   return { ...t, ...(conversation ? { conversation: { session: conversation.session, label: conversation.label, ...(conversation.title ? { title: conversation.title } : {}) } } : {}) }
 }
 
@@ -256,6 +254,8 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
     askDock.front(me)
     setOpen(t.key)
   }, [toDock, me])
+  /** Its change was said: from here on it is a conversation like any other, also reopened from the dock. */
+  const said = useCallback((k: string) => setEntries((e) => (e[k]?.t.change ? { ...e, [k]: { ...e[k], t: { ...e[k].t, change: false } } } : e)), [])
   /** Focus back on the row the thread came from, so `a` and `j`/`k` carry on. */
   const refocus = (k: string | null) => {
     const back = k ? latest.current[k]?.from.closest<HTMLElement>('[data-ask-row], [data-testid="finding"]') : null
@@ -415,7 +415,7 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
       </div>
       {current && createPortal(
         <Panel key={open!} entry={current} session={current.t.session ?? session} mode={mode} area={area}
-          onMinimize={() => minimize()} onClose={() => close(open!)} onPin={() => setPinned((p) => !p)} />,
+          onMinimize={() => minimize()} onClose={() => close(open!)} onPin={() => setPinned((p) => !p)} onSaid={() => said(open!)} />,
         document.body
       )}
       {comment && task && <CommentSheet key={comment.text} task={task} quote={comment} onClose={() => setComment(null)} />}
@@ -475,7 +475,7 @@ function place(anchor: DOMRect | null, area: DOMRect): CSSProperties {
 }
 
 /** The thread: a raised panel over the page, anchored to its source, following it as the page scrolls. */
-function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
+function Panel({ entry, session, mode, area, onMinimize, onClose, onPin, onSaid }: {
   entry: Entry
   session: 'plan' | 'discuss'
   mode: Mode
@@ -483,6 +483,8 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
   onMinimize: () => void
   onClose: () => void
   onPin: () => void
+  /** The change it was opened for was said. */
+  onSaid: () => void
 }) {
   const { t, block } = entry
   // A row drawn again (answered and folded, or opened to change) is the same source: found again by its entity.
@@ -508,18 +510,17 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
   const end = t.conversation ? t.conversation.end : slotEnd
   // Opened by Change: the first thing said here is the change, and once an offer waits, saying more adjusts it.
   const chat = t.conversation?.session ?? `thread:${t.key}`
-  const [asked, setAsked] = useState(false)
+  const changing = Boolean(t.change)
   const box = useRef<HTMLDivElement>(null)
+  // `t` is new each time it is opened: Change pressed again, with the panel already there, is ready to type in too.
   useEffect(() => {
-    setAsked(false)
     if (t.change) box.current?.querySelector('textarea')?.focus({ preventScroll: true })
-  }, [t.change])
-  const changing = Boolean(t.change) && !asked
+  }, [t])
   const say = (text: string, files: Parameters<typeof sendTurn>[3]) => {
-    setAsked(true)
+    onSaid()
     void sendTurn(t.task, chat, (t.preface && !sessionLines(t.task, chat).length ? t.preface : '') + changeMessage(text), files)
   }
-  const offered = useOffer(t.task, t.key)?.change.state === 'open'
+  const offered = useOffer(t.task, t.conversation ? null : t.key)?.change.state === 'open'
   const style: CSSProperties = mode === 'sheet'
     // Over the card's foot, never over what sits below it (the terminals, the dock of conversations).
     ? { left: area.left, width: area.width, bottom: Math.max(0, window.innerHeight - area.bottom), maxHeight: Math.round(window.innerHeight * 0.6) }
@@ -528,7 +529,8 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
       : { ...place(anchor(), area), width: WIDTH }
   return (
     <div role="dialog" aria-label={t.conversation?.label ?? (changing ? 'Change this' : 'Ask about this')} data-testid="inline-ask" data-thread={t.key} data-mode={mode} data-inline-ask="" style={style}
-      onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && (e.preventDefault(), e.stopPropagation(), onMinimize())}
+      // Its own keys only: a picture or a diagram opened from it, over it, sends its keys through here too, and Esc is that one's first.
+      onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && e.currentTarget.contains(e.target as Node) && (e.preventDefault(), e.stopPropagation(), onMinimize())}
       className={cn('fixed z-30 flex flex-col overflow-hidden border border-border bg-surface-raised shadow-[var(--shadow-raised)]',
         mode === 'sheet' ? 'rounded-t-[var(--radius)] border-b-0' : 'rounded-[var(--radius)]')}>
       <div className="flex flex-none items-start gap-1.5 border-b border-border py-2 pr-2 pl-3">
@@ -586,9 +588,7 @@ function Markers({ root, task, place, passages, threads, open, onOpen }: {
     return p && key !== open ? [{ key, ...p, n: threads?.[key] ?? 1 }] : []
   }), [passages, threads, open])
   // A change asked of a highlighted passage has no row to say so: its marker does.
-  const pub = usePublished(task)
-  const turnOf = useChangeTurns(task, pub?.s)
-  const changed = useMemo(() => cardLines(pub?.s, pub?.record, turnOf), [pub?.s, pub?.record, turnOf])
+  const changed = useCardChanges(task)
   const [found, setFound] = useState<{ key: string; el: Element; where: string; text: string; n: number; x: number; y: number }[]>([])
   useEffect(() => {
     const r = root.current
@@ -625,7 +625,7 @@ function Markers({ root, task, place, passages, threads, open, onOpen }: {
     <div data-inline-ask="">
       {found.map((f) => {
         const l = changed?.get(f.key)?.at(-1)
-        const says = l ? `${l.lead}: ${l.summary}` : repliesLine(f.n)
+        const says = l ? `${l.lead}: ${displayText(l.summary)}` : repliesLine(f.n)
         return (
         <button key={f.key} type="button" data-testid="passage-marker" data-change={l?.state} aria-label={says} title={`${says}${l ? '' : ': reopen'}`}
           onClick={() => onOpen(f.el, { key: f.key, task, quote: { text: f.text, where: f.where || place, about: behaviourAt(f.el), item: null } })}
