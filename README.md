@@ -18,7 +18,7 @@
 <p align="center">
   <a href="https://github.com/sheensantoscapadngan/flow-client/releases/latest"><img src="https://img.shields.io/github/v/release/sheensantoscapadngan/flow-client?label=release&color=2563eb" alt="The latest release"></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux-2563eb" alt="For macOS and Linux">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2563eb" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2563eb" alt="AGPL-3.0 license"></a>
 </p>
 
 <p align="center">
@@ -180,4 +180,4 @@ Flow collects no usage data. The AI tools you chose read your code, as they do w
 ## Contributing
 
 [Working on Flow](docs/developing.md) says where things are and how to build and test them. Flow is free and open source,
-under the [MIT license](LICENSE).
+under the [GNU Affero General Public License, version 3](LICENSE).

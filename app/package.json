@@ -2,7 +2,7 @@
   "name": "flow-app",
   "version": "0.6.0",
   "private": true,
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "homepage": "https://github.com/sheensantoscapadngan/flow-client",
   "desktopName": "flow-desktop.desktop",
   "description": "Flow for macOS and Linux, a behavior development environment: decide how your software behaves, and see that it does",
