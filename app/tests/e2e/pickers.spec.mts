@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { whole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 type Github = { holds?: boolean; branches?: Record<string, string[]> }
@@ -161,6 +162,27 @@ test('thousands of branches open and search at once', async () => {
   await expect(rows('base')).toHaveText(['team/work-4999', /Use work-4999/])
   await page.getByTestId('base-search').press('Escape')
   await page.getByTestId('new-card').getByRole('button', { name: 'Cancel' }).click()
+})
+
+test('in a short window the dialog scrolls, and every list in it still opens whole', async () => {
+  await page.setViewportSize({ width: 1100, height: 520 })
+  await page.getByTestId('new').click()
+  const dialog = page.getByTestId('new-card')
+  for (let i = 0; i < 2; i++) await page.getByTestId('add-repo').click()
+  // The dialog stays in the window, and what doesn't fit is a scroll away.
+  const box = (await dialog.boundingBox())!
+  expect(box.y).toBeGreaterThanOrEqual(0)
+  expect(box.y + box.height).toBeLessThanOrEqual(520)
+  for (const picker of [...await page.getByTestId('repo').all(), ...await page.getByTestId('base').all(), ...await page.getByTestId('extra-repo').all(), page.getByTestId('ticket')]) {
+    await picker.scrollIntoViewIfNeeded()
+    await picker.getByRole('button').click()
+    await whole(picker)
+    await picker.getByRole('combobox').press('Escape')
+  }
+  await page.getByTestId('start').scrollIntoViewIfNeeded()
+  await expect(page.getByTestId('start')).toBeInViewport()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await page.setViewportSize({ width: 1100, height: 760 })
 })
 
 test("a pull request pasted in New chat: nothing moves when GitHub finds it, or doesn't", async () => {

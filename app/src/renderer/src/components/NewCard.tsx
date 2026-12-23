@@ -233,7 +233,7 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !dirty && onClose()}>
       <div role="dialog" aria-modal="true" aria-label="New change" data-testid="new-card"
-        className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-visible rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
+        className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
         <h1 className="m-0 text-[15px] font-semibold">New change</h1>
 
         <div className="flex min-w-0 flex-col gap-2">

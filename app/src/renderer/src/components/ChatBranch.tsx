@@ -55,7 +55,7 @@ export function ChatBranchPicker({ list, reading, value, onChange, onPull, testi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, query, reading, Boolean(onPull)])
   return (
-    <Picker label="Branch" testid={testid} placeholder={list ? 'Search branches' : 'Branch'} className={className} listClassName="left-auto w-[320px] max-w-[calc(100vw-48px)]"
+    <Picker label="Branch" testid={testid} placeholder={list ? 'Search branches' : 'Branch'} className={className} listWidth={320}
       disabled={disabled}
       value={shown && (
         <>
@@ -113,7 +113,7 @@ export function ChatBranchSheet({ chat, repo, onClose, onSaved }: { chat: RepoCh
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label="What to read" data-testid="chat-branch-sheet"
-        className="flex w-[440px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-visible rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
+        className="flex max-h-[calc(100vh-48px)] w-[440px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
         <div className="flex flex-col gap-1">
           <h1 className="m-0 text-[15px] font-semibold">What to read</h1>
           <p className="m-0 text-[12px] text-muted">

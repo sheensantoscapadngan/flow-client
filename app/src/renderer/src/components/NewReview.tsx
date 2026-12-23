@@ -176,7 +176,7 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !chosen && onClose()}>
       <div role="dialog" aria-modal="true" aria-label="New review" data-testid="new-review"
-        className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col gap-4 rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
+        className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
         <h1 className="m-0 text-[15px] font-semibold">New review</h1>
         <div>
           <div className="mb-1.5 text-[12px] font-medium text-text">Pull request</div>

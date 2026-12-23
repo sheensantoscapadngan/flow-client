@@ -7,6 +7,7 @@ import { ChevronsUpDown, LoaderCircle, Search } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { steadyRows } from '../../../shared/picks'
 import { cn } from '../ui/cn'
+import { useFloat } from '../ui/float'
 import { mod } from '../os'
 
 export interface PickerItem {
@@ -20,6 +21,9 @@ export interface PickerItem {
   /** It left the list while the list was open (steadyRows): in its place, not to pick. */
   gone?: boolean
 }
+
+/** The open list's height at most. */
+const LIST = 300
 
 /** The most rows a section shows; typing finds the rest, however many there are. */
 const ROWS = 200
@@ -38,7 +42,7 @@ export interface PickerSection {
   keep?: boolean
 }
 
-export function Picker({ label, value, placeholder, query, onQuery, sections, onPick, loading, empty, footer, disabled, testid, className, listClassName }: {
+export function Picker({ label, value, placeholder, query, onQuery, sections, onPick, loading, empty, footer, disabled, testid, className, listWidth }: {
   label: string
   /** What is chosen, as the closed field shows it; nothing shows the placeholder. */
   value: ReactNode
@@ -54,15 +58,16 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
   disabled?: boolean
   testid: string
   className?: string
-  /** The open list's box, for a field narrower than its rows (a branch beside a repository): its width, its side. */
-  listClassName?: string
+  /** The open list's width, for a field narrower than its rows (a branch beside a repository). */
+  listWidth?: number
 }) {
   const [open, setOpen] = useState(false)
   // The highlighted row, by its key: rows that come in around it leave it where it is. Null: the first one.
   const [chosen, setChosen] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
-  const root = useRef<HTMLDivElement>(null)
-  const list = useRef<HTMLDivElement>(null)
+  const float = useFloat(open, { want: LIST, width: listWidth })
+  const root = float.field.ref
+  const list = float.list.ref
   const id = useId()
   // What each section showed since the list opened, or since what is typed changed.
   const held = useRef<{ of: string | null; rows: Map<string, PickerItem[]> }>({ of: null, rows: new Map() })
@@ -135,7 +140,7 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
 
   let index = -1
   return (
-    <div ref={root} className={cn('relative min-w-0', className)} data-testid={testid} data-open={open}>
+    <div {...float.field} className={cn('min-w-0', className)} data-testid={testid} data-open={open}>
       {open ? (
         <div className="flex h-9 items-center gap-2 rounded-md border border-ring/70 bg-surface px-2.5 shadow-[0_0_0_3px_color-mix(in_srgb,var(--ring)_18%,transparent)]">
           <Search className="size-3.5 flex-none text-faint" aria-hidden />
@@ -161,8 +166,8 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
         </button>
       )}
       {open && (
-        <div id={id} ref={list} role="listbox" aria-label={label}
-          className={cn('absolute top-[calc(100%+4px)] right-0 left-0 z-30 max-h-[300px] overflow-y-auto rounded-lg border border-border-strong bg-surface p-1 shadow-xl', listClassName)}
+        <div id={id} {...float.list} role="listbox" aria-label={label}
+          className="overflow-y-auto overscroll-contain rounded-lg border border-border-strong bg-surface p-1 text-text shadow-xl"
           data-testid={`${testid}-list`}>
           {shown.map((s) => (s.rows.length || s.note ? (
             <div key={s.title} className="py-0.5" data-testid={`${testid}-section`} data-title={s.title}>

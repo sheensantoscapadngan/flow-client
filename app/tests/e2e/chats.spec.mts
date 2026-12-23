@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { whole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -181,6 +182,13 @@ test('Build this with nothing proposed drafts the brief from the chat; Not yet s
   // The header's Build this asks for the brief now.
   await page.getByTestId('chat-build').click()
   await expect(page.getByTestId('build-title')).toHaveValue('Download their invoices as PDFs', { timeout: 10_000 })
+  // The base branch is the sheet's last row: its list opens over the sheet, whole, and a click in it picks.
+  await page.getByTestId('build-base-button').click()
+  await whole(page.getByTestId('build-base'))
+  await shot('build-base')
+  await page.getByTestId('build-base-option').last().click()
+  await expect(page.getByTestId('build-base-list')).toHaveCount(0)
+  await expect(page.getByTestId('build-sheet')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('build-sheet')).toHaveCount(0)
 })

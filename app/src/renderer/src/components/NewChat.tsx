@@ -209,7 +209,7 @@ export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label="New chat" data-testid="new-chat"
-        className="flex max-h-[calc(100vh-48px)] w-[520px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-visible rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
+        className="flex max-h-[calc(100vh-48px)] w-[520px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
         <div className="flex flex-col gap-1">
           <h1 className="m-0 text-[15px] font-semibold">New chat</h1>
           <p className="m-0 text-[12px] text-muted">Talk it through first. Pick a repository and the branch to read, or paste a pull request’s link. You can also start without one and add it when you need it. Flow changes nothing.</p>
@@ -259,7 +259,7 @@ export function AddChatRepo({ chat, onClose, onAdded }: { chat: RepoChat; onClos
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label="Add a repository" data-testid="chat-add-repo"
-        className="flex w-[520px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-visible rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
+        className="flex max-h-[calc(100vh-48px)] w-[520px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
         <div className="flex flex-col gap-1">
           <h1 className="m-0 text-[15px] font-semibold">Add a repository</h1>
           <p className="m-0 text-[12px] text-muted">Pick a repository and the branch to read, or paste a pull request’s link. Flow reads it from its next answer on, and changes nothing.</p>
