@@ -300,6 +300,9 @@ function ContractBody({ c, side }: { c: ContractCard; side: 'before' | 'after' }
   )
 }
 
+/** A contract as the row asked about, wherever it shows: what is asked and changed there is its one conversation's. */
+export const contractRef = (c: ContractCard) => behaviourRef('contract', 'rules', c.title, c.id)
+
 /**
  * One contract: a line by default, its method and path and what it has (its errors); opened, its body (ContractBody). A
  * changed contract has Before and After as a toggle over the same view. `inRow`: shown in a row whose own line already
@@ -307,7 +310,7 @@ function ContractBody({ c, side }: { c: ContractCard; side: 'before' | 'after' }
  * is the body alone, with the toggle over it when it changed: nothing the row says is said twice.
  */
 export function ContractView({ c, inRow = false }: { c: ContractCard; inRow?: boolean }) {
-  const b = behaviourRef('contract', 'rules', c.title, c.id)
+  const b = contractRef(c)
   const [open, setOpen] = useState(false)
   const [side, setSide] = useState<'before' | 'after'>('after')
   const changed = Boolean(c.before && c.after)

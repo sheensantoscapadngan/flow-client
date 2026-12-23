@@ -22,7 +22,8 @@
 // its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { changedSinceLook, goneKey, goneLine, isPicture, lookHash, lookKey, pageEntity, pageItems, partWaits, rowSaw, rowSeenOn, rowTests, shiftMark, shiftNumber, strip, testsOf, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
+import { changedSinceLook, goneKey, goneLine, isPicture, itemThread, lookHash, lookKey, pageEntity, pageItems, partWaits, rowSaw, rowSeenOn, rowTests, shiftMark, shiftNumber, shiftThread, strip, testsOf, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
+import { changeMark } from '../../../../../shared/changethis'
 import { displayText } from '../../../../../shared/display'
 import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
@@ -33,6 +34,7 @@ import { LineReplay, PictureReplay } from '../../Replay'
 import { ProofRunTests, useProof } from '../../record/Evidence'
 import { useReadMarks } from '../../record/ReadMark'
 import { peekFocus, scroller, takeFocus, watchFocus } from '../../record/store'
+import { Askable, useBehaviour } from '../context'
 import { FrameView } from './Frame'
 import { ItemPane } from './ItemPane'
 
@@ -270,11 +272,14 @@ function Cover({ task, f }: { task: string; f: PageFrame | null }) {
 function Marks({ row, changed, shows }: { row: PageRow; changed: boolean; shows: string | null }) {
   const seenOn = rowSeenOn(row)
   const part = partWaits(row)
-  if (!seenOn && !changed && !shows && !part) return null
+  // A change asked of it, in the words a tile has room for: its detail says the rest.
+  const asked = useBehaviour().changes?.get(itemThread(row.key))?.at(-1)
+  if (!seenOn && !changed && !shows && !part && !asked) return null
   return (
     <span className="flex flex-wrap gap-x-2 text-[11px]">
       {shows && <span className="text-muted" data-testid="item-shift">{shows}</span>}
       {changed && <span className="font-medium text-needs" data-testid="changed-since-look">Changed since you looked</span>}
+      {asked && <span className={cn('font-medium', asked.state === 'made' ? 'text-muted' : 'text-text')} title={`${asked.lead}: ${displayText(asked.summary)}`} data-testid="item-changing" data-state={asked.state}>{changeMark(asked)}</span>}
       {part && <span className="font-medium text-needs" data-testid="item-part-waits">{displayText(part)}</span>}
       {seenOn && <span className="text-needs" data-testid="item-older">{seenOn}</span>}
     </span>
@@ -295,7 +300,9 @@ function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: Page
         {shifts.map((s) => (
           <li key={s.id} className="flex gap-2.5" data-testid="shift" data-shown={shown === s.id || undefined}>
             {many && <span className="mt-px w-3 flex-none text-right text-[12px] tabular-nums text-faint" aria-hidden>{shiftNumber({ change: shifts }, s.id)}</span>}
-            <div className="grid min-w-0 flex-1 grid-cols-[2.5rem_minmax(0,1fr)] items-baseline gap-x-2 gap-y-0.5">
+            <Askable quote={() => ({ text: [s.was && `Was: ${displayText(s.was)}`, `Now: ${displayText(s.now)}`].filter(Boolean).join('\n'), where: 'Behavior · The change', thread: shiftThread(s.id) })}
+              className="min-w-0 flex-1 pr-[var(--ask-gutter,4rem)] [&>div.absolute]:top-0 [&>div.absolute]:right-0">
+            <div className="grid min-w-0 grid-cols-[2.5rem_minmax(0,1fr)] items-baseline gap-x-2 gap-y-0.5">
               {s.was && (
                 <>
                   <span className="text-[12px] text-muted">Was</span>
@@ -325,6 +332,7 @@ function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: Page
                 </button>
               ) : <span className="text-[12px] text-faint" data-testid="shift-unseen">Not seen running yet</span>}
             </div>
+            </Askable>
           </li>
         ))}
       </ol>

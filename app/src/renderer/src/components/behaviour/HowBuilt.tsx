@@ -36,12 +36,12 @@ import { Cluster, Shell, unchecked, useUpdate, useWalkthrough } from './Behaviou
 import { DetailsByArea } from './DetailsByArea'
 import { StaleMark } from './StaleMark'
 import { Stopped } from './Stopped'
-import { Askable, rowAttrs, useBehaviour } from './context'
+import { Askable, PartChanges, rowAttrs, useBehaviour } from './context'
 import { BuiltReads, builtRowAttrs, showRowRead, useBuiltRow, type BuiltReadsValue } from './BuiltRead'
 import { CrossRepoContracts } from './CrossRepo'
 import { Inline, Md } from './Md'
 import { ShowRow, ShowRows } from './More'
-import { ContractView, Inventory, KindBadge, Part, Unchecked } from './Parts'
+import { contractRef, ContractView, Inventory, KindBadge, Part, Unchecked } from './Parts'
 import { Trailing } from './slots'
 import { UnderneathView } from './Underneath'
 import { useCodePlaces, type CodePlace } from '../CodePlaces'
@@ -170,9 +170,12 @@ function FlowsIntro({ md }: { md: string }) {
 function Journey({ f }: { f: Flows['subs'][number] }) {
   const b = behaviourRef('flow', 'behaves', f.title, f.id)
   const read = useBuiltRow(flowKey(f))
+  // Folded, it says what becomes of a change asked of a diagram inside it, quoted as the diagram itself is (Md.tsx).
+  const drawn = [...f.md.matchAll(/```mermaid\n([\s\S]*?)\n```/g)].map((m) => ({ text: m[0], where: f.title, item: null }))
   return (
     <ShowRow label={displayText(f.title)} verb={/```mermaid/.test(f.md) ? 'Show diagram' : 'Show'} testid="flow"
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
+      closed={drawn.map((q, i) => <PartChanges key={i} q={q} className="mt-0 pb-2 pl-5" />)}
       {...showRowRead(read, rowAttrs(b))}>
       <Md text={f.md} where={f.title} />
     </ShowRow>
@@ -298,7 +301,7 @@ function WhatItTouches({ parts, m, task }: { parts: BuiltParts; m: BehaviourMode
  */
 function ContractRow({ c }: { c: ContractCard }) {
   const read = useBuiltRow(contractKey(c))
-  const b = behaviourRef('contract', 'rules', c.title, c.id)
+  const b = contractRef(c)
   const label = (
     <span className="inline-flex min-w-0 items-center gap-2">
       <KindBadge kind={c.kind} />
@@ -308,6 +311,7 @@ function ContractRow({ c }: { c: ContractCard }) {
   return (
     <ShowRow label={label} verb="Show contract" startOpen={read.state !== 'read'} testid="touches-contract"
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}
+      closed={<PartChanges q={{ text: c.title, where: 'Contracts', about: b, item: null }} className="mt-0 pb-2 pl-5" />}
       {...showRowRead(read, { 'data-entity': `touch:${c.id ?? c.title}` })}>
       <ContractView c={c} inRow />
     </ShowRow>

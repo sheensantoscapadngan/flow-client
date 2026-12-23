@@ -40,8 +40,9 @@ export function machineIdOf(t: Card, list: readonly Named[]): string {
  * takes only a key or login pasted in.
  * `endsWork`: Mark done and Merge stop what runs on the card (design.md section 23): an older Flow waits for it to finish
  * first and says nothing meanwhile, so the confirm says that it waits.
+ * `changeThis`: Change on anything a card shows (design.md section 49): an older Flow would take it as a question.
  */
-export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, feed: 22, liveSessions: 23, keepChoice: 25, signedInStep: 30, endsWork: 31 } as const
+export const NEEDS_API = { changeWhatItDoes: 19, settleConflict: 19, fixWithFlow: 19, searchCards: 21, feed: 22, liveSessions: 23, keepChoice: 25, signedInStep: 30, endsWork: 31, changeThis: 32 } as const
 export type ApiFeature = keyof typeof NEEDS_API
 
 /** What the Flow a card runs on can do, and that machine's name, for "Update Flow on <machine> to use this." */

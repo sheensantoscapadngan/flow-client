@@ -842,7 +842,9 @@ def bundled(root):
 # 31: a merge, Mark done and Delete stop what runs on the card themselves, and their streams say it first (a `stopping`
 # line); a PR closed without merging is cleaned up after only once marked done. An older Flow waits for what runs
 # before it cleans up, and says nothing meanwhile, so there the app says that it waits.
-API_LEVEL = 31
+# 32: a change worked out in a conversation about anything a card shows (POST /api/decisions {task, thread_change: {id,
+# answer: make|dismiss|undo}}, and the status's `changes`). An older Flow has neither, so there the rows offer Ask alone.
+API_LEVEL = 32
 
 
 def version(root):

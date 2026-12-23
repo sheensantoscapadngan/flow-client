@@ -283,10 +283,12 @@ export function unqueue(task: string, session: string, key: string) {
   q.onUnqueue?.()
 }
 
-/** Cancel on a plan question's answer still waiting in the queue: out of the queue, and taken back with it. */
-export function unqueueAnswer(task: string, session: string, answers: string) {
+/** Cancel on a plan question's answer still waiting in the queue: out of the queue, and taken back with it. False when
+ * it is not waiting there. */
+export function unqueueAnswer(task: string, session: string, answers: string): boolean {
   const q = sessionOf(task, session).queue.find((x) => x.answers === answers)
   if (q) unqueue(task, session, q.key)
+  return Boolean(q)
 }
 
 // The box taking focus gets the conversation's next turn and its agent ready (design.md section 45), so Send pays no
@@ -508,6 +510,7 @@ export function Chat({
   bare,
   closed,
   aboveComposer,
+  atEnd,
   compact,
   flush,
   autoFocus,
@@ -537,6 +540,9 @@ export function Chat({
   closed?: string
   /** Pinned just above the box (a thread's decision buttons). */
   aboveComposer?: ReactNode
+  /** The transcript's last word, after its last reply and scrolling with it (a change to say yes to): however tall, the
+   * reply above it is a scroll away and the box below it always shows. */
+  atEnd?: ReactNode
   /** Until something is said, only the box, the suggested questions over it: no empty transcript holding space (a
    * finding's thread). The box always shows, so the first thing said can be typed; a suggestion is a shortcut. */
   compact?: boolean
@@ -734,6 +740,7 @@ export function Chat({
             )
           })}
           {snap.error && <p className="m-0 text-[12px] text-failed" data-testid="chat-error">{snap.error}</p>}
+          {atEnd}
         </ConversationContent>
         </div>
 

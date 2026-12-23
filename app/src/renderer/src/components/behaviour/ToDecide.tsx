@@ -3,7 +3,7 @@
 // the choice and settled in one click, which records the decision (and, to act on it, opens its conversation: the
 // discussion on a build, a drafted comment on a review). What another module puts there comes first (the comments on
 // the person's own pull request). The risks with nothing to decide are one quiet line, with the list a click away.
-import { MessageSquare } from 'lucide-react'
+import { MessageSquare, PencilLine } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { behaviourModel, changeChoices, choiceAnswered, choiceAnswerIds, choiceChecking, choicePlaced, matchChoices, needsAnswer, orphanLine, plain, riskChoiceId, withMeaning, type ChangeChoice, type ChoiceAnswer, type ChoiceMatches, type ChoiceStanding } from '../../../../shared/behaviour'
 import { restatedBy } from '../../../../shared/also'
@@ -21,7 +21,7 @@ import { cardEnded } from '../Done'
 import { DecisionContext } from '../record/DecisionContext'
 import { askMeaning, useReadMarks } from '../record/ReadMark'
 import { Shell, unchecked, useWalkthrough } from './Behaviour'
-import { useBehaviour } from './context'
+import { PartChanges, useBehaviour } from './context'
 import { Md } from './Md'
 import { ShowRow } from './More'
 import { RiskRows, Unchecked } from './Parts'
@@ -218,10 +218,15 @@ function Choice({ c, standing, also = [], covers = [], task, session, chosen, on
   const quote = { text: c.md, where: c.kind === 'risk' ? 'Risks' : 'Worth raising', item }
   // Asking Flow about it before choosing, in line under the choice, so the person
   // can get more detail without leaving it (2026-12-14).
+  const talk = (kind: 'ask' | 'change') => (box.current?.focus({ preventScroll: true }), b.ask(quote, kind))
   const askButton = (
-    <Button size="sm" variant="ghost" className="ml-auto text-muted" onClick={() => (box.current?.focus({ preventScroll: true }), b.ask(quote, 'ask'))}
-      data-testid="choice-ask-flow"><MessageSquare strokeWidth={1.75} />Ask about this</Button>
+    <span className="ml-auto flex flex-none items-center gap-1">
+      <Button size="sm" variant="ghost" className="text-muted" onClick={() => talk('ask')} data-testid="choice-ask-flow"><MessageSquare strokeWidth={1.75} />Ask about this</Button>
+      {/* None of its answers says what the person wants: they say it, as on anything else a build shows. */}
+      {b.change && <Button size="sm" variant="ghost" className="text-muted" onClick={() => talk('change')} title="Change this" data-testid="choice-change-flow"><PencilLine strokeWidth={1.75} />Change</Button>}
+    </span>
   )
+  const asked = <PartChanges q={quote} className="mt-0 pl-4" />
   const choose = async (option: string, act: boolean) => {
     onChoosing()
     setBusy(option)
@@ -302,6 +307,7 @@ function Choice({ c, standing, also = [], covers = [], task, session, chosen, on
           {askButton}
         </div>
       )}
+      {asked}
     </div>
   )
 }
