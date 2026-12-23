@@ -5,21 +5,23 @@ design, screen by screen, is in [docs/design.md](docs/design.md).
 
 ## The thesis
 
-Development is moving to agents. People stop reviewing code and review **behavior** instead: they approve
-a plan up front, then confirm what the software does, with evidence. Diffs go away. This is already how
-Flow is used day to day: `flow plan` → `flow approve` → test → `flow discuss` → `flow finish`, with diffs
-skimmed at most.
+Flow is a **behavior development environment**: people work on what their software does, and agents take care of the
+code. A person decides how something should behave, steers it as it takes shape, and sees the software doing it. Their
+decisions stay with the repository, so each change builds on the ones before it, and they keep understanding software
+that keeps growing. The code is there whenever they want to read it.
 
-The bet on infrastructure: agent development will happen, but on **machines the customer owns**, not in a
-vendor's cloud (unlike other tools that run agents in their own cloud). Real environments, real data, real logins and
-the customer's secrets live there, and that is where behavior can actually be verified.
+More and more of engineering is verification, so what Flow puts first is behavior with its evidence, for a person's own
+changes and for the pull requests they review.
+
+The bet on infrastructure: this happens on **machines the customer owns**. Real environments, real data, real logins and
+the customer's secrets live there, and that is where behavior can be seen for real.
 
 ## Flow and the platform
 
 - **The platform, later,** is like GitHub: the system of record for a product's behaviors, who owns each, what is
   intended, and sign-off on every PR. A team product.
-- **Flow** is like VS Code: the client where work happens, but for behaviors instead of code. Nobody types
-  code in it; they state intent, decide, and verify.
+- **Flow** is like VS Code: the client where work happens, for behaviors. People say what they intend, decide, and see it
+  working.
 - **Flow comes first.** The platform is built on top once people believe in Flow, because team sign-off on
   behaviors only matters after people trust behavior-level review.
 - Worth doing early: every Flow task saves its decisions, behaviors and evidence in a structured form,
@@ -37,7 +39,7 @@ together.
 
 | Decision | Instead of | Why |
 |---|---|---|
-| Behavior review, no diffs | A behavior view with diffs as fallback | Already the real workflow |
+| ~~Behavior review, no diffs~~ **Since changed: behavior first, and the code under Changes whenever someone wants to read it** | A diff-first view | What a person decides and checks is behavior; the code stays theirs to read |
 | Customer-owned machines | Vendor cloud sandboxes | Real environments, data, logins and secrets live there |
 | Flow first, the platform on top | The platform first | Team sign-off needs trust in behavior review first |
 | Desktop app; no terminal | CLI plus `flow home` pages | Everything in one smooth place |

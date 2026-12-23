@@ -1,16 +1,15 @@
 # How Flow works
 
-One change in [Flow](../README.md), from the idea to the merge. Say people leave your customers' teams, and their admins
-have no way to remove them.
+You bring an idea and decide how it should behave. Agents build it, and you see it working before it merges.
 
 ## 1. Bring an idea
 
-Press **New change**, pick the repository and write what you would tell a colleague: "Let admins remove a member." A
-Linear ticket works too. If the idea is still loose, start a **New chat** and talk it through against your code first.
-**Build this** turns the chat into a change.
+Press **New change** and say what you want in a sentence or two, or start from a Linear ticket. If you are still
+thinking it through, start a **New chat** and talk about it with your code at hand. **Build this** turns the chat into a
+change.
 
-Flow reads your code to see what the idea touches. Here, members own scheduled reports that other people get by email.
-So Flow asks what should happen to those reports, recommends an answer, and says what each choice would mean.
+Flow reads your code to see what the idea touches, then asks about anything that is yours to decide. Each question
+comes with a recommendation and what each answer would mean.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-decide-dark.png">
@@ -19,11 +18,11 @@ So Flow asks what should happen to those reports, recommends an answer, and says
 
 ## 2. Shape the behavior
 
-Your answers become part of the plan. It says what will be true once the change is built, in sentences about your
-software. Flow reviews the plan against your code before you approve it: what it would break, who else relies on what it
-touches, and the cases nobody has mentioned.
+Your answers become part of a plan. It says what will be true once the change is built, in sentences about your
+software. Flow checks the plan against your code: what it would break, who else relies on what it touches, and the cases
+nobody has mentioned.
 
-Ask about any line, change what you like, then press **Approve plan**.
+Ask about any line and change what you like. Flow builds it when you press **Approve plan**.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-plan-dark.png">
@@ -32,8 +31,8 @@ Ask about any line, change what you like, then press **Approve plan**.
 
 ## 3. Agents build it
 
-Agents write the code in a separate copy of the repository, review it, and fix what the reviews find. The reviews look
-for what a screen can't show you, such as security, failures, and effects on the rest of the system. Then Flow starts
+Agents write the code in a separate copy of your repository, review it, and fix what the reviews find. The reviews look
+for what you can't see on a screen, such as security, failures, and effects on the rest of your system. Then Flow starts
 your software and tests the change there.
 
 Follow along in **Chat**, or get on with something else. When there is something for you to decide or do, the change
@@ -41,24 +40,23 @@ says **Needs you** and you get a notification.
 
 ## 4. See how it behaves
 
-You get one page about the change: what was true before, what is true now, and the evidence from your software running,
-in pictures, recordings and results. Monday's report still went out. The person removed was signed out. When something
-was never seen running, the page says so, and **Prove it** has Flow test it.
+You get one page for each change: what was true before, what is true now, and a picture, recording or response for each
+behavior. If something was never seen running, the page says so, and **Prove it** has Flow test it.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-change-dark.png">
   <img src="../app/docs/ux/readme-change-light.png" alt="A finished change in Flow, Let admins remove a member. Under The change, three lines say what was true before and what is true now, such as: the member's reports move to the admin and keep going out on schedule. Below are frames from the test's recording and a picture of each behavior seen working.">
 </picture></p>
 
-Press **Replay** and a test plays again in front of you, with clicks in a browser or commands in a terminal. **Pause and
-take over** hands it to you right there, with everything set up.
+Press **Replay** to watch a test again, step by step. **Pause and take over** hands it to you where it is, with
+everything set up.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-replay-dark.png">
   <img src="../app/docs/ux/readme-replay-light.png" alt="A browser test playing again. Its five steps are listed on the left, with the third, Read what will happen, under way. The page beside them asks: remove Kim Example? It says Kim owns 3 scheduled reports, which move to you and keep going out on time. A button says Pause and take over.">
 </picture></p>
 
-A command-line tool works the same way:
+Command-line tools replay in a terminal, and you can take over there too.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-terminal-dark.png">
@@ -69,21 +67,21 @@ A command-line tool works the same way:
 
 ## 5. Change direction
 
-Seeing a change work often shows you what you really want. Perhaps the admin should choose who takes over each report.
-Say so in **Chat** or press **Change what’s built**. Flow records the decision, changes the code and checks it again.
+Seeing a change work often shows you what you really want. Say so in **Chat**, or press **Change what’s built**. Flow
+records your decision, changes the code and checks it again.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-direction-dark.png">
   <img src="../app/docs/ux/readme-direction-light.png" alt="The same change, built and tested. Under Change what’s built someone has written: let the admin choose who takes over each report. A line below says Flow records it as a decision, makes the code follow it, and brings the plan in line. The button says Record and make it.">
 </picture></p>
 
-Your decisions stay with the repository. Flow brings related ones into the next plan, and tells you when a new decision
-conflicts with an earlier one. You will find them under **Decisions**.
+Your decisions stay with the repository, under **Decisions**. Flow brings the related ones into your next plan, and
+tells you when a new decision conflicts with an earlier one.
 
 ## 6. Merge it
 
 Press **Open the pull request**. Flow runs its last checks, writes the description and opens it on GitHub. When
-reviewers comment, Flow checks each comment against the code and suggests what to do. You choose: **Fix it**, **Push
+reviewers comment, Flow checks each comment against your code and suggests what to do. You choose: **Fix it**, **Push
 back**, **Answer** or **Skip**. Once GitHub allows it, press **Merge**.
 
 The code is under **Changes** the whole way through, whenever you want to read it.
@@ -104,9 +102,9 @@ When the author pushes again, Flow reads what is new and says which of your comm
 
 ## What the reviews look for
 
-Before you see a change, agents review its code from several sides, each looking for one kind of problem: bugs, security,
-what it can break elsewhere, what happens when things fail or grow, and whether there was a simpler way. With two AI
-tools, a second one looks for bugs on its own.
+Before you see a change, agents review its code from several sides, each looking for one kind of problem: bugs,
+security, what it can break elsewhere, what happens when things fail or grow, and whether there was a simpler way. With
+two AI tools, a second one looks for bugs on its own.
 
 Flow then checks every finding against the code. What doesn't hold up is dropped, repeats are folded into one, and clear
 problems are fixed. You are asked only when a fix is a decision: it would change what your software does, or go against

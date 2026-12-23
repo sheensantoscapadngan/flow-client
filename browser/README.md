@@ -1,13 +1,13 @@
 # The shared browser
 
-`flow browser up` builds and runs a real Chrome on a virtual screen, for machines without one (a Linux
-server you SSH into). Set `"browser": "cdp-container"` in `~/.config/flow/machine.json` so flow's browser
-stages use it.
+For people who work on Flow, and for the agents that set it up. This is the browser Flow tests with on a machine that
+has no screen, such as a Linux server: a real Chrome on a virtual one. `flow browser up` builds and runs it, and
+`"browser": "cdp-container"` in `~/.config/flow/machine.json` makes Flow's browser stages use it.
 
-- **You** open it at `http://localhost:6080/vnc.html` in your own browser, through an SSH tunnel
+- **A person** opens it at `http://localhost:6080/vnc.html` in their own browser, through an SSH tunnel
   (`flow doctor --tunnel` prints the config). It is a full Chrome window: click, type, open DevTools.
 - **Agents** drive the same window through Chrome's debugging port (9222) with the Playwright MCP, in their
-  own tabs. You can watch a test pass happen, then take over the same signed-in window.
+  own tabs, so a person can watch a test pass happen, then take over the same signed-in window.
 
 Google Chrome on x86 machines; Chromium on ARM, where Google ships no Linux Chrome. The profile (logins,
 cookies) lives in the `flow-browser_profile` Docker volume and survives restarts.

@@ -3,9 +3,10 @@
 Building, testing and packaging the app, for people who work on it. To use Flow, start with the
 [README](../README.md) instead.
 
-The app runs on macOS and Linux. It takes each change from a plan to a merged pull request, and each pull request you
-are asked to review from the inbox to your posted comments, with AI agents doing the line-by-line work. Every change
-is shown by how it behaves: its behaviors, the decisions made along the way, and the evidence that each one holds.
+Flow is a behavior development environment for macOS and Linux: people work on what their software does, and agents take
+care of the code. The app takes a change from an idea to a merged pull request, and a pull request someone is asked to
+review from the inbox to their posted comments. It shows each one by how it behaves: what is true now, the decisions
+made along the way, and the evidence for each behavior.
 
 - **Build board.** Start a change from a description or a Linear ticket, across one or more repositories. Its stages
   are Planning, Building, Discussion and In review; the top of each page says where it is and what to do next.
@@ -72,8 +73,7 @@ commit into `Contents/Resources/flow`. On launch the app copies that to
 `~/Library/Application Support/Flow/engine/<commit>` when it is not there yet, removes older copies (keeping the one
 `~/bin/flow` links to), and runs `python3 <copy>/bin/flow`. A build made with uncommitted engine changes gets its own
 folder (`<commit>-dirty-<hash>`). `tests/e2e/packaged.spec.mts` opens the package for this Mac's
-architecture when there is one. People who only use the flow CLI need nothing here; `install.sh` does not touch
-`app/`.
+architecture when there is one.
 
 ### Release it
 
@@ -148,8 +148,10 @@ ends, and `results/` is kept when something failed (the path is printed). Plain 
 against `out/` and `test-results/`, but shares them with everyone else. Screenshots in `docs/ux/` and
 `test-results/shots/` are still written by every run; the last one wins.
 
-The README's pictures are `docs/ux/readme-*.png`, in light and dark, rendered by `tests/e2e/readme.spec.mts`; run it
-and commit them when what they show has changed.
+The pictures people see first are `docs/ux/readme-*`, in light and dark: the `.webp` ones in the README, the `.png` ones
+in [How Flow works](../docs/how-it-works.md). `tests/e2e/readme.spec.mts` renders them all; run it and commit them when
+what they show has changed. The text around them is about the reader and their own software. The example stays in the
+pictures, so it has to make sense with nothing said about it.
 
 `docs/ux/` keeps only the screenshots the docs show. Its `.gitignore` ignores every other PNG a run writes there, so
 an e2e run leaves no clutter; to show a new one in a doc, `git add -f` it.
