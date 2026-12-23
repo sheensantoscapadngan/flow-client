@@ -133,6 +133,21 @@ test('near the top and near the bottom of the window, the box shows whole', asyn
   await thread().getByTestId('inline-close').click()
 })
 
+test('a passage longer than the page shows keeps its buttons in sight, over the part that shows', async () => {
+  await page.getByTestId('tab-behaviour').click()
+  const area = page.locator('.content').first()
+  const all = page.getByTestId('evidence-page')
+  await expect(all).toBeVisible()
+  await expect.poll(() => all.evaluate((el, h) => el.getBoundingClientRect().height > h, 900)).toBe(true)
+  await all.selectText()
+  await area.evaluate((el) => (el.scrollTop = 600))
+  expect(await all.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(await area.evaluate((el) => el.getBoundingClientRect().top))
+  await all.dispatchEvent('mouseup')
+  await expectWhole(page.getByTestId('selection-ask'))
+  await page.evaluate(() => window.getSelection()?.removeAllRanges())
+  await expect(page.getByTestId('selection-ask')).toHaveCount(0)
+})
+
 test('a long thread scrolls in the panel, opens on its newest message, and the wheel moves it', async () => {
   await openCard('Export members as CSV')
   await standIn({ paragraphs: 30 })

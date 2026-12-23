@@ -25,7 +25,7 @@ import { passageKey, passageOf, passagePreface, repliesLine } from '../../../sha
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
-import { Pill } from '../ui/pill'
+import { Pill, pillAt } from '../ui/pill'
 import { useCardChanges, useOffer } from '../changeThis'
 import { Chat, sendTurn, sessionLines } from './Chat'
 import { CommentSheet } from './behaviour/Side'
@@ -385,9 +385,7 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
     const up = () => requestAnimationFrame(() => {
       const s = selectionIn(r)
       if (!s || (!task && !s.el.closest('[data-ask-row]'))) return setPill(null)
-      const box = s.range.getBoundingClientRect()
-      const host = r.getBoundingClientRect()
-      setPill({ x: Math.min(Math.max(box.left + box.width / 2 - host.left, 90), host.width - 90), y: box.top - host.top, row: Boolean(s.el.closest(ROW)) })
+      setPill({ ...pillAt(s.range.getBoundingClientRect(), r), row: Boolean(s.el.closest(ROW)) })
     })
     const clear = () => !window.getSelection()?.toString().trim() && setPill(null)
     const key = (e: KeyboardEvent) => {
