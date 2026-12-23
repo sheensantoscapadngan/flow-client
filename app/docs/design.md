@@ -4281,7 +4281,8 @@ lock lets only one run at a time.
    that status once its worktree is gone.
 2. **Removing the stack.** `flow stack teardown --holder <worktree>`, per repository. It removes the slot's
    containers, networks, named volumes and images by exact name, never by prune or filters (what belongs to no card is
-   the storage clean-up's, section 13). It also removes seeded data, mocks' state, router entries, the https domain
+   the storage clean-up's, section 13). A slot is held by its worktree, so it stays while another card uses that
+   worktree (below). It also removes seeded data, mocks' state, router entries, the https domain
    and the holder line, and what it removes is counted inside this step ("3 of 5 containers").
    The browser pane's profile for that slot (`persist:slot-<stack>-<slot>`) is cleared by the app, which then
    tells the engine (`POST …/done/browser`).
@@ -4292,6 +4293,15 @@ lock lets only one run at a time.
    commits not on the remote, keep the worktree, and the card says why: "Kept the worktree: 2 commits not
    pushed". **Delete anyway** (`--force`, behind a second confirm) removes it. The rest of the cleanup runs either
    way.
+
+**A worktree another card still uses stays**, with its branch and its app's slot, whatever is asked: Mark done, a
+merge, Delete anyway or Delete card. Another card uses it when it records it, as its own or as a linked repository's,
+and its own cleanup hasn't got that far. The card's own other task folders (a review's later rounds, a change's address
+and fixes tasks) are not another card. The card says so, "Kept the worktree: another card still uses it: Sort the
+orders list", with no Delete anyway for that alone. The last card that uses it removes it, also when two end at the
+same moment, and the first then says its worktree is removed. When the other card lets go of it without that (it is
+unlinked, or that card ended and kept it for work not pushed), the service runs the finished card's cleanup again, which
+removes it or says what it is kept for now. Delete anyway never covers work in a worktree the card had left to another.
 
 The card's record stays: behaviours, decisions, findings, the walkthrough, the chat, and the evidence with its
 screenshots. While the cleanup runs, the confirm and the tile show its step ("Removing the stack… 2 of 4"). Then
@@ -4326,7 +4336,8 @@ first, as Stop does, and the confirm says so. Focus starts on Cancel, since it c
   the first button reads "Delete…", then "Delete work not pushed?" says what is lost and offers **Delete anyway**
   (`--force`). The engine refuses without it, so nothing is lost by a race.
 - The steps are the cleanup's own, with its progress: the stack's teardown, then each worktree Flow made and its local
-  branch (a checkout Flow didn't make stays, and the confirm names it), then the card: its record leaves the
+  branch (a checkout Flow didn't make stays, and so does a worktree another card still uses; the confirm names both, and
+  work in them doesn't count as lost), then the card: its record leaves the
   repository's store and its task folder goes, with a review's later rounds and a change's address and fixes tasks on
   the same worktree and branch. A card that holds no slot (one still planning, a review whose app never started)
   deletes without asking Docker anything. Nothing is removed until a slot it holds is given back: when that fails,

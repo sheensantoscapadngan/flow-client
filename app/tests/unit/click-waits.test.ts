@@ -42,7 +42,7 @@ describe('Merge clicked while GitHub is asked', () => {
 })
 
 describe('Delete clicked while Flow checks what it would lose', () => {
-  const check = (pending: string | null): DeleteCheck => ({ kind: 'build', worktrees: [], kept: [], pending, prs: [], running: [] })
+  const check = (pending: string | null): DeleteCheck => ({ kind: 'build', worktrees: [], kept: [], shared: [], pending, prs: [], running: [] })
   it('says what is being checked, and that the click waits for it', () => {
     expect(DELETE_CHECKING).toBe('Checking what deleting removes: work not committed or not pushed, and what Flow runs on it…')
     expect(DELETE_WAIT).toBe('Deleting as soon as Flow has checked what it would lose.')
