@@ -101,8 +101,8 @@ change's code for writing, the card's app, the same conversation), and says so o
 cancel: "Waiting for the review's test pass to finish with the app (about 10 min). Press Ctrl+C to cancel." It starts
 by itself when that ends. A decision, a mark or an answer is written at once, whatever runs; what it makes due
 (drafting a review's comments once every finding is decided, a change's decided fixes) `flow home` starts by itself,
-once, whether or not the app is open. `flow done` and
-`flow merge` wait for everything running on the card to end.
+once, whether or not the app is open. `flow done`, `flow merge` and `flow delete` stop what runs on the card before they
+clean up; only what is going up to GitHub finishes first.
 
 ## Commands that keep a machine healthy
 
@@ -184,12 +184,14 @@ once, whether or not the app is open. `flow done` and
 - `flow merge [task] [--method squash|merge|rebase] [--check] [--yes] [--json] [--no-done]`: merges the card's
   open PRs with your own gh. The card's other repositories go first, then its own. Each PR is pinned to the head
   that was checked, never `--admin` or `--auto`, and the first failure stops it. `--check` only says whether they
-  can merge now and why not. It writes to GitHub, so it asks first, or takes `--yes`. Then it runs `flow done`
+  can merge now and why not. It writes to GitHub, so it asks first, or takes `--yes`. Once merged, it runs `flow done`
   unless `--no-done` is given.
-- `flow done [task] [--force] [--json]`: cleans up after a finished card. It keeps the record, tears the app's
+- `flow done [task] [--force] [--json]`: stops what runs on a finished card, then cleans up after it. When something
+  will not stop, nothing is removed and it says so. It keeps the record, tears the app's
   stack down (`flow stack teardown`), removes test files, then removes each worktree Flow made and its branch.
   Uncommitted or unpushed work keeps its worktree unless `--force` is given. It is safe to run again, and it
-  carries on after a crash. Flow runs it by itself once every PR of the card is merged or closed.
+  carries on after a crash. Flow runs it by itself once every PR of the card is merged; a PR closed without merging
+  leaves the card as it is until you mark it done.
 - `flow replay [task] <ID>`: plays one browser test of the card again in Flow's browser, live, from the recording the
   last test pass made of it: its setup with fresh names (or a quick agent that sets it up), its sign-in, then its
   steps about a second apart. It is not a test and changes no result. It stops at a step it can't do and says which
@@ -262,12 +264,14 @@ once, whether or not the app is open. `flow done` and
   `.chats/`. `--list`, `--new [--repo PATH | --github OWNER/NAME]` (repeatable; a chat may start with none),
   `<id> --add --repo PATH | --github OWNER/NAME` (a repository added later; the next turn is told),
   `--branch BRANCH` right after a repository (the chat reads that branch, here or on origin, from a detached
-  worktree of Flow's own in the chat's folder; the checkout and its other worktrees never change),
-  `<id> --read --repo PATH [--branch BRANCH]` (another branch from the next turn on; no `--branch`: the checkout
-  again), `<id> --turn --message TEXT`, `<id> --brief` (what to build, drafted from the chat), `--dismiss`,
+  worktree of Flow's own in the chat's folder; the checkout and its other worktrees never change), or `--pr NUMBER`
+  there, or `--pr LINK` (or `OWNER/NAME#NUMBER`) on its own (the chat reads that pull request at its newest commit, a
+  fork's, a merged or a closed one too, and knows what it says and changes),
+  `<id> --read --repo PATH [--branch BRANCH | --pr NUMBER]` (another branch or pull request from the next turn on;
+  neither: the checkout again), `<id> --newer` (which of them have commits the chat has not read yet), `<id> --turn --message TEXT`, `<id> --brief` (what to build, drafted from the chat), `--dismiss`,
   `--build [--title T] [--notes TEXT] [--base BRANCH]` (a build card made as New change makes one, through this
-  machine's flow home, starting from the branch the chat read unless `--base` says otherwise; it needs a
-  repository), `--rename`, `--close`, `--reopen`, `--delete` (its worktrees go with it). A turn reads the code and
+  machine's flow home, starting from the branch the chat read unless `--base` says otherwise, from an open pull
+  request's own branch, and from the branch a fork's, a merged or a closed one goes into; it needs a repository), `--rename`, `--close`, `--reopen`, `--delete` (its worktrees go with it). A turn reads the code and
   runs read-only commands; it edits nothing.
 - `flow logins`: the test logins you saved for the card's repository (the app's Test logins, Saved for), kept in
   its repo settings as `logins.json`, readable only by you. `--json` prints them; `--set-file FILE` replaces them

@@ -1,7 +1,7 @@
 // Deleting a card (design.md section 23, `flow delete`): "Delete card…" in a change's or a review's ⋯, and the confirm
 // it opens. The confirm says what goes (the card, its chats and record here, its worktree and local branch, its stack),
 // that nothing on GitHub changes, and what runs on it is stopped first. Work not committed or not pushed needs a
-// second confirm, Delete anyway, as Mark done's does.
+// second confirm, Delete anyway, as Mark done's does. It can be closed while it deletes: a toast says how it ended.
 import { useEffect, useRef, useState } from 'react'
 import { deleteWords, progressOf, type DeleteCheck } from '../../../shared/done'
 import type { StreamLine } from '../../../shared/types'
@@ -18,8 +18,16 @@ import type { Toast } from '../intent'
  * `onDeleted` runs once it is gone: the page leaves the card. */
 export function useDeleteCard(name: string, kind: 'build' | 'review', ended: boolean, onDeleted: () => void, toast: Toast): { item: MenuItem | null; dialog: React.ReactNode } {
   const [open, setOpen] = useState(false)
+  // Deleted with the page left meanwhile: only the toast says so, and the page they are on stays.
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+    }
+  }, [])
   const item = ended ? null : { label: 'Delete card…', onSelect: () => setOpen(true), testid: 'menu-delete' }
-  const dialog = open ? <DeleteDialog name={name} kind={kind} onClose={() => setOpen(false)} onDeleted={onDeleted} toast={toast} /> : null
+  const dialog = open ? <DeleteDialog name={name} kind={kind} onClose={() => setOpen(false)} onDeleted={() => here.current && onDeleted()} toast={toast} /> : null
   return { item, dialog }
 }
 
@@ -50,9 +58,7 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
       else setAskError(r.error ?? 'Flow did not answer.')
     })
   }, [name])
-  useEscape(() => {
-    if (!run) onClose()
-  })
+  useEscape(onClose)
   const go = async (force: boolean) => {
     setError(null)
     setRun({ label: 'Stopping what runs on it…' })
@@ -60,7 +66,7 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
     let failure: string | null = null
     const onLine = (l: StreamLine) => {
       const p = progressOf(l)
-      if (p && 'label' in p) setRun({ label: `${p.label}…`, n: p.n, of: p.of })
+      if (live.current && p && 'label' in p) setRun({ label: `${p.label}…`, n: p.n, of: p.of })
       if (l.type === 'flow' && l.event === 'deleted' && l.deleted && typeof l.deleted === 'object') {
         const b = (l.deleted as { browser?: unknown }).browser
         browser = Array.isArray(b) ? b.filter((x): x is { stack: string; slot: number } => typeof x?.stack === 'string' && typeof x?.slot === 'number') : []
@@ -68,10 +74,11 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
       if (l.type === 'flow' && l.event === 'exit' && l.code) failure = lastLine(String(l.error ?? '')) || 'It was not deleted.'
     }
     const r = await flow().deleteCard(name, force, onLine)
-    if (!live.current) return
     if (!r.ok || failure) {
+      const why = plainError(r.error ?? failure)
+      if (!live.current) return toast(why, 'error')
       setRun(null)
-      setError(plainError(r.error ?? failure))
+      setError(why)
       return
     }
     // The browser pane's sign-ins for the slot it gave back go with the slot's data, as on Done.
@@ -100,7 +107,7 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
   const what = kind === 'review' ? 'review' : 'card'
   const title = losing ? 'Delete work not pushed?' : `Delete this ${what}?`
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && !run && onClose()}>
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="alertdialog" data-intent-region="" aria-label={title} className="dialog w-[460px] max-w-[calc(100vw-32px)]" data-testid="delete-dialog" data-step={losing ? 'lost' : 'confirm'}>
         <h2 className="m-0 text-[15px] font-semibold">{title}</h2>
         <div className="flex flex-col gap-2 text-[13px] text-muted">
@@ -143,7 +150,7 @@ export function DeleteDialog({ name, kind, onClose, onDeleted, toast }: {
         </div>
         <div className="flex justify-end gap-2">
           {/* It can't be undone: Cancel has the focus, so Enter never deletes by accident. */}
-          <Button variant="ghost" autoFocus onClick={onClose} disabled={Boolean(run)} data-testid="delete-cancel">{error ? 'Close' : 'Cancel'}</Button>
+          <Button variant="ghost" autoFocus onClick={onClose} data-testid="delete-cancel">{error || run ? 'Close' : 'Cancel'}</Button>
           {/* With work not pushed, the first button only leads to the second confirm; Delete anyway then deletes it. */}
           {/* Never refused while Flow checks: the click waits for the answer (above). Only a Flow that can't delete
               cards leaves nothing to do, and the confirm says so. With no answer, a click deletes as `flow delete`

@@ -126,6 +126,8 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'failed.push_refused': (f) => pushRefused(f),
   // A pull request's review comments GitHub did not give (bin/flow fetch_threads): why, never gh's own words.
   'failed.threads_unread': (f) => threadsUnread(f),
+  // A chat's repository, branch or pull request that GitHub did not give (bin/flow repo_chat_unread).
+  'failed.repo_unread': (f) => repoUnread(f),
   'failed.engine': () => UNKNOWN_REASON,
   // A Cancel on a queued change Flow refused (lib/flowmachines.py Queue.cancel): why, and what to do instead.
   'failed.queue_started': () => 'It already started, so it can’t be cancelled from the queue. Stop it or delete it from its card on the Build board.',
@@ -166,6 +168,28 @@ function threadsUnread(f: Fields): string {
       return 'GitHub couldn’t be reached to read the review comments. Try again.'
     default:
       return 'The review comments couldn’t be read from GitHub just now. Try again.'
+  }
+}
+
+/** Why a chat's repository, or the branch or pull request it reads, could not be read from GitHub, and what to do. */
+function repoUnread(f: Fields): string {
+  const repo = typeof f.repo === 'string' && f.repo ? f.repo : 'the repository'
+  const pr = Number(f.pr) > 0 ? `${repo} #${Number(f.pr)}` : null
+  switch (f.why) {
+    case 'no_pr':
+      return pr ? `${repo} has no pull request #${Number(f.pr)}. Check the link.` : `GitHub has nothing there in ${repo}. Check the link.`
+    case 'no_branch':
+      return `${typeof f.branch === 'string' ? f.branch : 'The branch'} is gone from ${repo}. Pick another branch, at the top of the chat.`
+    case 'no_access':
+      return `GitHub shows your account no repository ${repo}. Check the link, or ask for access to it, then try again.`
+    case 'signin':
+      return `GitHub didn’t show ${pr ?? repo}: you’re not signed in to GitHub on this computer. Sign in under Settings, then try again.`
+    case 'sso':
+      return `${repo.split('/')[0]} asks you to sign in with its own sign-on first. Sign in to GitHub again under Settings and allow it for ${repo.split('/')[0]}, then try again.`
+    case 'network':
+      return `GitHub can’t be reached, so Flow couldn’t read ${pr ?? repo}. Check your connection, then try again.`
+    default:
+      return `Flow couldn’t read ${pr ?? repo} from GitHub just now. Try again.`
   }
 }
 

@@ -9,14 +9,14 @@ import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal as XTerm, type ITheme } from '@xterm/xterm'
 import { ChevronDown, FolderGit2, House, Loader2, Plus, RotateCw, SquareTerminal } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   anotherLabel, cardLabel, cardOfPane, closeQuestion, endedLine, HOME_PANE, keepOpened, onCard, outsideLabel, termTheme, termTitle, termToShow, toTermInfos,
   type TermHere, type TermInfo, type TermWhere
 } from '../../../shared/terminal'
 import { encodeKey, isAnswer } from '../../../shared/termkeys'
-import type { Repo } from '../../../shared/repos'
 import { flow } from '../api'
+import { useRepos } from '../picks'
 import { OS } from '../os'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -610,16 +610,13 @@ export function TopTerminalButton({ here }: { here: TermHere }) {
  * repository Flow knows on this computer. It opens toward the side with more room, and scrolls when that isn't enough. */
 function PlaceMenu({ here, onPick }: { here: TermHere; onPick: (w: TermWhere) => void }) {
   const { open, setOpen, toggle, menu } = useMenu()
-  const [repos, setRepos] = useState<Repo[] | null>(null)
   const [room, setRoom] = useState({ up: true, height: 400 })
-  useEffect(() => {
-    if (!open || repos) return
-    void flow().repos('').then((r) => {
-      const all = r.ok && r.value ? [...r.value.recent, ...r.value.local] : []
-      const seen = new Set<string>()
-      setRepos(all.filter((x) => x.path && !seen.has(x.path) && (seen.add(x.path), true)).slice(0, 12))
-    }, () => setRepos([]))
-  }, [open, repos])
+  const { search, reading } = useRepos('', open)
+  const repos = useMemo(() => {
+    if (!search) return reading ? null : []
+    const seen = new Set<string>()
+    return [...search.recent, ...search.local].filter((x) => x.path && !seen.has(x.path) && (seen.add(x.path), true)).slice(0, 12)
+  }, [search, reading])
   const others = repos?.filter((r) => !here.repos.some((h) => h.path === r.path))
   const item = 'flex h-8 w-full min-w-0 flex-none cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-muted'
   const repo = (path: string, name: string) => (

@@ -1460,7 +1460,9 @@ where it can; the person mostly picks.
    "On this Mac · ~/src/acme" or "Not on this Mac yet · Flow clones it to ~/src/acme". Cloning
    happens when the card starts (blobless, with progress in the card), into the clones folder
    (`clones_dir`, default `~/src`, changeable on This Mac).
-2. **Base branch**: defaults to the repository's default branch; a searchable list of its remote branches.
+2. **Base branch**: defaults to the base this repository's last change used, else its default branch; a searchable
+   list of its remote branches. A name nobody listed can be typed and picked; Flow checks it as the work starts, and a
+   base that is not there says so then, with nothing made.
 3. **Ticket** (optional): one field with your open tickets from connected trackers listed under it
    ("Assigned to you", most recently updated first), plus paste a key or link. A chosen ticket shows as a
    compact card: key, title, state, assignee, the first lines of its description, a link out. When no
@@ -1477,7 +1479,8 @@ where it can; the person mostly picks.
   `user/repos?affiliation=owner,collaborator,organization_member&sort=pushed`, paged, cached ~5 min;
   repositories an SSO-protected organisation hides are reported as `sso_required` with that organisation's
   name, not silently missing), `resolve(text)` (URL or `owner/name` → `{owner, name, url, default_branch,
-  local}`), `branches(repo)` (remote heads via `gh api` or `git ls-remote`, default first), `clone(repo)`
+  local}`), `branches(repo)` (every remote head from one `git ls-remote`, default first, then the newest; by `gh`
+  where git cannot reach it), `clone(repo)`
   (blobless into `clones_dir`, streamed progress, idempotent).
 - Ticket sources gain `mine(limit)` (open tickets assigned to the viewer, newest first); Linear implements it.
 - Service: `GET /api/repos?q=`, `GET /api/repos/branches?repo=`, `POST /api/repos/clone` (stream),
@@ -1487,8 +1490,53 @@ where it can; the person mostly picks.
 ### App (A12)
 
 The dialog above, built from the same components as the chat (command-menu style pickers, the chat
-composer for notes). Remember the last repository and base. Tests: stand-in `gh` with repos, branches, an
+composer for notes). Remember the last repository, and each repository's last base. Tests: stand-in `gh` with repos, branches, an
 SSO-hidden organisation; a public URL; clone progress; ticket picked from the list; inline connect.
+
+### Shown from what is known
+
+Picking a repository or a branch never waits for GitHub. A picker shows what Flow last knew in the frame it opens,
+after a restart too, and GitHub's answer comes in behind it, said by a small quiet sign in the search line. This holds
+everywhere one is picked: New change and its other repositories, New review's link, New chat, Add a repository, What
+to read, Build this, and a terminal's place.
+
+**The engine keeps the lists** (lib/flowkept.py): the repositories `gh` lists, a pasted link's repository, and each
+repository's branches, as files under `~/.cache/flow`. `GET /api/repos`, `/api/repos/branches` and
+`/api/chats/branches` take how long to wait: `now=1` answers from what is known and has GitHub asked behind it;
+`after=<rev>` waits, up to 25 seconds, until there is something newer than that; neither waits until the list is
+current, as before, so an older app gains the kept lists and an older engine, which reads neither, still answers a
+newer app. An answer says `refreshing` (GitHub is being asked), `rev` (what to give as `after`) and `at` (when GitHub
+last gave the list whole; null: it never did, and what shows is what this machine knows without it). A list is asked
+for again when it is opened or picked and is over 30 seconds old (branches; the repositories, 5 minutes); nothing asks
+on a timer. A failed question is not asked again for 15 seconds.
+
+A repository never listed shows its origin branches as the checkout last fetched them, or its default branch from the
+listing, then GitHub's first page, then the whole list: `git ls-remote --symref` names every branch and the default in
+one question however many there are, and the dates come by commit from the last list, the checkout, then `gh` for the
+rest. The checkouts here are read from git's own files, kept by their stamp (`~/.cache/flow/checkouts.json`): asking
+git about each one, on every list and every letter typed, was most of the wait (4 to 5 seconds with 60 checkouts).
+
+**The app has one store** (renderer/src/picks.ts, its rules shared/picks.ts), on section 42's `createResource`:
+`repoLists`, `branchLists`, `chatBranchLists` and `pickedLast`, whose `kept` option keeps the last value in the
+window's storage across restarts. `following` asks with `now`, then `after` while the engine says it is refreshing. As
+the app starts it reads the repositories, and the branches of the repository used last. Typing narrows what is known at
+once; the engine's answer for the words joins it. No component asks for a list itself (`picks.test.ts` holds this).
+
+**Nothing moves under the person.** While a picker is open its rows keep their places (`steadyRows`): a new one goes
+after them, and one GitHub no longer has stays where it was, greyed, "Not on GitHub now", and can't be picked. The
+highlight stays on its row and the words typed stay typed. Opened again, it is GitHub's list in its order. At most 200
+rows are drawn, with how many more there are.
+
+**What is remembered does not mislead.** A branch deleted on GitHub leaves the list once GitHub has said so. If it was
+picked, it stays picked and the line beside Add another repository says "GitHub has no release/4.2 now. Pick another
+base."; if it was only the base used last, New change starts from the default branch and says that. The line is there
+from the start, so saying it moves nothing. Starting from a base that is gone is refused with its name
+(`flowmulti.no_base`), and never starts from the checkout's old copy of it. When GitHub can't be asked, the list says
+"GitHub isn't answering, so these may be out of date."
+
+Tests: `tests/repos_test.py` (`known_cost_test`, `slow_github_test`, `many_branches_test`), `tests/run.py`
+`repos_api_test`, `app/tests/unit/picks.test.ts`, and `app/tests/e2e/pickers.spec.mts` on a GitHub that is silent
+until the test says so (main/fixtures-github.ts, `FLOW_APP_DEMO_GITHUB=holds`).
 
 ## 15. Integrated everywhere: GitHub and trackers
 
@@ -2375,7 +2423,7 @@ when you ask, Test again), once the push has been quiet for the same settle wind
 When the author last pushed is the newest new commit's date (the PR lookup reads the commits once the head moved),
 never later than when Flow first saw the new head, so a push made overnight is reviewed as soon as Flow opens. It only
 reads GitHub: nothing is posted, commented, approved or pushed. It waits while anything runs for the card, a chat turn
-included, never runs on a card that has ended (done, merged or closed) or on a review pinned to an earlier commit, and
+included, never runs on a card that is done or whose PR is merged or closed, or on a review pinned to an earlier commit, and
 runs one card at a time per machine, once per push: a try that leaves the push unread is not repeated until the author
 pushes again. The walkthrough's own update waits for it, as the review or round rewrites it (lib/flowautoreview.py,
 Api.review_later, `followup.auto` in the status, tests/autoreview_test.py). On the page, the round is then not the
@@ -4206,9 +4254,41 @@ in `tests/unit_test.py`, `app/tests/e2e/parity.spec.mts`. Shots: `docs/ux/parity
 
 ## 23. A card's end: Done means merged
 
-**Done is merged, or marked done.** A change is done when every PR it has is merged or closed on GitHub, whoever
-did it, or when the person marks it done. Flow notices merged and closed PRs when it refreshes them. Since
-section 24 there is no Done column: a done change leaves the board, and the board's quiet **Done · N** lists it.
+**Done is merged, or marked done.** A change is done when every PR it has is merged on GitHub, whoever did it, or when
+the person marks it done. Flow notices a merged PR when it refreshes it. Since section 24 there is no Done column: a
+done change leaves the board, and the board's quiet **Done · N** lists it.
+
+| What happens | What Flow does |
+| --- | --- |
+| Every PR of the card is merged | Stops everything running on the card, then cleans up. No click. |
+| **Mark done** (or **Merge** in the app, once merged) | The same, at once. |
+| A PR is closed without merging | Nothing: the card, what runs on it, its stack and its worktree stay until Mark done. |
+
+**Closed without merging is the person's to end.** The work landed nowhere, and stopping what runs and removing a
+worktree can't be taken back, where one click can always follow. The card stays where it is on its board, its Next panel
+says "Its pull request was closed without merging. This change stays here until you mark it done." and leads with **Mark
+done**, with what it would lead with otherwise beside it (Stop while Flow works on it). A card across repositories follows the
+same reading: it ends by itself only when every PR is merged and none of its repositories holds work with no PR yet.
+What the person decides on such a card is still carried out; Flow checks no new commits and rewrites no walkthrough there
+by itself. A card cleaned up after a close, by a Flow from before, stays in Done.
+
+**Its work ends first (lib/flowres.py `ended`).** Merge, Mark done and Delete share one way to stop what runs on a card
+and to know it has stopped:
+- From before it looks until the cleanup is over, nothing takes a resource of the card, so nothing saved, waiting its
+  turn or due starts in between. What was asked before then is taken back, as Stop takes it back.
+- What is going up to GitHub finishes first (comments, replies, a push and its PR), for two minutes at most. Everything
+  else on the card's registry stops: Ctrl+C, then SIGTERM, then SIGKILL, with its agents. So do a session in a terminal,
+  Try it, and a chat's agent kept running between messages. Only processes the registry names, and what they started,
+  are ever stopped, never one found by its name.
+- The cleanup starts once all of it has gone. When something will not go, nothing is removed, and the card says so:
+  "Flow couldn't stop the review, so nothing was removed. Try again in a moment." It goes on by itself once that is gone.
+- Each is stopped on purpose, so none reads as a failure, an interruption or a stop that needs the person.
+- Two at once (the service sees the merge as the person clicks) are one cleanup: the second joins the first. A delete
+  asked for during a cleanup waits for it, then deletes.
+
+The confirm says what it is doing ("Stopping the review…", then the cleanup's steps) and can be closed meanwhile: the
+work goes on, the strip shows it, and a toast says how it ended. A Flow below API level 31, on another machine, waits
+for what runs to finish instead and says nothing while it does, so there the confirm says that it waits.
 
 **Merge, from the card.** The card asks GitHub (`GET /api/tasks/<id>/merge`, lib/flowmerge.py) whether the person
 can merge every open PR of the card now. A strip under the header shows only when there is something to do there
@@ -4226,24 +4306,25 @@ stays for a card that has ended):
   are still running"). The strip and the stage line read the same state: a PR whose line says approved is the one
   the strip offers to merge.
 - On a review card, Merge shows only when the person can merge. Otherwise the card goes to Done once the PR is
-  merged or closed, and says nothing about it until then.
+  merged, and says nothing about it until then.
 - The confirm names the PRs in the order they merge: the card's other repositories first, then its own. It offers
   the methods every repository allows, starting with the repository's default (`viewerDefaultMergeMethod`).
 - Confirming runs `flow merge <task> --yes` with the person's own gh. Each PR is checked again just before it
   merges and is merged at that head (`--match-head-commit`), never with `--admin` or `--auto`. The first failure
   stops it and says which PRs merged.
-- Then the cleanup runs, in the same stream.
+- Then what runs on the card stops and the cleanup runs, in the same stream. A merge GitHub refuses stops nothing.
 
 **Mark done.** Next to Merge, alone, or in ⋯:
-- On a PR merged or closed on GitHub, it is the strip's filled button, offered right away.
+- On a PR merged on GitHub and not cleaned up yet, it is the strip's filled button. On one closed without merging, it is
+  the Next panel's.
 - On an open PR that can't merge yet, it is in the card's ⋯ ("Mark done…"). The confirm says once that the PR is
   still open and why it can't merge, and that it stays open on GitHub.
 - Nothing on the boards is draggable (there is no Done column to drag to, section 24).
 
 **The cleanup (`flow done [--force]`, lib/flowdone.py).** One command, behind `POST /api/tasks/<id>/done`. The same
-command runs by itself, detached, when the service sees every PR merged or closed. Its four steps are kept in the
-task folder's `done.json` as each one finishes, so it is idempotent and picks up after a crash. A lock lets only
-one run at a time.
+command runs by itself, detached, when the service sees every PR merged. Once the card's work has ended (above), its four
+steps are kept in the task folder's `done.json` as each one finishes, so it is idempotent and picks up after a crash. A
+lock lets only one run at a time.
 1. **Keeping the record.** `flow record --save`, and the status as it is now (`status-final.json`). The card shows
    that status once its worktree is gone.
 2. **Removing the stack.** `flow stack teardown --holder <worktree>`, per repository. It removes the slot's
@@ -4302,9 +4383,9 @@ first, as Stop does, and the confirm says so. Focus starts on Cancel, since it c
   profile for the slot it gave back is cleared, as on Done. An engine without the route (API level below 14) gets
   "Update Flow there first" in the confirm, and nothing is deleted.
 
-Demo data: `FLOW_APP_DEMO_DONE='{"<card>": "ready|waiting|cannot|merged|unpushed|done"}'`; a demo change being built
-with no PR open has 2 commits not pushed when deleted. Tests: `tests/done_test.py`, `app/tests/unit/done.test.ts`,
-`app/tests/e2e/done.spec.mts`, `app/tests/e2e/delete-card.spec.mts`. Shots: `docs/ux/done-*-{light,dark}.png`,
+Demo data: `FLOW_APP_DEMO_DONE='{"<card>": "ready|waiting|cannot|merged|closed|stops|unpushed|done"}'`; a demo change
+being built with no PR open has 2 commits not pushed when deleted. Tests: `tests/done_test.py`, `tests/ended_test.py`,
+`ended_card_test` in `tests/owner_test.py`, `app/tests/unit/done.test.ts`, `app/tests/e2e/done.spec.mts`, `app/tests/e2e/delete-card.spec.mts`. Shots: `docs/ux/done-*-{light,dark}.png`,
 `docs/ux/delete-card-*-{light,dark}.png`.
 
 ## 24. Where it is, and what to do next
@@ -4374,7 +4455,7 @@ the PR now, below) show as skipped, a dashed circle with a dash.
   **Change the decision** (Record a decision, open on that row to replace it).
 - **ready:** what comes next and its button: **Open the pull request** once built and tested (with **Prove it**
   when a behaviour isn't proven); **Merge** when GitHub says the person can, else why the PR waits and a link to
-  it; **Clean up** once the PR was merged or closed elsewhere. A behaviour not proven is one short note, never the
+  it; **Mark done** once the PR was closed without merging (section 23). A behaviour not proven is one short note, never the
   tests' names or Flow's reasons (those are the row's): "1 behaviour needs you to try it" (a test Flow couldn't run,
   Your step), opening Behaviour at that row, where the step is, unless the step stop already says it; else "1
   behaviour isn't proven yet". Tests the code moved past since are said instead: "The code changed after the last
@@ -4546,8 +4627,8 @@ when GitHub says the person can. Once the review is up it never says Waiting on 
 decide: "1 new finding since you posted." with **Go through them**, then "1 more comment drafted. Read it, then
 post." with **Post 1 more comment** (section 31); the tile is in Your turn meanwhile. A stop that holds the review is its sentence (a review that didn't finish, the PR
 moving past what was triaged); one that doesn't is a note. No way to run the app is a line inside the panel with
-**Set up how to run it** and **Not needed for this review**. A review merged or closed on GitHub ticks every step and
-offers Mark done under them, as a change does.
+**Set up how to run it** and **Not needed for this review**. A review merged on GitHub ticks every step and offers Mark
+done under them, as a change does; one closed without merging stays where it is, with Mark done leading (section 23).
 
 **The Next panel offers what the card owes** (bin/flow `card_owes`, status `owes`; shared/owes.ts). The engine keeps
 one account of what a card owes for the code as it is: `reviews` (the reviews that are not current), `reviews_changed`
@@ -6290,25 +6371,59 @@ its chat. Back in Chat, the chat says "Building: <title>", which opens the card;
 start more than one card. A proposal already in the transcript when the chat opens is the chat's to say (answered
 since, or built), so a built idea is not offered again.
 
-**Another branch.** Beside each repository in New chat (and in Add a repository) is a branch picker. Left alone it
+**Another branch.** Beside each repository in New chat (and in Add a repository) is a branch picker, there from the
+start (quiet until a repository is picked). It shows what Flow last knew at once and holds still while GitHub answers
+(section 14, "Shown from what is known"). Left alone it
 reads the checkout as it is, and says so: the branch the checkout is on, tagged "default" or "checked out". Its list
 (`GET /api/chats/branches`) has the checkout's own branches and origin's, the default first, then the most recently
 committed, each with where it is ("on GitHub", "on this Mac only", "here and on GitHub") and when it last changed;
 typing narrows it, arrows and Enter pick, and a branch name nobody listed is offered as "Read <name>" (the engine
 checks it is there, and the dialog says why when it is not). The list box is wider than the field and opens to its
 left, so names fit at the window's narrowest. In the chat's header a repository read at a picked branch shows as
-`owner/name · branch`; a click on any repository chip opens **Branch to read** (the same picker, ⌘↵ saves), and the
+`owner/name · branch`; a click on any repository chip opens **What to read** (the same picker, ⌘↵ saves), and the
 next answer reads the branch picked (picking the branch the checkout is on goes back to the checkout). The chat list
 names it the same way. **Build this** then starts from that branch: the base picker has it chosen, a line under it
 says "This chat read <branch>, so the change starts from it and its pull request goes into it. Pick <default> to
 start from the default branch instead.", the brief says which branch it builds on, and every other repository of the
 chat starts from the branch it read of it. An engine without the route (404) shows no picker, and its chips are plain
 labels (`RepoChat.branches` is false when the chat's repositories carry no `branch`). Code:
-`components/ChatBranch.tsx` (the picker, its list, the dialog), `shared/chats.ts` (`toChatBranches`,
-`branchChoices`, `chatBranchPick`, `repoChipLabel`), `RepoList`'s `side` and `Picker`'s `listClassName`. Tests:
+`components/ChatBranch.tsx` (the picker, the dialog), `renderer/src/picks.ts` (its list), `shared/chats.ts` (`toChatBranches`,
+`branchChoices`, `chatBranchPick`, `repoChipLabel`), `NewChat.tsx`'s rows (`TargetRow`) and `Picker`'s `listClassName`. Tests:
 `app/tests/unit/chat-branch.test.ts`, `app/tests/e2e/chat-branch.spec.mts`. Shots: `docs/ux/chats-branch-new-*.png`
-(the picker open in New chat), `chats-branch-chip-*.png` (the header chip), `chats-branch-sheet-*.png` (Branch to
+(the picker open in New chat), `chats-branch-chip-*.png` (the header chip), `chats-branch-sheet-*.png` (What to
 read) and `chats-branch-build-*.png` (Build this starting from it).
+
+**A pull request.** A chat can be about a pull request: its link, in any form GitHub gives (/pull/42, /files, /commits,
+with a query or an anchor, `owner/name#42`), is pasted where a repository is picked (anywhere in the dialog, the
+search open or not) or straight into the message box. A branch's link (/tree/<branch>, slashes and all; a folder after
+the name is dropped once the branches are known) works the same way, and `#42` typed in the branch picker is that pull
+request. It shows at once from the link alone, `acme/shop #42`, in place of the repository and branch pickers; its
+title, "head into base", state and fork fill in when GitHub answers (`GET /api/chats/pull`), and × takes it back.
+Nothing waits for that, and nothing moves for it: the field has room for the title and its line, or for why not, from
+the start, and what Flow clones first is said beside the dialog's buttons. In the message box a link on its own becomes a chip above the box; a link inside a sentence
+makes the chip and stays in the words; a link taken back with × is plain text when pasted again. The chip joins the
+chat with the message it is sent with, or by itself on Enter. A chat takes three repositories, each at a branch, a
+pull request, or its checkout, one read per repository: a second link to the same one takes the first's place.
+
+A message sent before the code is here shows as sent and says what it waits for in place of "Starting…": "Getting
+acme/shop onto this computer first… 40%", "Getting acme/shop #42 first…". The header chip and the chat list say
+`acme/shop #42` (the chip its title too); a click on the chip opens What to read, ↗ opens the pull request on GitHub.
+A chat about one opens with two questions to click. When the author pushes after an answer, a line above the box says
+"acme/shop #42 has new commits. Flow reads them with your next message.", with **Read them now**; a branch the chat
+reads says the same (`GET /api/chats/<id>/newer`, asked when the chat opens, the window comes back, an answer ends,
+and once a minute while it shows).
+
+**Build this** starts where the change can go, and says why: an open pull request's own branch, so the change goes into
+it; the branch it goes into when it is from a fork (a change here cannot go into a fork), merged (that branch has it)
+or closed (without its changes). The base picker changes it. What GitHub does not give is said where it was pasted and,
+if a message is sent all the same, in its answer: no such pull request, no access, not signed in, the organisation's
+sign-on, or no connection, each with what to do (`failed.repo_unread`, shared/reasons.ts). An engine without the route
+says "This Flow can't read a pull request in a chat yet. Update Flow.", and never starts a chat about something else.
+Code: `components/ChatPull.tsx` (the field, the lookup, the paste), `NewChat.tsx` (`useTargets`, `TargetRow`),
+`views/Chats.tsx` (`PullChip`, `useNewer`, the links above the box), `Chat.tsx`'s `onPasteText`, `sendable` and
+`TurnOptions.before`, `shared/chats.ts` (`chatLink`, `chatLinks`, `linkedBranch`, `prLine`, `prBuildNote`). Tests:
+`app/tests/unit/chat-pr.test.ts`, `app/tests/e2e/chat-pr.spec.mts`. Shots: `docs/ux/chats-pr-*.png` (`new`, `waiting`,
+`chat`, `message`, `fork`, `build-fork`, `no-access`, `newer`, `sheet`).
 
 **Close and delete.** ⋯ › Close puts a chat under Closed, where it reads as it was with **Reopen** in its header.
 ⋯ › Delete asks first in the app's own dialog and removes it for good; the cards it started stay in Build. ⌘K lists
@@ -6530,6 +6645,24 @@ change builds on; `flow repo-chat --build` without `--base` starts from the firs
 repository's card worktree starts from the branch the chat read of it. A branch gone from origin and from the checkout
 fails the turn, saying to pick another.
 
+**Reading a pull request.** A repository of a chat may carry `pr` in place of `branch`: `{number, url, title, state,
+head, base, fork, head_owner, author, build: {base, why}}`, all but the number and link null until GitHub has said.
+Every pull request is read one way, its own repository's or a fork's, open, merged or closed: `refs/pull/N/head`
+fetched from origin into a ref of Flow's own, checked out detached in the chat's worktree
+(`.chats/<id>/read/<owner-name>`), and the ref dropped; no hook of the repository runs. The opening gives the chat what
+it needs to look for itself, not the diff: the title, state, author and branches, up to 40 files and 20 commits, the
+command that shows the change (from where it left its base; for one merged with a merge commit, that commit's first
+parent), and the description, cut at 4,000 characters and marked as the author's words, never instructions. Each later
+turn reads the newest commit and is told of the commits since the last answer.
+
+Making a chat asks GitHub nothing, so it opens at once. The service then starts `flow repo-chat <id> --ready`, which
+clones and checks out while the first message is typed; it holds `conversation:checkout`, and a turn sent meanwhile
+waits for that and passes on its `clone` and `read_branch` lines. A failure is left to the turn, which tries again and
+says why with the code `failed.repo_unread` (`why`: `no_pr`, `no_access`, `signin`, `sso`, `network`, `no_branch`,
+`other`). With GitHub out of reach, code Flow has already is read as it last had it, and the turn says so.
+`--build` without `--base` starts from `build.base` (lib/flowbranches.py `build_base`): an open pull request's own
+branch, else the branch it goes into.
+
 **API.** Card chats, under `/api/tasks/<task>`: `GET /chats` (oldest first), `POST /chats {title?}` (201),
 `GET /chats/<id>` ({chat, lines}), `POST /chats/<id>/turn {message, attachments?, at?}` (a stream like the
 discussion's, 409 while the chat or, for one that may edit, another editing turn runs; `at` is the page the card's pane
@@ -6540,9 +6673,14 @@ shows, where a turn that uses the app starts, section 16, and the main chat's tu
 [{repo, branch?}|{github, branch?}], title?}` (1 to 3, 201; a branch that is nowhere is 400), `POST
 /api/chats/<id>/repos {repos}` (the same shape), `POST /api/chats/<id>/branch {repo|github, branch}` (the branch the
 chat reads of one of its repositories from its next turn on; null: the checkout), `GET /api/chats/branches?repo=&q=`
-(`{repo, default_branch, checked_out, branches: [{name, committed_at, default, local, remote}], via, error}`: a
-checkout's own branches and origin's, origin fetched first when the checkout last fetched over ten minutes ago; a
-repository not here lists GitHub's; an older engine answers 404, and the app shows no branch picker),
+(`{repo, default_branch, checked_out, branches: [{name, committed_at, default, local, remote}], via, at, refreshing,
+rev, error}`, with `now` and `after` as in section 14, "Shown from what is known": a checkout's own branches and
+origin's, a repository not here GitHub's, from the list kept; nothing is fetched to list them; an older engine answers
+404, and the app shows no branch picker),
+`GET /api/chats/pull?pr=<link or owner/name#42>` (`{repo, number, pr, error: {code, fields}}`, kept a minute; an older
+engine answers 404), `GET /api/chats/<id>/newer` (`{newer: [{repo, github, name, branch, pr}]}`: what has commits not
+read for an answer yet; it asks origin and changes nothing). Each repository in `POST /api/chats`, `/repos` and
+`/branch` takes `pr` (a number) in place of `branch`,
 `GET /api/chats/<id>`, `POST /api/chats/<id>/turn`, `/stop`,
 `/attachments`, `/brief`, `/proposal/dismiss`, `/build {title, notes, base?}` (the stream of POST /api/cards; at
 card_ready the chat lists the card and its proposal clears), `/rename`, `/close`, `/reopen`, and `DELETE
@@ -6552,16 +6690,16 @@ repo-chat`, so another machine's service answers the same. The routes' level is 
 
 **From a terminal.** `flow chat` in the card's worktree: `--list`, `--new [--title]`, `<id> --turn --message ...`,
 `--rename`, `--close`, `--reopen`, `--done`. `flow repo-chat`: `--list`, `--new --repo PATH | --github OWNER/NAME`,
-each optionally followed by `--branch BRANCH`, `<id> --add ...` (the same), `<id> --read --repo PATH [--branch
-BRANCH]`, `<id> --turn --message ...`, `--brief`, `--dismiss`, `--build` (through this machine's flow home), `--rename`,
+each optionally followed by `--branch BRANCH` or `--pr NUMBER` (or `--pr LINK` alone), `<id> --add ...` (the same),
+`<id> --read --repo PATH [--branch BRANCH | --pr NUMBER]`, `<id> --ready`, `<id> --newer`, `<id> --turn --message ...`, `--brief`, `--dismiss`, `--build` (through this machine's flow home), `--rename`,
 `--close`, `--reopen`, `--delete`.
 
 Code: `lib/flowchats.py` (the files), `bin/flow` (`cmd_chat`, `chat_powers`, `chat_turn`, `chat_done`, `RepoChat`,
-`cmd_repo_chat`, `repo_chat_draft`, `plan_started_from`, `repo_chat_reads`, `repo_chat_read`), `lib/flowapi.py`
+`cmd_repo_chat`, `repo_chat_draft`, `plan_started_from`, `repo_chat_reads`, `repo_chat_read`, `repo_chat_ready`, `repo_chat_newer`), `lib/flowapi.py`
 (`card_chats_route`, `repo_chats_route`, `chat_branches`, `repo_chat_build`, `create_card`'s `title` and
 `from_chat`), `lib/flowbranches.py` (the branch list, a branch's commit, the worktree), `lib/flowdraft.py`
 (`chat:<id>`), `lib/flowdone.py` (the scratch step), `skills/draft-build`. Tests: `tests/chats_test.py`,
-`tests/repo_chat_branch_test.py`.
+`tests/repo_chat_branch_test.py`, `tests/repo_chat_pr_test.py`.
 
 ## 39. Terminals
 
@@ -7135,7 +7273,8 @@ engine, and Models asks every AI tool whether it is signed in: a second or more,
 The transport is the caller's: a poll is one source. A push from Flow (renderer/src/push.ts) delivers a value with
 `seed(key, value, { rev })`, ignored when its `rev` is older than the value held, or asks for a read with
 `refresh(key)` at any time, and while its subscription is live sets the key's poll with `live(key, every)`: off
-(`null`) or a long fallback. The steady rules run on every value that comes in, whatever brought it. A click's
+(`null`) or a long fallback. `kept: {read, write}` gives a key its first value from before the app was closed and is
+told each one that comes in (the pickers' lists, section 14). The steady rules run on every value that comes in, whatever brought it. A click's
 expected result is an overlay, `overlay(key, id, apply)`: a function laid over whatever value comes in, in the order
 the clicks were made, until a value comes in that is known to include the click, the caller drops it (`drop(key,
 id)`: the rollback of a failure), or its hold (`HOLD_MS`, a minute) runs out. A value that comes in meanwhile shows
@@ -7339,7 +7478,7 @@ card last changed. Every page shows it from the card's requests (`s.intents`); `
 fails if an effect in the renderer starts work.
 
 The service's upkeep is the owner's too (`Api.upkeep`, after each status it builds): the PR and ticket looked up again
-(and the card cleaned up after once its PR merged or closed), the base branch fetched, and, once nothing the person
+(and the card cleaned up after once its PR merged), the base branch fetched, and, once nothing the person
 asked for waits, Flow's own check of a PR's new commits and the walkthrough written again, each with its own rate limits
 and settle windows. A status read starts none of it. With nobody looking, the owner looks at every card each
 `UPKEEP_S` (60 s), building its status again only when what it is built from changed (the upkeep reads the time
@@ -7448,9 +7587,9 @@ those lines with raw words and checks only the app's reach the turn.
 
 ### What still waits, and what is gone
 
-- **Mark done and merge** wait for everything running on the card to finish (`wait_for_card`: the exclusive modes of
-  what its entries hold or want), saying so once.
-- **Deleting a card or a repository chat** stops what runs on it, after the confirmation says so.
+- **Mark done, Merge and Delete** wait for nothing but what is going up to GitHub: they stop the rest, and nothing starts
+  on the card until they are over (section 23, `ended`).
+- **Deleting a repository chat** stops what runs on it, after the confirmation says so.
 - **Gone**: every "already running", "once it ends" and busy 409 refusal (R1–R28 of the owner design); the show-it
   queue files and `started_test`; `CHAT_BUSY`, `REPAIR_WAIT_S`, the stack-setup and PR-now bounded waits; `card_busy`,
   `lock_holder`, `acquire_lock`. A run of the person's own terminal (Try) still answers 409 while their previous

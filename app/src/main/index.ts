@@ -1,3 +1,4 @@
+import { rememberBases } from '../shared/picks'
 import type { MeaningAsk, ReadSeen } from '../shared/readmarks'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, protocol, session, shell } from 'electron'
 import { execFile } from 'node:child_process'
@@ -80,11 +81,16 @@ interface Settings {
   repos?: string[]
   /** New card's last repository (its key: owner/name or path) and base branch. */
   newCard?: { repo?: string; base?: string }
+  /** The base branch each repository's last change started from, by the same key. */
+  bases?: Record<string, string>
   /** Notifications (shared/notice.ts NoticeSettings): this computer's own. */
   notices?: unknown
 }
 
 const windowColor = () => (nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#ffffff')
+
+/** The `rev` of the answer a picker holds, when it asks for a newer one. */
+const revOf = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
 const settingsFile = () => join(app.getPath('userData'), 'settings.json')
 function readSettings(): Settings {
@@ -598,9 +604,10 @@ app.whenReady().then(() => {
   })
   const chatRepoList = (repos: unknown) => (Array.isArray(repos) ? repos : []).flatMap((r): ChatRepoRequest[] => {
     const o = r && typeof r === 'object' ? (r as Record<string, unknown>) : {}
-    // `branch`: the branch the chat reads of it (design.md section 38, "Reading a branch").
-    const branch = typeof o.branch === 'string' && o.branch.trim() ? { branch: o.branch.trim() } : {}
-    return typeof o.repo === 'string' && o.repo ? [{ repo: o.repo, ...branch }] : typeof o.github === 'string' && o.github ? [{ github: o.github, ...branch }] : []
+    // `pr` or `branch`: what the chat reads of it (design.md section 38, "Reading a branch", "Reading a pull request").
+    const read = Number.isInteger(o.pr) && Number(o.pr) > 0 ? { pr: Number(o.pr) }
+      : typeof o.branch === 'string' && o.branch.trim() ? { branch: o.branch.trim() } : {}
+    return typeof o.repo === 'string' && o.repo ? [{ repo: o.repo, ...read }] : typeof o.github === 'string' && o.github ? [{ github: o.github, ...read }] : []
   }).slice(0, 3)
   // The repositories picked come first next time, in Chat and in New change.
   const rememberRepos = (list: ChatRepoRequest[]) => {
@@ -623,9 +630,9 @@ app.whenReady().then(() => {
     return chat
   }))
   // The branches a chat can read of a repository; null where this Flow cannot read a chosen branch (no picker then).
-  ipcMain.handle('repo-chat-branches', (_e, repo: unknown) => result(async () => {
+  ipcMain.handle('repo-chat-branches', (_e, repo: unknown, after: unknown) => result(async () => {
     const d = await ds()
-    return d.repoChatBranches && typeof repo === 'string' && repo ? d.repoChatBranches(repo) : null
+    return d.repoChatBranches && typeof repo === 'string' && repo ? d.repoChatBranches(repo, revOf(after)) : null
   }))
   ipcMain.handle('repo-chat-branch', (_e, id: string, repo: unknown) => result(async () => {
     const d = await ds()
@@ -633,6 +640,15 @@ app.whenReady().then(() => {
     const [one] = chatRepoList([repo])
     if (!one) throw new Error('Name the repository whose branch to read.')
     return d.repoChatSetBranch(String(id), one)
+  }))
+  // What GitHub says of a pasted pull request; null where this Flow cannot read one in a chat.
+  ipcMain.handle('repo-chat-pull', (_e, pr: unknown) => result(async () => {
+    const d = await ds()
+    return d.repoChatPull && typeof pr === 'string' && pr ? d.repoChatPull(pr) : null
+  }))
+  ipcMain.handle('repo-chat-newer', (_e, id: string) => result(async () => {
+    const d = await ds()
+    return d.repoChatNewer ? d.repoChatNewer(String(id)) : []
   }))
   ipcMain.handle('repo-chat-upload', (_e, id: string, file: { name?: unknown; type?: unknown; bytes?: unknown }) =>
     result(async () => (await repoChats()).repoChatUpload(String(id), toUpload(file))))
@@ -834,10 +850,10 @@ app.whenReady().then(() => {
     return result(async () => (await ds()).createReview(req)).then((r) => ({ ok: r.ok, error: r.error, task: r.value }))
   })
   // New card's pickers (design.md section 14): repositories, a repository's branches, the tickets assigned to you.
-  ipcMain.handle('repos', async (_e, q: unknown) =>
-    result(async () => ({ ...(await (await ds()).repos(typeof q === 'string' ? q.slice(0, 300) : '', readSettings().repos ?? [])), home: home() })))
-  ipcMain.handle('branches', async (_e, repo: unknown) =>
-    result(async () => (await ds()).branches(String(repo ?? ''))))
+  ipcMain.handle('repos', async (_e, q: unknown, after: unknown) =>
+    result(async () => ({ ...(await (await ds()).repos(typeof q === 'string' ? q.slice(0, 300) : '', readSettings().repos ?? [], revOf(after))), home: home() })))
+  ipcMain.handle('branches', async (_e, repo: unknown, after: unknown) =>
+    result(async () => (await ds()).branches(String(repo ?? ''), revOf(after))))
   ipcMain.handle('my-tickets', async () => result(async () => (await ds()).myTickets()))
   ipcMain.handle('create-card', async (e, id: string, req: CardRequest) => {
     const s = readSettings()
@@ -848,7 +864,8 @@ app.whenReady().then(() => {
     writeSettings({
       ...s,
       ...(path ? { repos: [path, ...(s.repos ?? []).filter((r) => r !== path)].slice(0, 12) } : {}),
-      ...(key ? { newCard: { repo: key, base: first ? first.base : req.base } } : {})
+      ...(key ? { newCard: { repo: key, base: first ? first.base : req.base } } : {}),
+      bases: rememberBases(s.bases, (req.repos?.length ? req.repos : [req]).map((r) => ({ key: r.repo ?? r.github, base: r.base })))
     })
     return streamed(e.sender, id, async (onLine) => ({ task: await (await ds()).createCard(req, onLine) }))
   })

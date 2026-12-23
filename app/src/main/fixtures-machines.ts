@@ -19,7 +19,7 @@ const GB = 2 ** 30
  * level (`api`) is below what Change what’s built, Keep both and Fix it with Flow need (shared/fleet.ts NEEDS_API), so
  * a card there is not offered them, and its uploads say nowhere. flow home updates it by itself once the cards running
  * there finish (`update`, design.md section 13). */
-const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, app_version: '0.5.8', api: 29 }
+const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, app_version: '0.5.8', api: 31 }
 const OLD_FLOW = { commit: '5b21d0e4c3a2f1908e7d6c5b4a39281706f5e4d3', bundled: true, app_version: '0.5.2', api: 16 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 

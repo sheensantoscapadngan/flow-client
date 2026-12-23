@@ -446,6 +446,37 @@ def post_held_test():
     owner.close()
 
 
+def ended_card_test():
+    """What was asked of a card before Mark done, a merge or a delete ended its work (lib/flowres.py ended) never starts
+    after it, and what it stopped is taken back, never failed."""
+    folder = card("shop-ended")
+    api = FakeApi(TMP / "work", hold=60)
+    owner = flowowner.Owner(api)
+    owner.start()
+    try:
+        running = owner.intent("shop-ended", {"kind": "test.again", "args": {}})
+        saved = owner.intent("shop-ended", {"kind": "test.show", "args": {}})
+        flows = owner.intent("shop-ended", {"kind": "test.again", "args": {"scenarios": ["T2"]}}, by="flow")
+        find = lambda a: owner.card("shop-ended").find(a["id"])["state"]  # noqa: E731
+        check(wait_for(lambda: ran("shop-ended"), 20) and find(running) == "running" and find(saved) == "saved"
+              and find(flows) == "saved", "a test runs, and two more wait for it, one of them Flow's own (%s, %s, %s)"
+              % (find(running), find(saved), find(flows)))
+        with flowres.ended(folder, {"code": "running.other"}, command="done", grace=(2.0, 2.0, 2.0)):
+            # As the cleanup writes it before it stops anything (lib/flowdone.py run).
+            (folder / "done.json").write_text(json.dumps({"started": "now", "ended_ns": time.time_ns()}))
+        check(wait_for(lambda: {find(running), find(saved), find(flows)} == {"cancelled"}, 10),
+              "all of it was taken back, and none failed (%s, %s, %s)" % (find(running), find(saved), find(flows)))
+        time.sleep(0.6)
+        check(len(ran("shop-ended")) == 1 and not flowres.holders(folder), "nothing started after it, and nothing runs (%s, %s)" % (ran("shop-ended"), flowres.holders(folder)))
+        again = owner.intent("shop-ended", {"kind": "test.again", "args": {}})
+        check(wait_for(lambda: len(ran("shop-ended")) == 2, 20) and find(again) == "running",
+              "what the person asks for afterwards runs (%s, %s)" % (ran("shop-ended"), find(again)))
+        with flowres.ended(folder, {"code": "running.other"}, command="done", grace=(2.0, 2.0, 2.0)):
+            pass
+    finally:
+        owner.close()
+
+
 def kinds_test():
     check(set(flowintent.KINDS) >= {"decide", "address.decide", "step.mark", "go_ahead", "test.again", "fix.make",
                                     "post.replies", "chat.send", "replay.start", "start.test", "start.review"},
@@ -779,7 +810,7 @@ def due_upkeep_test():
 
 try:
     for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
-                  failed_reason_test, cancel_running_test, post_held_test, kinds_test, due_draft_test,
+                  failed_reason_test, cancel_running_test, ended_card_test, post_held_test, kinds_test, due_draft_test,
                   due_failed_test, due_unheld_test, due_fixes_test, stream_intent_test,
                   due_together_test, due_upkeep_test, cross_card_test):
         suite()

@@ -307,6 +307,9 @@ TICKET_STATUS = {"no_source": 400, "not_connected": 409, "rejected": 401, "not_f
 TICKET_MAX_AGE = 300
 MINE_MAX_AGE = 60
 PR_DETAILS_MAX_AGE = 60
+# A pasted pull request GitHub did not give (chat_pull), and whether a chat's branches have commits it has not read.
+CHAT_PULL_RETRY_AGE = 3
+CHAT_NEWER_MAX_AGE = 45
 # A repository problem (lib/flowrepos.py RepoError) as an HTTP answer.
 REPO_STATUS = {"bad_repo": 400, "not_found": 404, "gh_missing": 409, "gh_failed": 502, "clone_failed": 502}
 # Files the app uploads for a card that does not exist yet (New card's notes), until the card's first turn takes them.
@@ -1281,7 +1284,7 @@ class Api:
             if isinstance(title, str) and title.strip():
                 args += ["--title=" + title]
             # A branch named is looked up first (a fetch per repository), so this may take a while.
-            return 201, self.flow_out(args, cwd, timeout=300)
+            return 201, self.chat_ready(self.flow_out(args, cwd, timeout=300))
         cid = rest[0]
         d = self.repo_chat_dir(cid)
         if len(rest) == 1 and method == "GET":
@@ -1292,6 +1295,13 @@ class Api:
             # Deleting stops its reply first (bin/flow repo_chat).
             return 200, self.flow_out(["repo-chat", cid, "--delete", "--json"], cwd)
         what = "/".join(rest[1:])
+        if what == "newer" and method == "GET":
+            # Which of its branches and pull requests have commits Flow has not read yet: asks origin, so once in a
+            # while, and again once a turn has read them.
+            repos = flowchats.repo_load(self.work, cid).get("repos") or []
+            told = json.dumps([[x.get("told"), x.get("branch"), (x.get("pr") or {}).get("number")] for x in repos])
+            return 200, self.cached(("chat-newer", cid, told), None, lambda: self.flow_out(
+                ["repo-chat", cid, "--newer", "--json"], cwd), CHAT_NEWER_MAX_AGE)
         if method != "POST":
             raise ApiError(404, "no such endpoint")
         if what == "stop":
@@ -1314,15 +1324,16 @@ class Api:
         if what == "repos":
             # Add a repository to a chat that has none yet, or another (up to three); the chat reads it from its next
             # turn on.
-            return 200, self.flow_out(["repo-chat", cid, "--add", "--json"]
-                                      + self.repo_chat_args((body or {}).get("repos"), 1), cwd, timeout=300)
+            return 200, self.chat_ready(self.flow_out(["repo-chat", cid, "--add", "--json"]
+                                                      + self.repo_chat_args((body or {}).get("repos"), 1), cwd,
+                                                      timeout=300))
         if what == "branch":
-            # {repo | github, branch}: the branch the chat reads of one of its repositories from its next turn on;
-            # branch null reads its checkout as it is again (`flow repo-chat --read`).
-            item = {k: v for k, v in (body or {}).items() if k in ("repo", "github", "branch")} \
+            # {repo | github, branch | pr}: the branch or pull request the chat reads of one of its repositories from its
+            # next turn on; neither reads its checkout as it is again (`flow repo-chat --read`).
+            item = {k: v for k, v in (body or {}).items() if k in ("repo", "github", "branch", "pr")} \
                 if isinstance(body, dict) else None
-            return 200, self.flow_out(["repo-chat", cid, "--read", "--json"] + self.repo_chat_args([item], 1), cwd,
-                                      timeout=300)
+            return 200, self.chat_ready(self.flow_out(["repo-chat", cid, "--read", "--json"]
+                                                      + self.repo_chat_args([item], 1), cwd, timeout=300))
         if what != "turn":
             raise ApiError(404, "no such endpoint")
         # A message sent while the chat still answers waits for that reply, said once in its stream; one to a closed
@@ -1336,8 +1347,8 @@ class Api:
     @staticmethod
     def repo_chat_args(repos, least):
         """--repo=/--github= for a chat's repositories as the app sends them: each {repo} (a checkout's absolute path)
-        or {github} (owner/name or its URL), `least` to REPO_MAX of them, each with `branch`, the branch the chat
-        reads of it (absent or null: its checkout as it is)."""
+        or {github} (owner/name or its URL), `least` to REPO_MAX of them, each with `branch` or `pr` (a number), the
+        branch or pull request the chat reads of it (neither: its checkout as it is)."""
         import flowchats
         if not isinstance(repos, list) or not least <= len(repos) <= flowchats.REPO_MAX:
             raise ApiError(400, "repos lists %d to %d repositories, each {repo} or {github}" % (least, flowchats.REPO_MAX),
@@ -1358,22 +1369,76 @@ class Api:
                 if not isinstance(branch, str) or not BRANCH.match(branch):
                     raise ApiError(400, "%r is not a branch name flow accepts" % (branch,), "bad_branch")
                 args.append("--branch=" + branch)
+            pr = item.get("pr")
+            if pr is not None:
+                if isinstance(pr, bool) or not isinstance(pr, int) or pr < 1 or branch is not None:
+                    raise ApiError(400, "pr is a pull request's number, in place of a branch", "bad_repo")
+                args.append("--pr=%d" % pr)
         return args
 
-    def chat_branches(self, repo, query=None):
+    def chat_ready(self, chat):
+        """Starts getting the code of a repository chat ready (its clones, the branches and pull requests it reads:
+        `flow repo-chat <id> --ready`) while the person writes their message; answers the chat at once."""
+        repos = chat.get("repos") or []
+        if any(x.get("branch") or x.get("pr") or not x.get("repo") for x in repos):
+            log = self.app_log(self.repo_chat_dir(chat["id"]), "chat-ready")
+            log.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with open(str(log), "w") as err:
+                    proc = subprocess.Popen(self.flow_cmd + ["repo-chat", chat["id"], "--ready"], env=self.command_env(),
+                                            cwd=str(self.repo_chat_cwd()), stdin=subprocess.DEVNULL, stdout=err,
+                                            stderr=err, start_new_session=True)
+                threading.Thread(target=proc.wait, daemon=True).start()
+            except OSError as e:  # only ever a head start: the turn gets the code itself
+                print("flow home: the chat's code was not got ready: %s" % e, file=sys.stderr, flush=True)
+        return chat
+
+    def chat_pull(self, pr):
+        """GET /api/chats/pull?pr=<link or owner/name#number>: the pull request a chat is about to read, as GitHub has it
+        now: {repo, number, pr: as the chat shows it (flowchats.pull_public) or null, error: null or why not, as a
+        reason ({code, fields}, failed.repo_unread) the app words}. Kept a minute, a failure a few seconds."""
+        import flowbranches
+        import flowchats
+        import flowgithub
+        found = flowbranches.pull(pr)
+        if not found:
+            raise ApiError(400, "give the pull request as ?pr=<its GitHub link, or owner/name#number>", "bad_repo")
+        repo, number = found
+
+        def look():
+            try:
+                return {"repo": repo, "number": number, "pr": flowchats.pull_public(flowgithub.chat_pr(repo, number)),
+                        "error": None}
+            except flowgithub.GitHubError as e:
+                why = flowbranches.WHY.get(e.reason, "other")
+                return {"repo": repo, "number": number, "pr": None,
+                        "error": flowreasons.public("failed.repo_unread", flowbranches.unread(why, repo, number))}
+        key = ("chat-pull", repo.lower(), number)
+        got = self.cached(key, None, look, PR_DETAILS_MAX_AGE)
+        # Try again after signing in, or once back online, asks again.
+        return got if got["pr"] else self.cached(key, None, look, CHAT_PULL_RETRY_AGE)
+
+    def chat_branches(self, repo, query=None, asked=None):
         """GET /api/chats/branches?repo=&q=: the branches a repository chat can read of a repository (a checkout's
         path, owner/name or a GitHub URL), lib/flowbranches.py listing: {repo, default_branch, branches: [{name,
-        committed_at, default, local, remote}], via, error}. A checkout here lists its own and origin's (fetched first
-        when its last fetch is old); one not here, GitHub's. An engine without it answers 404, and the app then offers
-        no branch."""
+        committed_at, default, local, remote}], via, at, refreshing, rev, error}. A checkout here lists its own and
+        origin's; one not here, GitHub's, from the list kept (looking). An engine without it answers 404, and the app
+        then offers no branch."""
         import flowbranches
         if not isinstance(repo, str) or not repo.strip():
             raise ApiError(400, "give the repository as ?repo=<owner/name, GitHub URL or checkout path>", "bad_repo")
         try:
             return flowbranches.listing(repo.strip(), query, work_dir=self.work, config=self.settings(),
-                                        config_dir=self.config_dir)
+                                        config_dir=self.config_dir, **self.looking(asked or {}))
         except flowbranches.BranchError as e:
             raise ApiError(REPO_STATUS.get(e.reason, 502), str(e), e.reason)
+
+    def chat_pull_now(self, entry):
+        """A chat's repository with its pull request as GitHub has it now (it may have merged since the chat read it), or
+        as the chat last knew it."""
+        pr = entry.get("pr")
+        got = (self.chat_pull("%s#%d" % (entry["github"], pr["number"])).get("pr") if pr else None) or {}
+        return dict(entry, pr=dict(pr, **{k: v for k, v in got.items() if k != "build"})) if pr else entry
 
     def repo_chat_build(self, cid, d, body):
         """POST /api/chats/<id>/build {title, notes, base?}: the chat becomes a build card exactly as New change makes
@@ -1389,11 +1454,13 @@ class Api:
         if not isinstance(notes, str) or not notes.strip():
             raise ApiError(400, "notes say what to build")
         chat = flowchats.repo_load(self.work, cid)
-        # Each repository after the first starts from the branch the chat read of it, if any; the first from `base`
-        # (the app offers the chat's branch there, section 37).
-        repos = [dict({"repo": x["repo"]} if x.get("repo") and os.path.isdir(x["repo"]) else {"github": x.get("github")},
-                      **({"base": x["branch"]} if i and x.get("branch") else {}))
-                 for i, x in enumerate(chat.get("repos") or [])]
+        # Each repository after the first starts from the branch the chat read of it, or where a change from its pull
+        # request goes (flowchats.build_base); the first from `base` (the app offers the same there, section 37).
+        repos = []
+        for i, x in enumerate(chat.get("repos") or []):
+            start = flowchats.build_base(self.chat_pull_now(x)) if i else None
+            repos.append(dict({"repo": x["repo"]} if x.get("repo") and os.path.isdir(x["repo"])
+                              else {"github": x.get("github")}, **({"base": start} if start else {})))
         if not repos:
             raise ApiError(409, "pick the repository to build in first", "no_repo")
         if any(r.get("github") is None and "repo" not in r for r in repos):
@@ -1482,7 +1549,7 @@ class Api:
         tmp.write_text(json.dumps(value) + "\n")
         os.replace(str(tmp), str(path))
         merge = (value.get("details") or {}).get("merge_commit")
-        # Merged or closed on GitHub, by anyone: the card is done, and flow cleans up after it (which keeps its record).
+        # Merged on GitHub, by anyone: the card is done, and flow cleans up after it (which keeps its record).
         due = self.done_later(name)
         if merge and merge != ((cached or {}).get("details") or {}).get("merge_commit") and not due:
             # The PR merged since the last lookup: the card's record is kept again, now with its merge commit.
@@ -1535,21 +1602,22 @@ class Api:
         threading.Thread(target=run, daemon=True).start()
 
     def done_later(self, name):
-        """Starts `flow done` detached for a card whose PRs are all merged or closed (lib/flowdone.py auto_due), once:
-        not while a flow command runs for it, nor again after it was reopened for the same state. True when it
-        started."""
+        """Starts `flow done` detached for a card whose PRs are all merged (lib/flowdone.py auto_due), once: it stops
+        what still runs on the card, then cleans up. Never for one closed without merging, nor again after it was
+        reopened for the same state. True when it started."""
         import flowdone
         d = self.task_dir(name)
         try:
-            if not flowdone.auto_due(d, self.task_state(d)) or self.lock_holders(d):
+            due = flowdone.auto_due(d, self.task_state(d))
+            if not due:
                 return False
         except (OSError, ValueError):
             return False
         # Its log outlives the card's folder, which it removes.
         proc = self.start_command("done", ["done", name, "--json"], self.work, "upkeep", name, log=self.work / ".app-logs" / (
             "done-%s-%s.log" % (name, time.strftime("%Y%m%d-%H%M%S"))))
-        print("flow home: %s is merged or closed on GitHub; cleaning up after it (pid %d)" % (name, proc.pid),
-              file=sys.stderr, flush=True)
+        print("flow home: %s is %s on GitHub; cleaning up after it (pid %d)" % (name, due, proc.pid), file=sys.stderr,
+              flush=True)
         return True
 
     def done_status(self, d):
@@ -1592,13 +1660,12 @@ class Api:
 
     def merge(self, name, body):
         """POST /api/tasks/<t>/merge {method?}: the person confirmed; `flow merge --yes` merges the card's PRs with
-        their gh and then cleans up after the card (`flow done`), as one stream: `merging`/`merged` per PR, the
-        cleanup's `progress` lines, `done`, then `exit`."""
+        their gh, then stops what runs on the card and cleans up after it (`flow done`), as one stream:
+        `merging`/`merged` per PR, `stopping`, the cleanup's `progress` lines, `done`, then `exit`."""
         method = (body or {}).get("method")
         if method is not None and method not in ("squash", "merge", "rebase"):
             raise ApiError(400, "method is squash, merge or rebase")
         self.task_dir(name)
-        # It waits for what runs on the card, said once in its stream (bin/flow wait_for_card).
         with self._lock:
             self._cache.pop(("merge", name), None)
         args = ["merge", name, "--yes", "--json"] + (["--method", method] if method else [])
@@ -1607,8 +1674,8 @@ class Api:
 
     def done(self, name, body):
         """POST /api/tasks/<t>/done {force?}: the person marks the card done (or deletes a kept worktree anyway):
-        `flow done` as a stream of `progress` lines, then `done` and `exit`. It waits for what runs on the card, said
-        once (bin/flow wait_for_card)."""
+        `flow done` as a stream: a `stopping` line for what it stops first ({label}), `progress` lines, then `done` and
+        `exit`. It goes on when the app goes away."""
         self.task_dir(name)
         args = ["done", name, "--json"] + (["--force"] if (body or {}).get("force") else [])
         return self.stream(args, self.work, name, self.work / ".app-logs" / ("done-%s-%s.log" % (
@@ -1648,25 +1715,13 @@ class Api:
         return dict(out, running=sorted({h["command"] for h in self.lock_holders(d)}))
 
     def delete(self, name, body):
-        """POST /api/tasks/<t>/delete {force?}: the person confirmed. What works on the card stops first, as Stop does
-        (its commands, Try it, its app), then `flow delete --yes` runs as a stream of `progress` lines, `deleted`, and
-        `exit`. Without `force`, a worktree with work not committed or not pushed refuses it (an `unpushed` line). A
-        review deleted leaves the inbox showing its PR as waiting again; nothing on GitHub changes."""
+        """POST /api/tasks/<t>/delete {force?}: the person confirmed. `flow delete --yes` stops what works on the card,
+        then deletes it, as a stream: `stopping`, `progress` lines, `deleted`, and `exit`. Without `force`, a worktree
+        with work not committed or not pushed refuses it (an `unpushed` line), and nothing is stopped. A review deleted
+        leaves the inbox showing its PR as waiting again; nothing on GitHub changes."""
         import flowinbox
         d = self.task_dir(name)
         state = self.task_state(d)
-        self.stop(name)
-        for what in ("command", "log"):
-            self.try_stop(name, {"log": what == "log"})
-        try:
-            # Only a card whose app was ever started (its .app-slot*.json): one that never was holds no slot, and
-            # deleting it never asks Docker anything.
-            if any(d.glob(".app-slot*.json")):
-                for _ in self.apps().act(d, "stop", {}):
-                    pass
-        except Exception as e:  # noqa: BLE001 - the stack's teardown in `flow delete` still gives the slot back
-            print("flow home: could not stop the app of %s before deleting it: %s" % (name, e), file=sys.stderr,
-                  flush=True)
         args = ["delete", name, "--yes", "--json"] + (["--force"] if (body or {}).get("force") else [])
         lines = self.stream(args, self.work, name, self.work / ".app-logs" / ("delete-%s-%s.log" % (
             name, time.strftime("%Y%m%d-%H%M%S"))))
@@ -1858,6 +1913,9 @@ class Api:
         if not (isinstance(s, dict) and "task" in s):
             return
         d = self.task_dir(name)
+        if flowres.ending(d):
+            # Its work is being ended (a merge, Mark done, a delete): nothing starts on it.
+            return
         self.base_fetch_later(name, d, s)
         live = self.owner.sections(name)
         if any(i.get("state") == "saved" for i in live["intents"]):
@@ -2595,11 +2653,11 @@ class Api:
 
     def stoppable(self, d):
         """What the card's Stop stops: every process holding something for the card (its registry, lib/flowres.py),
-        one entry per process, but never a reservation of this service's or a session in a terminal that needs its
-        own confirm."""
+        one entry per process, but never a reservation of this service's, the cleanup itself, or a session in a terminal
+        that needs its own confirm."""
         out = []
         for h in flowres.holders(d, waiting=False):
-            if h.get("reserve") or (h.get("stop") or {}).get("confirm") or not h.get("pid") \
+            if h.get("reserve") or h.get("ending") or (h.get("stop") or {}).get("confirm") or not h.get("pid") \
                     or h["pid"] in [x["pid"] for x in out]:
                 continue
             name = flowres.name_of(h)
@@ -2733,12 +2791,22 @@ class Api:
             return self._sessions
 
     def live_loop(self):
-        """Once a second while live sessions run: idle agents and prepared turns past `idle_minutes` end, and an idle
-        agent whose conversation a terminal took is closed (the terminal's session then writes it alone)."""
+        """Once a second while live sessions run: idle agents and prepared turns past `idle_minutes` end, as do those of
+        a card whose work was ended, and an idle agent whose conversation a terminal took is closed (the terminal's
+        session then writes it alone)."""
+        import flowdone
         m, p = self._sessions, self._prepared
         while m is not None and m.server is not None:
             time.sleep(1.0)
             try:
+                # Nobody writes to a card whose work was ended: what waits for a message there goes with its worktree.
+                over = lambda d: bool(flowres.ending(d) or flowdone.load(d))  # noqa: E731
+                for session, lp in list(m.procs.items()):
+                    if lp.card and not lp.busy and over(Path(lp.card)):
+                        m.end(session, "done")
+                for key in list(p.waiting):
+                    if key[0] and over(self.work / key[0]):
+                        p.drop(key)
                 m.tick(holders=lambda card, conv: flowres.holding(Path(card), conv))
                 p.tick(self.live_settings()["idle_minutes"] * 60)
             except Exception as e:  # noqa: BLE001 - one bad look never stops the loop
@@ -3946,12 +4014,27 @@ class Api:
 
     # ---------------------------------------------------------------------------------------- repositories
 
-    def repos(self, query=None, extra=(), refresh=False):
+    @staticmethod
+    def looking(asked):
+        """How long a picker's list waits for GitHub (lib/flowkept.py), from the request's query: `now=1` never, the
+        list saying whether GitHub is being asked (`refreshing`) and which answer it is (`rev`); `after=<rev>` until
+        there is something newer than that one, or nothing more to come; neither (an app that asks once): what is kept,
+        waiting only where nothing is. An app that asks `now` takes every branch, to search them itself."""
+        after = (asked.get("after") or [""])[0]
+        now = (asked.get("now") or ["0"])[0] in ("1", "true")
+        after = int(after) if after.isdigit() else None
+        return dict({"mode": "now" if now or after is not None else "first", "after": after},
+                    **({"limit": None} if now or after is not None else {}))
+
+    def repos(self, query=None, extra=(), refresh=False, asked=None):
         """New card's repository picker (lib/flowrepos.py search()): {query, clones_dir, recent, local, remote,
-        sso_required, error, resolved, resolve_error}. `extra` are checkouts the app knows of that flow may not."""
+        sso_required, error, resolved, resolve_error, at, refreshing, rev}, from what is kept (looking). `extra` are
+        checkouts the app knows of that flow may not."""
         import flowrepos
+        look = self.looking(asked or {})
+        look.pop("limit", None)
         try:
-            found = flowrepos.search(query, self.work, self.settings(), self.config_dir, refresh=refresh)
+            found = flowrepos.search(query, self.work, self.settings(), self.config_dir, refresh=refresh, **look)
         except flowrepos.RepoError as e:
             raise repo_error(e)
         have = {e["path"] for e in found["local"]}
@@ -3965,15 +4048,15 @@ class Api:
                     found["local"].append(entry)
         return found
 
-    def branches(self, repo, query=None):
-        """{repo, default_branch, branches: [{name, committed_at, default}], via} for owner/name, a GitHub URL or a
-        checkout's path."""
+    def branches(self, repo, query=None, asked=None):
+        """{repo, default_branch, branches: [{name, committed_at, default}], total, via, at, refreshing, rev, error}
+        for owner/name, a GitHub URL or a checkout's path, from what is kept (looking)."""
         import flowrepos
         if not isinstance(repo, str) or not repo.strip():
             raise ApiError(400, "give the repository as ?repo=<owner/name, GitHub URL or checkout path>", "bad_repo")
         try:
             return flowrepos.branches(repo.strip(), query, work_dir=self.work, config=self.settings(),
-                                      config_dir=self.config_dir)
+                                      config_dir=self.config_dir, **self.looking(asked or {}))
         except flowrepos.RepoError as e:
             raise repo_error(e)
 
@@ -4107,7 +4190,8 @@ class Api:
 
     def card_base(self, main, base):
         """The ref a card branches from: `base` (else the remote's default branch) as origin has it, fetched first
-        when the checkout has an origin; else the local branch. None when the checkout has no such branch."""
+        when the checkout has an origin; else the local branch. None when there is no such branch: one deleted on
+        GitHub is not there, whatever the checkout fetched of it before."""
         has_origin = self.git(["remote", "get-url", "origin"], main).returncode == 0
         if not base:
             ref = self.base_ref(main)
@@ -4115,8 +4199,11 @@ class Api:
                 self.git(["fetch", "--quiet", "origin", ref[len("origin/"):]], main, timeout=120)
             return ref
         if has_origin:
-            self.git(["fetch", "--quiet", "origin", base], main, timeout=120)
-            if self.git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/%s" % base], main).returncode == 0:
+            import flowbranches
+            got = flowbranches.remote_git(["fetch", "--quiet", "origin", base], main, timeout=120)
+            gone = got.returncode != 0 and "find remote ref" in got.stderr
+            if not gone and self.git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/%s" % base],
+                                     main).returncode == 0:
                 return "origin/%s" % base
         if self.git(["rev-parse", "--verify", "--quiet", "refs/heads/%s^{commit}" % base], main).returncode == 0:
             return base
@@ -4241,7 +4328,7 @@ class Api:
             start = self.card_base(here, base)
             if not start:
                 put({"type": "flow", "event": "exit", "code": 1, "reason": "no_base",
-                     "error": "%s has no branch %s" % (here, base)})
+                     "error": flowmulti.no_base(here, base)})
                 return
             made = group.make(name, put) if group else []
             if made is None:
@@ -4340,6 +4427,8 @@ class Api:
             url = None
         if url:
             env["FLOW_URL"] = url
+        if flowres.ending(d):
+            raise ApiError(409, "Flow is cleaning up after this card", "busy")
         with self._lock:
             old = self._tries.get(key)
             if old is not None and old.poll() is None:
@@ -4351,6 +4440,8 @@ class Api:
             proc = subprocess.Popen(argv, cwd=str(wt), env=env, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
             self._tries[key] = proc
+        beside = flowres.beside(d, proc.pid)
+        threading.Thread(target=lambda: (proc.wait(), beside.release()), daemon=True).start()
 
         def lines():
             yield {"type": "flow", "event": "started", "command": command, "cwd": str(wt), "url": url}
@@ -5620,8 +5711,10 @@ class Api:
             return 200, self.machine()
         if parts[:2] == ["machine", "repair"]:
             return self.repair_route(method, parts[2:], body)
+        if method == "GET" and parts == ["chats", "pull"]:
+            return 200, self.chat_pull(query.get("pr", [None])[0])
         if method == "GET" and parts == ["chats", "branches"]:
-            return 200, self.chat_branches(query.get("repo", [None])[0], query.get("q", [None])[0])
+            return 200, self.chat_branches(query.get("repo", [None])[0], query.get("q", [None])[0], query)
         if parts[:1] == ["chats"]:
             return self.repo_chats_route(method, [unquote(p) for p in parts[1:]], body)
         if parts == ["machine", "lanes"] and method in ("GET", "POST"):
@@ -5685,9 +5778,9 @@ class Api:
             return 201, self.attach(None, body)
         if method == "GET" and parts == ["repos"]:
             return 200, self.repos(query.get("q", [""])[0], query.get("repo") or [],
-                                   query.get("refresh", ["0"])[0] in ("1", "true"))
+                                   query.get("refresh", ["0"])[0] in ("1", "true"), query)
         if method == "GET" and parts == ["repos", "branches"]:
-            return 200, self.branches(query.get("repo", [None])[0], query.get("q", [None])[0])
+            return 200, self.branches(query.get("repo", [None])[0], query.get("q", [None])[0], query)
         if method == "POST" and parts == ["repos", "clone"]:
             return 200, self.clone(body)
         if method == "GET" and parts == ["pr"]:

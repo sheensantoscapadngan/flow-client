@@ -128,7 +128,8 @@ def engine_test():
     chat = e.json("repo-chat", "--new", "--repo", e.repo, "--branch", "feature/refunds", "--json")
     cid = chat.get("id", "")
     folder = os.path.join(e.work, ".chats", cid)
-    check(chat["repos"] == [{"name": "repo", "repo": repo, "github": None, "branch": "feature/refunds"}]
+    check(chat["repos"] == [{"name": "repo", "repo": repo, "github": None, "branch": "feature/refunds",
+                                "pr": None}]
           and json.load(open(os.path.join(folder, "chat.json")))["repos"][0]["branch"] == "feature/refunds",
           "the chat keeps the branch on the repository, and shows it")
     check(not any("/.chats/" in p for p in worktrees(repo)), "nothing is checked out before the first turn")

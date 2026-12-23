@@ -4,8 +4,8 @@
 // the stand-in agent streams: a look at the code, then the answer word by word. A repo chat proposes what to build once
 // the talk lands on something ("let's build it", or by its third turn), and Build this makes the card through New
 // change's own stand-in (fixtures.ts createCard).
-import type { CardChat, ChatBranches, ChatBrief, ChatRepo, ChatRepoRequest, RepoChat } from '../shared/chats'
-import { NEW_CHAT_TITLE, titleFrom } from '../shared/chats'
+import type { CardChat, ChatBranches, ChatBrief, ChatPr, ChatRepo, ChatRepoRequest, NewerCommits, PullLookup, RepoChat } from '../shared/chats'
+import { chatLink, NEW_CHAT_TITLE, titleFrom, toNewer, toPullLookup } from '../shared/chats'
 import type { StreamLine } from '../shared/types'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -17,8 +17,8 @@ const now = () => new Date().toISOString()
 const CONVERSATIONS: Record<'build' | 'review', Record<string, string>> = { build: { plan: 'plan' }, review: { review: 'discuss' } }
 
 /** The fixture repository: acme/app, checked out at /fixture/repo (fixtures.ts repos()). */
-const APP: ChatRepo = { name: 'app', repo: '/fixture/repo', github: 'acme/app', branch: null }
-const API: ChatRepo = { name: 'api', repo: null, github: 'acme/api', branch: null }
+const APP: ChatRepo = { name: 'app', repo: '/fixture/repo', github: 'acme/app', branch: null, pr: null }
+const API: ChatRepo = { name: 'api', repo: null, github: 'acme/api', branch: null, pr: null }
 
 /** FLOW_APP_DEMO_OLD_CHATS=1: the demo's engine is one from before chats read a chosen branch (no `branch` on a
  * chat's repositories, no GET /api/chats/branches), so the app offers no branch. */
@@ -26,10 +26,39 @@ const oldChats = () => process.env.FLOW_APP_DEMO_OLD_CHATS === '1'
 
 /** A repository as the demo's engine keeps it on a chat, from the app's request: /fixture/repo is acme/app. */
 export function demoChatRepo(r: ChatRepoRequest): ChatRepo {
-  const branch = r.branch ?? null
+  const github = 'github' in r ? r.github : r.repo === '/fixture/repo' ? 'acme/app' : null
+  const read = { branch: r.pr ? null : r.branch ?? null, pr: r.pr && github && !oldChats() ? unread(github, r.pr) : null }
   return 'repo' in r
-    ? { name: r.repo.split('/').pop() || r.repo, repo: r.repo, github: r.repo === '/fixture/repo' ? 'acme/app' : null, branch }
-    : { name: r.github.split('/').pop() || r.github, repo: null, github: r.github, branch }
+    ? { name: r.repo.split('/').pop() || r.repo, repo: r.repo, github, ...read }
+    : { name: r.github.split('/').pop() || r.github, repo: null, github: r.github, ...read }
+}
+
+/** A pull request before GitHub has said anything of it: its number and link. */
+const unread = (github: string, number: number): ChatPr =>
+  ({ number, url: `https://github.com/${github}/pull/${number}`, title: null, state: null, head: null, base: null, fork: false, headOwner: null, author: null, build: null })
+
+/** The demo's pull requests, by number, in any of its repositories: open, from a fork, merged, closed, and one whose
+ * author pushes after the first answer (58). acme/secret is one the person cannot see, acme/offline one GitHub cannot
+ * be reached for, and any other number no pull request. */
+const PULLS: Record<number, { title: string; state: ChatPr['state']; head: string; author: string; fork?: string; base?: string }> = {
+  42: { title: 'Refund an order from its page', state: 'open', head: 'feature/refunds', author: 'devon' },
+  57: { title: 'Show totals in the shopper’s own currency', state: 'open', head: 'currency-totals', author: 'sam', fork: 'sam' },
+  29: { title: 'Keep a cart for 30 days', state: 'merged', head: 'feature/keep-cart', author: 'priya' },
+  36: { title: 'Try a shorter checkout', state: 'closed', head: 'spike/short-checkout', author: 'devon' },
+  58: { title: 'Retry a payment that timed out', state: 'draft', head: 'fix/payment-retry', author: 'priya' }
+}
+
+/** What GitHub says of a demo pull request, as GET /api/chats/pull answers. */
+export function demoPull(text: string): PullLookup | null {
+  if (oldChats()) return null
+  const link = chatLink(text)
+  const p = link?.pr ? PULLS[link.pr] : undefined
+  const [owner, name] = (link?.repo ?? '').split('/')
+  const why = name === 'secret' ? 'no_access' : name === 'offline' ? 'network' : 'no_pr'
+  if (!link?.pr || !p || why !== 'no_pr') return toPullLookup({ pr: null, error: { code: 'failed.repo_unread', fields: { why, repo: link?.repo, pr: link?.pr } } })
+  const base = p.base ?? 'main'
+  const build = p.fork ? { base, why: 'fork' } : p.state === 'merged' || p.state === 'closed' ? { base, why: p.state } : { base: p.head, why: 'open' }
+  return toPullLookup({ pr: { number: link.pr, url: link.url, title: p.title, state: p.state, head: p.head, base, fork: Boolean(p.fork), head_owner: p.fork ?? owner, author: p.author, build } })
 }
 
 /** The branches a demo chat can read, as GET /api/chats/branches lists them: the default first, then the newest;
@@ -122,7 +151,7 @@ function madeFiles(question: string, at: string, made: Made[], answer: string): 
   ]
 }
 
-interface RepoChatRec extends Omit<RepoChat, 'branches'> {
+interface RepoChatRec extends Omit<RepoChat, 'branches' | 'prs'> {
   lines: StreamLine[]
   /** Proposals Not yet set aside: the next turn may propose again. */
   dismissed: number
@@ -136,6 +165,10 @@ export class DemoChats {
   private editing = new Map<string, string>()
   /** The card's own conversations closed, by the app's id, per card. */
   private aside = new Map<string, Set<string>>()
+  /** A chat's code coming from GitHub (flow repo-chat --ready): how far it is, and when it is there. */
+  private getting = new Map<string, { line: StreamLine | null; done: Promise<void> }>()
+  /** Pull requests whose author pushed since Flow last answered, by chat. */
+  private pushed = new Set<string>()
   private next = 1
 
   constructor(private speed = 1) {
@@ -311,6 +344,7 @@ export class DemoChats {
     const c: RepoChatRec = { id, title: NEW_CHAT_TITLE, repos, created: now(), updated: null, turns: 0, running: false, closed: false, cards: [],
       proposal: null, lines: [], dismissed: 0 }
     this.repos.set(id, c)
+    this.getReady(c, repos)
     return publicChat(c)
   }
 
@@ -320,8 +354,39 @@ export class DemoChats {
     const have = new Set(c.repos.map(key))
     const added = repos.filter((r) => !have.has(key(r)))
     if (c.repos.length + added.length > 3) throw new Error('a chat is about up to 3 repositories')
-    c.repos = [...c.repos, ...added]
+    // One it has already is read as it is asked for now (bin/flow repo_chat_reread).
+    c.repos = [...c.repos.map((r) => ({ ...r, ...pick(repos.find((x) => key(x) === key(r) && (x.branch || x.pr))) })), ...added]
+    this.getReady(c, repos)
     return publicChat(c)
+  }
+
+  /** The chat's code, got ready while the person types: a repository not on this computer is cloned, then the branch
+   * or pull request is checked out, and the pull request's facts fill in. */
+  private getReady(c: RepoChatRec, repos: ChatRepo[]) {
+    const before = this.getting.get(c.id)?.done
+    const at: { line: StreamLine | null; done: Promise<void> } = { line: null, done: Promise.resolve() }
+    at.done = (async () => {
+      await before
+      for (const r of repos.filter((x) => x.pr || x.branch)) {
+        const mine = c.repos.find((x) => x.github === r.github && x.name === r.name)
+        const got = r.pr && r.github ? demoPull(r.pr.url) : null
+        if (mine?.pr && got?.pr) mine.pr = got.pr
+        for (let pct = 0; !r.repo && r.github !== 'acme/app' && pct < 100; pct += 25) {
+          at.line = { type: 'flow', event: 'clone', repo: r.github, percent: pct }
+          await sleep(500 / this.speed)
+        }
+        at.line = { type: 'flow', event: 'read_branch', repo: r.github ?? r.name, ...(r.pr ? { pr: r.pr.number } : { branch: r.branch }) }
+        await sleep(900 / this.speed)
+      }
+      at.line = null
+    })()
+    this.getting.set(c.id, at)
+  }
+
+  /** The chat's branches and pull requests with commits Flow has not read for an answer yet. */
+  repoNewer(id: string): NewerCommits[] {
+    const c = this.repo(id)
+    return this.pushed.has(id) ? toNewer({ newer: c.repos.filter((r) => r.pr?.number === 58).map((r) => ({ ...r, pr: 58 })) }) : []
   }
 
   repoSet(id: string, op: 'rename' | 'close' | 'reopen' | 'delete', title?: string): RepoChat | null {
@@ -337,15 +402,18 @@ export class DemoChats {
     return publicChat(c)
   }
 
-  /** Which branch the chat reads of one of its repositories from its next turn on; null: its checkout as it is. */
-  repoSetBranch(id: string, key: string, branch: string | null): RepoChat {
+  /** Which branch or pull request the chat reads of one of its repositories from its next turn on; neither: its
+   * checkout as it is. */
+  repoSetBranch(id: string, key: string, branch: string | null, pr?: number): RepoChat {
     const c = this.repo(id)
     const r = c.repos.find((x) => x.repo === key || x.github === key)
     if (!r) throw new Error(`${key} is not one of this chat's repositories`)
     if (branch && !demoChatBranches(r.github ?? r.repo ?? '')?.branches.some((b) => b.name === branch) && !/^(feature|fix|release)\//.test(branch)) {
       throw new Error(`${r.github ?? r.name} has no branch ${branch}, on this machine or on its origin`)
     }
-    r.branch = branch
+    r.branch = pr ? null : branch
+    r.pr = pr && r.github ? unread(r.github, pr) : null
+    this.getReady(c, [r])
     return publicChat(c)
   }
 
@@ -371,10 +439,29 @@ export class DemoChats {
     const keep = (l: StreamLine) => (c.lines.push(l), push(l))
     if (!c.turns && c.title === NEW_CHAT_TITLE) c.title = titleFrom(message)
     c.running = true
+    // A message sent before the chat's code is here waits for it and says so (bin/flow repo_chat_checkout).
+    const getting = this.getting.get(id)
+    let here = !getting
+    let told: StreamLine | null = null
+    void getting?.done.then(() => (here = true))
+    while (!here) {
+      if (getting?.line && getting.line !== told) push((told = getting.line))
+      await sleep(40)
+      if (stopped()) {
+        c.running = false
+        return push({ type: 'flow', event: 'exit', code: 143, stopped: true, at: now() })
+      }
+    }
+    const missing = c.repos.find((r) => r.pr && demoPull(r.pr.url)?.error)
+    if (missing) {
+      c.running = false
+      const why = missing.name === 'secret' ? 'no_access' : missing.name === 'offline' ? 'network' : 'no_pr'
+      return push({ type: 'flow', event: 'exit', code: 1, at: now(), reason: { code: 'failed.repo_unread', fields: { why, repo: missing.github, pr: missing.pr?.number } } })
+    }
     keep({ type: 'flow', event: 'turn_start', at: now(), text: message })
     try {
       const first = c.repos[0]
-      const reading = c.repos.filter((r) => r.branch).map((r) => `${r.branch} of ${r.github ?? r.name}`)
+      const reading = c.repos.filter((r) => r.branch || r.pr).map((r) => (r.pr ? `${r.github} #${r.pr.number} at its newest commit` : `${r.branch} of ${r.github ?? r.name}`))
       const reply = streamText(`${reading.length ? `Reading ${reading.join(' and ')}: ` : ''}${repoAnswer(message, c.turns)} (Demo data: the stand-in answers every chat this way.)`,
         `${first?.github ?? first?.name ?? 'app'}/src/routes.ts`)
       for (const l of reply) {
@@ -389,6 +476,8 @@ export class DemoChats {
       keep({ type: 'flow', event: 'turn_end', code: 0, at: now() })
       c.turns++
       c.updated = now()
+      if (c.turns === 1) this.pushed.add(id)
+      else this.pushed.delete(id)
       // A cheap pass reads the conversation: buildable once it is asked for, or by the third turn.
       if (c.turns > c.dismissed && (BUILD_WORDS.test(message) || c.turns >= 3)) {
         c.proposal = briefOf(c)
@@ -427,8 +516,12 @@ const pdfNotes = [
 function publicChat(c: RepoChatRec): RepoChat {
   const { lines: _lines, dismissed: _dismissed, ...rest } = c
   const old = oldChats()
-  return { ...rest, repos: rest.repos.map((r) => ({ ...r, branch: old ? null : r.branch })), cards: [...rest.cards], branches: !old && rest.repos.length > 0 }
+  const has = !old && rest.repos.length > 0
+  return { ...rest, repos: rest.repos.map((r) => ({ ...r, branch: old ? null : r.branch, pr: old ? null : r.pr })), cards: [...rest.cards], branches: has, prs: has }
 }
+
+/** What a chat reads of a repository, from one asked for again. */
+const pick = (r: ChatRepo | undefined) => (r ? { branch: r.branch, pr: r.pr } : {})
 
 /** The brief from what the person said: the first message as the title, every message as what was asked. */
 function briefOf(c: RepoChatRec): ChatBrief {
@@ -440,6 +533,7 @@ function briefOf(c: RepoChatRec): ChatBrief {
     title: t,
     notes: [`${t}.`, '', 'From the chat:', ...said.map((s) => `- ${s.split('\n')[0]}`), '',
       ...c.repos.filter((r) => r.branch).map((r) => `Builds on ${r.branch}, the branch this chat read${c.repos.length > 1 ? ` of ${r.github ?? r.name}` : ''}.`),
+      ...c.repos.flatMap((r) => (r.pr ? [`About pull request #${r.pr.number} of ${r.github}${r.pr.title ? ` (${r.pr.title})` : ''}.`] : [])),
       c.repos.length ? `Leave alone: anything outside ${c.repos.map((r) => r.github ?? r.name).join(' and ')}.` : 'Leave alone: anything the chat did not ask for.'].join('\n')
   }
 }
