@@ -16315,7 +16315,7 @@ def test_reporting_test():
     config = json.load(open(os.path.join(folder, "test-browser-mcp.json")))["mcpServers"]
     browser, flow = config["browser"], config.get("flow") or {}
     check(browser["args"][0].endswith("lib/flowmcpwatch.py") and "--limit" in browser["args"]
-          and browser["args"][browser["args"].index("--") + 1:][:2] == ["npx", "-y"]
+          and browser["args"][browser["args"].index("--") + 1:][:3] == ["npx", "--prefer-offline", "-y"]
           and "--timeout-navigation" in browser["args"] and "--init-page" in browser["args"]
           and flow.get("args", [""])[0].endswith("lib/flowtestmcp.py"),
           "the test browser runs under Flow's watchdog, beside Flow's own reporting server (%r)" % sorted(config))

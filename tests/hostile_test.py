@@ -512,7 +512,7 @@ READERS = {
     "flowreplay.page_fields": lambda m, s: [m.page_fields(shot) for shot in (
         s, "- textbox " + s, '- textbox "%s" [active] [ref=e1]: x' % s, "- iframe [ref=e1]" + s)],
     "flowreplay._secret_name": lambda m, s: m._secret_name(s),
-    "flowreplay._field": lambda m, s: m._field([{"by": "label", "text": s}, {"by": "first"}]),
+    "flowreplay._field_name": lambda m, s: m._field_name([{"by": "label", "text": s}, {"by": "first"}]),
     "flowreplay._password_fill": lambda m, s: m._password_fill({"do": "fill", "target": [{"name": s, "text": s}], "text": s}),
     "flowreplay.segment": lambda m, s: m.segment(captured(s)),
     "flowreplay._own_test": lambda m, s: [m.segment(recs) for recs in filmless(s)],
@@ -613,6 +613,11 @@ READERS = {
     "flowcast.Hider": hider,
     "flowcast.may_hold_secret": lambda m, s: m.may_hold_secret(s),
     "flowcast.forced_cut": lambda m, s: m.forced_cut(s),
+    "flowcast.shown_command": lambda m, s: m.shown_command(["python3", "-c", s]),
+    "flowcast.hides": lambda m, s: m.hides(s),
+    "flowcast.env_marks": lambda m, s: m.env_marks({"NOTE": s, s[:60]: s}),
+    "flowcast.changed_env": lambda m, s: [m.changed_env({"PATH": s, "VIRTUAL_ENV": s, "NOTE": s}, marks)
+                                          for marks in ("", "NOTE=abc123;" + s)],
     "flowcast.traced": lambda m, s: m.traced(["bash", "-c", s]),
     "flowcast.shown_command": lambda m, s: m.shown_command(["shop", s, "{{login_password}}"]),
     "flowcast.env_marks": lambda m, s: m.env_marks({"SHOP": s, s.replace("=", ""): "1"}),
