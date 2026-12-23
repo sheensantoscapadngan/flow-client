@@ -71,7 +71,7 @@ def words(page):
     out += [r["title"] for r in page["working"]]
     out += ["%s Saw: %s Expected: %s" % (r["title"], r["seen"], r["expected"] or "") for r in page["broken"]]
     out += [u["title"] for u in page["unseen"]["items"]]
-    out += ["Nothing else changed: %d checks on existing behaviour" % page["unchanged"]["count"]]
+    out += ["Nothing else changed: %d checks on existing behavior" % page["unchanged"]["count"]]
     return len(re.findall(r"\S+", " ".join(out)))
 
 
@@ -258,7 +258,7 @@ def guards_test():
               k: page["parts"][k] for k in ("total", "seen", "how")})
     check(page["unchanged"] == {"count": 5, "works": 5, "broken": 0,
                                 "items": ["X1/c1", "X1/c2", "X2/c1", "X2/c2", "X2/c3"]},
-          "nothing else changed: five checks on existing behaviour, all working (%r)" % page["unchanged"])
+          "nothing else changed: five checks on existing behavior, all working (%r)" % page["unchanged"])
     # The change in action, the person's own observation, the headline.
     check(page["action"] and page["action"]["from"] == "main" and page["action"]["row"] == "scenario:T1"
           and [f["obs"] for f in page["action"]["frames"]] == ["T1/c1", "T1/c2"]

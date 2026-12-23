@@ -7372,7 +7372,7 @@ def plan_writing_pass(t):
     checked = t.plan_hash()
     criteria = plan_behaviour_flags(t, data)
     if criteria:
-        print("Tidying the wording of %s..." % ("a behaviour" if len(criteria) == 1 else "%d behaviours" % len(criteria)))
+        print("Tidying the wording of %s..." % ("a behavior" if len(criteria) == 1 else "%d behaviors" % len(criteria)))
         before = plan.read_text()
         text = writing_pass(
             t, "writing-plan", "the plan's behaviours (its acceptance criteria) in %s" % plan, criteria,
@@ -7545,7 +7545,7 @@ def cmd_approve(t, args):
         accept_plan_edit(t, "you")
         t.save()
         emit(t, "notice", code="plan_change_approved", message="The plan change is approved; what's built stands.")
-        print("Plan change approved. It leaves the plan's behaviours and decisions as they were, so what's built "
+        print("Plan change approved. It leaves the plan's behaviors and decisions as they were, so what's built "
               "stands.")
         return 0
     skip = getattr(args, "skip_plan_review", False)
@@ -7816,7 +7816,7 @@ def cmd_run(t, args):
             t.state["ticket"], said, "; the review-fix loop ran %d round%s, see autofix/" % (
                 rounds, "" if rounds == 1 else "s") if rounds else "",
             "; the rework alarm stopped it: decide whether to keep patching the fixes or rethink them" if alarm else "",
-            open_part, "Read it in the Flow app (Behaviour, How it's built), then `flow discuss` what you'd change."
+            open_part, "Read it in the Flow app (Behavior, How it's built), then `flow discuss` what you'd change."
             if page else "`flow doc` writes the walkthrough; `flow walk` walks it with you.")
     s, verb = ("", "s") if left == 1 else ("s", "")
     # The event log is read later, when those findings may be decided: there it says what was open at the time.
@@ -10569,7 +10569,7 @@ def cmd_doc(t, args):
         try:
             page = (status_json(t).get("record") or {}).get("page")
         except Exception as e:  # noqa: BLE001 - the walkthrough is written; only this summary of it is missing
-            print("note: the Behaviour page could not be read back: %s" % doc_failure_words(e))
+            print("note: the Behavior page could not be read back: %s" % doc_failure_words(e))
         else:
             print("")
             print(page_lib().text(page))
@@ -21743,7 +21743,7 @@ def before_pass(t, quiet, own=False):
             if not chosen["befores"]:
                 # Nothing existing changes (a new feature): no pass, and no app starts.
                 st = fb.set_status(t.dir, status="none", why=chosen["none"], count=0)
-                say_later("No Before pass: %s" % (chosen["none"] or "the change alters no existing behaviour."))
+                say_later("No Before pass: %s" % (chosen["none"] or "the change alters no existing behavior."))
                 return "none"
             t.p(fb.PLAN).write_text(json.dumps(chosen, indent=1) + "\n")
             before_check()
@@ -21877,7 +21877,7 @@ def start_before(t):
     thread = threading.Thread(target=run, name="flow-before", daemon=False)
     BEFORE_THREADS.append(thread)
     thread.start()
-    print("Seeing the existing behaviour this change alters on the old app first, beside the %s (its log: %s)."
+    print("Seeing the existing behavior this change alters on the old app first, beside the %s (its log: %s)."
           % ("reviews" if t.kind == "review" else "build", log_path(t, "before-pass").parent))
     return thread
 
@@ -26157,7 +26157,7 @@ def cmd_review(_t, args):
             entry.set_holds({}, "running.triage")
             return cmd_triage(t, args)
     print("Next: `%s` to go through the findings one by one, %sthen `flow comments` to post the ones you raise. "
-          "To understand the change first, open its card in the Flow app (Behaviour, How it's built)%s; `%s` turns "
+          "To understand the change first, open its card in the Flow app (Behavior, How it's built)%s; `%s` turns "
           "your own thoughts into comments. On your own branch, `%s` fixes the findings with you instead."
           % (t.command("triage"), "then `%s` to judge the changed UI, " % t.command("ui") if ui_files(t) else "",
              "" if t.p("walkthrough.json").exists() else ", once `%s` has written its walkthrough" % t.command("doc"),
@@ -26446,7 +26446,7 @@ def show_scenarios(t, value):
     rows = {str(b.get("id")): b for b in rec.get("behaviours") or [] if isinstance(b, dict)}
     unknown = [i for i in ids if i not in rows]
     if not ids or unknown:
-        raise FlowError("--show takes the ids of the card's behaviours; not %s" % (", ".join(unknown) or "an empty list"))
+        raise FlowError("--show takes the ids of the card's behaviors; not %s" % (", ".join(unknown) or "an empty list"))
     fs = scenarios_lib()
     report = {str(s.get("id")): s for s in record_scenarios(t)}
     kept = {s["id"]: s for s in fs.kept(t.dir)[0]}
@@ -28617,7 +28617,7 @@ def link_behaviours(t, store, card, again=False):
                 raise FlowError("the link pass failed; see %s" % log)
             lineage.update(fr.parse_links(agent_json(out), given))
         except (FlowError, fr.RecordError) as e:
-            print("note: the card's behaviours were not linked: %s" % e, file=sys.stderr)
+            print("note: the card's behaviors were not linked: %s" % e, file=sys.stderr)
             lineage.update({i: (previous.get("lineage") or {}).get(i) or [] for i in todo})
             linked = {k: v for k, v in linked.items() if k not in todo}
     return dict(card, lineage=lineage, linked=linked)
@@ -29061,7 +29061,7 @@ def cmd_record(argv):
             if (e.get("from") or {}).get("quote"):
                 print("    said: \"%s\"" % e["from"]["quote"])
         elif h["kind"] == "behaviour":
-            print("Behaviour %s (%s, %s): %s" % (e.get("id"), e.get("question"), e.get("status"), e.get("statement")))
+            print("Behavior %s (%s, %s): %s" % (e.get("id"), e.get("question"), e.get("status"), e.get("statement")))
         else:
             print("Evidence %s (%s, %s): %s" % (e.get("id"), e.get("kind"), e.get("result"), e.get("observed")))
         print("    card: %s%s" % (where, ", %s" % (e.get("at") or "")[:10] if e.get("at") else ""))
@@ -29910,8 +29910,8 @@ def record_add(t, args, fr):
             for b, x in links:
                 print("%s %s %s: %s" % (b, x["relation"], x["uid"], x.get("why") or ""))
             n = len({b for b, _ in links})
-            print("Linked %d behaviour%s." % (n, "" if n == 1 else "s")
-                  if links else "No earlier behaviour in the record matches this card's." if stored
+            print("Linked %d behavior%s." % (n, "" if n == 1 else "s")
+                  if links else "No earlier behavior in the record matches this card's." if stored
                   else "The record was not kept.")
         return 0 if stored else 1
     if args.json:
@@ -35757,7 +35757,7 @@ def main():
     p.add_argument("--no-doc", action="store_true", help="do not write the walkthrough, even with run_doc set")
     p.add_argument("--doc", action="store_true", help="write the walkthrough beside the test pass (off by default)")
     sub.add_parser("walk", help="walk the change chapter by chapter with Claude (interactive)")
-    p = sub.add_parser("doc", help="write the walkthrough the app's Behaviour and How it's built tabs read: what the "
+    p = sub.add_parser("doc", help="write the walkthrough the app's Behavior and How it's built tabs read: what the "
                                    "change does, how it works, its rules and risks, chapter by chapter (unattended); "
                                    "prints the Behaviour page as text")
     p.add_argument("--force", action="store_true", help="write every part again; without it, only the parts whose "
@@ -35989,7 +35989,7 @@ def main():
     # What a post waits for now (post_wait), as JSON: the service's read when it cannot read it itself.
     p.add_argument("--waits", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
-    sub.add_parser("before", help="see the existing behaviour this change alters on the app as it was before it (the "
+    sub.add_parser("before", help="see the existing behavior this change alters on the app as it was before it (the "
                                   "base branch), in this card's slot, so the evidence shows Before beside After; the "
                                   "change's app stops meanwhile and starts again from the baseline data afterwards")
     p = sub.add_parser("test", help="test the change end to end now in this worktree's slot (never reset): Claude sets "
@@ -35999,7 +35999,7 @@ def main():
                                                         "waiting on you or stopped partway on this code")
     p.add_argument("--only", metavar="IDS", help="rerun just these scenarios (T3,X1) on the current code; the "
                                                 "others' results stand")
-    p.add_argument("--show", metavar="IDS", help="show these behaviours (R6,J1) working in the running app, with video "
+    p.add_argument("--show", metavar="IDS", help="show these behaviors (R6,J1) working in the running app, with video "
                                                  "and screenshots: Claude writes a test for each one that has none "
                                                  "there, keeps it on the card, and runs them")
     p.add_argument("--add", metavar="WORDS", help="add a case to try, in plain words (\"a name with an emoji should be "

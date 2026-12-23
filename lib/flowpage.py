@@ -25,7 +25,7 @@ What the page holds, and where everything else is:
   item a failure is about, are in that failure's row after its failures, never Seen working as well.
 - Never seen running: the change's items and parts no test went through, and the tests that waited on the person or
   could not run. A finding only read in the code is never here: it stays on Findings or Decisions.
-- One line for the checks on existing behaviour.
+- One line for the checks on existing behavior.
 - The change, at the top: the walkthrough's few shifts (Was and Now), each linked to the rows that show it.
 
 Stdlib only.
@@ -1011,8 +1011,8 @@ def text(page):
             lines.append("  Now: %s%s" % (s["now"], "" if s["rows"] else " (not seen running yet)"))
         lines.append("")
     lines.append("%d seen working · %d %s · %d never seen running · %s" % (
-        c["working"], c["broken"], "doesn't work" if c["broken"] == 1 else "don't work", c["unseen"], "%d check%s on existing behaviour" % (
-            un["count"], "" if un["count"] == 1 else "s") if un["count"] else "no checks on existing behaviour"))
+        c["working"], c["broken"], "doesn't work" if c["broken"] == 1 else "don't work", c["unseen"], "%d check%s on existing behavior" % (
+            un["count"], "" if un["count"] == 1 else "s") if un["count"] else "no checks on existing behavior"))
     if page.get("action"):
         lines += ["", "The change in action:"] + ["  %d. %s" % (i, f["caption"]) for i, f in
                                                   enumerate(page["action"]["frames"], 1)]
@@ -1037,7 +1037,7 @@ def text(page):
                                                                  if u.get("stand_in") else WHY[u["why"]])
                                                 for u in page["unseen"]["items"]]
     if un["count"]:
-        lines += ["", "Nothing else changed: %d check%s on existing behaviour, %s." % (
+        lines += ["", "Nothing else changed: %d check%s on existing behavior, %s." % (
             un["count"], "" if un["count"] == 1 else "s",
             "all work" if not un["broken"] else "%d broken" % un["broken"])]
     if (page.get("gone") or {}).get("items"):

@@ -102,7 +102,7 @@ test('once the code has been quiet for the window, the update starts by itself a
   await expect(lead().getByTestId('updating')).toBeVisible()
   // The person's own next step stays in the Next panel, with no note about the writing.
   const next = page.getByTestId('next')
-  await expect(next.getByTestId('next-says')).not.toContainText('Updating Behaviour')
+  await expect(next.getByTestId('next-says')).not.toContainText('Updating Behavior')
   await expect(next.getByTestId('primary')).toBeVisible()
   await expect(next).not.toContainText('walkthrough')
   for (const theme of ['light', 'dark'] as const) {

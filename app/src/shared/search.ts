@@ -130,7 +130,7 @@ export function samePlace(a: FindPlace, b: FindPlace): boolean {
 
 /** The headings of a card's tabs, as its tab row names them. */
 export function tabWords(kind: 'build' | 'review'): Record<Exclude<FindTab, 'conversation'>, string> {
-  return { behaviour: 'Behaviour', decisions: kind === 'review' ? 'Findings' : 'Decisions', built: 'How it’s built' }
+  return { behaviour: 'Behavior', decisions: kind === 'review' ? 'Findings' : 'Decisions', built: 'How it’s built' }
 }
 
 /** A chat's heading in the results: "Chat · <its title>", a closed one saying so. */

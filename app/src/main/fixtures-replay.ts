@@ -24,15 +24,21 @@ import type { CardIntent, IntentAnswer, IntentBody, Waits } from '../shared/inte
 import { CANT_REPLAY, type CantReplayCode, type ReplayStart } from '../shared/replay'
 import type { NeedsYou, TaskStatus } from '../shared/types'
 import { demoOpen } from './fixtures-open'
+import { REMOVE_REPLAY, removePages, removeStage } from './fixtures-remove'
 
-const CARD = 'members-csv'
-const TEST = 'T1'
-const NAME = 'An admin exports 2,400 members and gets the link'
-const STEPS = ['Open Members', 'Click Export CSV', 'Confirm the export', 'Wait for the file', 'Get the email']
-/** What each step looks for, for the reason it can't be done (lib/flowplay.js names them the same way). */
-const MISSING = ['no Members link on the page', 'no Export CSV button on the page', 'no Export button in the dialog',
-  'no text “Your export is ready” on the page', 'no email “Your members export” in the inbox']
-const REFUSED = { id: 'T2', name: 'An export that fails says so, and can be tried again', reason: 'cant_replay.dialog' as CantReplayCode }
+const CSV_REPLAY = {
+  card: 'members-csv',
+  test: 'T1',
+  name: 'An admin exports 2,400 members and gets the link',
+  steps: ['Open Members', 'Click Export CSV', 'Confirm the export', 'Wait for the file', 'Get the email'],
+  missing: ['no Members link on the page', 'no Export CSV button on the page', 'no Export button in the dialog',
+    'no text “Your export is ready” on the page', 'no email “Your members export” in the inbox']
+}
+/** The demo replays one card's test: with the README's change built (FLOW_APP_DEMO_REMOVE=built), that one's.
+ * `missing` is what each step looks for, for the reason it can't be done (lib/flowplay.js names them the same way). */
+const REMOVING = removeStage() === 'built'
+const { card: CARD, test: TEST, name: NAME, steps: STEPS, missing: MISSING } = REMOVING ? REMOVE_REPLAY : CSV_REPLAY
+const REFUSED = REMOVING ? null : { id: 'T2', name: 'An export that fails says so, and can be tried again', reason: 'cant_replay.dialog' as CantReplayCode }
 /** A replay asked for while a test pass uses Flow's browser waits for it (lib/flowintent.py replay.start). */
 const WAITS: Waits = { res: 'browser', what: { code: 'running.test' } }
 /** Why this machine's Flow can't replay at all, when the demo says so ('not-offered'). */
@@ -98,7 +104,10 @@ export class DemoReplay {
   /** The replay asked for while Flow's browser was busy: saved until it is free, then listed as running. */
   private saved: CardIntent | null = null
 
-  constructor(speed = 1) {
+  private pages: { url: string; html: string }[]
+
+  constructor(speed = 1, dir = '') {
+    this.pages = REMOVING ? removePages(dir) : PAGES
     this.stepMs = Number(process.env.FLOW_APP_DEMO_REPLAY_MS || 1600) / Math.max(speed, 0.01)
     const at = Number(process.env.FLOW_APP_DEMO_REPLAY_BROKE)
     // Broke a while before the app opened: an hour ago, after the card's tests last ran.
@@ -215,7 +224,7 @@ export class DemoReplay {
       tests: {
         ...others,
         [TEST]: { name: NAME, replayable: true, steps: STEPS, ...(last ? { last } : {}) },
-        [REFUSED.id]: cant(REFUSED.name, REFUSED.reason)
+        ...(REFUSED ? { [REFUSED.id]: cant(REFUSED.name, REFUSED.reason) } : {})
       }
     }
   }
@@ -240,8 +249,8 @@ export class DemoReplay {
    * replaced). */
   start(name: string, scenario: string): ReplayStart {
     const no = (code: CantReplayCode, word: string): ReplayStart => ({ started: false, reason: word, code, message: said(code) })
-    if (name !== CARD || (scenario !== TEST && scenario !== REFUSED.id)) return no('cant_replay.not_kept', 'no_recording')
-    if (scenario === REFUSED.id) return no(REFUSED.reason, 'not_replayable')
+    if (name !== CARD || (scenario !== TEST && scenario !== REFUSED?.id)) return no('cant_replay.not_kept', 'no_recording')
+    if (REFUSED && scenario === REFUSED.id) return no(REFUSED.reason, 'not_replayable')
     if (!this.offered) return no(NOT_OFFERED, 'no_browser')
     this.begin()
     return { started: true }
@@ -278,7 +287,7 @@ export class DemoReplay {
     // Where it ended: the sign-in for a setup that didn't work, the page before the step that couldn't be done.
     const p = r.end ? (r.end.why === 'setup' ? 1 : r.end.why === 'broke' ? r.end.step : r.end.step + 1) : this.phase()
     if (p < 0) return this.standIn(name, tab)
-    return PAGES[Math.max(1, Math.min(PAGES.length - 1, p))]
+    return this.pages[Math.max(1, Math.min(this.pages.length - 1, p))] ?? null
   }
 }
 

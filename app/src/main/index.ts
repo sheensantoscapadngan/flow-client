@@ -915,7 +915,7 @@ app.whenReady().then(() => {
   ipcMain.handle('record-behaviour', async (_e, repo: unknown, uid: unknown) =>
     result(async () => {
       const d = await ds()
-      if (!d.recordBehaviour || typeof uid !== 'string') throw new Error("This Flow doesn't link behaviours across changes yet.")
+      if (!d.recordBehaviour || typeof uid !== 'string') throw new Error("This Flow doesn't link behaviors across changes yet.")
       return d.recordBehaviour(typeof repo === 'string' && repo ? repo : null, uid)
     }))
   ipcMain.handle('record-decision', async (_e, body: DecisionRequest) =>

@@ -91,7 +91,7 @@ import '../threadDecide'
 // line (author, reviewers, labels, size) is the head row's, and others' latest comments are on Comments.
 const TABS: { id: ReviewTab; label: string }[] = [
   { id: 'conversation', label: 'Chat' },
-  { id: 'read', label: 'Behaviour' },
+  { id: 'read', label: 'Behavior' },
   { id: 'decisions', label: 'Findings' },
   { id: 'built', label: 'How it’s built' },
   // What goes to GitHub, then your threads with the author, round by round (design.md section 31); what is new to

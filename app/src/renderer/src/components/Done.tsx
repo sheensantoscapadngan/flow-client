@@ -240,7 +240,7 @@ export function FinishDialog({ t, mode, onClose, onFinished, onMerged, toast }: 
   }
   const prs = ready?.prs ?? []
   const title = mode === 'force' ? 'Delete anyway?' : merging ? 'Merge and finish?' : 'Mark done?'
-  const removes = 'removes its worktree, its branch, its stack and data, and test files. The record stays: behaviours, decisions, findings, the walkthrough, the chat and the evidence.'
+  const removes = 'removes its worktree, its branch, its stack and data, and test files. The record stays: behaviors, decisions, findings, the walkthrough, the chat and the evidence.'
   const what = !working ? `Flow then ${removes}` : stops ? `Flow then stops what it is doing on it and ${removes}` : `Flow waits for what it is doing on it to finish, then ${removes}`
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>

@@ -24,7 +24,7 @@ const css = `
 table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden}
 th{font-size:12px;text-align:left;color:#57606a;font-weight:600;background:#f9fafb;padding:9px 14px;border-bottom:1px solid #e5e7eb}
 td{padding:10px 14px;border-bottom:1px solid #f0f1f3}.muted{color:#6e7781}.pill{font-size:12px;padding:2px 8px;border-radius:99px;background:#f0f1f3}
-.overlay{position:absolute;inset:0;background:rgba(15,23,42,.35);display:flex;align-items:center;justify-content:center}
+.overlay{position:fixed;inset:0;z-index:1;background:rgba(15,23,42,.35);display:flex;align-items:center;justify-content:center}
 .dialog{background:#fff;border-radius:12px;width:420px;padding:22px;box-shadow:0 12px 32px rgba(0,0,0,.18)}
 .dialog h2{margin:0 0 6px;font-size:17px}.row{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
 .check{display:flex;gap:8px;align-items:center;margin-top:14px}.toast{position:absolute;right:28px;bottom:28px;background:#111827;color:#fff;border-radius:8px;padding:12px 16px;display:flex;gap:10px;align-items:center}
@@ -91,7 +91,41 @@ ${[['Active projects', '24', '+3 this week'], ['Members', '2,400', '+18 this wee
 const appearance = shell('Settings', `<div class="head"><h1>Settings</h1></div><div class="card" style="flex-direction:column;align-items:stretch;gap:10px"><div class="subj">Appearance</div>
 ${[['Light', ''], ['Dark', ''], ['Match system', 'checked']].map(([n, c]) => `<label class="check" style="margin-top:0"><input type="radio" name="t" ${c}> ${n}</label>`).join('')}<div class="muted">Match system follows your computer's setting.</div></div>`)
 
+// Removing a member (members-remove, "Let admins remove a member"): the members list, the dialog that says what they own,
+// and the reports that carry on. The replay of its main test shows the same pages (REPLAY, src/main/fixtures-remove.ts).
+const team = [['Ada Example', 'ada@example.com', 'Owner', '2 min ago'], ['Sam Example', 'sam@example.com', 'Admin', 'just now'], ['Noor Example', 'noor@example.com', 'Admin', '1 h ago'],
+  ['Kim Example', 'kim@example.com', 'Member', '3 weeks ago'], ['Lee Example', 'lee@example.com', 'Member', 'yesterday']]
+const acme = (active, body) => `<style>${css}</style><div class="app"><div class="side"><div class="logo">Acme</div>${['Overview', 'Reports', 'Members', 'Billing', 'Settings']
+  .map((n) => `<div class="nav ${n === active ? 'on' : ''}">${n}</div>`).join('')}</div><div class="main">${body}</div></div>`
+const teamPage = (rows, { remove = true, mark = '', extra = '', action = invite } = {}) => acme('Members', `<div class="head"><h1>Members</h1>${action}</div>
+<table><tr><th>Name</th><th>Email</th><th>Role</th><th>Last active</th>${remove ? '<th></th>' : ''}</tr>${rows.map((p) => `<tr style="height:54px"><td>${p[0]}</td><td class="muted">${p[1]}</td><td><span class="pill">${p[2]}</span></td><td class="muted">${p[3]}</td>${
+  remove ? `<td style="text-align:right">${p[2] === 'Member' ? `<button class="btn ${mark === p[0] ? 'new' : ''}">Remove</button>` : ''}</td>` : ''}</tr>`).join('')}</table>${extra}`)
+const withoutKim = team.filter((p) => p[0] !== 'Kim Example')
+const removeDialog = `<div class="overlay"><div class="dialog"><h2>Remove Kim Example?</h2><div class="muted">They are signed out at once and can't open Acme any more.</div>
+<div style="margin-top:14px;padding:12px 14px;border-radius:8px;background:#eef2ff;color:#3730a3"><b>Kim owns 3 scheduled reports.</b><br>They move to you and keep going out on time.</div>
+<div class="row"><button class="btn">Cancel</button><button class="btn primary">Remove</button></div></div></div>`
+const reportsPage = (mine) => acme('Reports', `<div class="head"><h1>Reports</h1><button class="btn primary">New report</button></div>
+<table><tr><th>Report</th><th>Owner</th><th>Goes out</th><th>Sent to</th></tr>${[['Weekly orders', mine, 'Mondays, 9:00', '2 people'], ['Refunds', mine, 'Daily, 7:00', '4 people'], ['Low stock', mine, 'Fridays, 16:00', '3 people'],
+  ['Monthly revenue', 'Ada Example', 'The 1st, 8:00', '6 people']].map((r) => `<tr style="height:50px"><td><b>${r[0]}</b></td><td>${r[1] === mine ? `<span class="pill" style="background:#eef2ff;color:#3730a3">${r[1]}</span>` : r[1]}</td><td class="muted">${r[2]}</td><td class="muted">${r[3]}</td></tr>`).join('')}</table>`)
+const removed = teamPage(withoutKim, { extra: '<div class="toast">Kim was removed. Their 3 reports are now yours.</div>' })
+const signIn = (note = '') => `<style>${css}</style><div style="height:100vh;display:flex;align-items:center;justify-content:center"><div class="dialog" style="box-shadow:none;border:1px solid #e5e7eb"><div class="logo" style="margin:0 0 14px">Acme</div>${note}<h2>Sign in</h2>
+<div class="muted" style="margin:12px 0 4px">Email</div><input class="btn" style="width:100%;font-weight:400" value="${note ? 'kim' : 'sam'}@example.com"><div class="muted" style="margin:12px 0 4px">Password</div><input class="btn" type="password" style="width:100%">
+<div class="row"><button class="btn primary">Sign in</button></div></div></div>`
+/** The replay of the main test: its sign-in, then the page once each step is done. */
+const REPLAY = [['/login', signIn()], ['/members', teamPage(team)], ['/members', teamPage(team, { extra: removeDialog })], ['/members', teamPage(team, { extra: removeDialog })], ['/members', removed], ['/reports', reportsPage('Sam Example')]]
+
 const SHOTS = {
+  'members-remove': {
+    'T1-1-dialog.png': teamPage(team, { extra: removeDialog }),
+    'T1-2-removed.png': removed,
+    'T1-3-reports.png': reportsPage('Sam Example'),
+    'T2-1-mail.png': `<style>${css}</style><div style="padding:32px 40px"><div class="head"><h1>Mail inbox</h1></div>
+<div class="card" style="display:block;padding:20px 22px"><div class="subj" style="font-size:16px">Weekly orders</div><div class="muted" style="margin:4px 0 16px">Monday 9:00 · To lee@example.com, noor@example.com</div>
+<table><tr><th>Day</th><th>Orders</th><th>Total</th></tr>${['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].map((d, i) => `<tr><td>${d}</td><td>${120 + i * 7}</td><td>$${(2400 + i * 135).toLocaleString('en-US')}.00</td></tr>`).join('')}</table></div></div>`,
+    'T3-1-signed-out.png': signIn('<div class="banner">You no longer have access to Acme.</div>'),
+    'T4-1-member.png': teamPage(team, { remove: false, action: '' }),
+    'T6-1-invited.png': teamPage([...team, ['Robin Example', 'robin@example.com', 'Member', 'invited just now']])
+  },
   'shared-build': { 'T1-1-end.png': average },
   'shared-review': { 'T1-1-end.png': average },
   'review-shop-orders': {
@@ -161,4 +195,5 @@ for (const [card, shots] of Object.entries(SHOTS).filter(([c]) => !only || c ===
     console.log(card, name)
   }
 }
+if (!only || only === 'members-remove') writeFileSync(join(root, 'fixtures', 'behaviour', 'members-remove', 'replay.json'), JSON.stringify(REPLAY.map(([path, html]) => ({ url: `http://acme.example${path}`, html })), null, 1) + '\n')
 await app.close()

@@ -391,8 +391,8 @@ export const rowLeft = (l: Left | null | undefined, row: string): number => l?.r
  * null when nothing is left there. */
 export function behaviourLeftLine(l: Left, under: boolean): string | null {
   if (!l.behaviour) return null
-  return under ? `And ${l.behaviour} on Behaviour, under Doesn't work:`
-    : `${l.behaviour} finding${l.behaviour === 1 ? '' : 's'} still to decide on Behaviour, under Doesn't work:`
+  return under ? `And ${l.behaviour} on Behavior, under Doesn't work:`
+    : `${l.behaviour} finding${l.behaviour === 1 ? '' : 's'} still to decide on Behavior, under Doesn't work:`
 }
 
 /** What Needs you says once it has no rows: null while something is left on Behaviour (behaviourLeftLine says so,

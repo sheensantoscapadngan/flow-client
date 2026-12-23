@@ -91,7 +91,7 @@ function CriterionRow({ c }: { c: Criterion }) {
   const b = behaviourRef('criterion', c.question ?? 'behaves', c.text, c.id)
   return (
     <>
-      <Askable about={b} quote={() => ({ text: c.text, where: 'Behaviours' })} attrs={{ 'data-testid': 'criterion', 'data-status': c.status }}
+      <Askable about={b} quote={() => ({ text: c.text, where: 'Behaviors' })} attrs={{ 'data-testid': 'criterion', 'data-status': c.status }}
         className="flex min-h-8 flex-wrap items-start gap-x-2.5 gap-y-1 py-1.5 pr-[var(--ask-gutter,4rem)] text-[13px] [&>div.absolute]:top-0.5">
         <span className="mt-[3px] flex size-3.5 flex-none items-start justify-center" title={CRITERION_LABEL[c.status]}>{CRIT_ICON[c.status]}</span>
         {/* The statement keeps 240 px at least; the chips wrap under it when the row is narrower than both. */}
@@ -127,7 +127,7 @@ function Facets({ items }: { items: Facet[] }) {
       {open && (
         <div className="mt-1 border-l border-border pl-3">
           {sorted.map((f) => (
-            <Askable key={f.ref.id} about={f.ref} quote={() => ({ text: f.ref.statement, where: 'Behaviours' })} attrs={{ 'data-testid': 'facet', 'data-kind': f.kind }}
+            <Askable key={f.ref.id} about={f.ref} quote={() => ({ text: f.ref.statement, where: 'Behaviors' })} attrs={{ 'data-testid': 'facet', 'data-kind': f.kind }}
               className="flex min-h-7 flex-wrap items-start gap-x-2.5 gap-y-1 py-1 pr-[var(--ask-gutter,4rem)] text-[12px] [&>div.absolute]:top-0">
               <span className="w-24 flex-none text-muted">{FACET_LABEL[f.kind] ?? f.kind}</span>
               <span className="min-w-0 flex-1 basis-60" data-statement><Inline text={f.ref.statement} /></span>

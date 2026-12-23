@@ -2617,7 +2617,7 @@ class Api:
             # "Show it working": these behaviours in the running app, each with a test Flow writes when it has none.
             if not isinstance(show, list) or not show or len(show) > 100 or not all(
                     isinstance(i, str) and re.match(r"^[A-Za-z][A-Za-z0-9._:@-]{0,80}$", i) for i in show):
-                raise ApiError(400, "show is a list of behaviour ids, such as [\"R6\", \"J1\"]")
+                raise ApiError(400, "show is a list of behavior ids, such as [\"R6\", \"J1\"]")
             extra += ["--show", ",".join(show)]
         merge = body.get("merge")
         if action == "merge-check" and merge is not None:
@@ -5165,7 +5165,7 @@ class Api:
         stores, live = self.record_sources(repo)
         found = flowrecord.behaviour_history(flowrecord.load_index(stores, live), uid)
         if found is None:
-            raise ApiError(404, "no behaviour %s in the record" % uid)
+            raise ApiError(404, "no behavior %s in the record" % uid)
         return found
 
     def record_media(self, repo, card, path):

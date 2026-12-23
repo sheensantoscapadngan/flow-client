@@ -78,7 +78,7 @@ test('⌘F on a card finds a folded row on another tab and a closed chat, and go
   await page.keyboard.type('the file is deleted')
   const row = page.locator('[data-testid=find-hit][data-tab=behaviour]').first()
   await expect(row).toBeVisible()
-  await expect(page.locator('[data-testid=find-group][data-group=Behaviour]')).toBeVisible()
+  await expect(page.locator('[data-testid=find-group][data-group=Behavior]')).toBeVisible()
   await expect(page.getByTestId('find-count')).toHaveText(/\d+ match/)
   await row.click()
   await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')

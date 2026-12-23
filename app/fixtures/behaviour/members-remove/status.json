@@ -1,0 +1,566 @@
+{
+ "plan": {
+  "title": "Let admins remove a member",
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "An admin removes a member, and their reports carry on",
+    "expected": "Kim leaves the list, and the three reports belong to the admin with their schedules kept.",
+    "question": "behaves",
+    "proves": [
+     "A1",
+     "A2",
+     "A5"
+    ]
+   },
+   {
+    "id": "T2",
+    "name": "The weekly report still goes out after its owner is removed",
+    "expected": "The weekly report goes to its recipients, and not to Kim.",
+    "question": "behaves",
+    "proves": [
+     "A2",
+     "A4"
+    ]
+   },
+   {
+    "id": "T3",
+    "name": "The person removed is signed out",
+    "expected": "Kim is sent to the sign-in page, which says why.",
+    "question": "behaves",
+    "proves": [
+     "A3"
+    ]
+   },
+   {
+    "id": "T4",
+    "name": "A member sees no Remove button",
+    "expected": "The list shows as before, with no Remove button.",
+    "question": "rules",
+    "proves": [
+     "A6"
+    ]
+   },
+   {
+    "id": "T5",
+    "name": "An admin can't remove another admin",
+    "expected": "Both are refused, and nobody is removed.",
+    "question": "rules",
+    "proves": [
+     "A7"
+    ]
+   }
+  ],
+  "open_decisions": [
+   {
+    "id": "Q1",
+    "question": "What happens to the scheduled reports a removed member owns?",
+    "recommended": "Move them to the admin",
+    "kind": "behaviour",
+    "settles": "behaves",
+    "options": [
+     "Move them to the admin",
+     "Delete them with the member",
+     "Ask each time"
+    ],
+    "when": "Members own scheduled reports that other people get by email. Today, those reports go when their owner does.",
+    "outcomes": [
+     {
+      "option": "Move them to the admin",
+      "then": "Everyone who gets a report keeps getting it."
+     },
+     {
+      "option": "Delete them with the member",
+      "then": "The emails stop for everyone, without a word."
+     },
+     {
+      "option": "Ask each time",
+      "then": "The admin picks a new owner for each report before the member goes."
+     }
+    ],
+    "expect": [
+     {
+      "what": "The weekly report still goes out after its owner is removed",
+      "via": "test"
+     }
+    ],
+    "answer": "Move them to the admin"
+   },
+   {
+    "id": "Q2",
+    "question": "Should a removed member keep getting reports sent to them?",
+    "recommended": "No, stop them",
+    "kind": "behaviour",
+    "settles": "behaves",
+    "options": [
+     "No, stop them",
+     "Yes, until someone edits the report"
+    ],
+    "when": "Reports go to a list of email addresses, which a removed member may still be on.",
+    "outcomes": [
+     {
+      "option": "No, stop them",
+      "then": "They get no more data from the workspace."
+     },
+     {
+      "option": "Yes, until someone edits the report",
+      "then": "They keep getting it by email."
+     }
+    ],
+    "expect": [
+     {
+      "what": "Monday's report no longer goes to the person removed",
+      "via": "test"
+     }
+    ],
+    "answer": "No, stop them"
+   },
+   {
+    "id": "Q3",
+    "question": "Who can remove an admin?",
+    "recommended": "Only the owner",
+    "kind": "behaviour",
+    "settles": "rules",
+    "options": [
+     "Only the owner",
+     "Any admin"
+    ],
+    "when": "Any workspace with more than one admin.",
+    "outcomes": [
+     {
+      "option": "Only the owner",
+      "then": "Admins can't push each other out."
+     },
+     {
+      "option": "Any admin",
+      "then": "One admin could remove all the others."
+     }
+    ],
+    "expect": [
+     {
+      "what": "An admin who tries to remove another admin is refused",
+      "via": "test"
+     }
+    ],
+    "answer": "Only the owner"
+   }
+  ],
+  "questions": {
+   "behaves": {
+    "intended": "An admin removes a member, and what that member owned carries on.",
+    "criteria": [
+     "A1",
+     "A2",
+     "A3",
+     "A4"
+    ],
+    "scenarios": [
+     "T1",
+     "T2",
+     "T3"
+    ]
+   },
+   "looks": {
+    "intended": "A Remove button beside each member, and one dialog that says what will happen.",
+    "criteria": [
+     "A5"
+    ],
+    "scenarios": []
+   },
+   "feels": {
+    "intended": "Unchanged.",
+    "criteria": [],
+    "scenarios": []
+   },
+   "rules": {
+    "intended": "Admins remove members; only the owner removes an admin.",
+    "criteria": [
+     "A6",
+     "A7"
+    ],
+    "scenarios": [
+     "T4",
+     "T5"
+    ]
+   }
+  },
+  "acceptance_criteria": [
+   "An admin can remove a member, who disappears from the list.",
+   "Reports they owned move to the admin who removes them, and keep going out on schedule.",
+   "The person removed is signed out everywhere at once.",
+   "They stop getting report emails.",
+   "Before anyone is removed, the dialog says how many of their reports will move.",
+   "Members see the list as before, with no Remove button.",
+   "Only the owner can remove an admin, and nobody can remove the owner."
+  ],
+  "criteria": [
+   {
+    "id": "A1",
+    "question": "behaves",
+    "text": "An admin can remove a member, who disappears from the list."
+   },
+   {
+    "id": "A2",
+    "question": "behaves",
+    "text": "Reports they owned move to the admin who removes them, and keep going out on schedule."
+   },
+   {
+    "id": "A3",
+    "question": "behaves",
+    "text": "The person removed is signed out everywhere at once."
+   },
+   {
+    "id": "A4",
+    "question": "behaves",
+    "text": "They stop getting report emails."
+   },
+   {
+    "id": "A5",
+    "question": "looks",
+    "text": "Before anyone is removed, the dialog says how many of their reports will move."
+   },
+   {
+    "id": "A6",
+    "question": "rules",
+    "text": "Members see the list as before, with no Remove button."
+   },
+   {
+    "id": "A7",
+    "question": "rules",
+    "text": "Only the owner can remove an admin, and nobody can remove the owner."
+   }
+  ]
+ },
+ "test": {
+  "status": "done",
+  "skipped": null,
+  "failed": [],
+  "report": null,
+  "scenarios": [
+   {
+    "id": "T1",
+    "name": "An admin removes a member, and their reports carry on",
+    "via": "ui",
+    "did": "Signed in as an admin, opened Members and removed Kim, who owned three scheduled reports.",
+    "expected": "Kim leaves the list, and the three reports belong to the admin with their schedules kept.",
+    "actual": "Kim was gone from the list, and the three reports were listed under Sam with the same schedules.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T1-1-dialog.png",
+     "test-shots/T1-2-removed.png",
+     "test-shots/T1-3-reports.png"
+    ],
+    "video": "test-videos/T1.webm",
+    "steps": [
+     {
+      "name": "Open Members",
+      "ms": 410
+     },
+     {
+      "name": "Click Remove beside Kim",
+      "ms": 90
+     },
+     {
+      "name": "Read what will happen",
+      "ms": 60
+     },
+     {
+      "name": "Confirm",
+      "ms": 320
+     },
+     {
+      "name": "Open Reports",
+      "ms": 380
+     }
+    ],
+    "states_seen": [
+     "default",
+     "after"
+    ],
+    "question": "behaves",
+    "proves": [
+     "A1",
+     "A2",
+     "A5"
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "The dialog says how many reports will move",
+      "result": "pass",
+      "seen": "Before removing Kim, the dialog says their 3 scheduled reports will move",
+      "shot": "test-shots/T1-1-dialog.png"
+     },
+     {
+      "id": "c2",
+      "what": "The person leaves the list",
+      "result": "pass",
+      "seen": "Kim is gone from the members list",
+      "shot": "test-shots/T1-2-removed.png"
+     },
+     {
+      "id": "c3",
+      "what": "Their reports belong to the admin, schedules kept",
+      "result": "pass",
+      "seen": "Kim's 3 reports are now Sam's, on the same schedules",
+      "shot": "test-shots/T1-3-reports.png"
+     }
+    ]
+   },
+   {
+    "id": "T2",
+    "name": "The weekly report still goes out after its owner is removed",
+    "via": "ui",
+    "did": "Moved the clock to Monday 9:00, then opened the mail inbox.",
+    "expected": "The weekly report goes to its recipients, and not to Kim.",
+    "actual": "The report went to the two recipients left. Kim was not sent one.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T2-1-mail.png"
+    ],
+    "video": null,
+    "steps": [
+     {
+      "name": "Wait for Monday's report",
+      "ms": 1900
+     }
+    ],
+    "states_seen": [
+     "after"
+    ],
+    "question": "behaves",
+    "proves": [
+     "A2",
+     "A4"
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "The report goes out on time, without the person removed",
+      "result": "pass",
+      "seen": "Monday's report goes out as usual, and no longer to Kim",
+      "shot": "test-shots/T2-1-mail.png"
+     }
+    ]
+   },
+   {
+    "id": "T3",
+    "name": "The person removed is signed out",
+    "via": "ui",
+    "did": "Kept Kim signed in on another browser while they were removed, then clicked Reports there.",
+    "expected": "Kim is sent to the sign-in page, which says why.",
+    "actual": "The next click led to the sign-in page, with the reason.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T3-1-signed-out.png"
+    ],
+    "video": null,
+    "steps": [
+     {
+      "name": "Click Reports as Kim",
+      "ms": 240
+     }
+    ],
+    "states_seen": [
+     "no permission"
+    ],
+    "question": "behaves",
+    "proves": [
+     "A3"
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "Their next click leads to the sign-in page",
+      "result": "pass",
+      "seen": "Kim's next click leads to the sign-in page, which says why",
+      "shot": "test-shots/T3-1-signed-out.png"
+     }
+    ]
+   },
+   {
+    "id": "T4",
+    "name": "A member sees no Remove button",
+    "via": "ui",
+    "did": "Signed in as a member and opened Members.",
+    "expected": "The list shows as before, with no Remove button.",
+    "actual": "The list showed everyone, with no Remove button.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T4-1-member.png"
+    ],
+    "video": null,
+    "steps": [
+     {
+      "name": "Open Members as a member",
+      "ms": 400
+     }
+    ],
+    "states_seen": [
+     "no permission"
+    ],
+    "question": "rules",
+    "proves": [
+     "A6"
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "No Remove button for a member",
+      "result": "pass",
+      "seen": "A member sees the same list, with no Remove button",
+      "shot": "test-shots/T4-1-member.png"
+     }
+    ]
+   },
+   {
+    "id": "T5",
+    "name": "An admin can't remove another admin",
+    "via": "api",
+    "did": "As an admin, asked the API to remove another admin, then the owner.",
+    "expected": "Both are refused, and nobody is removed.",
+    "actual": "Both answered 403, and both people were still in the list.",
+    "result": "pass",
+    "screenshots": [],
+    "video": null,
+    "steps": [],
+    "states_seen": [],
+    "question": "rules",
+    "proves": [
+     "A7"
+    ],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "Removing an admin is refused, with the reason",
+      "result": "pass",
+      "seen": "An admin who tries to remove another admin is refused, and told why",
+      "exchange": 0
+     }
+    ],
+    "exchanges": [
+     {
+      "kind": "http",
+      "request": "DELETE /api/members/mbr_noor\nCookie: <hidden>",
+      "status": 403,
+      "response": "HTTP/1.1 403 Forbidden\nContent-Type: application/json\n\n{\"error\": \"forbidden\", \"message\": \"Only the owner can remove an admin\"}"
+     }
+    ]
+   },
+   {
+    "id": "T6",
+    "name": "Inviting someone works as before",
+    "via": "ui",
+    "did": "Invited a new member as an admin.",
+    "expected": "They join the list, as before.",
+    "actual": "They joined the list.",
+    "result": "pass",
+    "screenshots": [
+     "test-shots/T6-1-invited.png"
+    ],
+    "video": null,
+    "steps": [],
+    "states_seen": [],
+    "question": "behaves",
+    "proves": [],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "A new member can still be invited",
+      "result": "pass",
+      "seen": "A new member can still be invited",
+      "shot": "test-shots/T6-1-invited.png"
+     }
+    ]
+   },
+   {
+    "id": "T7",
+    "name": "Other people's reports stay theirs",
+    "via": "api",
+    "did": "Listed the reports before and after Kim was removed.",
+    "expected": "Reports owned by anyone else are unchanged.",
+    "actual": "The other nine reports kept their owner and schedule.",
+    "result": "pass",
+    "screenshots": [],
+    "video": null,
+    "steps": [],
+    "states_seen": [],
+    "question": "behaves",
+    "proves": [],
+    "checks": [
+     {
+      "id": "c1",
+      "what": "Nobody else's reports change",
+      "result": "pass",
+      "seen": "Everyone else's reports keep their owner and schedule",
+      "exchange": 0
+     }
+    ],
+    "exchanges": [
+     {
+      "kind": "http",
+      "request": "GET /api/reports?owner=ada\nCookie: <hidden>",
+      "status": 200,
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n[{\"name\": \"Monthly revenue\", \"owner\": \"Ada\", \"schedule\": \"1st, 8:00\"}]"
+     }
+    ]
+   }
+  ]
+ },
+ "findings": {
+  "open": [],
+  "folded": [],
+  "stale": [],
+  "error": null
+ },
+ "discuss": {
+  "points": []
+ },
+ "decisions": [
+  {
+   "subject": "plan:Q1",
+   "source": "plan",
+   "question": "What happens to the scheduled reports a removed member owns?",
+   "answer": "Move them to the admin",
+   "reason": "Other people rely on these emails, and nobody asked for them to stop.",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q1"
+   },
+   "at": "2026-12-18T08:10:00",
+   "status": "current",
+   "settles": "behaves"
+  },
+  {
+   "subject": "plan:Q2",
+   "source": "plan",
+   "question": "Should a removed member keep getting reports sent to them?",
+   "answer": "No, stop them",
+   "reason": "Someone who left should not keep receiving the workspace's data.",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q2"
+   },
+   "at": "2026-12-18T08:11:00",
+   "status": "current",
+   "settles": "behaves"
+  },
+  {
+   "subject": "plan:Q3",
+   "source": "plan",
+   "question": "Who can remove an admin?",
+   "answer": "Only the owner",
+   "reason": "Admins should not be able to push each other out.",
+   "ref": {
+    "file": "plan.md",
+    "anchor": "Q3"
+   },
+   "at": "2026-12-18T08:12:00",
+   "status": "current",
+   "settles": "rules"
+  }
+ ],
+ "run": {
+  "deviations": []
+ }
+}

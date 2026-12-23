@@ -371,7 +371,7 @@ def add_decision(task_dir, body, diff_hash=None):
         raise RecordError("options is a list of text")
     about = body.get("about")
     if about is not None and (not isinstance(about, list) or not all(isinstance(a, str) for a in about)):
-        raise RecordError("about is a list of behaviour ids")
+        raise RecordError("about is a list of behavior ids")
     settles = body.get("settles")
     if settles is not None and settles not in QUESTIONS:
         raise RecordError("settles is one of %s" % ", ".join(QUESTIONS))
@@ -532,7 +532,7 @@ def add_evidence(task_dir, body, diff_hash=None, since=None):
     if proves in (None, []) and decisions:
         proves = []
     elif not isinstance(proves, list) or not proves or not all(isinstance(p, str) and p for p in proves):
-        raise RecordError("proves names the behaviour ids this observation is about")
+        raise RecordError("proves names the behavior ids this observation is about")
     observed = _text(body, "observed", True)
     result = body.get("result") or "holds"
     if result not in RESULTS:

@@ -141,7 +141,7 @@ const viewOf = (t: TabId | string | undefined): RecordView => {
 // than it was worth; what needs the person is the Next panel's.
 const TABS: { id: TabId; label: string }[] = [
   { id: 'conversation', label: 'Chat' },
-  { id: 'behaviour', label: 'Behaviour' },
+  { id: 'behaviour', label: 'Behavior' },
   { id: 'decisions', label: 'Decisions' },
   { id: 'built', label: 'How it’s built' }
 ]

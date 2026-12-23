@@ -82,7 +82,7 @@ test('a review opens on Behaviour under the author\'s words; the size opens the 
   const tabs = page.locator('[data-testid^="tab-"]')
   await expect(tabs.first()).toHaveAttribute('data-testid', 'tab-conversation')
   await expect(page.getByTestId('tab-pr')).toHaveCount(0)
-  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behaviour/)
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behavior/)
   const says = page.getByTestId('author-says')
   await expect(says).toContainText('The author says')
   // Collapsed by default: a few lines of the author's words, opened in place.
@@ -127,7 +127,7 @@ test('a review opens on Behaviour under the author\'s words; the size opens the 
   await page.locator('.card-head').getByTestId('pr-chip').click()
   await expect.poll(async () => (await opened()).length).toBe(before + 1)
   expect((await opened()).at(-1)).toMatch(/^https:\/\/github\.com\/.+\/pull\/\d+$/)
-  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behaviour/)
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behavior/)
 })
 
 // Findings (design.md section 32): one row per problem, each your comment or dropped the moment you say so, with
@@ -400,7 +400,7 @@ test('every finding decided: Flow drafts the comments by itself, where they will
 test("a review's tabs are named as a change's, and it has the one Chat", async () => {
   // Behaviour, not "Overview"; never "PR"; and a Chat, as a change has (QA fresh P13).
   const labels = await page.locator('[data-testid^="tab-"]').allInnerTexts()
-  expect(labels.map((l) => l.replace(/\s*\d+$/, ''))).toContain('Behaviour')
+  expect(labels.map((l) => l.replace(/\s*\d+$/, ''))).toContain('Behavior')
   expect(labels.join('|')).not.toMatch(/Overview|\bPR\b/)
   await page.getByTestId('tab-conversation').click()
   await expect(page.getByTestId('chat')).toBeVisible()

@@ -38,14 +38,14 @@ describe("a row's Show it working slot", () => {
   // The guard for a click answered by nothing: a try that did not work says why on the row it was clicked on, wherever
   // the slot is placed (it was lost when the evidence page replaced the old Behaviour view).
   it('says why the last try on this row did not work, under the button', () => {
-    const why = showWhy("--show takes the ids of the card's behaviours; not U1")
+    const why = showWhy("--show takes the ids of the card's behaviors; not U1")
     expect(showSlot({ ...idle, failed: { row: 'U1', why } }, 'U1')).toEqual({ kind: 'offer', why })
     expect(showSlot({ ...idle, failed: { row: 'R2', why } }, 'U1')).toEqual({ kind: 'offer', why: null })
     expect(showSlot({ ...idle, failed: { row: null, why } }, 'U1')).toEqual({ kind: 'offer', why })
   })
 
   it('never shows the engine its own words: no ids, flags or commands', () => {
-    for (const e of ["--show takes the ids of the card's behaviours; not U1, C2", 'flow test --show U1: exit 3 in /tmp/acme/.flow/x']) {
+    for (const e of ["--show takes the ids of the card's behaviors; not U1, C2", 'flow test --show U1: exit 3 in /tmp/acme/.flow/x']) {
       const t = showWhy(e).text
       expect(t).not.toMatch(/--show|\bU1\b|C2|flow test|\/tmp/)
     }

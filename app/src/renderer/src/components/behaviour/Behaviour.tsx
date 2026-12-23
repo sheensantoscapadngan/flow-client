@@ -208,7 +208,7 @@ function SelectionAsk({ root, kind, onAsk }: { root: React.RefObject<HTMLDivElem
       const r = sel.getRangeAt(0).getBoundingClientRect()
       const host = el.getBoundingClientRect()
       const part = (sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement)?.closest('[data-part]')?.getAttribute('data-part')
-      setAt({ x: r.left + r.width / 2 - host.left, y: r.top - host.top, q: { text, where: part ?? 'Behaviour' } })
+      setAt({ x: r.left + r.width / 2 - host.left, y: r.top - host.top, q: { text, where: part ?? 'Behavior' } })
     }
     const clear = () => !window.getSelection()?.toString().trim() && setAt(null)
     el.addEventListener('mouseup', up)
@@ -292,7 +292,7 @@ function ReviewReading({ s }: { s: TaskStatus }) {
           {stages.length > 0 && <span className="text-[12px] font-normal text-muted tabular-nums" data-testid="reading-progress">{done} of {stages.length} steps done</span>}
         </div>
         <p className="m-0 mt-0.5 text-[12px] text-muted">
-          {running ? `${now ? `Now: ${nowDoing(now.name)}. ` : ''}The behaviour, screens and rules show here once the reviews finish.` : stopped ? 'Try again to have Flow finish reading it.' : 'Start the review to have Flow read it.'}
+          {running ? `${now ? `Now: ${nowDoing(now.name)}. ` : ''}The behavior, screens and rules show here once the reviews finish.` : stopped ? 'Try again to have Flow finish reading it.' : 'Start the review to have Flow read it.'}
         </p>
         {stages.length > 0 && (
           <div className="mt-2.5 flex h-1 gap-px overflow-hidden rounded-full" aria-hidden>

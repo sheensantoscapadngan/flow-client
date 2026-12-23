@@ -47,8 +47,8 @@ def rules_test():
     gloss = fw.glossary()
     check({"various", "properly", "leverage", "ensure", "robust"} <= set(vague) and vague["leverage"] == "use",
           "the vague words come from the rules, each with what to write instead (%r)" % sorted(vague))
-    check(gloss.get("card") == ["task"] and "behavior" in gloss.get("behaviour", [])
-          and {"card", "behaviour", "decision", "evidence", "finding", "proven", "slot"} <= set(gloss),
+    check(gloss.get("card") == ["task"] and "behaviour" in gloss.get("behavior", [])
+          and {"card", "behavior", "decision", "evidence", "finding", "proven", "slot"} <= set(gloss),
           "the glossary gives each of Flow's terms and the other words it replaces (%r)" % sorted(gloss))
     text = fw.rules_text()
     check("%d words" % fw.STEP_WORDS in text and "%d words" % fw.DESCRIPTION_WORDS in text,

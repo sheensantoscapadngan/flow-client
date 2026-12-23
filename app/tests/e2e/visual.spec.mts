@@ -120,7 +120,7 @@ for (const theme of ['light', 'dark'] as const) {
       await openCard(title)
       await look(`card-${name}`, theme, 1100)
     }
-    for (const [tab, name] of [['Behaviour', 'behaviour'], ['Decisions', 'decisions'], ['Chat', 'chat']]) {
+    for (const [tab, name] of [['Behavior', 'behaviour'], ['Decisions', 'decisions'], ['Chat', 'chat']]) {
       await page.locator('.tabs .tab').filter({ hasText: new RegExp(`^${tab}`) }).click()
       await look(`card-finished-${name}`, theme, 1100)
     }
@@ -130,7 +130,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByTestId('nav-build').click()
     await openCard('Make average handle empty lists')
     // Its proof, on Behaviour (the Evidence tab is folded into it), in a narrow window.
-    await page.locator('.tabs .tab').filter({ hasText: /^Behaviour/ }).click()
+    await page.locator('.tabs .tab').filter({ hasText: /^Behavior/ }).click()
     await page.waitForTimeout(150)
     expect(await overflow(page), `needs-you behaviour (${theme}, 1100px)`).toEqual([])
     await size(980, 640)

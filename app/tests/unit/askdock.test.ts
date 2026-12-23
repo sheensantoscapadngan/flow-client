@@ -8,7 +8,7 @@ import type { MachineEntry } from '../../src/shared/machines'
 import type { ChatTurn } from '../../src/shared/chat'
 
 const decisions: AskPlace = { view: 'card', name: 'shop-export', tab: 'decisions', label: 'Decisions' }
-const behaviour: AskPlace = { ...decisions, tab: 'behaviour', label: 'Behaviour' }
+const behaviour: AskPlace = { ...decisions, tab: 'behaviour', label: 'Behavior' }
 const next: AskPlace = { view: 'card', name: 'shop-export', part: 'next', label: 'Next' }
 const thisMac: AskPlace = { view: 'machine', name: 'local', label: 'This Mac' }
 
