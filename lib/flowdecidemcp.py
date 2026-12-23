@@ -21,6 +21,12 @@ Tool:
 
 Each call is appended to the file: {"key", "choice", "why", "at"}. After a turn, bin/flow records the item's last call
 made since the turn started (calls) as the person's decision, through the path its row's buttons take.
+
+A conversation about anything else on the person's own change (a behaviour, a contract, a diagram, any passage: noun
+"change", bin/flow thread_tool) has the other tool instead:
+- propose_change(summary, form, before, after, ...): the change the person asked for there, or settled on, worked out:
+  the item as it is and as it would be, in the item's own form. Appended as {"key", "change", "at"}; after the turn
+  bin/flow keeps the newest (changes, lib/flowchange.py) and the app shows it under the reply. It makes nothing.
 """
 import json
 import os
@@ -32,6 +38,12 @@ VERSION = "2025-06-18"
 CHOICE_MAX = 300
 WHY_MAX = 1000
 TITLE_MAX = 300
+# propose_change: the item as it is or would be, long enough for an API's request and response or a diagram, and short
+# enough to read under a reply.
+SHAPE_MAX = 8000
+LINE_MAX = 240
+LINES_MOST = 6
+FORMS = ("text", "code", "diagram")
 
 
 def load_spec(path, about=None):
@@ -51,6 +63,10 @@ def load_spec(path, about=None):
 
 def calls(spec_path, key, since=0):
     """The calls on item `key` made since `since` (epoch seconds): [{key, choice, why, at}], oldest first."""
+    return [c for c in _entries(spec_path, key, since) if c.get("choice")]
+
+
+def _entries(spec_path, key, since):
     spec = load_spec(spec_path)
     try:
         with open(spec["file"]) as f:
@@ -63,9 +79,14 @@ def calls(spec_path, key, since=0):
             c = json.loads(line)
         except ValueError:
             continue
-        if isinstance(c, dict) and c.get("key") == key and c.get("choice") and float(c.get("at") or 0) >= since:
+        if isinstance(c, dict) and c.get("key") == key and float(c.get("at") or 0) >= since:
             out.append(c)
     return out
+
+
+def changes(spec_path, key, since=0):
+    """The changes proposed on item `key` since `since` (epoch seconds), oldest first."""
+    return [c["change"] for c in _entries(spec_path, key, since) if isinstance(c.get("change"), dict)]
 
 
 def append_call(spec, entry):
@@ -90,8 +111,86 @@ def _listed(words):
     return "; ".join("“%s”" % w for w in words)
 
 
+CHANGE_TOOL = {
+    "name": "propose_change",
+    "description": (
+        "Give Flow a change to what this conversation is about, worked out and ready for the user to say yes to: Flow "
+        "shows it under your reply, as it is now beside as it would be, with Make this change and Not now, and makes it "
+        "only once they click. Call it when the user asks for a change (their message starts with \"Change this:\", or "
+        "\"make it return the total too\"), and when they settle on one while you talk (\"yes, let's do that\"). Never "
+        "while they are asking, weighing or wondering (\"what if it returned the total?\"), and never for an idea of "
+        "yours they have not taken up. Read the code or the plan first, so what you show is right. If what they asked "
+        "could mean two really different things, ask them which instead. When they adjust it, call it again with the "
+        "whole change as it stands now: the newest one replaces the last. It makes nothing by itself, so never say it is "
+        "made."),
+    "inputSchema": {"type": "object", "additionalProperties": False, "required": ["summary", "form", "before", "after"],
+                    "properties": {
+        "summary": {"type": "string", "description": (
+            "What will be true once it is made, in one plain sentence someone who has not read the code understands "
+            "(\"The export leaves out archived orders\"). Not an instruction, no file or function names.")},
+        "form": {"type": "string", "enum": list(FORMS), "description": (
+            "How the item is shown on the card, which is how the change is shown back: text for a sentence, code for "
+            "JSON, a request and response, a table's columns, a command or a type, diagram for a Mermaid diagram.")},
+        "language": {"type": "string", "description": "For code: its language, such as json, sql, typescript or bash."},
+        "before": {"type": "string", "description": (
+            "The item as it is now, in that form: the same sentence, the same JSON, the same diagram's Mermaid, word for "
+            "word where it does not change, so only what changes differs. Only the part the change touches when the "
+            "item is long. Empty when it is new. No code fences.")},
+        "after": {"type": "string", "description": (
+            "The same thing as it would be, whole, in the same form and order as `before`. Empty when it goes away. No "
+            "code fences.")},
+        "also_changes": {"type": "array", "items": {"type": "string"}, "description": (
+            "What else changes because of it, one short plain line each (another screen, a test, a stored value). Empty "
+            "when nothing does.")},
+        "stays_the_same": {"type": "array", "items": {"type": "string"}, "description": (
+            "What someone might think changes and does not, one short plain line each. Empty when nothing is worth "
+            "saying.")},
+        "breaks": {"type": "string", "description": (
+            "Only when it breaks something people or programs use today, such as a published API's clients: who, and "
+            "what they would have to do. Empty otherwise.")},
+        "expect": {"type": "string", "description": (
+            "One thing someone sees in the running app, or in a call's response, once it is made and not before: Flow's "
+            "tests check it. Empty when nothing can be seen.")}}}}
+
+
+def _shape(value):
+    """An item's own text, as given: without the code fence or the blank lines around it."""
+    text = str(value or "").replace("\r\n", "\n").strip("\n").rstrip()
+    m = re.match(r"^(`{3,})[^\n`]*\n(.*?)\n?\1$", text, re.S)
+    return (m.group(2) if m else text).strip("\n").rstrip()
+
+
+def _lines(value):
+    items = value if isinstance(value, list) else [value] if isinstance(value, str) else []
+    return [x for x in (_one_line(i, LINE_MAX) for i in items if isinstance(i, str)) if x][:LINES_MOST]
+
+
+def change_call(args):
+    """A propose_change call's change as Flow keeps it. Raises Refused for one it cannot show, saying what would do."""
+    summary = _one_line(args.get("summary"), CHOICE_MAX)
+    if not summary:
+        raise Refused("say what will be true once it is made in `summary`, in one plain sentence.")
+    form = args.get("form") if args.get("form") in FORMS else "text"
+    before, after = _shape(args.get("before")), _shape(args.get("after"))
+    if not before and not after:
+        raise Refused("give the item as it would be in `after`, and as it is now in `before`.")
+    if before == after:
+        raise Refused("`before` and `after` are the same, so nothing would change: show the change in `after`.")
+    if max(len(before), len(after)) > SHAPE_MAX:
+        raise Refused("that is too long to read under a reply: give only the part that changes, in `before` and in "
+                      "`after`.")
+    out = {"summary": summary, "form": form, "before": before, "after": after,
+           "also": _lines(args.get("also_changes")), "stays": _lines(args.get("stays_the_same")),
+           "breaks": _one_line(args.get("breaks"), WHY_MAX), "expect": _one_line(args.get("expect"), LINE_MAX * 2)}
+    if form == "code":
+        out["language"] = re.sub(r"[^A-Za-z0-9+#_-]", "", str(args.get("language") or ""))[:20].lower()
+    return out
+
+
 def tools(spec):
     noun = spec.get("noun") or "question"
+    if noun == "change":
+        return [CHANGE_TOOL]
     items = spec["items"]
     options = items[0]["options"] if items else [str(o) for o in spec.get("options") or []]
     fixed = any(it.get("fixed") for it in items) if items else bool(spec.get("fixed"))
@@ -138,10 +237,16 @@ def call(spec, name, args, now=time.time):
     """One tool call against `spec`: (the call to append, the words for the agent). Raises Refused for a call it
     cannot take, saying what would do."""
     args = args if isinstance(args, dict) else {}
-    if name != "record_decision":
+    noun = spec.get("noun") or "question"
+    if name != ("propose_change" if noun == "change" else "record_decision"):
         raise Refused("unknown tool %r" % name)
     items, asking = spec["items"], spec["asking"]
-    noun = spec.get("noun") or "question"
+    if noun == "change":
+        if not items:
+            raise Refused("there is nothing to change in this conversation yet.")
+        return {"key": items[0]["key"], "change": change_call(args), "at": now()}, (
+            "Flow shows it under your reply, before and after, with Make this change and Not now. Say in one or two "
+            "sentences what to know before choosing, without repeating what it shows, and never that it is made.")
     if not items:
         raise Refused("there is nothing to record in this conversation yet.")
     about = _one_line(args.get("about"), TITLE_MAX)
