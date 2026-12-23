@@ -101,7 +101,7 @@ import { cardDocs, chatTurns, searchCards } from '../shared/search'
 import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
 import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fixtures-retest'
-import { REMOVE_CARD, removeStage, removeStatus } from './fixtures-remove'
+import { REMOVE_CARD, removeChange, removeStage, removeStatus } from './fixtures-remove'
 import { DemoReplay } from './fixtures-replay'
 import { DemoCommandReplay } from './fixtures-replay-cli'
 import { DemoDue } from './fixtures-due'
@@ -1330,7 +1330,7 @@ export class FixtureSource implements DataSource {
         (f.fix ? `If you raise it, a concrete ask helps: ${f.fix}` : '') +
         (/\b(should|which|what do)\b/i.test(message) ? '\n\nChoose: Drop · The page checks for an empty list before it calls this, so it never happens.' : '')
       : key.startsWith(`${c.name}/`) ? this.recordReply(c, key.slice(c.name.length + 1))
-      : key.startsWith('ask:') ? 'That passage says what the change does at that point; the code behind it is where the plan said it would be. (Demo data: the stand-in answers every highlighted passage the same way.)'
+      : key.startsWith('ask:') ? removeChange(c.name, message)?.reply ?? 'That passage says what the change does at that point; the code behind it is where the plan said it would be. (Demo data: the stand-in answers every highlighted passage the same way.)'
       : /^(raise:\d+|disputed:[\w-]+:\d+|[a-z]+:[A-Z]{1,3}\d+)$/.test(key)
         ? `On the walkthrough this is “${key}”, with the code it names in view. (Demo data: the stand-in answers every walkthrough item the same way.)`
         : 'I could not find that finding in this review.'

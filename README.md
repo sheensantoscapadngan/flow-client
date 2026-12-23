@@ -30,7 +30,7 @@
 
 More and more of engineering is verification: opening the app, running the CLI, trying the cases that matter, and making
 sure it all does what you intended. Flow is built to make that easy. You shape the behavior you want, agents build it,
-and Flow shows you your software doing it.
+and Flow shows you your software doing it. If you want something different, change it right where you see it.
 
 Your decisions carry forward, so each change builds on the ones before it. Your software keeps growing, and you keep
 understanding it.
@@ -60,14 +60,14 @@ Write what you would tell a colleague. Flow reads your code, finds what the idea
 
 ### Shape the behavior
 
-A plan says what will be true, in sentences about your software. Ask about any line, and change what you like before anything is built.
+A plan says what will be true, in sentences about your software. Press **Ask** or **Change** on any line, before anything is built.
 
 </td>
 <td width="60%">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="app/docs/ux/readme-shape-dark.webp">
-  <img src="app/docs/ux/readme-shape-light.webp" width="100%" alt="A plan, as a list of what will be true. An admin can remove a member, who disappears from the list. Reports they owned move to the admin who removes them, and keep going out on schedule.">
+  <img src="app/docs/ux/readme-shape-light.webp" width="100%" alt="A plan, as a list of what will be true. An admin can remove a member, who disappears from the list. Reports they owned move to the admin who removes them, and keep going out on schedule. Each line has two buttons, Ask and Change.">
 </picture>
 
 </td>
@@ -105,18 +105,16 @@ everything set up.
 </td>
 </tr>
 <tr>
-<td width="40%" valign="middle">
+<td colspan="2">
 
-### Change direction
+### Change what you see
 
-Seeing a change work often shows you what you really want. Say so. Flow records the decision, changes the code and checks it again.
-
-</td>
-<td width="60%">
+Press **Change** on a behavior, an API response or a diagram, and say what should be different. Flow shows it back to
+you, changed, with what else would change and what stays the same. Say yes, and Flow builds it and checks it again.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="app/docs/ux/readme-direction-dark.webp">
-  <img src="app/docs/ux/readme-direction-light.webp" width="100%" alt="Under Change what’s built, someone types: let the admin choose who takes over each report. They press Record and make it, and Flow answers that it is making the code do it.">
+  <img src="app/docs/ux/readme-direction-light.webp" width="100%" alt="On the page of a finished change, someone presses Change beside a line that says the member's reports move to the admin. They type: let the admin choose who takes over each report. The line comes back changed, with what else changes and what stays the same. They press Make this change, and the page says Flow is making it.">
 </picture>
 
 </td>
