@@ -2007,16 +2007,6 @@ def models_lib():
 os.environ.update(runners_lib().root_env())
 
 
-def claude_model_args(label):
-    """The `--model` and `--effort` flags for a Claude stage, from `claude_models` in the settings: the entry named
-    exactly as the stage's label (without a linked repo's `@name`), else the longest entry the label starts with.
-    A stage with no entry runs on the user's default model. A revision continues its writer's session, and the
-    prompt cache belongs to one model, so a writer and its revisions must share an entry (both are `doc-...`)."""
-    spec = runners_lib().longest(CONFIG.get("claude_models") or {}, label) or {}
-    return (["--model", spec["model"]] if spec.get("model") else []) + \
-        (["--effort", spec["effort"]] if spec.get("effort") else [])
-
-
 # Steps that ran on another tool than the one chosen for them, in this command: each is noted once in the terminal.
 FELL_BACK = set()
 
@@ -2171,7 +2161,7 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
                       watch=cmd.watch, tap=tap)
     # The step it ran as (a lane of one's own on the second look is the second look's, though its label is Code
     # review's), and the step or group its model is set on (refused_words).
-    PROC_INFO[proc].update(asked=choice["model"], effort=choice["effort"], role=choice["role"], at=choice["at"])
+    PROC_INFO[proc].update(asked=choice["model"], role=choice["role"], at=choice["at"])
     if session_id and not claude:
         session_started(t, session_id, r.name, log)
     return proc, log
@@ -2321,11 +2311,18 @@ def wait_quiet(procs):
             CHILDREN.remove(proc)
 
 
+def on_model(cmd, choice):
+    """A Claude command with the model and effort of `choice` (choose_runner's)."""
+    run = runners_lib().Run("", None, model=choice["model"], effort=choice["effort"])
+    return cmd[:1] + runners_lib().runner("claude").model_args(run) + cmd[1:]
+
+
 def interactive(t, cmd, label="session"):
-    """A Claude session in this terminal. Only Claude Code holds a terminal session Flow names up front and resumes
-    later, so a step whose role is on another tool runs here on Claude, with a note that says so."""
+    """A Claude session in this terminal, on the model and effort chosen for `label`'s step. Only Claude Code holds a
+    terminal session Flow names up front and resumes later, so a step whose role is on another tool runs here on Claude,
+    with a note that says so."""
     if cmd and cmd[0] == CLAUDE:
-        choose_runner(t, label, needs=("terminal",))
+        cmd = on_model(cmd, choose_runner(t, label, needs=("terminal",)))
     cmd = review_card_cmd(t, cmd)
     print("$ " + " ".join(c if len(c) < 80 else "<prompt>" for c in cmd))
     return subprocess.call(cmd, cwd=str(t.worktree), env=t.env())
@@ -3930,7 +3927,7 @@ def failed_reviews(t):
 
 
 def refused_run(proc, why):
-    """For a run that failed (`why`, lib/flowfailure.py explain): {role, label, tool, model, effort} when its tool
+    """For a run that failed (`why`, lib/flowfailure.py explain): {role, label, tool, model} when its tool
     refused the model its role is set to (the run's own events said so, or the line it ended on), else None. As
     note_models reads it for the command's stop."""
     info = PROC_INFO.get(proc) or {}
@@ -3938,11 +3935,11 @@ def refused_run(proc, why):
     if not info.get("asked") or not (getattr(said, "rejected", False) or why.get("cause") == "model"):
         return None
     return {"role": info.get("role") or runners_lib().role_of(info["label"]), "label": info["label"],
-            "tool": info["runner"], "model": info["asked"], "effort": info.get("effort")}
+            "tool": info["runner"], "model": info["asked"]}
 
 
 def refused_model(ms):
-    """A model a tool refused ({role, label, tool, model, effort}: a command's stop, a review's failure) as the card
+    """A model a tool refused ({role, label, tool, model}: a command's stop, a review's failure) as the card
     says it, or None once that step runs on something else: {"says": the plain reason naming the tool, the model and
     the step or group it is set for, "model": {role, label, tool, model, switch, to}} with what to switch that one to
     (lib/flowmodels.py switch)."""
@@ -3957,7 +3954,9 @@ def refused_model(ms):
         return None
     # The one whose setting it is: a step set on its own, else its group (every step of it is refused the same).
     role = fr.role(now_on["at"])
-    to = fm.switch(stack_dirs()[0].parent, ms["tool"], ms["model"], ms.get("effort"))
+    # Only the model moves: the effort stays as that one is set, never the one Flow or its group gave this run.
+    own = fr.setting_of((settings.get("agents") or {}).get(role["id"])) or {}
+    to = fm.switch(stack_dirs()[0].parent, ms["tool"], ms["model"], own.get("effort"))
     return {"says": fm.refused_words(ms["tool"], role["id"], ms["model"]),
             "model": {"role": role["id"], "label": role["label"], "tool": ms["tool"], "model": ms["model"],
                       "switch": to["spec"], "to": to["words"]}}
@@ -5922,7 +5921,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     name, native = (choice.runner, None) if first else session_owner(t, session_id)
     if name != choice.runner:
         # The person chose another tool since this conversation started: it carries on where it lives.
-        choice = fr.Choice(runner=name, model=None, effort=None, role=choice["role"])
+        choice = fr.Choice(runner=name, model=None, effort=fr.effort_for(CONFIG, choice["role"], name), role=choice["role"])
     r = fr.runner(name)
     claude = name == "claude"
     card = getattr(t, "dir", None) is not None
@@ -11862,11 +11861,11 @@ def cmd_discuss(t, args):
         accept_wording_edit(t)
     plan_before, fixing = t.plan_hash(), (set() if review else fixes_to_make(t))
     if st.get("session_id") and not args.new:
-        interactive(t, base + terminal_session(t, st["session_id"], discuss_resume_message(t, left, fixes, words)))
+        interactive(t, base + terminal_session(t, st["session_id"], discuss_resume_message(t, left, fixes, words)), label="discuss")
     else:
         st["session_id"] = str(uuid.uuid4())
         t.save()
-        interactive(t, base + ["--session-id", st["session_id"], "\n\n".join(lines)])
+        interactive(t, base + ["--session-id", st["session_id"], "\n\n".join(lines)], label="discuss")
     notes = merge_notes(t, staged)
     # The session's own hold on the code ends with it: the check of its edits takes the code in its own steps.
     entry.set_holds({}, "running.fixes.check")
@@ -32434,7 +32433,7 @@ def note_models(t, command, failed):
                 rejected = failure_lib().cause(signin_lib().tail_text(info["log"]), info["runner"])[0] == "model"
             run = {"role": info.get("role") or fr.role_of(info["label"]), "runner": info["runner"], "asked": info.get("asked"),
                    "model": said.model, "ok": code == 0 and not rejected, "label": info["label"],
-                   "effort": info.get("effort"), "at": info.get("at") or fr.role_of(info["label"])}
+                   "at": info.get("at") or fr.role_of(info["label"])}
             runs.append(run)
             if rejected and run["asked"] and refused is None:
                 refused = run
@@ -32444,8 +32443,7 @@ def note_models(t, command, failed):
     if not (failed and refused and t is not None and t.state):
         return None
     t.state["model_stop"] = {"command": command, "role": refused["role"], "label": refused["label"],
-                             "tool": refused["runner"], "model": refused["asked"], "effort": refused["effort"],
-                             "at": now()}
+                             "tool": refused["runner"], "model": refused["asked"], "at": now()}
     t.save()
     return refused
 
@@ -33547,8 +33545,10 @@ def agent_session(skill, prompt, workdir, label):
     backup = ops().backup_private_folder(CONFIG_DIR, label)
     env = dict(os.environ, FLOW_WORKTREE=str(CONFIG_DIR), FLOW_TASK_DIR=str(workdir))
     body = agent_body(skill, prompt, backup)
-    cmd = [CLAUDE, "--dangerously-skip-permissions", "--settings", guard_settings(), "--session-id",
-           str(uuid.uuid4()), body]
+    fr = runners_lib()
+    choice = fr.resolve(CONFIG, "repair")
+    cmd = on_model([CLAUDE, "--dangerously-skip-permissions", "--settings", guard_settings(), "--session-id",
+                    str(uuid.uuid4()), body], choice if choice.runner == "claude" else fr.fallback(CONFIG, "repair", ("terminal",)))
     print("$ claude ... (%s)" % skill)
     return subprocess.call(cmd, cwd=str(workdir), env=env)
 
@@ -35318,9 +35318,10 @@ Which AI runs each part of Flow's work on this machine (design.md section 33). T
 default, which does the work (build: planning and building; testing; chat; setup: setup and repairs); code_review,
 which checks it (plan_review; review_lanes: every review lane and the check of what they find; walkthrough_check;
 second_look: one more look at bugs, by another model than the one that checks); and writeups, the small jobs
-(walkthrough; drafts; small_checks). Each is {"runner": "claude"|"codex"|"gemini", "model": ..., "effort": ...}. A step
-left unset follows its group. A group left unset is Flow's pick: the work on your main tool, the checks on another tool
-than the one that builds where there is one, the small jobs on a light model. A choice reaches its own group only.
+(walkthrough; drafts; small_checks). Each is {"runner": "claude"|"codex"|"gemini", "model": ..., "effort": ...}, or only
+{"effort": ...}, which leaves the model as it is. A step left unset follows its group, and one with only a model takes
+its group's effort. A group left unset is Flow's pick: the work on your main tool, the checks on another tool than the
+one that builds where there is one, the small jobs on a light model. A choice reaches its own group only.
 
 `set` takes {"roles": {"<id>": {...} | null}, "tools": ["claude", "codex", ...]}: null puts a step back to its group,
 or a group back to Flow's pick; second_look also takes {"runner": "off"}. "tools" says which AI tools you use (setup and

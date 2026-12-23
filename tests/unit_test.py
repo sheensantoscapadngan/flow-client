@@ -895,17 +895,18 @@ require(process.argv[1])({ page }).then(() => page.ariaSnapshot({ mode: 'ai' }))
 def claude_models_test():
     print("== Claude model per stage")
     flow = load_flow()
-    flow.CONFIG["claude_models"] = {"doc-": {"model": "sonnet"}, "doc-revise-": {"model": "haiku"},
-                                    "confirm-findings": {"model": "opus", "effort": "high"}}
-    args = flow.claude_model_args
+    models = {"doc-": {"model": "sonnet"}, "doc-revise-": {"model": "haiku"}, "confirm-findings": {"model": "opus", "effort": "high"}}
+
+    def args(label, given=models):
+        c = flow.runners_lib().resolve({"agent_tools": ["claude"], "claude_models": given}, label, here=("claude",))
+        return flow.on_model([flow.CLAUDE], c)[1:]
     check(args("doc-chapter-2") == ["--model", "sonnet"], "a label takes the entry it starts with")
     check(args("doc-revise-G1") == ["--model", "haiku"], "the longest matching entry wins")
     check(args("confirm-findings-retry") == ["--model", "opus", "--effort", "high"], "effort is passed with the model")
     check(args("confirm-findings@sdk") == ["--model", "opus", "--effort", "high"],
           "a linked repo's @name does not change the entry")
     check(args("review-bugs") == [], "a stage with no entry keeps the default model")
-    flow.CONFIG.pop("claude_models")
-    check(args("doc-flows") == [], "no claude_models passes no flags")
+    check(args("doc-flows", {}) == [], "no claude_models passes no flags")
 
 
 def rework_test():

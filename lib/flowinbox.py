@@ -811,24 +811,9 @@ def underneath(paths, parsed):
     return {a: {"changed": bool(found[a]), "what": found[a]} for a in AREAS}
 
 
-def model_args(config_dir=None, label="glance-pr"):
-    """--model and --effort for the glance, from `claude_models` (config.defaults.json, then the user's config.json),
-    matched as bin/flow matches a stage's label."""
-    models = {}
-    for f in (DEFAULTS, Path(config_dir) / "config.json" if config_dir else None):
-        try:
-            models.update(json.loads(Path(f).read_text()).get("claude_models") or {}) if f else None
-        except (OSError, ValueError, AttributeError):
-            pass
-    key = label if label in models else max((k for k in models if label.startswith(k)), key=len, default=None)
-    spec = models.get(key) or {}
-    return (["--model", spec["model"]] if spec.get("model") else []) + (
-        ["--effort", spec["effort"]] if spec.get("effort") else [])
-
-
-def glance_runner(config_dir=None):
-    """The tool the glance runs on when the person chose one other than Claude for it (lib/flowrunners.py, the
-    glance being a Default step), with its model; None for Claude, which runs as it always has."""
+def glance_choice(config_dir=None):
+    """The tool, model and effort the glance runs on, by the one rule every step follows (lib/flowrunners.py resolve),
+    from the settings as bin/flow layers them."""
     settings = {}
     for f in (DEFAULTS,) + ((Path(config_dir) / "config.json", Path(config_dir) / "machine.json") if config_dir else ()):
         try:
@@ -836,13 +821,16 @@ def glance_runner(config_dir=None):
             settings.update(data if isinstance(data, dict) else {})
         except (OSError, ValueError):
             pass
+    return runners().resolve(settings, "glance-pr")
+
+
+def runners():
     import sys
     lib = str(Path(__file__).resolve().parent)
     if lib not in sys.path:
         sys.path.insert(0, lib)
     import flowrunners
-    choice = flowrunners.resolve(settings, "glance-pr")
-    return None if choice.runner == "claude" else choice
+    return flowrunners
 
 
 def agent_answer(text):
@@ -960,22 +948,21 @@ class Glances:
                   "underneath). Its diff: %s%s. Your final message ends with the JSON block the skill describes."
                   % (SKILL, work / "pr.json", work / "pr.diff",
                      " (cut at %d bytes)" % DIFF_MAX if truncated else " (unavailable: %s)" % error if error else ""))
-        choice = glance_runner(self.config_dir)
-        if choice is None:
+        choice, fr = glance_choice(self.config_dir), runners()
+        if choice.runner == "claude":
             # The PR's text is someone else's words, read before anyone looked at it: the run gets the three tools
             # that read files and no MCP server (the person's own connect to mail, chat and trackers, a way out for
             # what an injected instruction finds on disk).
-            cmd = [self.claude, "-p"] + model_args(self.config_dir) + [
+            cmd = [self.claude, "-p"] + fr.runner("claude").model_args(fr.Run("", work, model=choice["model"], effort=choice["effort"])) + [
                 "--tools", "Read,Grep,Glob", "--strict-mcp-config", "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task",
                 "--dangerously-skip-permissions", "--output-format", "text", prompt]
             stdin, env, answer_file = None, None, None
         else:
-            # Another tool (the person's Default role, lib/flowrunners.py), read-only, its final message kept in a file.
-            import flowrunners
+            # Another tool, read-only, its final message kept in a file.
             answer_file = work / "answer.md"
             if answer_file.exists():
                 answer_file.unlink()
-            command = flowrunners.runner(choice.runner).command(flowrunners.Run(
+            command = fr.runner(choice.runner).command(fr.Run(
                 prompt, work, model=choice["model"], effort=choice["effort"], mode="result", out_file=answer_file,
                 read_only=True, scratch=work))
             cmd, stdin, env = command.argv, command.stdin, dict(os.environ, **command.env)
@@ -984,7 +971,7 @@ class Glances:
                                input=stdin, env=env, **({} if stdin is not None else {"stdin": subprocess.DEVNULL}))
         except FileNotFoundError:
             raise InboxError(502, "%s is not installed on this machine." % (
-                "Claude" if choice is None else flowrunners.runner(choice.runner).title), "no_claude")
+                fr.runner(choice.runner).title), "no_claude")
         except subprocess.TimeoutExpired:
             raise InboxError(504, "Reading the diff took longer than %d seconds." % GLANCE_TIMEOUT, "timeout")
         said = r.stdout if answer_file is None else (answer_file.read_text() if answer_file.exists() else "")

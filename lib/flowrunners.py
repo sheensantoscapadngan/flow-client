@@ -8,10 +8,11 @@ Groups and steps. Which model a step needs follows from the kind of work it is, 
 - "Small jobs" (`writeups`): write-ups, summaries, wording. A light model: they run often, and what matters in them is
   checked by the second group.
 
-A person picks a tool and a model per group, and may set a single step on its own, in machine.json's "agents":
+A person picks a tool and a model per group, and an effort, and may set a single step on its own, in machine.json's
+"agents":
 
-    "agents": {"default": {"runner": "claude", "model": "opus"},
-               "code_review": {"runner": "codex"},
+    "agents": {"default": {"runner": "claude", "model": "opus", "effort": "high"},
+               "code_review": {"effort": "high"},
                "writeups": {"runner": "claude", "model": "sonnet"},
                "plan_review": {"runner": "claude", "model": "fable", "effort": "high"},
                "second_look": {"runner": "off"},
@@ -32,8 +33,8 @@ What runs a step, one rule (resolve): what the step is set to, else what its gro
 choice reaches its own group and nothing else, whatever it is: the work on the strongest model leaves the small jobs on
 a light one. What was chosen is what runs: a choice with no model is the tool's own default. Flow's picks:
 
-- The work: the primary tool, on its own default model. Testing runs at medium effort at most, wherever its model
-  comes from: it mostly drives the browser and records what it sees.
+- The work: the primary tool, on its own default model. Testing runs at medium effort at most: it mostly drives the
+  browser and records what it sees.
 - Checks: a tool set up here other than the one that builds (Codex, else Gemini CLI, else Claude Code), else that same
   tool. On Claude, the model `claude_models` in the settings names for the step (the plan review's is Fable), else the
   work's own when the work is on that tool.
@@ -44,8 +45,11 @@ a light one. What was chosen is what runs: a choice with no model is the tool's 
   what already checks, it isn't another look, so Flow's pick runs; "off", or nothing else to run it: resolve says None,
   and the review skips that lane, saying why.
 
-An effort left out is Flow's for the step (`claude_models`), else the tool's own. `codex_model`, `codex_effort`,
-`codex_fix_effort` and `gemini_model` fill in what a choice leaves out on those tools.
+The effort is a choice of its own, by the same rule (effort_for): what the step is set to, else what its group is set
+to, else Flow's for the step (`claude_models`; Codex's `codex_effort`, and `codex_fix_effort` for a review of fixes),
+else the tool's own. So a setting may name only an effort ({"effort": "high"}): it never changes which model runs, and a
+step moved to another model keeps its group's effort. One the tool doesn't take counts as not set. Testing runs at
+medium at the most unless it is set on its own. `codex_model` and `gemini_model` fill in a model left out on those tools.
 
 Runners. Each tool is an adapter (Runner below) that builds the command for one run, turns what the tool prints
 into Flow's events (Claude Code's stream-json shape, which the app and the terminal already read), names the
@@ -81,7 +85,7 @@ TOOLS = ("claude", "codex", "gemini")
 # The groups, each followed by its steps, in the order the Models section shows them. `stages`: the label prefixes a step
 # covers (the longest prefix across every step wins, so "plan-review" is Plan review though "plan" is Planning and
 # building); a label none covers is the work's. `pick`: the label whose model stands for a group's own row. `effort`:
-# the most a step runs at while it follows its group. `needs`: capabilities its steps may need. `second`: the second
+# the most a step runs at unless its own effort is set. `needs`: capabilities its steps may need. `second`: the second
 # look, which runs on another model than its group's, and can be off.
 ROLES = [
     {"id": "default", "label": "Does the work", "hint": "Plans, builds, fixes, tests, and chats with you.",
@@ -223,10 +227,35 @@ def reviewer_tool(tools, built_on):
 
 
 def spec_of(value):
-    """A role's setting as {runner, model, effort}, or None when it is unset or not one Flow knows."""
+    """The tool and model a role is set to, as {runner, model, effort}, or None when it names none Flow knows."""
     if not isinstance(value, dict) or value.get("runner") not in TOOLS:
         return None
     return {"runner": value["runner"], "model": value.get("model") or None, "effort": value.get("effort") or None}
+
+
+def setting_of(value):
+    """A role's whole setting as {runner, model, effort}: a tool and model, an effort, or both (`runner` None where only
+    an effort is set); None when it is unset."""
+    if spec_of(value):
+        return spec_of(value)
+    if isinstance(value, dict) and value.get("effort") and not value.get("runner"):
+        return {"runner": None, "model": None, "effort": value["effort"]}
+    return None
+
+
+def effort_for(settings, rid, tool, flows=None):
+    """The effort a step runs at on `tool` (the rule in the module docstring): its own, else its group's, else `flows`,
+    Flow's for the step (None: the tool's own); the last two at the step's most (ROLES `effort`)."""
+    agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
+
+    def said(x):
+        effort = (setting_of(agents.get(x)) or {}).get("effort")
+        return effort if effort in runner(tool).efforts else None
+
+    if rid != group_of(rid) and said(rid):
+        return said(rid)
+    effort, most = said(group_of(rid)) or flows, role(rid).get("effort")
+    return lower(effort, most, tool) if most else effort
 
 
 def longest(mapping, label):
@@ -253,6 +282,12 @@ class Choice(dict):
         return self["runner"]
 
 
+def work_on(agents, tools, tool):
+    """What the work is set to (setting_of), for a check that runs on the same `tool`; None where it is on another."""
+    work = setting_of(agents.get("default"))
+    return work if work and (work["runner"] or primary_tool(tools)) == tool else None
+
+
 def group_spec(agents, gid, tools):
     """(spec, source) for a group by the rule in the module docstring. Flow's pick names only the tool; `base` on it is
     the work's own spec, when the model may come from there (resolve)."""
@@ -262,7 +297,7 @@ def group_spec(agents, gid, tools):
     work = spec_of(agents.get("default"))
     if gid == "code_review":
         name = reviewer_tool(tools, (spec_of(agents.get("build")) or work or {"runner": primary_tool(tools)})["runner"])
-        return dict(on(name), base=work if work and work["runner"] == name else None), "flow"
+        return dict(on(name), base=work_on(agents, tools, name)), "flow"
     return on(work["runner"] if work else primary_tool(tools)), "flow"
 
 
@@ -282,8 +317,7 @@ def second_spec(agents, tools, here):
         return own, "role"
     other = next((t for t in usable if t != checks["runner"]), None)
     if other:
-        work = spec_of(agents.get("default"))
-        return dict(on(other), base=work if work and work["runner"] == other else None), "flow"
+        return dict(on(other), base=work_on(agents, tools, other)), "flow"
     if checks["runner"] not in usable:
         return None
     another = next((m for m in runner(checks["runner"]).second_models if m not in (model or "")), None)
@@ -323,29 +357,26 @@ def resolve(settings, label, second=False, fix_review=False, legacy_models=True,
     if picked is None:
         return None
     spec, source = picked
-    model, effort = spec["model"], spec["effort"]
+    model, base = spec["model"], spec.get("base") or {}
     at = {"stage": rid, "role": rid}.get(source, group_of(rid))
+    # `flows`: Flow's effort for the step, where neither it nor its group is set to one.
+    flows = None
     if spec["runner"] == "claude":
         pick = (longest(settings.get("claude_models") or {}, label) or {}) if legacy_models else {}
-        base = spec.get("base") or {}
+        flows = pick.get("effort") if pick else base.get("effort")
         if source == "flow":
             at = rid if model or pick.get("model") else "default" if base.get("model") else at
             model = model or pick.get("model") or base.get("model")
-            effort = pick.get("effort") if pick else base.get("effort")
         elif source == "stage":
             model = model or pick.get("model")
-        effort = effort or pick.get("effort")
     elif spec["runner"] == "codex":
-        base = spec.get("base") or {}
         at = "default" if base.get("model") else at
         model = model or base.get("model") or settings.get("codex_model")
-        effort = (fix_review and settings.get("codex_fix_effort")) or effort or base.get("effort") or settings.get("codex_effort")
+        flows = (fix_review and settings.get("codex_fix_effort")) or base.get("effort") or settings.get("codex_effort")
     elif spec["runner"] == "gemini":
-        base = spec.get("base") or {}
         at = "default" if base.get("model") else at
         model = model or base.get("model") or settings.get("gemini_model")
-    if source in ("group", "flow") and role(rid).get("effort"):
-        effort = lower(effort, role(rid)["effort"], spec["runner"])
+    effort = (spec["effort"] or flows) if source == "stage" else effort_for(settings, rid, spec["runner"], flows)
     return Choice(runner=spec["runner"], model=model or None, effort=effort or None, role=rid, source=source, at=at)
 
 
@@ -355,8 +386,8 @@ def fallback(settings, label, needs):
     for name in [primary_tool(tools)] + [t for t in PRIMARY_ORDER if t in tools] + ["claude"]:
         if all(runner(name).can(n) for n in needs):
             legacy = longest(settings.get("claude_models") or {}, label) or {} if name == "claude" else {}
-            return Choice(runner=name, model=legacy.get("model"), effort=legacy.get("effort"), role=role_of(label),
-                          source="fallback", at=role_of(label))
+            return Choice(runner=name, model=legacy.get("model"), role=role_of(label), source="fallback", at=role_of(label),
+                          effort=effort_for(settings, role_of(label), name, legacy.get("effort")))
     return None
 
 
@@ -984,7 +1015,7 @@ def view(settings, tools_status):
     rows = []
     for r in ROLES:
         row = {"id": r["id"], "group": r.get("group"), "label": r["label"], "hint": r["hint"],
-               "set": spec_of(agents.get(r["id"])), "effective": runs(r, agents),
+               "set": setting_of(agents.get(r["id"])), "effective": runs(r, agents),
                "pick": runs(r, {k: v for k, v in agents.items() if k != r["id"]}),
                "warnings": {t: warnings(r["id"], t) for t in TOOLS},
                # An app from before the groups reads these.
@@ -998,8 +1029,9 @@ def view(settings, tools_status):
 
 
 def apply_patch(agents, patch):
-    """`agents` with a patch from the Models section: {id: {runner, model, effort} | null}, null for a step or a group
-    back to what it follows; the second look also takes {runner: "off"}."""
+    """`agents` with a patch from the Models section: {id: {runner, model, effort} | {effort} | null}, only an effort
+    where the model stays what it is, null for a step or a group back to what it follows; the second look also takes
+    {runner: "off"}."""
     out = dict(agents or {})
     for rid, value in (patch or {}).items():
         if rid not in ROLE_IDS:
@@ -1010,12 +1042,13 @@ def apply_patch(agents, patch):
         if role(rid).get("second") and isinstance(value, dict) and value.get("runner") == "off":
             out[rid] = {"runner": "off"}
             continue
-        spec = spec_of(value)
+        spec = setting_of(value)
         if not spec:
-            raise ValueError("%s needs a runner: one of %s" % (rid, ", ".join(TOOLS)))
-        tool = runner(spec["runner"])
-        if spec["effort"] and spec["effort"] not in tool.efforts:
-            raise ValueError("%s takes no effort %r" % (tool.title, spec["effort"]))
+            raise ValueError("%s needs a runner (one of %s) or an effort" % (rid, ", ".join(TOOLS)))
+        on_tools = [runner(spec["runner"])] if spec["runner"] else [runner(t) for t in TOOLS]
+        if spec["effort"] and not any(spec["effort"] in t.efforts for t in on_tools):
+            raise ValueError("%s takes no effort %r" % (on_tools[0].title, spec["effort"]) if spec["runner"]
+                             else "no tool takes the effort %r" % spec["effort"])
         out[rid] = {k: v for k, v in spec.items() if v}
     return out
 

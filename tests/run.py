@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -12855,6 +12856,84 @@ def agents_test():
             os.remove(machine)
 
 
+def chosen_everywhere_test():
+    print("== Models: in a whole build and a whole review, every command runs on the model and effort its row says")
+    agents = {"default": {"runner": "claude", "model": "m-work", "effort": "high"}, "chat": {"effort": "low"},
+              "code_review": {"effort": "xhigh"}, "plan_review": {"runner": "claude", "model": "m-plan"},
+              "writeups": {"runner": "claude", "model": "m-small", "effort": "low"}}
+    # The checks are left on the tool Flow gives them, whose own setting here names its model: only the effort is theirs.
+    own = json.load(open(os.path.join(HERE, "fixtures", "config.json")))["codex_model"]
+    want = {"build": ("claude", "m-work", "high"), "testing": ("claude", "m-work", "medium"), "chat": ("claude", "m-work", "low"),
+            "plan_review": ("claude", "m-plan", "xhigh"), "review_lanes": ("codex", own, "xhigh"),
+            "walkthrough_check": ("codex", own, "xhigh"), "second_look": ("claude", "m-work", "xhigh"),
+            "walkthrough": ("claude", "m-small", "low"), "drafts": ("claude", "m-small", "low"), "small_checks": ("claude", "m-small", "low")}
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowrunners as fr
+    seen, wrong = {}, []
+
+    def says(head):
+        words = shlex.split(head.lstrip("$ "))
+        tool = "claude" if words[0].endswith("/claude") else "codex"
+        after = lambda flag: words[words.index(flag) + 1] if flag in words else None  # noqa: E731
+        effort = after("--effort") if tool == "claude" else next(
+            (w.split("=", 1)[1].strip('"') for w in words if w.startswith("model_reasoning_effort=")), None)
+        return tool, after("--model") or after("-m"), effort
+
+    def read(e):
+        for folder, _, files in os.walk(e.work):
+            for f in files:
+                head = open(os.path.join(folder, f), errors="replace").readline().rstrip("\n") if f.endswith(".log") else ""
+                if not re.match(r"\$ \S*/(claude|codex) ", head):
+                    continue
+                label = re.sub(r"-\d{8}.*|-2\d{3}.*", "", f[:-4])
+                step, ran = fr.role_of(label), says(head)
+                seen.setdefault(step, set()).add(label)
+                if step in want and ran != want[step]:
+                    wrong.append((label, step, ran, want[step]))
+
+    def build():
+        e = Env("chosen-build")
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/calc.js", "w").write("orig\n")
+        open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+        e.git("add", ".")
+        e.commit("init")
+        e.git("checkout", "-qb", "TEST-91")
+        out = e.flow("plan", "TEST-91", env={"FAKE_PLAN_ANSWER": "yes"})
+        check("--model m-work --effort high" in out, "a session Flow opens in Terminal runs on them too")
+        e.flow("approve")
+        e.flow("run", env={"FLOW_RUN_DOC": "1"})
+        subprocess.run([FLOW, "discuss", "--turn", "--message", "why this way?"], cwd=e.repo, env=e.env, capture_output=True, text=True)
+        read(e)
+
+    def review():
+        r = Env("chosen-review")
+        r.env["FAKE_PR_BRANCH"] = "feature"
+        r.git("init", "-q", "-b", "main")
+        open(r.repo + "/calc.js", "w").write("orig\n")
+        open(r.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+        r.git("add", ".")
+        r.commit("init")
+        r.git("checkout", "-qb", "feature")
+        open(r.repo + "/calc.js", "w").write("changed\n")
+        r.commit("change")
+        r.flow("review", "--yes", "--no-triage", expect=None)
+        r.flow("triage", expect=None)
+        r.flow("comments", "--draft-only", expect=None)
+        read(r)
+
+    with machine_settings({"agents": agents}):
+        both = [threading.Thread(target=x) for x in (build, review)]
+        for x in both:
+            x.start()
+        for x in both:
+            x.join()
+    check(not wrong, "every command that ran carries its step's own (%r)" % wrong[:6])
+    left = sorted(set(want) - set(seen))
+    check(not left, "each of these steps ran at least once: %s (not seen: %s; labels: %s)"
+          % (", ".join(sorted(want)), left, {k: sorted(v) for k, v in seen.items()}))
+
+
 def update_base_test():
     print("== update-base: the base branch brought into the change's branch, conflicts resolved, pushed on confirm")
     e = Env("updatebase")
@@ -19952,7 +20031,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])

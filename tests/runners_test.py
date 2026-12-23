@@ -138,6 +138,44 @@ def steps_test():
     check(fb.runner == "claude", "a step that needs a terminal session falls back to Claude")
 
 
+def effort_test():
+    print("== resolve: the effort is a choice of its own, and never changes the model")
+    high = lambda gid, **more: {"agents": dict({gid: {"effort": "high"}}, **more)}  # noqa: E731
+    models = lambda s, here: {x: pick(s, x, here=here)[:2] for x in every if pick(s, x, here=here)}  # noqa: E731
+    every = ("plan", "implement", "test", "chat", "repair", "doc-anchor", "comment-drafts", "glance-pr", "review-bugs-codex") + CHECKS
+    for here in (BOTH, ("claude",), ("codex",)):
+        same = [g for g in ("default", "code_review", "writeups") if models(high(g), here) != models({}, here)]
+        check(not same, "an effort for a group moves no step to another model, with %s set up (%s)" % (" and ".join(here), same))
+    work, checks, small = high("default"), high("code_review"), high("writeups")
+    check(all(pick(work, x)[2] == "high" for x in ("plan", "implement", "chat", "repair")) and pick(work, "test")[2] == "medium"
+          and pick(work, "review-impact")[2] is None and pick(work, "doc-anchor")[2] == "xhigh",
+          "the work's effort: planning, building, chats and setup; testing stays at medium, and no other group moves")
+    check(all(pick(checks, x)[2] == "high" for x in CHECKS + ("review-bugs-codex",)) and pick(checks, "implement")[2] is None
+          and pick(checks, "review-lane-x", second=True) == ("claude", None, "high"),
+          "the checks' effort: every one of them, the second look on its own model too")
+    check(pick(checks, "plan-review", here=("claude",)) == ("claude", "fable", "high"),
+          "with Claude Code alone the plan review stays on Fable, at that effort")
+    check(all(pick(small, x) == ("claude", "sonnet", "high") for x in ("doc-anchor", "comment-drafts", "glance-pr", "check-decision")),
+          "the small jobs' effort: all of them, instead of the one Flow uses for each")
+    s = dict(high("code_review"), codex_effort="low", codex_fix_effort="medium")
+    check(pick(s, "review-security", fix_review=True) == ("codex", None, "high") and pick(s, "review-security")[2] == "high",
+          "an effort chosen here wins over Codex's own settings, for a review of fixes too")
+    both = {"agents": {"default": {"runner": "claude", "model": "opus", "effort": "high"}, "build": {"runner": "claude", "model": "fable"},
+                       "testing": {"effort": "xhigh"}, "chat": {"effort": "low"}}}
+    check(pick(both, "implement") == ("claude", "fable", "high"), "a step with only a model of its own keeps its group's effort")
+    check(pick(both, "test") == ("claude", "opus", "xhigh") and pick(both, "chat") == ("claude", "opus", "low"),
+          "a step with only an effort of its own keeps its group's model; testing runs at what it is set to")
+    check(pick(both, "review-impact", here=("claude",)) == ("claude", "opus", "high"), "with one tool, the checks take the work's model and effort")
+    check(pick(work, "review-impact", here=("claude",)) == ("claude", None, "high"), "and its effort where only that is set")
+    most = {"agents": {"default": {"effort": "max"}, "build": {"runner": "codex"}, "chat": {"runner": "gemini"}}}
+    check(pick(most, "plan")[2] is None and pick(most, "repair")[2] == "max" and pick(most, "chat", here=ALL)[2] is None,
+          "an effort a step's own tool doesn't take counts as not set")
+    look = {"agents": {"second_look": {"effort": "low"}, "code_review": {"effort": "high"}}}
+    check(pick(look, "review-bugs-codex") == ("claude", None, "low"), "the second look's own effort, on the model it runs on anyway")
+    fb = fr.fallback({"agent_tools": ["codex", "claude"], "agents": {"default": {"runner": "codex", "effort": "high"}}}, "plan", ("terminal",))
+    check((fb.runner, fb["effort"]) == ("claude", "high"), "a step that falls back to another tool keeps its effort")
+
+
 def at_test():
     print("== resolve: whose setting a step's model is (what to change when its tool refuses it)")
     at = lambda settings, label, **kw: fr.resolve(dict(DEFAULTS, **settings), label, here=kw.pop("here", BOTH), **kw)["at"]  # noqa: E731
@@ -208,8 +246,8 @@ def second_look_test():
     print("== the second look: another model than the one that checks")
     look = "review-bugs-codex"
     mine = {"agents": {"code_review": {"runner": "codex", "model": "gpt-x", "effort": "high"}}}
-    check(all(pick(mine, x) == ("codex", "gpt-x", "high") for x in CHECKS) and pick(mine, look) == ("claude", None, None),
-          "the checks on Codex, with their model and effort: the second look on Claude Code")
+    check(all(pick(mine, x) == ("codex", "gpt-x", "high") for x in CHECKS) and pick(mine, look) == ("claude", None, "high"),
+          "the checks on Codex, with their model and effort: the second look on Claude Code, at the same effort")
     on_claude = {"agents": {"code_review": {"runner": "claude", "model": "opus"}}}
     check(pick(on_claude, look)[0] == "codex", "the checks on Claude Code: the second look on Codex")
     lanes = {"agents": {"code_review": {"runner": "codex"}, "review_lanes": {"runner": "claude"}}}
@@ -274,6 +312,11 @@ def view_test():
           "a step set on its own also says what it would run on with its group; a group, what Flow would pick")
     check(says(rows_of({"agents": {"review_lanes": {"runner": "claude", "model": "opus"}}})["code_review"]["effective"]) == ("codex", None, None),
           "a group's row is the group's, never one of its steps' own setting")
+    only = rows_of({"agents": {"code_review": {"effort": "high"}}})
+    check(only["code_review"]["set"] == {"runner": None, "model": None, "effort": "high"} and only["plan_review"]["set"] is None
+          and says(only["code_review"]["effective"]) == ("codex", None, "high") and says(only["code_review"]["pick"]) == ("codex", None, None)
+          and says(only["plan_review"]["pick"]) == ("codex", None, "high"),
+          "an effort set on its own is said as set, with no tool or model; its steps follow it")
     off = rows_of({"agents": {"second_look": {"runner": "off"}}})["second_look"]
     check(off["off"] and off["effective"] is None and off["set"] is None and off["pick"]["runner"] == "claude",
           "the second look off says so, and what would run it")
@@ -295,12 +338,15 @@ def view_test():
 def patch_test():
     print("== a change from the Models section")
     refused = []
-    for patch in ({"build": {"runner": "gemini", "effort": "high"}}, {"nope": None}, {"build": {"runner": "off"}}, {"build": {}}):
+    for patch in ({"build": {"runner": "gemini", "effort": "high"}}, {"nope": None}, {"build": {"runner": "off"}}, {"build": {}},
+                  {"build": {"effort": "extreme"}}, {"build": {"runner": "nope", "effort": "high"}}):
         try:
             fr.apply_patch({}, patch)
         except ValueError:
             refused.append(patch)
-    check(len(refused) == 4, "an effort the tool doesn't take, an unknown id, off for anything but the second look: refused")
+    check(len(refused) == 6, "an effort the tool, or no tool, takes, an unknown id or tool, off for anything but the second look: refused")
+    check(fr.apply_patch({}, {"code_review": {"runner": None, "model": None, "effort": "high"}}) == {"code_review": {"effort": "high"}},
+          "an effort alone is kept as only that")
     check(fr.apply_patch({"build": {"runner": "codex"}}, {"build": None}) == {}
           and fr.apply_patch({}, {"plan_review": {"runner": "claude", "model": "fable"}}) == {"plan_review": {"runner": "claude", "model": "fable"}},
           "a step is set, and null puts it back to its group")
@@ -314,11 +360,11 @@ def existing_machine_test():
                       "testing": {"runner": "claude", "model": "opus", "effort": "medium"},
                       "plan_review": {"runner": "claude", "model": "fable"}, "code_review": {"runner": "codex", "effort": "high"},
                       "second_look": {"runner": "claude", "model": "opus"}, "writeups": {"runner": "claude", "model": "sonnet"}}}
-    want = {"chat": ("claude", "opus", "high"), "implement": ("claude", None, None), "test": ("claude", "opus", "medium"),
-            "plan-review": ("claude", "fable", None), "review-impact": ("codex", None, "high"), "doc-check": ("codex", None, "high"),
-            "review-bugs-codex": ("claude", "opus", None), "doc-anchor": ("claude", "sonnet", "xhigh")}
+    want = {"chat": ("claude", "opus", "high"), "implement": ("claude", None, "high"), "test": ("claude", "opus", "medium"),
+            "plan-review": ("claude", "fable", "high"), "review-impact": ("codex", None, "high"), "doc-check": ("codex", None, "high"),
+            "review-bugs-codex": ("claude", "opus", "high"), "doc-anchor": ("claude", "sonnet", "xhigh")}
     got = {k: pick(old, k) for k in want}
-    check(got == want, "all seven roles set: every step runs what it ran (%s)" % {k: v for k, v in got.items() if want[k] != v})
+    check(got == want, "all seven roles set: every step runs on what it ran on, one with no effort of its own at its group's (%s)" % {k: v for k, v in got.items() if want[k] != v})
 
 
 class RunnerContract:
@@ -513,7 +559,7 @@ def root_env_test():
 
 
 try:
-    for suite in (roles_test, nothing_set_test, groups_test, steps_test, at_test, tools_test, one_tool_test,
+    for suite in (roles_test, nothing_set_test, groups_test, steps_test, effort_test, at_test, tools_test, one_tool_test,
                   second_look_test, explicit_tools_test, view_test, patch_test, existing_machine_test, adapters_test,
                   skeleton_test, root_env_test):
         suite()

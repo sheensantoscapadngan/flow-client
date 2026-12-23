@@ -298,6 +298,7 @@ def refused_words(tool, set_on, model):
 
 def switch(state_dir, tool, model, effort=None):
     """What a step or group moves to when `tool` refused `model`: {"spec": its new setting, "words": what it is called}.
+    `effort`: the one it is set to, which it keeps.
     The model the tool says replaces it, else its family's moving name, else the tool's own default."""
     to = current(offer(state_dir, tool)["models"], model)
     title = flowrunners.runner(tool).title
@@ -325,6 +326,6 @@ def view(settings, tools_status, state_dir):
         same = bool(eff) and isinstance(ran, dict) and ran.get("runner") == eff["runner"] and \
             (ran.get("asked") or None) == eff["model"]
         row["ran"] = ran if same else None
-        to = current(offers[chosen["runner"]]["models"], chosen["model"], certain=True) if chosen else None
+        to = current(offers[chosen["runner"]]["models"], chosen["model"], certain=True) if chosen and chosen["runner"] else None
         row["newer"] = {"model": to["id"], "name": model_words(to), "resolves": to.get("resolves")} if to else None
     return out
