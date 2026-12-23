@@ -191,7 +191,17 @@ test('4. New change: a quiet line says where it runs, and a named machine can be
   await page.getByTestId('nav-build').click()
   await page.getByTestId('new').click()
   const dialog = page.getByTestId('new-card')
-  await dialog.locator('textarea').fill('Export invoices as PDF')
+  const description = dialog.locator('textarea')
+  // Empty, it says what to write and what Flow does with it, all of it in view.
+  await expect(description).toHaveAttribute('placeholder', /What should change, and why\?[^]* asks about anything unclear/)
+  expect(await description.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0)
+  await shot('new-empty')
+  // A field, not a chat: Enter is a new line, and starts nothing.
+  await description.press('a')
+  await description.press('Enter')
+  await description.press('b')
+  await expect(description).toHaveValue('a\nb')
+  await description.fill('Export invoices as PDF')
   // Flow picks the machine: the line only says where, and asks for nothing.
   await expect(dialog.getByTestId('runs-on-button')).toHaveAttribute('data-auto', 'true')
   await expect(dialog.getByTestId('runs-on-value')).toHaveText(/^Runs on /)

@@ -1469,7 +1469,8 @@ where it can; the person mostly picks.
    tracker is connected, the field says so and offers **Connect Linear** right there (paste a key inline),
    instead of sending the user to This Mac.
 4. **Notes**: what you want, in your words, required only when there is no ticket; it is the chat composer
-   (paste screenshots and files), and becomes the first planning message.
+   (paste screenshots and files), and becomes the first planning message. Empty, it says how little is enough and that
+   Flow reads the code and asks about the rest. It is a field, not a chat: Enter is a new line.
 5. **Summary line** above Start, always visible: "Creates branch `eng-123-fix-login` from `main` in
    ~/src/acme-worktrees/eng-123-fix-login". The branch name is editable by clicking it. ⌘Enter starts.
 

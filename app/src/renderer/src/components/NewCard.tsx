@@ -63,6 +63,9 @@ export function prefillNewCard(text: string) {
   saved = { repo: null, base: null, ticket: null, files: [], branch: null, others: [], ...saved, text }
 }
 
+/** What the empty description asks for: how little is enough, since planning asks for the rest. */
+const WHAT_TO_WRITE = 'What should change, and why? A sentence or two is enough.\nFlow reads the code, then asks about anything unclear before it builds.'
+
 const shortPath = (p: string, home: string) => (home && p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p)
 
 export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (req: CardRequest, title: string) => void }) {
@@ -287,9 +290,9 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
               onOpen={(f) => f.preview && setViewing({ src: f.preview, caption: f.name })} />
             {viewing && <MediaViewer zoom={viewing} onClose={() => setViewing(null)} />}
             <div className="[&_textarea]:min-h-[88px]">
-              <PromptInputTextarea inputRef={box} value={text} onChange={setText} onSubmit={() => {}} onPasteFiles={addFiles}
+              <PromptInputTextarea inputRef={box} value={text} onChange={setText} onPasteFiles={addFiles}
                 onRemoveLast={files.length ? removeLast : undefined}
-                placeholder={ticket ? 'Add notes (optional)' : 'Describe the change'} />
+                placeholder={ticket ? 'Anything the ticket leaves out (optional)' : WHAT_TO_WRITE} />
             </div>
             <PromptInputFooter>
               <PromptInputAddFiles onFiles={addFiles} />

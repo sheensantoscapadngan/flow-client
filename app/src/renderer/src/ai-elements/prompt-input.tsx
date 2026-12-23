@@ -67,7 +67,8 @@ export function PromptInputAttachments({ files, onRemove, onOpen, className }: {
 export function PromptInputTextarea({ value, onChange, onSubmit, onStop, onPasteFiles, onPasteText, onRemoveLast, onFocus, placeholder, disabled, busy, inputRef }: {
   value: string
   onChange: (v: string) => void
-  onSubmit: () => void
+  /** Enter sends; without it the box is a field in a form, where Enter is a new line. */
+  onSubmit?: () => void
   onStop?: () => void
   onPasteFiles: (files: File[]) => void
   /** Text was pasted; true when the host took it, and nothing goes in the box. */
@@ -81,7 +82,7 @@ export function PromptInputTextarea({ value, onChange, onSubmit, onStop, onPaste
   inputRef?: React.Ref<HTMLTextAreaElement>
 }) {
   const keyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (onSubmit && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       onSubmit()
     } else if (e.key === 'Escape' && busy && onStop) {
