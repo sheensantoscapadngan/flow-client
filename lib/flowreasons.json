@@ -79,6 +79,7 @@
   "failed.stopped": {"fields": [], "terminal": "Stopped."},
   "failed.push_refused": {"fields": ["why", "forge"], "terminal": "The branch could not be pushed; fix that, then try again."},
   "failed.threads_unread": {"fields": ["why"], "terminal": "The pull request's review comments could not be read just now; try again."},
+  "failed.repo_unread": {"fields": ["why", "repo", "pr", "branch"], "terminal": "The code could not be read just now; check the link, then try again."},
   "failed.queue_started": {"fields": [], "terminal": "It already started, so it can't be cancelled from the queue."},
   "failed.queue_gone": {"fields": [], "terminal": "It isn't in the queue any more."},
   "failed.engine": {"fields": [], "terminal": "Flow couldn't do that. Try again."},

@@ -64,12 +64,14 @@ export function PromptInputAttachments({ files, onRemove, onOpen, className }: {
   )
 }
 
-export function PromptInputTextarea({ value, onChange, onSubmit, onStop, onPasteFiles, onRemoveLast, onFocus, placeholder, disabled, busy, inputRef }: {
+export function PromptInputTextarea({ value, onChange, onSubmit, onStop, onPasteFiles, onPasteText, onRemoveLast, onFocus, placeholder, disabled, busy, inputRef }: {
   value: string
   onChange: (v: string) => void
   onSubmit: () => void
   onStop?: () => void
   onPasteFiles: (files: File[]) => void
+  /** Text was pasted; true when the host took it, and nothing goes in the box. */
+  onPasteText?: (text: string) => boolean
   onRemoveLast?: () => void
   /** The box took focus: the person is about to write. */
   onFocus?: () => void
@@ -104,7 +106,7 @@ export function PromptInputTextarea({ value, onChange, onSubmit, onStop, onPaste
         if (files.length) {
           e.preventDefault()
           onPasteFiles(files)
-        }
+        } else if (onPasteText?.(e.clipboardData.getData('text/plain'))) e.preventDefault()
       }}
       className="composer-input block max-h-[200px] min-h-[44px] w-full resize-none border-0 bg-transparent px-3.5 pt-3 pb-1 text-[13px] leading-[1.5] text-text outline-none placeholder:text-faint disabled:cursor-not-allowed"
       data-testid="composer-input"

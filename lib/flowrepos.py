@@ -782,19 +782,17 @@ def clone_url(owner, name):
     return https_clone_url(owner, name)
 
 
-def signed_in(url):
-    """git's options to read `url` over https with gh's sign-in when git has none of its own, as `gh auth setup-git`
-    would set up."""
+def signed_in():
+    """git's options to read GitHub over https with gh's sign-in when git has none of its own, as `gh auth setup-git`
+    would set up. They say nothing to any other host, or over ssh."""
     exe = gh_path()
-    if not exe or not url.startswith("https://github.com/"):
-        return []
-    return ["-c", "credential.https://github.com.helper=!%s auth git-credential" % shlex.quote(exe)]
+    return [] if not exe else ["-c", "credential.https://github.com.helper=!%s auth git-credential" % shlex.quote(exe)]
 
 
 def remote_heads(url, cwd=None):
     """(default branch or None, [(branch, commit)]) from one `git ls-remote`, every branch however many there are; None
     when it fails."""
-    r = git(signed_in(url) + ["ls-remote", "--symref", url, "HEAD", "refs/heads/*"], cwd, timeout=60)
+    r = git(signed_in() + ["ls-remote", "--symref", url, "HEAD", "refs/heads/*"], cwd, timeout=60)
     if r.returncode != 0:
         return None
     default, heads = None, []
@@ -1084,7 +1082,7 @@ def clone(repo, base=None, config=None):
     if tmp.exists():
         shutil.rmtree(str(tmp), ignore_errors=True)
     url = clone_url(owner, name)
-    args = ["git"] + signed_in(url) + ["clone", "--progress", "--filter=blob:none", "--", url, str(tmp)]
+    args = ["git"] + signed_in() + ["clone", "--progress", "--filter=blob:none", "--", url, str(tmp)]
     yield {"phase": "starting", "message": "Cloning %s/%s into %s" % (owner, name, target)}
     proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                             env=env())

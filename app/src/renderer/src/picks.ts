@@ -72,6 +72,19 @@ export async function prefetchPicks(): Promise<void> {
 /** The repository New change opens with, from what is known now. */
 export const startingRepo = (): Repo | null => firstRepo(repoLists.get('').value ?? null, pickedLast.get(LAST).value)
 
+/** The repository a link names (owner/name), as known now: its checkout here before GitHub's own entry for it, since
+ * only one that is nowhere here is cloned. */
+export function repoNamed(github: string): Repo | undefined {
+  const all = ['', github].flatMap((q) => reposOf(repoLists.get(q).value ?? null)).filter((r) => r.github?.toLowerCase() === github.toLowerCase())
+  return all.find((r) => r.path) ?? all[0]
+}
+
+/** The same, once Flow has looked for it. */
+export async function lookUp(github: string): Promise<Repo | undefined> {
+  await repoLists.refresh(github)
+  return repoNamed(github)
+}
+
 /** A change was started from these rows: the next one opens with its repository and bases (the app's main process
  * remembers the same, main/index.ts create-card). */
 export function pickedNow(rows: RepoEntry[]): void {

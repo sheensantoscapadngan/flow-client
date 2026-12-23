@@ -4,7 +4,7 @@
 // the one quiet button. What the pickers list comes from the one store (renderer/src/picks.ts), as their sections do
 // here for every dialog that picks a repository or a base.
 import { CloudDownload, FolderGit2, GitBranch, Plus, X } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 import type { RepoEntry } from '../../../shared/multi'
 import { branchRows, listNote, refOf, reposOf } from '../../../shared/picks'
 import { githubName, matches, whereRepo, type Branches, type Repo, type RepoSearch } from '../../../shared/repos'
@@ -84,45 +84,39 @@ export function RepoValue({ repo, testid = 'repo-value' }: { repo: Repo; testid?
  * The rows after the card's own repository, and "Add another repository". `taken` are the keys already chosen
  * elsewhere (the card's own repository), so no repository is picked twice.
  */
-export function RepoList({ entries, onChange, taken, disabled, max = MAX_REPOS, bases = true, side }: {
+export function RepoList({ entries, onChange, taken, disabled, note }: {
   entries: RepoEntry[]
   onChange: (entries: RepoEntry[]) => void
   taken: string[]
   disabled?: boolean
-  /** How many repositories in all, the first row's included (a chat takes three). */
-  max?: number
-  /** Each row picks its base branch (a change); a chat has none, and picks the branch it reads with `side`. */
-  bases?: boolean
-  /** Beside each row's repository, in place of the base branch: a chat's branch picker (`n` is the row's number). */
-  side?: (entry: RepoEntry, onChange: (e: RepoEntry) => void, n: number) => ReactNode
+  /** A base that is not on GitHub any more, on the last line: said there, no row moves when GitHub answers. */
+  note?: string | null
 }) {
   const set = (i: number, e: RepoEntry | null) => onChange(e ? entries.map((x, j) => (j === i ? e : x)) : entries.filter((_, j) => j !== i))
   const keys = (except: number) => new Set([...taken, ...entries.filter((_, j) => j !== except).map((x) => x.repo?.key).filter((k): k is string => Boolean(k))])
-  const room = taken.length + entries.length < max
+  const room = taken.length + entries.length < MAX_REPOS
   return (
     <div className="flex flex-col gap-2" data-testid="repo-rows">
       {entries.map((e, i) => (
-        <RepoRow key={i} n={i + 2} entry={e} taken={keys(i)} disabled={disabled} bases={bases} onChange={(x) => set(i, x)} onRemove={() => set(i, null)}
-          side={side && side(e, (x) => set(i, x), i + 2)} />
+        <RepoRow key={i} n={i + 2} entry={e} taken={keys(i)} disabled={disabled} onChange={(x) => set(i, x)} onRemove={() => set(i, null)} />
       ))}
-      {room && (
-        <div>
-          <Button variant="ghost" size="sm" className="-ml-2 h-7 gap-1.5 px-2 text-[12px] font-normal text-muted hover:text-text" disabled={disabled}
+      <div className="flex h-7 min-w-0 items-center gap-2">
+        {room && (
+          <Button variant="ghost" size="sm" className="-ml-2 h-7 flex-none gap-1.5 px-2 text-[12px] font-normal text-muted hover:text-text" disabled={disabled}
             onClick={() => onChange([...entries, { repo: null, base: null }])} data-testid="add-repo">
             <Plus className="size-3.5" aria-hidden />
             Add another repository
           </Button>
-        </div>
-      )}
+        )}
+        {note && <span className="ml-auto min-w-0 truncate text-[12px] text-needs" title={note} data-testid="base-note">{note}</span>}
+      </div>
     </div>
   )
 }
 
 /** One more repository: the same picker and base branch as the card's own, and a way to take it out again. */
-function RepoRow({ n, entry, onChange, onRemove, taken, disabled, bases, side }: {
+function RepoRow({ n, entry, onChange, onRemove, taken, disabled }: {
   n: number
-  bases: boolean
-  side?: ReactNode
   entry: RepoEntry
   onChange: (e: RepoEntry) => void
   onRemove: () => void
@@ -134,23 +128,21 @@ function RepoRow({ n, entry, onChange, onRemove, taken, disabled, bases, side }:
   useCurrent(entry.repo, search, (repo) => onChange({ ...entry, repo }))
   const sections = useMemo(() => repoSections(search, query, home, { taken, reading }), [search, query, home, taken, reading])
   const [branchQuery, setBranchQuery] = useState('')
-  const branches = useBranches(bases ? refOf(entry.repo) : '')
+  const branches = useBranches(refOf(entry.repo))
   const ofBase = useMemo(() => branchSections(branches.list, branchQuery, branches.reading), [branches.list, branchQuery, branches.reading])
   const [{ base }] = useBases([entry])
-  const value: ReactNode = entry.repo && <RepoValue repo={entry.repo} testid="extra-repo-value" />
   return (
     <div className="flex min-w-0 items-center gap-2" data-testid="repo-row">
       <Picker label={`Repository ${n}`} testid="extra-repo" placeholder="Search repositories or paste a GitHub link" className="min-w-0 flex-1"
-        value={value} query={query} onQuery={setQuery} sections={sections} loading={reading} empty="No repositories match" disabled={disabled}
+        value={entry.repo && <RepoValue repo={entry.repo} testid="extra-repo-value" />} query={query} onQuery={setQuery} sections={sections} loading={reading} empty="No repositories match" disabled={disabled}
         onPick={(key) => {
           const r = reposOf(search).find((x) => x.key === key)
           if (r && r.key !== entry.repo?.key) onChange({ repo: r, base: null })
         }} />
-      {bases && <Picker label={`Base branch ${n}`} testid="extra-base" placeholder="Search branches" className="w-[180px] flex-none" disabled={disabled || !entry.repo}
+      <Picker label={`Base branch ${n}`} testid="extra-base" placeholder="Search branches" className="w-[180px] flex-none" disabled={disabled || !entry.repo}
         value={base && <><GitBranch className="size-3.5 flex-none text-muted" /><span className="truncate" data-testid="extra-base-value">{base}</span></>}
         query={branchQuery} onQuery={setBranchQuery} sections={ofBase} onPick={(b) => onChange({ ...entry, base: b })}
-        loading={branches.reading} empty="No branches match" />}
-      {side}
+        loading={branches.reading} empty="No branches match" />
       <Button variant="ghost" size="sm" className="size-8 flex-none p-0 text-muted hover:text-text" aria-label={`Remove repository ${n}`} title="Remove"
         onClick={onRemove} disabled={disabled} data-testid="remove-repo">
         <X className="size-3.5" aria-hidden />
