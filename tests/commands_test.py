@@ -7,6 +7,7 @@ and while one runs, stopped, and ending otherwise than when the test ran. tests/
 replay` the same way on a card."""
 import json
 import os
+import shlex
 import shutil
 import signal
 import sys
@@ -258,6 +259,10 @@ def offer_test():
     check(why == {"T1": None, "T2": fc.HIDDEN, "T3": fc.INPUT, "T4": fc.FOLDER_GONE, "T5": fc.SCRIPT_GONE,
                   "T6": fc.NO_COMMANDS, "T7": fc.HIDDEN, "T8": None, "T9": None},
           "each that can't be says why: a credential, piped input, its folder, its script, nothing kept (%s)" % why)
+    argvs = [["shop"], ["shop", ""], ["shop", "it's", "a \"b\" c", "x\ny", "back\\slash", "--to=é", "$HOME", "'", "''", " "]]
+    check([fc._words(shlex.join(a)) for a in argvs] == argvs and fc._words("shop 'cut") is None and fc._words(" ") is None,
+          "an older recording's command reads back as the arguments it was, whatever is in them (%r)"
+          % [fc._words(shlex.join(a)) for a in argvs])
     older = fp.view(card, fr, None, "offers")["tests"]["T1"]
     check(not older["replayable"] and older["reason"]["code"] == fp.NOT_BROWSER,
           "an app that opens no terminal for it is told it can't, and never starts it unseen (%s)" % older)

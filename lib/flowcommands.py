@@ -25,7 +25,6 @@ import json
 import os
 import pwd
 import re
-import shlex
 import signal
 import sys
 import tempfile
@@ -48,6 +47,8 @@ COPY = "suite-env/src"
 # Programs whose first argument is the script they run.
 INTERPRETERS = re.compile(r"^(?:python[0-9.]*|node|deno|bun|ruby|perl|php|sh|bash|zsh|dash|ksh)$")
 PLACEHOLDER = re.compile(r"\{\{(login_email|login_password)\}\}")
+# What shlex.join writes a command with: spaces, plain words, '…' and "'" for a quote in one.
+QUOTED = re.compile(r"""\s+|'[^']*'|"'"|[^\s'"\\]+""")
 # How often a running command is looked at.
 LOOK_S = 0.05
 
@@ -105,10 +106,26 @@ def _argv(step):
         return argv if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv) else None
     if "<hidden>" in step["command"]:
         return None
-    try:
-        return shlex.split(step["command"]) or None
-    except ValueError:
-        return None
+    return _words(step["command"])
+
+
+def _words(command):
+    """The arguments shlex.join wrote as `command`, or None for text it never writes. Not shlex.split, which takes ever
+    longer a character the longer a word is, and a card's older recordings are read each time its replays are asked for."""
+    words, at, apart = [], 0, True
+    while at < len(command):
+        m = QUOTED.match(command, at)
+        if not m:
+            return None
+        at, piece = m.end(), m.group()
+        if piece.isspace():
+            apart = True
+            continue
+        if apart:
+            words.append([])
+            apart = False
+        words[-1].append(piece[1:-1] if piece[0] in "'\"" else piece)
+    return ["".join(w) for w in words] or None
 
 
 def folder_of(step, task_dir, worktree):

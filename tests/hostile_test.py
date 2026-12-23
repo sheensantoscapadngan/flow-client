@@ -213,7 +213,7 @@ def patterns_test():
 # agent wrote for a page, the logs a support export reads, and the plan, walkthrough and report a record is built from.
 MODULES = ("flowcast", "flowscenarios", "flowactivity", "flowfailure", "flowgithub", "flowprogress", "flowhttp",
            "flowinbox", "flowmeaning", "flowexplain", "flowdraft", "flowpty", "flowreplay", "flowwriting",
-           "flowsupport", "flowrecord", "flowpage", "flowdecidemcp")
+           "flowsupport", "flowrecord", "flowpage", "flowdecidemcp", "flowcommands")
 
 
 def as_file(text, name="text.md"):
@@ -240,6 +240,20 @@ def cast_file(m, s):
     path = TMP / "x.cast"
     m.write(path, {"version": 2}, [[0.0, s]])
     return m.plain(m.read(path))
+
+
+def commands_again(s):
+    """A recorded command to run again: as `flow rec` keeps it now, and as it kept it before."""
+    kept = {"argv": [s, "{{login_email}}", s], "in": {"of": "card", "path": ""}, "env": {"SHOP": s}, "input": s, "path": [s]}
+    step = {"name": s, "command": s, "exit": 0, "seconds": 0.1, "cut": None, "at": 0}
+    return [dict(step, run=kept), dict(step, run=None)]
+
+
+def command_ready(m, s):
+    login = {"email": "tester@example.com", "password": "x"}
+    # One whose words can't be read back is never made ready (flowcommands.problem says so first).
+    return [m.ready(dict(x, command="shop " + "".join(c for c in s if c not in "'\"\\")), TMP, TMP, {"PATH": s}, login=login)
+            for x in commands_again(s)]
 
 
 def transcript(m, s):
@@ -600,6 +614,12 @@ READERS = {
     "flowcast.may_hold_secret": lambda m, s: m.may_hold_secret(s),
     "flowcast.forced_cut": lambda m, s: m.forced_cut(s),
     "flowcast.traced": lambda m, s: m.traced(["bash", "-c", s]),
+    "flowcast.shown_command": lambda m, s: m.shown_command(["shop", s, "{{login_password}}"]),
+    "flowcast.env_marks": lambda m, s: m.env_marks({"SHOP": s, s.replace("=", ""): "1"}),
+    "flowcast.changed_env": lambda m, s: [m.changed_env({"SHOP": s, "PATH": s, "CPATH": s}, marks) for marks in (s, "A=1")],
+    "flowcast.hides": lambda m, s: m.hides(s),
+    "flowcommands.problem": lambda m, s: [m.problem(x, TMP, TMP) for x in commands_again(s)],
+    "flowcommands.ready": command_ready,
     "flowscenarios.asks": lambda m, s: m.asks({"asks": {"service": s, "sign_in": s, "secret": s, "details": [
         {"id": s, "label": s}, {"id": "d1", "label": s}]}}),
     "flowscenarios.person_skipped": lambda m, s: m.person_skipped({"result": "needs-you", "note": s, "by": s}),
@@ -678,6 +698,9 @@ EXEMPT = {
     "flowcast.end_group": NO_TEXT + "it waits for a process group to go, at most a set time",
     "flowcast.base_checkout": NO_TEXT + "its names are Flow's own (a commit, a repository's folder)",
     "flowcast.next_name": NO_TEXT + "it counts up to the first free name in the card's folder",
+    "flowcommands.Session._wait": "waits on the command it runs, until that ends or the person stops it",
+    "flowcommands.Session.linger": "holds the terminal open until the person takes it over or closes it",
+    "flowcommands.plan_main": "the demo's and the tests' plan: it waits for a file they name",
     "flowscenarios._before_of": NO_TEXT + "it matches an id Flow gave (B1) in full",
     "flowscenarios.draft_input": "builds the draft pass's input from the card's own lists; the person's words are cut to length first",
     "flowscenarios.store_draft": NO_TEXT + "it numbers a case the draft pass returned, already parsed",
