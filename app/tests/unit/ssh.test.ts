@@ -192,6 +192,7 @@ describe('the SSH connection', () => {
       await until(() => m.status('box')?.state === 'up', 15000)
       expect(alive(frozen)).toBe(false)
       expect(masterPid('box')).not.toBe(frozen)
+      await until(() => m.localPort('box', remote) !== null)
       expect(m.localPort('box', remote)).toBe(local)
       expect(await cards()).toEqual(['export-csv'])
     } finally {
@@ -386,13 +387,15 @@ describe('a forward lost while its connection stays up', () => {
     const m = manager()
     const asked = (host: string) => m.run(host, 'echo hi').then((r) => r.stdout, (e: Error) => e.message)
     const connecting = (host: string) => readFileSync(join(state, 'calls.log'), 'utf8').split('\n').some((l) => l.startsWith('-N ') && l.endsWith(` ${host}`))
+    for (const h of ['wokenbox', 'closedbox']) writeFileSync(join(state, `hold-${h}`), '')
     const woken = asked('wokenbox')
     const closed = asked('closedbox')
     await until(() => connecting('wokenbox') && connecting('closedbox'))
     m.close('closedbox')
-    await m.wake()
-    expect(await woken).toBe('hi\n')
     expect(await closed).toContain('closedbox')
+    await m.wake()
+    unlinkSync(join(state, 'hold-wokenbox'))
+    expect(await woken).toBe('hi\n')
   }, 15000)
 
   it('unforward takes one away for good: a wake does not put it back', async () => {

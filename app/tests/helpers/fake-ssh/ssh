@@ -18,6 +18,7 @@ $FAKE_SSH_DIR (when set) holds:
   master-<host>   the pid of the host's master while it runs
   deaf-<host>     written by a test: the master stops listening on every forward it has, still lists them (so placing
                   one again says yes and does nothing, as OpenSSH's), keeps its connection, and removes the file
+  hold-<host>     written by a test: connecting takes until the test removes it
   slow-<host>     written by a test: a master told to end takes this many seconds over it, then removes its control
                   socket's path, whoever's socket is there by then (as OpenSSH does)
   env-<host>      KEY=VALUE lines: the machine's own environment (its HOME, a PATH of stand-ins), which a command
@@ -227,6 +228,8 @@ class Forward:
 def master(host, path, forwards):
     if down(host):
         fail("ssh: connect to host %s port 22: Connection refused" % host)
+    while STATE and os.path.exists(os.path.join(STATE, "hold-" + host)):
+        time.sleep(0.05)
     if os.path.exists(path):
         if ask(path, "check") == "ok":
             # ControlMaster=auto with a master already there: a client of it, until it ends.
