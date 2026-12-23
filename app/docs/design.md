@@ -8557,3 +8557,30 @@ made, two clicks, the first build), `app/tests/unit/changethis.test.ts`, `change
 go in), `app/tests/e2e/change-anything.spec.mts` (every Ask on a build has its Change; the offer in each form; its
 buttons and the box in sight however tall; at once on the row). Screenshots:
 `docs/ux/change-anything-{offer,making,diagram,api,read,page,plan,narrow}-{light,dark}.png`.
+
+## 50. What Flow chose, while the build still runs
+
+A plan never says everything. What the build decides without the person (`deviations.md`) used to be read after the
+reviews, the fixes and the tests, when changing it costs all of them again. It shows while the reviews still run.
+
+**From the simplicity check on, never before.** The card lists the build's choices once that check has let the build
+stand: it passed, it was let through after its retries, or it is not one of the card's reviews. A build it sends back is
+written again and chooses again, so a choice listed earlier could be gone a minute later, and a change made to it would
+be to code about to be replaced. `settle_choices` marks the build (`stages.implement.settled`), `run_implement` takes
+the mark away, and `run_view` lists the choices by it (`choices_settled`), so Decisions, How it's built, the record and
+the chat all agree. A card built before the mark existed shows them as it always did, and so does one whose pull
+request was opened early, as nothing writes that build again.
+
+**One quiet line, and nothing waits on it.** While the build runs, the Next panel says "Flow made 2 choices worth a
+second look", or the choice itself when there is one, and opens Decisions at it (`choseNote`, shared/stages.ts). Only
+the ones Worth a second look are counted (section 19: a different answer would change what someone sees, or be costly
+to undo); one that nobody would see is on How it's built alone. The panel still says nothing is needed. Kept or
+changed, a choice leaves the line at the click; once the build ends the line is gone and they are on Decisions, like
+any other.
+
+**Each can be changed there and then**: Keep it or Change it on Decisions, Ask or Change on How it's built. A change is a
+decision like any made after the build (section 25): it is saved at once and made as soon as the code is free.
+
+Tests: `tests/choices_test.py` (a build sent back, one that stands, a card without the check, an older card),
+`app/tests/unit/stages.test.ts`, `app/tests/e2e/flow-choices.spec.mts`. Screenshots:
+`docs/ux/flow-choices-{decisions,built}-{light,dark}.png`.

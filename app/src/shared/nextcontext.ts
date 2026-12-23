@@ -1,7 +1,7 @@
 // What a card's Next panel goes by beyond its status (shared/stages.ts NextContext), worked out once for the card's page
 // and for a notification about it (shared/notice.ts, design.md "Notifications"), so the sentence on the panel and the
 // one the person is notified with are the same one. No Node, no DOM: the main process and the pages both read it.
-import { recordOnlyNeeds } from './attention'
+import { attentionContext, attentionOf, recordOnlyNeeds } from './attention'
 import { behaviourModel, changeChoices, matchChoices, needsAnswer, withMeaning, type ChangeChoice, type ChoiceMatches, type Walkthrough } from './behaviour'
 import { displayText } from './display'
 import type { Tally } from './findings'
@@ -35,7 +35,7 @@ export function choicesOf(w: Walkthrough | null, record: CardRecord | null, kind
  * what is open to decide. `choices`: the walkthrough's choices left, when the engine doesn't list them; `comments`: the
  * comments on its pull request that need the person. */
 export function changeContext(s: TaskStatus, record: CardRecord | null, { choices = 0, comments = 0 }: { choices?: number; comments?: number } = {}):
-Pick<NextContext, 'unproven' | 'notFollowed' | 'open' | 'conflicts' | 'openParts' | 'comments'> {
+Pick<NextContext, 'unproven' | 'notFollowed' | 'chose' | 'open' | 'conflicts' | 'openParts' | 'comments'> {
   const opened = openOf(s)
   const counts = record ? behaviourCount(record) : null
   // A behaviour whose test is the person's to try (Your step: one Flow couldn't run, or a step only they can do).
@@ -47,6 +47,7 @@ Pick<NextContext, 'unproven' | 'notFollowed' | 'open' | 'conflicts' | 'openParts
           yours: scenariosFor(record, b).some((id) => steps.has(id)) }))
       : [],
     notFollowed: notFollowedOf(record).map(({ d, f }) => ({ id: d.id, title: displayText(d.chosen ?? d.title), instead: f.instead ? displayText(f.instead) : null })),
+    chose: record ? attentionOf(record, attentionContext(s), 'build').look.filter((l) => l.why === 'unasked').map(({ e: { d } }) => ({ id: d.id, title: displayText(d.source === 'deviation' ? d.title : d.chosen ?? d.title) })) : [],
     open: opened ? decisionsOpen(opened, choices) : (record?.summary.open ?? 0) + choices + recordOnlyNeeds(record, s, 'build').faults,
     conflicts: opened ? conflictsOpen(opened) : record?.summary.conflicts ?? 0,
     openParts: opened ? openParts(opened, choices) : null,

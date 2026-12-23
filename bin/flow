@@ -3875,8 +3875,9 @@ def run_implement(t, mode, gate_report=None):
     t.write_manifest()
     if mode != "resume" and (t.pending / "deviations.md").exists():
         (t.pending / "deviations.md").unlink()
+    # `settled`: the card lists what this build chose only once it is through the simplicity check (settle_choices).
     st.update({"status": "running", "mode": mode, "attempt": attempt, "started": now(),
-               "session_id": str(uuid.uuid4()), "gate_report": gate_report})
+               "session_id": str(uuid.uuid4()), "gate_report": gate_report, "settled": None})
     t.save()
     extra = ["- Mode: %s" % mode,
              "- Approved plan: %s" % t.p("plan.md"),
@@ -3909,6 +3910,24 @@ def run_implement(t, mode, gate_report=None):
     t._diff_hash = None
     st["diff_after"] = t.diff_hash()
     t.save()
+
+
+def settle_choices(t):
+    """Marks the build as through the simplicity check (passed, let through, or not a lane of the card): its code stays,
+    so what it chose without the person shows on the card from here on, while the reviews still run."""
+    imp = t.stage("implement")
+    if imp.get("status") == "done" and "settled" in imp and not imp["settled"]:
+        imp["settled"] = now()
+        t.save()
+
+
+def choices_settled(t):
+    """Whether the card lists what the build chose (deviations.md): not while the build is written, checked for
+    simplicity or sent back by it, as a build sent back chooses again, and a Change made then would be to code about to
+    be replaced. A build from before this was marked, and one whose pull request the person opened early (nothing
+    writes it again), always do."""
+    imp = t.state["stages"].get("implement") or {}
+    return bool(imp.get("settled")) or "settled" not in imp or pr_now_marked(t)
 
 
 def run_gate(t):
@@ -7858,6 +7877,7 @@ def cmd_run(t, args):
             # Another build attempt, with its reason, inside the step the card is on (never "Build it" again).
             progress_round("build", retries + 2, "simplicity", "building", of=MAX_GATE_RETRIES + 1, why="simplicity")
             run_implement(t, "gate-retry", str(kept))
+        settle_choices(t)
 
         t._diff_hash = None
         stale = [r for r in card_reviews(t) if not fresh(t, r)]
@@ -27904,7 +27924,9 @@ def run_view(t):
         try:
             d = last_json(t.p("deviations.md"))
             # As the build reported them: nothing checks a deviation against the code (verified_of's `unchecked`).
-            deviations = [dict(x, verified="unchecked") for x in d.get("deviations") or [] if isinstance(x, dict)]
+            # Listed once the build is through the simplicity check (choices_settled).
+            deviations = [dict(x, verified="unchecked") for x in d.get("deviations") or [] if isinstance(x, dict)] \
+                if choices_settled(t) else []
             blocked = d.get("blocked_reason") if d.get("blocked") else None
         except FlowError:
             pass

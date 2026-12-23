@@ -53,6 +53,14 @@ describe('the choices made while building', () => {
   })
 })
 
+describe('where the build left the plan', () => {
+  it('is its own row, never a choice listed a second time', () => {
+    const record = toRecord({ behaviours: [], evidence: [], decisions: [
+      { id: 'deviation:1', question: 'The count is kept in the sessions table', options: [], chosen: 'deviated', why: 'It is already read.', kind: 'build', source: 'deviation' }] })
+    expect(buildChoices(null, record)).toEqual([])
+  })
+})
+
 describe('each part in words that say what it is', () => {
   it('reads what was weighed after "Rather than", lowercased unless it is a name', () => {
     expect(rather('Chaining a not-empty check onto the shared rules')).toBe('chaining a not-empty check onto the shared rules')

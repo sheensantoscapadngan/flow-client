@@ -1952,7 +1952,12 @@ def fake_claude():
     open(os.path.join(wt, "new.js"), "w").write("module.exports = %d;\n" % n)
     for linked_wt in re.findall(r"Linked repository \S+, part of this change \(plan and implement[^)]*\): worktree (\S+),", prompt):
         open(os.path.join(linked_wt, "client.py"), "a").write("# the other side (%s)\n" % mode)
-    write(after("- Write deviations.md to:"), "Deviations", {"report": "deviations", "deviations": [], "blocked": False})
+    # FAKE_DEVIATIONS: what the build chose without the person, as JSON ([{"summary", "reason", "expect"}]); a list of
+    # such lists is one for each time it is written, the last for the rest.
+    chose = json.loads(os.environ.get("FAKE_DEVIATIONS") or "[]")
+    if chose and isinstance(chose[0], list):
+        chose = chose[min(n, len(chose)) - 1]
+    write(after("- Write deviations.md to:"), "Deviations", {"report": "deviations", "deviations": chose, "blocked": False})
 
 
 def fake_resolve():
