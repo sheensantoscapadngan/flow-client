@@ -49,6 +49,7 @@ describe('what a list shows while GitHub is asked', () => {
     const known = repos({ recent: [app], local: [app], remote: [web] })
     expect(narrow(known, 'we').remote.map((r) => r.key)).toEqual(['acme/web'])
     expect(narrow(known, 'https://github.com/acme/web/pull/3').remote.map((r) => r.key)).toEqual(['acme/web'])
+    expect(narrow(known, 'acme/w').remote.map((r) => r.key)).toEqual(['acme/web'])
     expect(searched(known, undefined, 'app')?.local.map((r) => r.key)).toEqual(['acme/app'])
     expect(searched(known, repos({ remote: [{ full_name: 'acme/webhooks' }] }), 'web')?.remote.map((r) => r.key)).toEqual(['acme/webhooks', 'acme/web'])
   })

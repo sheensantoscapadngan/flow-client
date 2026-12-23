@@ -57,12 +57,13 @@ export function settleRepos<T extends RepoSearch>(prev: T | undefined, next: T):
     ...(prev.partial ? {} : { partial: undefined }) }
 }
 
-/** The rows of a list already known that match what was typed, shown while the engine looks further. */
+/** The rows of a list already known that match what was typed (a link, or the start of an owner/name, by the
+ * repository's name), shown while the engine looks further. */
 export function narrow<T extends RepoSearch>(known: T, query: string): T {
   const q = query.trim()
   if (!q) return known
   const name = githubName(q)?.toLowerCase()
-  const hit = (r: Repo) => (name ? r.github?.toLowerCase() === name : matches(r, q))
+  const hit = (r: Repo) => (name ? Boolean(r.github?.toLowerCase().includes(name)) : matches(r, q))
   return { ...known, recent: known.recent.filter(hit), local: known.local.filter(hit), remote: known.remote.filter(hit), resolved: null, resolveError: null }
 }
 
@@ -89,7 +90,7 @@ export function firstRepo(s: RepoSearch | null, last: PickedLast | null | undefi
 export interface Base {
   /** The base branch the change starts from; null: not known yet, and Flow takes the default branch. */
   base: string | null
-  /** Said under it: a branch that is not on GitHub any more. */
+  /** Said near it: a branch that is not on GitHub any more. */
   note: string | null
 }
 
@@ -101,12 +102,11 @@ export function baseOf(repo: Repo | null, picked: string | null, list: Branches 
   const gone = (b: string) => sure && !list!.branches.includes(b)
   const usual = list?.default ?? repo.defaultBranch
   if (picked) {
-    if (!gone(picked)) return { base: picked, note: null }
-    return { base: picked, note: repo.path ? `GitHub has no ${picked} now. Pick another base, unless it is only on this computer.` : `GitHub has no ${picked} now. Pick another base.` }
+    return { base: picked, note: gone(picked) ? `GitHub has no ${picked} now. Pick another base.` : null }
   }
   const used = (repo.path && last?.bases[repo.path]) || (repo.github && last?.bases[repo.github]) || null
   if (!used || used === usual) return { base: usual, note: null }
-  if (gone(used)) return { base: usual, note: usual ? `GitHub has no ${used} now, the base used last, so this starts from ${usual}.` : `GitHub has no ${used} now, the base used last.` }
+  if (gone(used)) return { base: usual, note: `GitHub has no ${used} now.${usual ? ` This starts from ${usual}.` : ''}` }
   return { base: used, note: null }
 }
 

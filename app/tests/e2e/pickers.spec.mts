@@ -80,7 +80,7 @@ test('after a restart, with GitHub silent: the last repository, its base and eve
 
 test('a repository never opened: its default branch in the same frame, a name can be typed, and the change starts', async () => {
   await page.getByTestId('repo-button').click()
-  await page.getByTestId('repo-search').fill('acme/bill')
+  await page.getByTestId('repo-search').fill('billing')
   await expect(rows('repo')).toHaveCount(1)
   expect(await pick('repo', 'acme/billing', 'base-value')).toBe('main')
   const [list] = await click('base-button', ['base-list'])
@@ -163,7 +163,7 @@ test('thousands of branches open and search at once', async () => {
 test('New chat and New review list what is known with GitHub silent, and so does an older Flow that answers late', async () => {
   await github({ holds: true })
   await page.getByTestId('nav-chat').click()
-  await page.getByTestId('new').click()
+  await page.getByTestId('repo-chat-new').click()
   const [list] = await click('chat-repo-button', ['chat-repo-list'])
   for (const name of ['last-used', 'acme/web']) expect(list).toContain(name)
   await page.getByTestId('chat-repo-search').press('Escape')

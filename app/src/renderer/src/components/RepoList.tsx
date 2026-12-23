@@ -136,10 +136,9 @@ function RepoRow({ n, entry, onChange, onRemove, taken, disabled, bases, side }:
   const [branchQuery, setBranchQuery] = useState('')
   const branches = useBranches(bases ? refOf(entry.repo) : '')
   const ofBase = useMemo(() => branchSections(branches.list, branchQuery, branches.reading), [branches.list, branchQuery, branches.reading])
-  const [{ base, note }] = useBases([entry])
+  const [{ base }] = useBases([entry])
   const value: ReactNode = entry.repo && <RepoValue repo={entry.repo} testid="extra-repo-value" />
   return (
-    <div className="flex min-w-0 flex-col gap-1">
     <div className="flex min-w-0 items-center gap-2" data-testid="repo-row">
       <Picker label={`Repository ${n}`} testid="extra-repo" placeholder="Search repositories or paste a GitHub link" className="min-w-0 flex-1"
         value={value} query={query} onQuery={setQuery} sections={sections} loading={reading} empty="No repositories match" disabled={disabled}
@@ -156,8 +155,6 @@ function RepoRow({ n, entry, onChange, onRemove, taken, disabled, bases, side }:
         onClick={onRemove} disabled={disabled} data-testid="remove-repo">
         <X className="size-3.5" aria-hidden />
       </Button>
-    </div>
-    {bases && note && <p className="m-0 text-[12px] text-needs" data-testid="extra-base-note">{note}</p>}
     </div>
   )
 }

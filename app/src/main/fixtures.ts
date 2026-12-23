@@ -1992,11 +1992,12 @@ export class FixtureSource implements DataSource {
   }
 
   async branches(repo: string, after?: number) {
-    const list = githubBranches(repo, BRANCHES[repo] ?? BRANCHES.default)
     // Never listed here: the default branch, as the listing of repositories gave it.
     const row = GITHUB_REPOS.find((r) => r.full_name === repo)
-    return fromGithub(`branches:${repo}`, after, () => toBranches({ default: list[0], branches: list }),
-      () => toBranches({ default: row?.default_branch, branches: [] }))
+    return fromGithub(`branches:${repo}`, after, () => {
+      const list = githubBranches(repo, BRANCHES[repo] ?? BRANCHES.default)
+      return toBranches({ default: list[0], branches: list })
+    }, () => toBranches({ default: row?.default_branch, branches: [] }))
   }
 
   async myTickets() {

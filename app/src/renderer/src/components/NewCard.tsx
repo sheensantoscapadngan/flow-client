@@ -111,6 +111,8 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
   // not known yet is left to Flow, which takes the repository's default branch.
   const [own, ...theirs] = useBases([{ repo, base }, ...others])
   const baseName = own.base
+  const gone = [{ repo, ...own }, ...others.map((e, i) => ({ repo: e.repo, ...theirs[i] }))].find((b) => b.note)
+  const baseNote = gone?.note ? (others.length && gone.repo ? `${gone.repo.name}: ${gone.note}` : gone.note) : null
 
   // ---- tickets
   const [mine, setMine] = useState<MyTickets | null>(null)
@@ -258,8 +260,7 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
           {/* With more rows under it, the first keeps their × slot empty so the pickers line up. */}
           {others.length > 0 && <span aria-hidden className="size-8 flex-none self-end" data-testid="remove-slot" />}
         </div>
-        {own.note && <p className="m-0 text-[12px] text-needs" data-testid="base-note">{own.note}</p>}
-        <RepoList entries={others} onChange={setOthers} taken={repo ? [repo.key] : []} />
+        <RepoList entries={others} onChange={setOthers} taken={repo ? [repo.key] : []} note={baseNote} />
         </div>
 
         {(connections.length > 0 || ticket) && (
