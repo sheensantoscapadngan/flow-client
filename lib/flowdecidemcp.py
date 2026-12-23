@@ -22,7 +22,7 @@ Tool:
 Each call is appended to the file: {"key", "choice", "why", "at"}. After a turn, bin/flow records the item's last call
 made since the turn started (calls) as the person's decision, through the path its row's buttons take.
 
-A conversation about anything else on the person's own change (a behaviour, a contract, a diagram, any passage: noun
+A conversation about anything else on the person's own change (a behavior, a contract, a diagram, any passage: noun
 "change", bin/flow thread_tool) has the other tool instead:
 - propose_change(summary, form, before, after, ...): the change the person asked for there, or settled on, worked out:
   the item as it is and as it would be, in the item's own form. Appended as {"key", "change", "at"}; after the turn
@@ -41,6 +41,7 @@ TITLE_MAX = 300
 # propose_change: the item as it is or would be, long enough for an API's request and response or a diagram, and short
 # enough to read under a reply.
 SHAPE_MAX = 8000
+SHAPE_LINES = 200
 LINE_MAX = 240
 LINES_MOST = 6
 FORMS = ("text", "code", "diagram")
@@ -155,9 +156,10 @@ CHANGE_TOOL = {
 
 def _shape(value):
     """An item's own text, as given: without the code fence or the blank lines around it."""
-    text = str(value or "").replace("\r\n", "\n").strip("\n").rstrip()
-    m = re.match(r"^(`{3,})[^\n`]*\n(.*?)\n?\1$", text, re.S)
-    return (m.group(2) if m else text).strip("\n").rstrip()
+    lines = str(value or "").replace("\r\n", "\n").strip().split("\n") if str(value or "").strip().startswith("```") else None
+    if lines and len(lines) > 1 and not lines[-1].strip("`") and len(lines[-1]) >= 3:
+        value = "\n".join(lines[1:-1])
+    return str(value or "").replace("\r\n", "\n").strip("\n").rstrip()
 
 
 def _lines(value):
@@ -176,7 +178,7 @@ def change_call(args):
         raise Refused("give the item as it would be in `after`, and as it is now in `before`.")
     if before == after:
         raise Refused("`before` and `after` are the same, so nothing would change: show the change in `after`.")
-    if max(len(before), len(after)) > SHAPE_MAX:
+    if max(len(before), len(after)) > SHAPE_MAX or max(before.count("\n"), after.count("\n")) >= SHAPE_LINES:
         raise Refused("that is too long to read under a reply: give only the part that changes, in `before` and in "
                       "`after`.")
     out = {"summary": summary, "form": form, "before": before, "after": after,

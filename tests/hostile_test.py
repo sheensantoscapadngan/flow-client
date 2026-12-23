@@ -496,6 +496,19 @@ def decide_call(m, s):
     return out
 
 
+def change_call(m, s):
+    """A conversation's propose_change call (lib/flowdecidemcp.py): every word of it the agent's."""
+    out = []
+    for args in ({"summary": s, "before": s, "after": s + "x", "also_changes": [s, s], "stays_the_same": s, "breaks": s,
+                  "expect": s, "form": "code", "language": s},
+                 {"summary": "The total is returned", "before": s[:4000], "after": "```json\n%s\n```" % s[:4000]}, {"summary": s}):
+        try:
+            out.append(m.change_call(args))
+        except m.Refused:
+            pass
+    return out
+
+
 READERS = {
     "flowreplay.tokens": lambda m, s: m.tokens(s),
     "flowreplay._Reader": js_reader,
@@ -604,6 +617,8 @@ READERS = {
                                                             {"card_questions": [{"id": "Q1"}, {"id": s}]}), m.parse_closes(s, {})),
     "flowdecidemcp._one_line": decide_call,
     "flowdecidemcp._same": decide_call,
+    "flowdecidemcp._shape": lambda m, s: (m._shape(s), m._shape("```json\n%s\n```" % s)),
+    "flowdecidemcp.change_call": change_call,
     "flowpage.raw": lambda m, s: m.raw(s),
     "flowpage.said": lambda m, s: m.said(s, "(T1) " + s),
     "flowpage.place_of": lambda m, s: m.place_of([s, "cart.js:12"]),

@@ -6,6 +6,9 @@ The unit part runs the tool (lib/flowdecidemcp.py propose_change) and the store 
 flow with tests/fake_agent.py and a throwaway HOME (as tests/record_test.py does): a passage's thread proposes, the
 person says yes, and it goes into the plan before the build, and is a decision Flow makes after it.
 """
+import argparse
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -54,7 +57,8 @@ def tool_test():
     fenced = dm.call(spec, "propose_change", dict(JSON_CHANGE, before="```json\n{}\n```"))[0]["change"]
     check(fenced["before"] == "{}", "a code fence around it is not part of it")
     check("the same" in refused(after=JSON_CHANGE["before"]) and "what will be true" in refused(summary=" ")
-          and "only the part that changes" in refused(after="x" * (dm.SHAPE_MAX + 1)) and refused(before="") == "",
+          and "only the part that changes" in refused(after="x" * (dm.SHAPE_MAX + 1))
+          and "only the part that changes" in refused(after="x\n" * dm.SHAPE_LINES + "x") and refused(before="") == "",
           "nothing changed, nothing said, or too long to read is refused in words that say what would do")
     for bad in ("record_decision", "nope"):
         try:
@@ -89,20 +93,66 @@ def store_test():
     [t.start() for t in ts], [t.join() for t in ts]
     check(got.count(True) == 1, "clicked twice at once, it is taken once (%s)" % got)
     check(fc.for_plan(d)[0]["id"] == b["id"], "it waits for the plan's conversation")
-    fc.plan_changed(d)
-    check(fc.find(d, b["id"])["state"] == "plan", "a plan that changed before it was told of it does not say it yet")
-    fc.plan_told(d, [b["id"]])
-    fc.plan_changed(d)
-    check(fc.find(d, b["id"])["state"] == "planned" and not fc.for_plan(d), "told, and the plan changed: the plan says it")
+    # The plan's conversation is told of it, and it is in the plan once the plan differs from before it was told.
+    b_id = [b["id"]]
+
+    def at():
+        return fc.find(d, b["id"])
+    fc.plan_heard(d, b_id, "h2", True)
+    check(at()["state"] == "plan" and at().get("before") is None, "a plan that changed before it was told of it does not say it yet")
+    fc.plan_told(d, b_id, "h1")
+    check(at()["told"] and not fc.for_plan(d), "told once")
+    fc.plan_heard(d, b_id, "h1", True)
+    check(at()["state"] == "plan" and at()["told"], "told, and the plan is as it was: the plan does not say it")
+    fc.settle(d, b["id"], "plan", told=False)
+    fc.plan_told(d, b_id, "h1")
+    fc.plan_heard(d, b_id, "h2", False)
+    check(at()["state"] == "plan" and [c["id"] for c in fc.for_plan(d)] == b_id,
+          "a turn that was stopped or failed is told it again, whatever it wrote")
+    fc.plan_told(d, b_id, "h2")
+    fc.plan_heard(d, b_id, "h2", True)
+    check(at()["state"] == "planned" and not fc.for_plan(d) and not fc.unmade(d),
+          "what the stopped turn wrote counts once a turn ends: the plan says it")
+    # Keep the old plan: what went into the new one is in no plan.
+    fc.plan_kept(d, "2999-01-01T00:00:00")
+    check(at()["state"] == "planned", "one that was in the plan before it was opened stays there")
+    fc.plan_kept(d, "2000-01-01T00:00:00")
+    check(at()["state"] == "open", "the old plan kept, one that went into the new plan is an offer again")
+    fc.settle(d, b["id"], "planned")
     w = fc.propose(d, "ask:three33", p, turn=1)
     fc.settle(d, w["id"], "waits", was=("open",))
-    check([c["id"] for c in fc.waiting(d)] == [w["id"]] and [c["id"] for c in fc.for_plan(d)] == [w["id"]],
+    check([c["id"] for c in fc.unmade(d)] == [w["id"]] and [c["id"] for c in fc.for_plan(d)] == [w["id"]],
           "one that waits for the first build goes into the plan instead when that is opened to change first")
     fc.settle(d, w["id"], "dismissed")
     fc.settle(d, other["id"], "dismissed", was=("open",))
     said = fc.answers(d)
     check(sorted(x["how"] for x in said) == ["accepted", "dismissed", "dismissed"] and a["id"] not in [x["id"] for x in said],
           "what was answered is known to the record's draft; one a newer replaced was never answered")
+
+    # One command at a time says yes to one, and a command that ends lets go of it however it ends.
+    order = []
+
+    def second():
+        with fc.making(d):
+            order.append("second")
+    with fc.making(d) as m:
+        th = threading.Thread(target=second)
+        th.start()
+        th.join(0.2)
+        order.append("first")
+        m.release()
+        th.join(5)
+    check(order == ["first", "second"], "two that say yes at once go one after the other (%s)" % order)
+
+    # Whatever the file holds, the card is read.
+    kept = open(os.path.join(d, fc.FILE)).read()
+    good = fc.find(d, b["id"])
+    for bad in ('{"changes": 5}', "[]", '{"changes": [null, 3, {"id": "ch-0123456789"}, {"id": "ch-0123456789", "key": ["x"], "state": "open"}]}',
+                json.dumps({"changes": [{"id": "ch-0123456789", "key": "ask:x", "state": "nope", "summary": "x"}, good]})):
+        open(os.path.join(d, fc.FILE), "w").write(bad)
+        got = [fc.shown(d), fc.answers(d), fc.unmade(d), fc.for_plan(d)]
+        check(sum(len(v) for v in got[0].values()) == (1 if good["id"] in bad else 0), "changes.json holding %s still reads" % bad[:40])
+    open(os.path.join(d, fc.FILE), "w").write(kept)
 
     # However many were talked through, a status read stays one small file.
     for n in range(fc.KEEP_SETTLED + 40):
@@ -121,6 +171,43 @@ def store_test():
 FIRST = "About this passage (Behaviours):\n\n> An empty list is 0.\n\n"
 EMPTY = {"summary": "An empty list is an error", "form": "text", "before": "An empty list is 0.",
          "after": "An empty list is an error.", "also_changes": ["The test for an empty list"]}
+
+
+def way_test():
+    """Where a yes goes, and what counts as finished, by the card alone."""
+    print("== change: where a yes goes")
+    loader = importlib.machinery.SourceFileLoader("flow_for_change", os.path.join(rt.ROOT, "bin", "flow"))
+    flow = importlib.util.module_from_spec(importlib.util.spec_from_loader("flow_for_change", loader))
+    loader.exec_module(flow)
+    card = {}
+    flow.built_change, flow.approved = lambda t: card["built"], lambda t: card["approved"]
+    flow.task_locks, flow.task_asked = lambda t: [{"command": c} for c in card["going"]], lambda t: [{"command": c} for c in card["asked"]]
+
+    def way(built=False, approved=False, going=(), asked=()):
+        card.update(built=built, approved=approved, going=going, asked=asked)
+        return flow.change_way(None)
+    check([way(), way(approved=True), way(going=["run"]), way(built=True, approved=True, going=["run"])]
+          == ["plan", "plan", "plan", "decision"], "into the plan until it is built, then a decision")
+    check([way(approved=True, going=["run"]), way(approved=True, asked=["next"]), way(going=["approve"]), way(asked=["approve"])]
+          == ["waits"] * 4, "it waits for the first build, from the approval on: its checks come before it is written")
+
+    d = os.path.join(rt.TMP, "change-way")
+    os.makedirs(os.path.join(d, "conversations"))
+    t = argparse.Namespace(dir=fc.Path(d), state={"kind": "build", "stages": {"pr": {"status": "done", "url": "https://example.com/shop/pull/1"}}})
+
+    def pr(state, more=()):
+        json.dump({"details": {"url": "https://example.com/shop/pull/1", "state": state}}, open(os.path.join(d, ".pr.json"), "w"))
+        flow.done_lib().card_prs = lambda *a: [{"url": "https://example.com/shop/pull/1", "state": state}] + [{"url": u, "state": x} for u, x in more]
+        return flow.change_ended(t)
+    kept, web = flow.done_lib().card_prs, "https://example.com/web/pull/2"
+    check([pr("open"), pr("merged"), pr("merged", [(web, "open")]), pr("merged", [(web, "merged")])] == [False, True, False, True],
+          "finished once every PR it has is merged, as the app has it")
+    flow.done_lib().card_prs = kept
+
+    with open(os.path.join(d, "conversations", "thread-s1.jsonl"), "w") as f:
+        for words in ("stopped", "and the total"):
+            f.write(json.dumps({"type": "flow", "event": "turn_start", "text": words}) + "\n")
+    check(flow.thread_at(t, {"session_id": "s1", "turns": 1}) == 2, "a turn after a stopped one is the transcript's second")
 
 
 def planned_card(name, branch):
@@ -150,7 +237,7 @@ def planned_card(name, branch):
 
 
 def first_build_test():
-    e, _, talk, answer, shown = planned_card("change-first", "TEST-91")
+    e, task, talk, answer, shown = planned_card("change-first", "TEST-91")
     talk("ask:dddd4444", FIRST + "Change this: name the list's size", EMPTY)
     waits = shown("ask:dddd4444")[0]["id"]
     go = os.path.join(e.count, "implement-go")
@@ -167,10 +254,22 @@ def first_build_test():
           "first build: it can be taken back until it is made")
     open(go, "w").close()
     run.wait()
+    check(rt.wait_for(lambda: shown("ask:dddd4444")[0].get("decision")), "first build: once it is written, it is made by itself")
     row = shown("ask:dddd4444")[0]
     made = [d for d in e.json("status", "--json")["record"]["decisions"] if d["id"] == row.get("decision")]
     check(row["state"] == "decision" and len(made) == 1 and made[0]["after_build"] == "asked" and made[0]["about"] == ["A1"],
-          "first build: once it is written, the change is a decision Flow makes, with nothing to press (%s)" % row)
+          "first build: it is a decision Flow makes, with nothing to press (%s)" % row)
+
+    # The command that recorded it ended before the change could say so: found again, never made twice.
+    file = os.path.join(task, "changes.json")
+    data = json.load(open(file))
+    for c in data["changes"]:
+        c.update(state="waits", decision=None)
+    json.dump(data, open(file, "w"))
+    e.run("record", "--changes")
+    again = [d for d in e.json("status", "--json")["record"]["decisions"] if d.get("after_build")]
+    check(shown("ask:dddd4444")[0].get("decision") == row["decision"] and len(again) == 1,
+          "a command that stopped part-way loses nothing and makes nothing twice")
 
 
 def cli_test():
@@ -245,11 +344,38 @@ def cli_test():
     both = shown("ask:bbbb2222")
     check([c["state"] for c in both] == ["decision", "open"], "one being made and the next one waiting both show")
     check(answer(both[1]["id"], "dismiss")["change"]["state"] == "dismissed"
-          and [c["state"] for c in shown("ask:bbbb2222")] == ["decision"], "Not now puts it away, and only it")
+          and [c["state"] for c in shown("ask:bbbb2222")] == ["decision", "dismissed"], "Not now puts it away, and only it")
     gone = e.run("record", "--add-decision", e.body({"thread_change": {"id": "ch-0000000000", "answer": "make"}}), expect=1)
     path = e.run("record", "--add-decision", e.body({"question": "x", "chosen": "y", "after_build": "asked",
                                                      "agreed": "../../etc/passwd"}), expect=1)
     check(gone.returncode == 1 and path.returncode == 1, "a change that is not there, or a file that is not one, is refused")
+
+    # Planned again from scratch, then the old plan kept: what went into the new one is an offer again.
+    e.run("plan", "--reopen", "--open-only")
+    talk("ask:eeee5555", first + "Change this: make it an error", empty)
+    cid = shown("ask:eeee5555")[0]["id"]
+    out = answer(cid, "make")
+    check(out["change"]["state"] == "plan" and out["plan"] == "open", "the plan opened again takes it in (%s)" % out)
+    e.run("plan", "--keep")
+    check(shown("ask:eeee5555")[0]["state"] == "open", "the old plan kept, it is an offer again")
+    # Left out of a plan that was approved without it, it is made all the same once it is built.
+    data = json.load(open(os.path.join(task, "changes.json")))
+    [c.update(state="plan") for c in data["changes"] if c["id"] == cid]
+    json.dump(data, open(os.path.join(task, "changes.json"), "w"))
+    out = answer(cid, "make")
+    check(out["change"]["state"] == "decision" and "plan" not in out and out["change"]["decision"] == out["id"],
+          "Update the plan on a built change makes it, and never opens its plan (%s)" % out)
+
+    # A conversation begun before it could change anything is told once that it can.
+    thread = os.path.join(task, "threads", "ask_bbbb2222.json")
+    info = json.load(open(thread))
+    check(info.pop("change_rule") is True, "a conversation knows it was told")
+    json.dump(info, open(thread, "w"))
+    talk("ask:bbbb2222", "Change this: and the tax", dict(JSON_CHANGE, summary="With the tax too"))
+    talk("ask:bbbb2222", "Why not?")
+    said = [json.loads(x)["prompt"] for x in open(e.count + "/thread-turn-prompts").read().splitlines()[-2:]]
+    check("The user can change anything here by saying so" in said[0] and "The user: Change this: and the tax" in said[0]
+          and "The user can change anything" not in said[1], "one begun before is told what it can do, once")
 
     # Finished: what it does is changed by a new change.
     json.dump({"finished": "2026-01-01T00:00:00", "why": "marked"}, open(os.path.join(task, "done.json"), "w"))
@@ -271,6 +397,7 @@ def main():
         tool_test()
         store_test()
         rt.setup_home()
+        way_test()
         print("== change: worked out in the conversation, into the plan before the build, a decision after it")
         cards = [threading.Thread(target=said_whole, args=(f,)) for f in (cli_test, first_build_test)]
         [x.start() for x in cards], [x.join() for x in cards]

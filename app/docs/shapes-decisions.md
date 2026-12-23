@@ -194,6 +194,23 @@ Comment on it (a review) is the walkthrough item's draft comment; once it is dra
 (`decision.keep`), so it leaves W: the comment is the person's answer. Nothing more is stored: the comment itself is
 in the review's findings.
 
+## Change on anything (API level 32)
+
+A change worked out in the conversation about anything a card shows (design.md section 49), kept in the card's folder by
+lib/flowchange.py. A status carries them by conversation, oldest first:
+
+`changes: {"ask:…": [{id, key, state, summary, decision?, told?, at}]}`
+
+`state`: `open` (waits for the person), `decision` (made one after the build; `decision` is its id, whose fix and check
+say how it goes), `waits` (said yes to while the first build was being written), `plan` (to go into the plan; `told`: its
+conversation has it), `planned` (the plan says it), `dismissed` (Not now, or replaced; only a conversation's newest is
+listed). The whole proposal is in the conversation's lines: `{type: "flow", event: "change_proposed", change: {id,
+summary, form: "text"|"code"|"diagram", language, before, after, also: [], stays: [], breaks, expect}}`.
+
+POST /api/decisions `{task, thread_change: {id, answer: "make"|"dismiss"|"undo", about?: []}}` answers one: `{change,
+...the decision}` once it is one, or `{change, plan: "approved"|"open"}` when it goes into the plan, which the app then
+opens (when approved) and tells. One already answered is answered as it stands. `undo` takes back one nothing was made of.
+
 ## The model's one judgement: the second-look pass
 
 Asked in the background `flow record --plain` (`second_look_pass`, model setting `check-decision-second`,

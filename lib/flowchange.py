@@ -1,5 +1,5 @@
-"""Changes proposed on anything a card shows about the person's own change (app/docs/design.md section 49): a behaviour, a
-choice, an API's request and response, a table, a diagram, any passage of Behaviour or How it's built.
+"""Changes proposed on anything a card shows about the person's own change (app/docs/design.md section 49): a behavior, a
+choice, an API's request and response, a table, a diagram, any passage of Behavior or How it's built.
 
 Change on an item, or a change the person settles on while they ask about it, is worked out in the item's own
 conversation. Its agent hands Flow the change with the propose_change tool (lib/flowdecidemcp.py), never in words Flow
@@ -13,11 +13,14 @@ Two places in the card's folder, so a status read stays one small file however m
 
 A change's state:
   open       waiting for the person
-  decision   made a decision (`decision`, its id): how it goes is that decision's (its fix, its check)
   waits      said yes to while the first build was being written: made once it is
-  plan       to go into the plan, which its conversation takes in (`told`: it was told)
+  plan       to go into the plan, which its conversation takes in (`told`: it was told, `before`: the plan then)
   planned    the plan says it
+  decision   a decision Flow makes (`decision`, its id): how it goes is that decision's (its fix, its check)
   dismissed  Not now, or replaced by a newer proposal in the same conversation
+Where a yes goes is worked out from the card each time it is acted on (bin/flow change_put), one command at a time
+(`making`), and a change is a decision only once that decision is recorded: a command that stops part-way leaves it as
+it was, to be made again, never lost and never made twice.
 
 Stdlib only.
 """
@@ -34,11 +37,14 @@ from pathlib import Path
 FILE = "changes.json"
 FOLDER = "changes"
 LOCK = ".changes.lock"
+MAKING = ".changes.making.lock"
 ID = re.compile(r"^ch-[0-9a-f]{10}$")
 # What the card keeps: every change still to be answered or made, and the newest settled ones.
 KEEP_SETTLED = 60
-# Shown on the item: what waits, what is being made, and what was made. Never one put aside.
+# Shown on the item: what waits, what is being made, and what was made. The newest one put aside is listed too, so its
+# conversation knows it was answered; its row says nothing of it.
 SHOWN = ("open", "decision", "waits", "plan", "planned")
+STATES = SHOWN + ("dismissed",)
 # The fields a status carries for each (never the item's own words, which its conversation has).
 PUBLIC = ("id", "key", "state", "summary", "decision", "at", "told")
 
@@ -58,7 +64,10 @@ def load(task_dir):
     except (OSError, ValueError):
         return []
     items = data.get("changes") if isinstance(data, dict) else None
-    return [c for c in items or [] if isinstance(c, dict) and ID.match(str(c.get("id"))) and c.get("key")]
+    # A status read lists them, so one it cannot read is left out rather than losing the card.
+    return [c for c in (items if isinstance(items, list) else []) if isinstance(c, dict) and ID.match(str(c.get("id")))
+            and isinstance(c.get("key"), str) and c["key"] and c.get("state") in STATES
+            and isinstance(c.get("summary"), str)]
 
 
 def _write(path, text):
@@ -90,6 +99,28 @@ def _changing(task_dir):
                     except OSError:
                         pass
         _write(task_dir / FILE, json.dumps({"changes": [c for c in items if c["id"] not in gone]}, indent=1) + "\n")
+
+
+class making:
+    """`with making(task_dir) as m`: one command at a time says yes to a change, takes one back or makes one, from
+    reading where it stands to keeping what became of it, so two of them never both make it. It ends with the command
+    however that ends. `m.release()` ends it early: once the decision is recorded, before its check."""
+
+    def __init__(self, task_dir):
+        self.path, self.file = Path(task_dir) / MAKING, None
+
+    def __enter__(self):
+        self.file = open(str(self.path), "w")
+        fcntl.flock(self.file, fcntl.LOCK_EX)
+        return self
+
+    def release(self):
+        if self.file:
+            self.file.close()
+            self.file = None
+
+    def __exit__(self, *exc):
+        self.release()
 
 
 def propose(task_dir, key, proposal, turn=None, conversation=None):
@@ -140,9 +171,10 @@ def settle(task_dir, cid, state, was=None, **fields):
 
 def shown(task_dir):
     """{conversation's key: [change]} for the app's rows (a status read: one small file), newest last."""
-    out = {}
-    for c in load(task_dir):
-        if c.get("state") in SHOWN:
+    out, items = {}, load(task_dir)
+    newest = {c["key"]: c["id"] for c in items}
+    for c in items:
+        if c.get("state") in SHOWN or newest[c["key"]] == c["id"]:
             out.setdefault(c["key"], []).append({k: c[k] for k in PUBLIC if c.get(k) not in (None, "")})
     return out
 
@@ -198,27 +230,44 @@ def write_for_agent(task_dir, cid, item=""):
     return rel
 
 
-def waiting(task_dir):
-    """The changes that wait for the first build to be written, oldest first."""
-    return [c for c in load(task_dir) if c["state"] == "waits"]
+def unmade(task_dir):
+    """The changes the person said yes to that nothing says yet, oldest first: waiting for the first build, or to go
+    into a plan that was approved without them. Once the change is built, each is a decision."""
+    return [c for c in load(task_dir) if c["state"] in ("waits", "plan")]
 
 
 def for_plan(task_dir):
     """The changes to go into the plan that its conversation was not told yet, oldest first. One waiting for the first
     build is among them: the plan was opened to change before that build was done."""
-    return [c for c in load(task_dir) if c["state"] in ("plan", "waits") and not c.get("told")]
+    return [c for c in unmade(task_dir) if not c.get("told")]
 
 
-def plan_told(task_dir, ids, told=True):
+def plan_told(task_dir, ids, plan):
+    """The plan's conversation is told these, the plan being `plan` (its hash) before it first was."""
     with _changing(task_dir) as items:
         for c in items:
             if c["id"] in ids and c["state"] in ("plan", "waits"):
-                c.update(state="plan", told=told)
+                c.update(state="plan", told=True, before=c.get("before") or plan)
 
 
-def plan_changed(task_dir):
-    """The plan changed in a turn of its conversation: every change it was told of is in it."""
+def plan_heard(task_dir, ids, plan, whole):
+    """The turn that told them ended, the plan being `plan` now. Each is in the plan once that differs from before it
+    was first told: a turn that was stopped after it wrote the plan counts once the next one ends. `whole`: the turn
+    ended by itself; one that failed or was stopped is told them again."""
     with _changing(task_dir) as items:
         for c in items:
-            if c["state"] == "plan" and c.get("told"):
+            if c["id"] not in ids or c["state"] != "plan" or not c.get("told"):
+                continue
+            if whole and plan != c.get("before"):
                 c.update(state="planned", settled=now())
+            elif not whole:
+                c.update(told=False)
+
+
+def plan_kept(task_dir, since):
+    """The old plan was kept (`flow plan --keep`), so what went into the one opened at `since`, or was on its way
+    there, is in no plan: each is an offer again."""
+    with _changing(task_dir) as items:
+        for c in items:
+            if c["state"] == "plan" or c["state"] == "planned" and str(c.get("settled") or "") >= str(since or ""):
+                c.update(state="open", told=False, before=None)
