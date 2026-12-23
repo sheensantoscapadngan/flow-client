@@ -143,7 +143,7 @@ Flow runs it, shows you how it behaves, and says what goes wrong, who it hits an
 Work on several changes at once, each in its own copy of the code. Run them on your computer, a Linux server or another
 Mac, and they keep going while your laptop sleeps.
 
-[Follow one change from the idea to the merge](docs/how-it-works.md)
+[See how it works, step by step](docs/how-it-works.md)
 
 ## Get started
 

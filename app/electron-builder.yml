@@ -49,7 +49,7 @@ linux:
   executableName: flow-desktop
   icon: resources/icon.png
   category: Development
-  synopsis: Plan, build, test and review code changes with AI agents
+  synopsis: Decide how your software behaves, and see that it does
   maintainer: Flow
   vendor: Flow
   artifactName: ${productName}-${version}-${arch}.${ext}
