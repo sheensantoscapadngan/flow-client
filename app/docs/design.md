@@ -712,7 +712,7 @@ Read this before trusting the shapes above. The engine track's report, 2026-12-1
 - **Stand-in media:** the fake agent writes real PNG screenshots; `FAKE_REAL_MEDIA=1` adds a 2-second webm.
 - **Open:** follow-up points lack their GitHub thread link (the ledger must save the matched thread); PR
   lookup refreshes only on request when the cache is stale (no timer); `flow home stop` leaves the agent
-  browser running; root `README.md`/`REFERENCE.md` don't yet mention `flow decide`, `--draft-only`, `--yes`.
+  browser running.
 
 ## 9. Setting up a Mac in the app
 
@@ -6221,16 +6221,17 @@ Flow updates itself from the public repository's GitHub Releases (`sheensantosca
   runs there (section 13, "Every machine on this Mac's Flow"): `flow machine update` clones that commit from the public
   repository, which the release records as the engine's origin.
 
-**Publishing** is the owner's step: bump `version` in `app/package.json`, commit, push to `flow-client`, then
-`npm run release` (README). It refuses a dirty tree, a version whose tag or release exists, and a commit that is not
-on GitHub yet; builds both arches signed, notarized and stapled; and uploads the zips, their blockmaps,
-`latest-mac.yml` and a disk image per arch through `gh` as a draft, published once every file is there.
+**Publishing** is the owner's step: bump `version` in `app/package.json`, commit, push to `flow-client`, then `npm run
+release` ([app/README.md](../README.md#release-it)). It refuses a dirty tree, a version whose tag or release exists,
+and a commit that is not on GitHub yet; builds both arches signed, notarized and stapled; and uploads the zips, their
+blockmaps, `latest-mac.yml` and a disk image per arch through `gh` as a draft, published once every file is there.
 `--dry-run` builds and prints what it would publish.
 
 Code: `main/autoupdate.ts` (schedule, electron-updater, the tests' stand-in), `shared/update.ts` (the state and its
 words), `components/Update.tsx` (the About Flow row; the bar is in `App.tsx`), `scripts/release.mjs`,
 `electron-builder.yml` (`zip` target, `publish`). Tests: `tests/unit/autoupdate.test.ts`,
-`tests/e2e/autoupdate.spec.mts` (with `FLOW_APP_UPDATE_FAKE`), and the local update test in the README.
+`tests/e2e/autoupdate.spec.mts` (with `FLOW_APP_UPDATE_FAKE`), and the local update test in
+[app/README.md](../README.md#test-an-update-locally).
 
 ## 36. Up to date with main
 

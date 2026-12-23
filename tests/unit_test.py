@@ -1263,7 +1263,7 @@ def doc_part_failure_test():
 def python_version_test():
     print("== flow runs on Python %d.%d or newer and says so in one line on an older one" % (3, 8))
     flow = load_flow()
-    check(flow.MIN_PYTHON == (3, 8), "the minimum is Python 3.8 (README, Requirements)")
+    check(flow.MIN_PYTHON == (3, 8), "the minimum is Python 3.8 (docs/command-line.md, Set it up)")
     check(flow.python_refusal((3, 8, 0, "final", 0), "/usr/bin/python3", ["doc"]) is None
           and flow.python_refusal((3, 13, 1), "/usr/bin/python3", []) is None, "3.8 and newer run")
     said, code = flow.python_refusal((3, 7, 9, "final", 0), "/opt/acme/py37/bin/python3", ["doc"])

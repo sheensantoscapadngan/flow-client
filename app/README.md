@@ -1,8 +1,11 @@
-# Flow for macOS
+# The Flow desktop app
 
-The Flow desktop app. It takes each change from a plan to a merged pull request, and each pull request you are asked
-to review from the inbox to your posted comments, with AI agents doing the line-by-line work. Every change is shown by
-how it behaves: its behaviours, the decisions made along the way, and the evidence that each one holds.
+Building, testing and packaging the app, for people who work on it. To use Flow, start with the
+[README](../README.md) instead.
+
+The app runs on macOS and Linux. It takes each change from a plan to a merged pull request, and each pull request you
+are asked to review from the inbox to your posted comments, with AI agents doing the line-by-line work. Every change
+is shown by how it behaves: its behaviours, the decisions made along the way, and the evidence that each one holds.
 
 - **Build board.** Start a change from a description or a Linear ticket, across one or more repositories. Its stages
   are Planning, Building, Discussion and In review; the top of each page says where it is and what to do next.
@@ -145,6 +148,9 @@ ends, and `results/` is kept when something failed (the path is printed). Plain 
 against `out/` and `test-results/`, but shares them with everyone else. Screenshots in `docs/ux/` and
 `test-results/shots/` are still written by every run; the last one wins.
 
+The README's pictures are `docs/ux/readme-*.png`, in light and dark, rendered by `tests/e2e/readme.spec.mts`; run it
+and commit them when what they show has changed.
+
 `docs/ux/` keeps only the screenshots the docs show. Its `.gitignore` ignores every other PNG a run writes there, so
 an e2e run leaves no clutter; to show a new one in a doc, `git add -f` it.
 
@@ -239,10 +245,11 @@ data source, adding the token for the service and passing `Range` through for vi
 [docs/design.md](docs/design.md) describes each screen and the reasons behind it. In short:
 
 - **A change's page** (`views/Card.tsx`): the full name, its repositories and branch, the labelled stages and the
-  Next panel at the top, then the tabs Chat, Behaviour (what it does, each behaviour with its proof), Decisions, How
-  it's built and Pull request, each shown when it has something in it (design.md sections 17 to 19 and 24).
-- **A review's page** (`views/ReviewCard.tsx`): the pull request first, then Findings, each of which becomes your
-  comment on the PR or is dropped, and review rounds with what changed since your last one (sections 6, 31 and 32).
+  Next panel at the top, then the tabs Chat, Behaviour (what it does, each behaviour with its proof), Decisions and How
+  it’s built, each shown when it has something in it (design.md sections 17 to 19 and 24).
+- **A review's page** (`views/ReviewCard.tsx`): the pull request first, then the tabs Chat, Behaviour, Findings (each
+  becomes your comment on the PR or is dropped), How it’s built and Comments, and review rounds with what changed
+  since your last one (sections 6, 31 and 32).
 - **Try it** (`components/TryIt.tsx`, `components/BrowserPane.tsx`): one browser pane for the change's running app,
   with a persistent sign-in per repository and slot, and the agent's own browser when Flow is testing (sections 16 and 26).
 - **Machines and Settings** (`views/Machine.tsx`, `views/Settings.tsx`): setup, sign-ins, what runs where, models
