@@ -64,6 +64,7 @@
   ],
   "doc_verify": true,
   "before_pass": false,
+  "early_tests": false,
   "test_interactive": true,
   "auto_setup": false,
   "doc_shell_fences": [

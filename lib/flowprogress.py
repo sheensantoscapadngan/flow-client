@@ -80,6 +80,8 @@ LIMITS = {
     "prepare": {"deadline_s": 1800, "quiet_s": None},
     # Keeping what is already decided: the card's record saved, a merged card cleaned up.
     "upkeep": {"deadline_s": 1800, "quiet_s": None},
+    # The first tests, run beside a build that ends them itself (bin/flow beside_reviews), mostly waiting their turn.
+    "beside": {"deadline_s": 7200, "quiet_s": None},
     # What a person started and follows on the card: a build, a review, a test pass, a replay.
     "work": {"deadline_s": None, "quiet_s": STALL_S},
 }

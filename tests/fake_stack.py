@@ -236,6 +236,12 @@ def main(argv):
             return 1
         kill(rows.get(target))
         event(ev="down", slot=target, worktree=(rows.get(target) or {}).get("worktree"))
+        if "--release" in args and rows.get(target):
+            rows[target]["worktree"] = None
+            save(rows)
+        return 0
+    if cmd == "reset":
+        event(ev="reset", slot=target, worktree=(rows.get(target) or {}).get("worktree"))
         return 0
     if cmd == "restart":
         kill(rows.get(target))

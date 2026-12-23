@@ -354,6 +354,11 @@ if kind == "codex" and "codex-ended" in AUTH:
 if sys.argv[1:2] in (["claude"], ["codex"]):
     with open(os.path.join(C, "bg-wait-ceilings"), "a") as f:
         f.write("%s\n" % os.environ.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "unset"))
+    # What a test pass marks its own agent with (Task.env), and whether this one tests: no other agent may have it.
+    with open(os.path.join(C, "test-marks"), "a") as f:
+        f.write(json.dumps({"tests": "- Mode: test" in prompt or "- Mode: before" in prompt, "marked": [k for k in (
+            "FLOW_TEST_PASS", "FLOW_PASS_PENDING", "FLOW_HTTP_SESSION") if os.environ.get(k)],
+            "final": "- Mode: test" in prompt and os.environ.get("FLOW_PASS_PENDING") == "1"}) + "\n")
 
 
 def bump(name):
@@ -1272,6 +1277,40 @@ def fake_before():
                                                     json.dumps({"report": "before", "befores": out})))
 
 
+def fake_early():
+    """The first tests, beside the reviews (lib/flowearly.py): each scenario passes with a screenshot and a video, or as
+    FAKE_EARLY says ({"T2": "fail"}); FAKE_EARLY_UNTIL holds it until that file exists (120 s at most), told to Flow's
+    channel as its first scenario under way; FAKE_EARLY=stops writes no report."""
+    n = bump("test-early")
+    open(os.path.join(C, "test-early-prompt"), "w").write(prompt)
+    ids = re.search(r"^- Only these scenarios: ([A-Z0-9, ]+)\.", prompt, re.M).group(1).split(", ")
+    folder = os.path.dirname(after("- Write test-report.md to:"))
+    spec = json.load(open(os.path.join(folder, "reporting.json")))
+    told = lambda **sc: open(spec["file"], "w").write(json.dumps({"pass": spec["pass"], "scenarios": sc}))  # noqa: E731
+    told(**{ids[0]: {"name": "average", "result": None}})
+    open(re.search(r"^- Progress file \([^\n]*\): (\S+)$", prompt, re.M).group(1), "w").write("signed in as flow-test\n")
+    if os.environ.get("FAKE_EARLY_UNTIL"):
+        open(os.path.join(C, "early-agent"), "w").write(str(os.getpid()))
+        deadline = time.time() + 120
+        while not os.path.exists(os.environ["FAKE_EARLY_UNTIL"]) and time.time() < deadline:
+            time.sleep(0.05)
+    how = os.environ.get("FAKE_EARLY") or "{}"
+    if how == "stops":
+        return
+    how, scenarios = json.loads(how), []
+    for i in ids:
+        shot = "test-shots/%s-1-end.png" % i
+        open(os.path.join(folder, shot), "wb").write(png_bytes(rgb=(80, 120, 200)))
+        open(os.path.join(folder, "test-videos", "%s.webm" % i), "w").write("webm early")
+        result = how.get(i, "pass")
+        scenarios.append({"id": i, "name": {"T1": "average", "T2": "empty"}.get(i, i), "result": result, "via": "ui",
+                          "actual": "early look %d" % n, "screenshots": [shot], "steps": [], "states_seen": [],
+                          "checks": [{"id": "c1", "what": "it shows", "result": result, "seen": "Seen early", "shot": shot}]})
+    flow_http("early-order", "GET", "/api/orders/42") if os.environ.get("FAKE_TEST_HTTP") else None
+    write(after("- Write test-report.md to:"), "Tests", {"report": "test-report", "scenarios": scenarios, "logins": [
+        {"where": "Sign-in", "user": "early@example.com", "password": "flow-test-1", "made_by": ids[0]}]})
+
+
 def name_befores(scenarios, shots):
     """FAKE_TEST_BEFORE ({"T1": "B1", ...}): the check that repeats each before names it; an API scenario sends its
     request through `flow http` (FAKE_TEST_HTTP)."""
@@ -1728,6 +1767,9 @@ def fake_claude():
         return
     if "- Mode: before" in prompt:
         fake_before()
+        return
+    if "- Mode: test" in prompt and "A first look at the change" in prompt:
+        fake_early()
         return
     if "- Mode: test" in prompt:
         bump("test")

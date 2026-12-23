@@ -2420,9 +2420,13 @@ def cmd_restart(stack, path, opt_slot, args):
 
 
 def cmd_down(stack, path, opt_slot, args):
+    """Stops the slot. `--release` gives it back too: the worktree holds no slot, so its app starts from the baseline
+    next time, as on its first start."""
     resolve_existing(stack, path, opt_slot)
     stack.compose_down(capture=False)
     stack.release_https()
+    if "--release" in args:
+        stack.drop_holder(stack.slot)
 
 
 def cmd_ls(stack, path, opt_slot, args):
