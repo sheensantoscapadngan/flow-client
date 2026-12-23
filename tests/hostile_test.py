@@ -284,6 +284,8 @@ def capture(m, s):
             ("mcp__playwright__browser_click", {"element": s, "ref": s}, "### Ran Playwright code\n%s\n### Page\n- Page URL: %s" % (s, s)),
             ("mcp__playwright__browser_type", {"element": "Password " + s, "text": s}, "### Result\n" + s),
             ("mcp__playwright__browser_fill_form", {"fields": [{"name": s, "value": s}]}, s),
+            ("mcp__playwright__browser_press_key", {"key": s}, "### Ran Playwright code\nawait page.keyboard.press(%s);\n"
+             "### Snapshot\n%s" % (json.dumps(s), s)),
             ("mcp__playwright__browser_stop_video", {}, "### Result\n[video](%s.webm)" % s),
             ("mcp__playwright__browser_video_chapter", {"title": s}, "### Result\nok"),
             ("mcp__flow__scenario_started", {"id": "T1", "name": s}, "ok"),
@@ -314,6 +316,17 @@ def filmless(s):
     look = [{"k": "browser", "tool": "browser_take_screenshot", "error": False, "url": s,
              "look": [{"by": "text", "text": s}]}]
     return [kept, kept[:3] + look + kept[-1:], kept[:1] + kept[2:3] + kept[1:2] + look + kept[-1:]]
+
+
+def older_capture(m, s):
+    """What an earlier Flow's capture says of the page of a test that only looked, with text typed by key before it."""
+    typed = {"k": "browser", "tool": "browser_press_key", "error": False, "actions": [{"do": "press", "key": s}]}
+    out = []
+    for i, recs in enumerate(filmless(s)):
+        path = TMP / ("older-%d.jsonl" % i)
+        path.write_text("\n".join(json.dumps(dict(x, **{"pass": "p"})) for x in recs[:1] + [typed] + recs[1:]))
+        out.append(m._captured_page(str(path), time.time(), "T1"))
+    return out
 
 
 def looks(m, s):
@@ -481,6 +494,11 @@ READERS = {
     "flowreplay._arrow_params": lambda m, s: m._arrow_params(js_tokens(m, s)),
     "flowreplay.sections": lambda m, s: m.sections("### Ran Playwright code\n" + s),
     "flowreplay.Capture": capture,
+    "flowreplay._captured_page": older_capture,
+    "flowreplay.page_fields": lambda m, s: [m.page_fields(shot) for shot in (
+        s, "- textbox " + s, '- textbox "%s" [active] [ref=e1]: x' % s, "- iframe [ref=e1]" + s)],
+    "flowreplay._secret_name": lambda m, s: m._secret_name(s),
+    "flowreplay._field": lambda m, s: m._field([{"by": "label", "text": s}, {"by": "first"}]),
     "flowreplay._password_fill": lambda m, s: m._password_fill({"do": "fill", "target": [{"name": s, "text": s}], "text": s}),
     "flowreplay.segment": lambda m, s: m.segment(captured(s)),
     "flowreplay._own_test": lambda m, s: [m.segment(recs) for recs in filmless(s)],

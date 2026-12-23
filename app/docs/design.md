@@ -6806,10 +6806,18 @@ timings (the skill's step timings, recognised by what they may name) are left ou
 **Secrets.** The stack's login password is never kept: typed, it becomes a reference the replay reads from the login
 file then; in setup it is `{{login_password}}`; anywhere else the test is not replayable. A password typed into a
 password field that is not one of the report's `logins` makes the test not replayable. The captured stream
-(`test-capture.jsonl`) holds parsed actions only. The same holds with no video, where nothing marks off the sign-in:
-a password typed by key into a password field counts as one typed there. An address is kept without a sign-in in it,
-and without its query when that carries a credential; a test that opens such an address is not replayable (`secret`).
-Not recognised: a password typed by key after Tab moved from another field.
+(`test-capture.jsonl`) holds parsed actions only. The same holds with no video, where nothing marks off the sign-in.
+An address is kept without a sign-in in it, and without its query when that carries a credential; a test that opens
+such an address is not replayable (`secret`).
+
+**Text typed by key (0.5.12)** goes to whatever has the focus, so it is kept only when that is known to be no field for
+a password or a one-time code. The browser's own snapshots say which field has the focus and what the page's fields are;
+the fields a test fills or clicks by name say the first too. After Tab, a click on something else, a key that may do
+anything (Enter, a shortcut) or a page script the focus isn't known, and then the text is kept only when every field on
+the page is known and none is, or may be (no name, a frame not looked into), a secret one. Otherwise the capture and the
+recording say only that a secret was typed there, never its characters or how many, and the test isn't replayable
+(`password`), whoever's password it was; the login file's, typed as one text, is still a reference. The test log hides
+the same keys, and the code of a page script that types is not kept.
 
 **Kept like the videos.** A pass of every scenario replaces the folder; a rerun replaces only its scenarios'
 recordings, and one that no longer used the browser loses its old one. A malformed file is dropped, never fatal, as a

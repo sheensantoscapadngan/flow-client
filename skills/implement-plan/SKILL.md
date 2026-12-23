@@ -360,7 +360,9 @@ Mode: test), and what the rules below say of the slot does not apply.
   from the task folder, wait for text); a page script during the scenario that does more than read the
   timings below or scroll to what you check, a dialog you answer, going back, or switching tabs makes the
   test one Flow can't replay (it still counts as tested). Type only the passwords of the accounts you list
-  in `logins` or of the login file; Flow never keeps the login file's password in a recording.
+  in `logins` or of the login file; Flow never keeps the login file's password in a recording. Type text into
+  its field (`browser_type`), not key by key; when moving by key is what you test, take a `browser_snapshot`
+  after Tab and before typing, so Flow can tell the field isn't a secret one and keeps the text.
 - **Timings and states** (test mode). The Behaviour page shows the reviewer how long each step took and the
   states the test met from what you record here, so for each scenario record:
   - `steps`: each step a user or client waits on, in order, as `{"name", "ms"}`: the name the way a
