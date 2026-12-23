@@ -24,7 +24,7 @@ const words = (html: string) => html.replace(/<[^>]+>/g, '\n').split('\n').map((
 
 const cmd = (command: string, exit: number) => ({ command, cast: { src: `test-casts/${exit}.cast`, exit, duration: 0.5, cut: null }, text: null, exit, duration: 0.5, cut: null })
 const run: TerminalRun = {
-  key: 'k', beforeLabel: 'Before', captions: [],
+  key: 'k', beforeLabel: 'Before', captions: [], scenario: null,
   after: [cmd('./bin/shop orders export --format json', 0), cmd('./bin/shop orders count', 0)],
   before: [cmd('./bin/shop orders export --format json', 2), cmd('./bin/shop orders count', 0)]
 }

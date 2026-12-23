@@ -63,7 +63,7 @@ export function Board({ kind, tasks, offline, onRetry, onOpen, onNew, inbox, rev
   const text = TEXT[kind]
   const [showDone, setShowDone] = useState(false)
   const all = tasks?.filter((t) => (t.kind ?? 'build') === kind)
-  // Merged, closed or marked done: off the board, in the Done list.
+  // Merged or marked done: off the board, in the Done list. One whose PR was closed without merging stays.
   const finished = (all ?? []).filter(isDone)
   const mine = all?.filter((t) => !isDone(t))
   const withInbox = kind === 'review' && Boolean(inbox)

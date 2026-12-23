@@ -29,12 +29,12 @@ import { toCardSearch, type CardSearch } from '../shared/search'
 import type { CaseOp, CaseResult } from '../shared/tests'
 import type { StepMark, StepUnblock } from '../shared/step'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
-import type { ReplayStart } from '../shared/replay'
+import { replayRefusal, type ReplayStart } from '../shared/replay'
 import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import { toRepliesPosted, type RoundReply } from '../shared/rounds'
 import { ServiceUnavailable, type ChatOp, type DataSource, type LiveProgress, type SessionKind, type TurnOptions, type Upload } from './datasource'
-import { toCardChat, toCardChats, toChatBranches, toRepoChat, toRepoChats, type CardChat, type ChatBranches, type ChatBrief, type ChatRepoRequest, type RepoChat } from '../shared/chats'
+import { toCardChat, toCardChats, toChatBranches, toNewer, toPullLookup, toRepoChat, toRepoChats, type CardChat, type ChatBranches, type ChatBrief, type ChatRepoRequest, type NewerCommits, type PullLookup, type RepoChat } from '../shared/chats'
 import { serviceMachines, type MachinesApi } from './machines'
 import { drop, httpFetch, type HttpInit } from './http'
 import { toAddress, toPosted, type AddressDecision, type AddressView, type FixOptions } from '../shared/address'
@@ -47,6 +47,14 @@ export interface Endpoint {
   token: string
   version?: string
 }
+
+/** How a picker's list is asked for (lib/flowkept.py): what Flow knows now, or once it has something newer than `after`.
+ * An older engine reads neither and answers when GitHub has. */
+const asOf = (after?: number): Record<string, string> => (after === undefined ? { now: '1' } : { after: String(after) })
+
+/** Said when a pull request is asked of an engine from before chats read them (its answer carries no `pr`). */
+const NO_CHAT_PRS = "This Flow can't read a pull request in a chat yet. Update Flow."
+const missedPr = (asked: ChatRepoRequest[], c: RepoChat) => asked.some((r) => r.pr) && !c.prs
 
 /** A Flow older than push: GET /api/feed answered 404, so its views poll (feed.ts marks the machine `old`). */
 export class FeedMissing extends Error {}
@@ -383,17 +391,23 @@ export class ServiceSource implements DataSource {
   async repoChatNew(repos: ChatRepoRequest[]): Promise<RepoChat> {
     const c = toRepoChat(await this.json<unknown>('/api/chats', this.post({ repos })))
     if (!c) throw new Error('Flow did not start the chat.')
+    if (missedPr(repos, c)) {
+      // An engine from before chats read pull requests left it out: no chat about something else is left behind.
+      await this.repoChatSet(c.id, 'delete').catch(() => null)
+      throw new Error(NO_CHAT_PRS)
+    }
     return c
   }
 
   async repoChatAddRepos(id: string, repos: ChatRepoRequest[]): Promise<RepoChat> {
     const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/repos`, this.post({ repos })))
     if (!c) throw new Error('Flow did not add the repository.')
+    if (missedPr(repos, c)) throw new Error(NO_CHAT_PRS)
     return c
   }
 
-  async repoChatBranches(repo: string): Promise<ChatBranches | null> {
-    const r = await this.request(`/api/chats/branches?repo=${encodeURIComponent(repo)}`)
+  async repoChatBranches(repo: string, after?: number): Promise<ChatBranches | null> {
+    const r = await this.request(`/api/chats/branches?${new URLSearchParams({ repo, ...asOf(after) })}`)
     if (r.ok) return toChatBranches(await r.json())
     const why = await r.text()
     // An engine from before chats read branches: "no such endpoint", or "no chat branches" from GET /api/chats/<id>.
@@ -402,9 +416,24 @@ export class ServiceSource implements DataSource {
   }
 
   async repoChatSetBranch(id: string, repo: ChatRepoRequest): Promise<RepoChat> {
-    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/branch`, this.post({ branch: null, ...repo })))
+    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/branch`, this.post({ ...(repo.pr ? {} : { branch: null }), ...repo })))
     if (!c) throw new Error('Flow did not change the branch.')
+    if (missedPr([repo], c)) throw new Error(NO_CHAT_PRS)
     return c
+  }
+
+  async repoChatPull(pr: string): Promise<PullLookup | null> {
+    const r = await this.request(`/api/chats/pull?pr=${encodeURIComponent(pr)}`)
+    if (r.ok) return toPullLookup(await r.json())
+    const why = await r.text()
+    // An engine from before chats read pull requests: "no such endpoint", or GET /api/chats/<id> has no chat "pull".
+    if (r.status === 404 && /no such endpoint|no chat pull|"no_chat"/.test(why)) return null
+    throw new Error(apiError(r.status, why))
+  }
+
+  async repoChatNewer(id: string): Promise<NewerCommits[]> {
+    const v = await this.maybe<unknown>(`${this.repoChatPath(id)}/newer`)
+    return v === null ? [] : toNewer(v)
   }
 
   repoChatUpload(id: string, file: Upload): Promise<Attachment> {
@@ -937,7 +966,8 @@ export class ServiceSource implements DataSource {
 
   /** GET /api/tasks/<id>/replay (design.md section 41); null from an engine older than the route. */
   async replay(name: string): Promise<unknown | null> {
-    const r = await this.request(`${this.t(name)}/replay`)
+    // It can open a terminal for a test that runs commands (replayTerminal), so those are offered too.
+    const r = await this.request(`${this.t(name)}/replay?terminal=1`)
     if (r.ok) return r.json()
     const why = await r.text()
     if (r.status === 404 && /no such endpoint/.test(why)) return null
@@ -967,6 +997,16 @@ export class ServiceSource implements DataSource {
       return { started: false, reason: typeof body.reason === 'string' ? body.reason : r.status === 404 ? 'no_recording' : 'other', message }
     }
     throw new Error(apiError(r.status, text))
+  }
+
+  /** POST /api/tasks/<id>/replay/terminal: what the replay's terminal runs, on the card's machine. */
+  async replayTerminal(name: string, scenario: string): Promise<{ argv: string[]; cwd: string }> {
+    const r = await this.request(`${this.t(name)}/replay/terminal`, { method: 'POST', body: JSON.stringify({ scenario }) })
+    const text = await r.text()
+    if (!r.ok) throw new Error(replayRefusal(r.status, text) ?? apiError(r.status, text))
+    const v = JSON.parse(text) as { argv?: unknown; cwd?: unknown }
+    if (!Array.isArray(v.argv) || !v.argv.length || !v.argv.every((a) => typeof a === 'string') || typeof v.cwd !== 'string') throw new Error('Flow couldn’t say how to replay this test.')
+    return { argv: v.argv as string[], cwd: v.cwd }
   }
 
   /** POST /api/tasks/<id>/replay/stop: Stop, or with `takeOver` Pause and take over. */
@@ -1073,8 +1113,8 @@ export class ServiceSource implements DataSource {
     if (failed) throw new Error(failed)
   }
 
-  async repos(q: string, known: string[]): Promise<RepoSearch> {
-    const params = new URLSearchParams({ q })
+  async repos(q: string, known: string[], after?: number): Promise<RepoSearch> {
+    const params = new URLSearchParams({ q, ...asOf(after) })
     for (const k of known) params.append('repo', k)
     const r = await this.request(`/api/repos?${params}`)
     // An engine from before section 14: the checkouts the app knows, nothing from GitHub.
@@ -1086,8 +1126,8 @@ export class ServiceSource implements DataSource {
     return toRepoSearch(await r.json())
   }
 
-  async branches(repo: string): Promise<Branches> {
-    const r = await this.request(`/api/repos/branches?repo=${encodeURIComponent(repo)}`)
+  async branches(repo: string, after?: number): Promise<Branches> {
+    const r = await this.request(`/api/repos/branches?${new URLSearchParams({ repo, ...asOf(after) })}`)
     if (r.status === 404) {
       drop(r)
       return { default: null, branches: [] }

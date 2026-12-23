@@ -445,6 +445,28 @@ def _legacy_files(folder):
     return out
 
 
+def beside(folder, pid, terminal=False):
+    """The claim of a process the service runs for the card that takes nothing and is no work of Flow's (Try it's
+    command, a chat's agent between two messages): kept beside the registry, so the card never shows it as Flow working,
+    and stopped with the rest when the card's work ends (ended). release() it once the process has gone. `terminal`: it
+    has a terminal of its own and may be the person's shell by then (a replay's, lib/flowcommands.py), so it is ended as
+    closing its terminal does: a shell takes no notice of Ctrl+C or SIGTERM."""
+    claim = Claim(_beside(card_of(folder)), folder, {}, {"code": "running.other"}, pid=pid,
+                  extra={"beside": True, "terminal": terminal})
+    claim._open()
+    claim._write()
+    return claim
+
+
+def _beside(card):
+    return Path(card) / RES_DIR / "beside"
+
+
+def ending(folder):
+    """The live entry ending the card's work (Mark done, a merge, a delete: ended), or None."""
+    return next((c for c in _read_claims(card_of(folder)) if c.get("ending")), None)
+
+
 def holders(folder, waiting=True):
     """The card's registry: every live entry of the card `folder` belongs to (card_of), its sub-folders' included,
     each with what it holds and, when it waits, what it waits for. Old `.lock*` files of the card's folders count.
@@ -485,6 +507,9 @@ def _blocks(other, wants, me):
     that clashes, or it waited first for something that clashes and goes before `me`."""
     if other.get("id") == me.get("id") or other.get("intent") and other.get("intent") == me.get("intent"):
         return False
+    if other.get("ending"):
+        # The card's work is being ended (ended): nothing starts on it until that is over, whatever it wants.
+        return True
     if me.get("pid") is not None and other.get("pid") == me.get("pid") and not other.get("reserve"):
         return False
     if other.get("holds"):
@@ -888,6 +913,153 @@ def stop_entry(entry):
     if not pid or entry.get("reserve"):
         return False
     return stop_pid(pid)
+
+
+# How long a command being ended (ended) has after each signal: Ctrl+C (it stops its agents, each given 10 s, and keeps
+# how far it got), SIGTERM to its group, SIGKILL.
+END_GRACE = (12.0, 8.0, 5.0)
+# How long something going up to GitHub may take to finish first. It takes seconds: one that is still at it after this
+# is stuck, and is stopped as the rest is.
+POST_GRACE = 120.0
+
+
+class StillRunning(Exception):
+    """Work of the card that outlived every signal (ended): `codes`, the running code of each, and its `pids`."""
+
+    def __init__(self, codes, pids=()):
+        Exception.__init__(self, "still running: %s" % (", ".join(codes) or "a process"))
+        self.codes, self.pids = codes, sorted(pids)
+
+
+class Inside(Exception):
+    """The command ending the card's work was started from that work (a chat's own session), so it would end itself."""
+
+
+@contextlib.contextmanager
+def ended(folder, what, command=None, said=None, note=None, grace=END_GRACE, post_grace=POST_GRACE, poll=WAIT_POLL_S):
+    """The card's work ended for the block: the one way Mark done, a merge and a delete stop what runs on a card and know
+    it has stopped. Nothing takes a resource of the card from before it looks until the block is over (_blocks), so
+    nothing saved, waiting its turn or due starts in between.
+
+    Every process the card's registry names, and the agents it started, is stopped and waited for: Ctrl+C, then SIGTERM,
+    then SIGKILL (`grace` seconds after each). One writing to GitHub (`post`) finishes that first, so nothing is left
+    half posted. A StillRunning when something outlives all of it: the block never runs under it. Only pids of the
+    registry are ever stopped, never a process by its name.
+
+    `said(codes, posting)` gets the running codes of what has not ended yet each time they change (`posting`: only what
+    goes up to GitHub is left); `note(folder, pid)` is called before a process is first stopped."""
+    card = card_of(folder)
+    claim = Claim(card, folder, {}, what, command=command, extra={"ending": True})
+    try:
+        claim._open()
+        with _registry([card]):
+            claim._write()
+        _end_all(card, claim, said, note, grace, post_grace, poll)
+        yield claim
+    finally:
+        claim.release()
+
+
+def _end_all(card, claim, said, note, grace, post_grace, poll):
+    began, last, work = time.monotonic(), None, {}
+    rows, looked = flowpid.table() or {}, time.monotonic()
+    above = flowpid.above(os.getpid(), rows)
+    while True:
+        now = time.monotonic()
+        with _registry([card]):
+            # Under the registry's lock, which taking `post` needs too: what is seen here without it cannot start
+            # posting before it is told to stop.
+            # A request to end the card (this one's, or a second click's, which joins the cleanup) is none of its work.
+            entries = [c for c in holders(card) + _read_claims(_beside(card)) if not c.get("ending")
+                       and c.get("pid") != os.getpid() and not str(c.get("kind")).startswith("done.")]
+            if now - looked >= 1.0 or any(int(c["pid"]) not in rows for c in entries):
+                rows, looked = flowpid.table() or rows, now
+            entries = [c for c in entries if not _another(c, card, rows)]
+            # A request still saved holds only its place in line; one being carried out is work, ended by its owner.
+            started = [c for c in entries if c.get("reserve") and (c.get("holds") or c.get("waits") is None)]
+            posting = {c["id"] for c in entries if "post" in (c.get("holds") or {}) and now - began < post_grace}
+            for c in entries:
+                if c.get("reserve"):
+                    continue
+                pid = int(c["pid"])
+                if pid in above:
+                    raise Inside()
+                if pid not in work:
+                    # Named by the most precise of what it does now, and of those by the one that holds most ("the
+                    # review's test pass", not "the review", nor its page written beside it).
+                    codes = [what_of(x.get("what")).get("code") or "running.other" for x in
+                             sorted(entries, key=lambda x: -len(x.get("holds") or {}))
+                             if int(x["pid"]) == pid and not x.get("beside") and not x.get("reserve")]
+                    work[pid] = {"pid": pid, "stage": None, "family": {pid}, "stuck": False,
+                                 "first": signal.SIGHUP if any(x.get("terminal") for x in entries if int(x["pid"]) == pid)
+                                 else signal.SIGINT,
+                                 "folder": card.parent / (c.get("folder") or card.name),
+                                 "code": max(codes, key=lambda code: code.count(".")) if codes else None}
+                work[pid]["posting"] = False
+            for c in entries:
+                if c["id"] in posting and not c.get("reserve"):
+                    work[int(c["pid"])]["posting"] = True
+            listed = {int(c["pid"]) for c in entries if not c.get("reserve")}
+            for w in work.values():
+                w["posting"] = w["posting"] and w["pid"] in listed
+                if w["pid"] in rows:
+                    w["family"] |= flowpid.family(w["pid"], rows) - {os.getpid()} - above
+                if w["stage"] is None and not w["posting"] and _alive(w["pid"]):
+                    if note:
+                        note(w["folder"], w["pid"])
+                    _signal(w["pid"], w["first"], group=False)
+                    w.update(stage=0, at=now)
+        left = [w for w in work.values() if any(_alive(p) for p in w["family"])]
+        for w in left:
+            if w["posting"]:
+                continue
+            if w["stage"] is None:
+                # It ended by itself; what it started has the same time to go.
+                w.update(stage=0, at=now)
+            elif now - w["at"] >= grace[w["stage"]]:
+                if w["stage"] == len(grace) - 1:
+                    w["stuck"] = True
+                    continue
+                w.update(stage=w["stage"] + 1, at=now)
+                sig = signal.SIGTERM if w["stage"] == 1 else signal.SIGKILL
+                _signal(w["pid"], sig, group=True)
+                for p in w["family"] - {w["pid"]}:
+                    if _alive(p):
+                        _signal(p, sig, group=False)
+        slow = [c for c in started if c["id"] not in posting and now - began >= sum(grace)]
+        if not left and not started:
+            return
+        if all(w["stuck"] for w in left) and len(slow) == len(started):
+            raise StillRunning(_codes(left, slow), {p for w in left for p in w["family"] if _alive(p)})
+        codes = _codes([w for w in left if not w["posting"]], [c for c in started if c["id"] not in posting])
+        only_posts = all(w["posting"] for w in left) and all(c["id"] in posting for c in started)
+        if said and (codes, only_posts) != last:
+            last = (codes, only_posts)
+            said(codes, only_posts)
+        time.sleep(poll)
+
+
+def _codes(left, started):
+    """The running codes of processes being ended and of requests being carried out, each once; none for one that is no
+    work of Flow's (beside)."""
+    return list(dict.fromkeys([w["code"] for w in left if w["code"]] + [what_of(c.get("what")).get("code") or "running.other"
+                                                           for c in started]))
+
+
+def _another(c, card, rows):
+    """Whether an entry's pid is another process by now: one that started after the entry was written. An old `.lock*`
+    file can say so, and a terminal's claim (beside), whose lock what a person's shell left in the background may hold
+    longer than the shell lived. Any other claim needs no such look: its lock is only held while its own process lives."""
+    if not c.get("file") and not c.get("terminal"):
+        return False
+    row = rows.get(int(c["pid"]))
+    try:
+        written = c["created"] / 1e9 if c.get("terminal") else \
+            (card.parent / c["folder"] / lock_file_name(c["legacy"])).stat().st_mtime
+    except OSError:
+        return True
+    # `ps` counts whole seconds. One it cannot say is never stopped on a guess.
+    return row is None or row[2] is None or time.time() - row[2] > written + 2
 
 
 def held_by_me():

@@ -3,6 +3,7 @@
 // would, so the whole slice can be driven (and tested) without the engine's service. Review snapshots are shaped per
 // design.md section 6 until R1 lands (see fixtures/review/README.md).
 import type { MeaningAsk, ReadSeen } from '../shared/readmarks'
+import { fromGithub, githubAnswers, githubBranches } from './fixtures-github'
 import { DemoBusy } from './fixtures-busy'
 import type { IntentAnswer, IntentBody } from '../shared/intent'
 import { standInStatus } from './behaviour'
@@ -73,7 +74,7 @@ import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
 import { DemoStopped } from './fixtures-stopped'
 import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
-import { MANY_CARD, manyCardOn, manyFile, manyPage } from './fixtures-many'
+import { MANY_CARD, manyCardOn, manyCommands, manyFile, manyPage } from './fixtures-many'
 import { isBuilt } from '../shared/change'
 import { DemoPrNow, PR_NOW_CARD, prNowCardOn } from './fixtures-prnow'
 import { DemoSteps } from './fixtures-step'
@@ -100,9 +101,10 @@ import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
 import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fixtures-retest'
 import { DemoReplay } from './fixtures-replay'
+import { DemoCommandReplay } from './fixtures-replay-cli'
 import { DemoDue } from './fixtures-due'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
-import { DemoChats, demoChatBranches, demoChatRepo, FIX_MESSAGE, flowRound, oldDiscussion } from './fixtures-chats'
+import { DemoChats, demoChatBranches, demoChatRepo, demoPull, FIX_MESSAGE, flowRound, oldDiscussion } from './fixtures-chats'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
@@ -442,6 +444,11 @@ export class FixtureSource implements DataSource {
 
   /** Replaying a test in Flow's browser (design.md section 41, fixtures-replay.ts). */
   private replayDemo: DemoReplay
+  /** The replays of tests that ran commands, in a real terminal (fixtures-replay-cli.ts). */
+  private commandReplays = new DemoCommandReplay((card, src) => {
+    const path = this.taskPath(card, src)
+    return path ? readFileSync(path, 'utf8') : null
+  }, (card) => (card === MANY_CARD.name ? manyCommands() : null))
   /** Push (FLOW_APP_DEMO_FEED, fixtures-feed.ts): absent otherwise, as on an older Flow, so every view polls. */
   readonly feed?: DataSource['feed']
 
@@ -1971,7 +1978,7 @@ export class FixtureSource implements DataSource {
     return { kind: 'ticket' as const, ticket: toTicket(t)! }
   }
 
-  async repos(q: string, known: string[]) {
+  async repos(q: string, known: string[], after?: number) {
     // The checkouts here: the app's own repos; the fixture repo is acme/app's checkout.
     const local = known.map((path) => ({ path, github: path === '/fixture/repo' ? 'acme/app' : null, default_branch: 'main' }))
     const words = q.toLowerCase().split(/\s+/).filter(Boolean)
@@ -1983,16 +1990,20 @@ export class FixtureSource implements DataSource {
       ? named.includes('missing') ? null
         : (GITHUB_REPOS.find((r) => r.full_name === named) ?? { full_name: named, default_branch: 'main', private: false })
       : null
-    return toRepoSearch({
+    return fromGithub(`repos:${q}`, after, () => toRepoSearch({
       recent: local.slice(0, 1), local, remote: named ? [] : remote, sso_required: SSO,
       resolved: resolved && { ...resolved, clone_to: `~/src/${resolved.full_name.split('/')[1]}` },
       resolve_error: named && !resolved ? { reason: 'not_found', message: `GitHub has no repository ${named} that ${thisMachine} can see` } : null
-    })
+    }), () => toRepoSearch({ recent: local.slice(0, 1), local, remote: [] }))
   }
 
-  async branches(repo: string) {
-    const list = BRANCHES[repo] ?? BRANCHES.default
-    return toBranches({ default: list[0], branches: list })
+  async branches(repo: string, after?: number) {
+    // Never listed here: the default branch, as the listing of repositories gave it.
+    const row = GITHUB_REPOS.find((r) => r.full_name === repo)
+    return fromGithub(`branches:${repo}`, after, () => {
+      const list = githubBranches(repo, BRANCHES[repo] ?? BRANCHES.default)
+      return toBranches({ default: list[0], branches: list })
+    }, () => toBranches({ default: row?.default_branch, branches: [] }))
   }
 
   async myTickets() {
@@ -2048,12 +2059,21 @@ export class FixtureSource implements DataSource {
   async repoChatAddRepos(id: string, repos: ChatRepoRequest[]) {
     return this.chatsDemo.repoAdd(id, repos.map(demoChatRepo))
   }
-  async repoChatBranches(repo: string) {
+  async repoChatBranches(repo: string, after?: number) {
     await sleep(150 / this.speed)
-    return demoChatBranches(repo)
+    const list = demoChatBranches(repo)
+    return list && fromGithub(`chat:${repo}`, after, () => list, () => ({ ...list, branches: list.branches.filter((b) => b.local) }))
   }
   async repoChatSetBranch(id: string, repo: ChatRepoRequest) {
-    return this.chatsDemo.repoSetBranch(id, 'repo' in repo ? repo.repo : repo.github, repo.branch ?? null)
+    return this.chatsDemo.repoSetBranch(id, 'repo' in repo ? repo.repo : repo.github, repo.branch ?? null, repo.pr)
+  }
+  async repoChatPull(pr: string) {
+    await sleep(1200 / this.speed)
+    await githubAnswers()
+    return demoPull(pr)
+  }
+  async repoChatNewer(id: string) {
+    return this.chatsDemo.repoNewer(id)
   }
   repoChatUpload(_id: string, file: Upload) {
     return this.upload('', file)
@@ -2072,7 +2092,7 @@ export class FixtureSource implements DataSource {
     const chat = this.chatsDemo.repo(id)
     if (!chat.repos.length) throw new Error('pick the repository to build in first')
     const one = (r: ChatRepo, base?: string) => ({ ...(r.repo ? { repo: r.repo } : { github: r.github ?? r.name }), ...(base ? { base } : {}) })
-    const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : r.branch ?? undefined)) } : one(chat.repos[0], body.base)
+    const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : r.pr?.build?.base ?? r.branch ?? undefined)) } : one(chat.repos[0], body.base)
     const branch = body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'from-chat'
     const name = await this.createCard({ ...where, branch, description: body.notes.trim() || body.title }, onLine)
     this.card(name).title = body.title
@@ -2265,15 +2285,22 @@ export class FixtureSource implements DataSource {
 
   /** As GET /api/tasks/<id>/replay and its POSTs: the demo's replay (fixtures-replay.ts). */
   async replay(name: string) {
-    return this.replayDemo.view(name, this.statusOf(this.card(name)).test?.scenarios ?? [])
+    const tests = this.testsOf(name)
+    return this.commandReplays.covers(name, tests) ? this.commandReplays.view(name, tests) : this.replayDemo.view(name, tests)
   }
+
+  async replayTerminal(name: string, scenario: string) {
+    return this.commandReplays.start(name, scenario, this.testsOf(name))
+  }
+
+  private testsOf = (name: string) => this.statusOf(this.card(name)).test?.scenarios ?? []
 
   async replayStart(name: string, scenario: string) {
     return this.replayDemo.start(name, scenario)
   }
 
   async replayStop(name: string, takeOver: boolean) {
-    return this.replayDemo.stop(name, takeOver)
+    return this.commandReplays.covers(name, this.testsOf(name)) ? this.commandReplays.stop(name, takeOver) : this.replayDemo.stop(name, takeOver)
   }
 
   async replayStandIn(name: string, page: string) {

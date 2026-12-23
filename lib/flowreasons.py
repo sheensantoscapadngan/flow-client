@@ -44,6 +44,31 @@ def words(code):
     return (REASONS.get(code) or REASONS["running.other"]).get("words") or REASONS["running.other"]["words"]
 
 
+def noun(code):
+    """A running code's words as a thing that can be stopped ("the review", "the review's test pass"): its own when they
+    are one, else its command's ("running.review.context", getting the review ready, is "the review")."""
+    while code.count(".") > 1 and not words(code).startswith(("the ", "a ", "Flow's ")):
+        code = code.rsplit(".", 1)[0]
+    said = words(code)
+    return said if said.startswith(("the ", "a ", "Flow's ")) else words("running.other")
+
+
+def stopping(codes, posting=False):
+    """What ending a card's work says while it goes on ("Stopping the review's test pass"). `posting`: only what is going
+    up to GitHub is left, which finishes."""
+    if posting:
+        return "Finishing what is being posted to GitHub"
+    nouns = list(dict.fromkeys(noun(c) for c in codes))
+    return "Stopping " + (" and ".join(nouns) if 0 < len(nouns) < 3 else "everything Flow runs on it")
+
+
+def would_not_stop(codes):
+    """Why nothing was removed: something of the card's outlived every way of stopping it."""
+    nouns = list(dict.fromkeys(noun(c) for c in codes))
+    return "Flow couldn't stop %s, so nothing was removed. Try again in a moment." % (
+        " and ".join(nouns) if 0 < len(nouns) < 3 else "everything it runs on it")
+
+
 def eta_words(eta_s):
     if not isinstance(eta_s, (int, float)) or eta_s <= 0:
         return ""

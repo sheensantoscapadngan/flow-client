@@ -87,8 +87,8 @@ beforeAll(async () => {
     // An engine from before: GET /api/chats/<id> takes "branches" for a chat's id; older still, no chats at all.
     if (engine === 'old' && req.url!.startsWith('/api/chats/branches')) return json({ error: 'no chat branches', reason: 'no_chat' }, 404)
     if (engine === 'older') return json({ error: 'no such endpoint' }, 404)
-    if (req.url === '/api/chats/branches?repo=%2Fsrc%2Fshop') return json(LIST)
-    if (req.url === '/api/chats/branches?repo=acme%2Fbroken') return json({ error: 'could not list the branches of acme/broken' }, 502)
+    if (req.url === '/api/chats/branches?repo=%2Fsrc%2Fshop&now=1') return json(LIST)
+    if (req.url === '/api/chats/branches?repo=acme%2Fbroken&now=1') return json({ error: 'could not list the branches of acme/broken' }, 502)
     if (req.url === '/api/chats/rc-1a2b3c/branch') return json(CHAT)
     return json({ error: 'no such endpoint' }, 404)
   })

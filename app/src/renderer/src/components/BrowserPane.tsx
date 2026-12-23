@@ -662,10 +662,13 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   /** A test played again in Flow's browser, in its own tab beside the card's app (design.md section 41): one at a time,
    * as the browser plays one at a time, so a new replay takes the tab over. "Show the replay" of the one in it shows it. */
   const showReplay = (r: Extract<PaneRequest, { kind: 'replay' }>) => {
-    const ask = { scenario: r.scenario, name: r.name, since: r.since, at: Date.now(), taken: false }
+    const ask = { scenario: r.scenario, name: r.name, since: r.since, at: Date.now(), term: r.term ?? null, taken: false }
     const open = tabs.find((t) => t.kind === 'replay')
     if (open) {
-      if (!(r.since === null && open.replay?.scenario === r.scenario)) patch(open.id, { replay: ask })
+      if (!(r.since === null && open.replay?.scenario === r.scenario)) {
+        if (open.replay?.term && open.replay.term !== ask.term) void flow().terminal.close(open.replay.term)
+        patch(open.id, { replay: ask })
+      }
       return setActive(open.id)
     }
     const t = makeTab('replay', { replay: ask })
@@ -686,7 +689,11 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
    * is done with, so Flow's own test runs can use the browser again (design.md section 41). */
   const closeTab = (id: number) => {
     const t = tabs.find((x) => x.id === id)
-    if (t?.kind === 'replay') void askFlow(task, 'replay.stop', { take_over: false }).then(() => loadReplays(task)).catch(() => {})
+    if (t?.kind === 'replay') {
+      // Its terminal first: closed, whatever runs in it ends, even before Flow heard of the replay.
+      if (t.replay?.term) void flow().terminal.close(t.replay.term)
+      void askFlow(task, 'replay.stop', { take_over: false }).then(() => loadReplays(task)).catch(() => {})
+    }
     close(id)
   }
 
@@ -1031,11 +1038,11 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
             </Empty>
           </Centered>
         )}
-        {/* A replay's tab: its own toolbar, its steps beside the page (Replay.tsx). */}
+        {/* A replay's tab: its own toolbar, its steps beside the page or the terminal (Replay.tsx). */}
         {onReplay && tab?.replay && (
           <div className="absolute inset-0 flex flex-col" data-testid="replay-pane">
             <ReplayTab task={task} ask={tab.replay} taken={tab.replay.taken}
-              onTaken={() => patch(tab.id, { replay: { ...tab.replay!, taken: true } })}
+              onTaken={() => patch(tab.id, { replay: { ...tab.replay!, taken: true } })} onCancel={() => closeTab(tab.id)}
               tools={layout && onLayout && !asSheet && (
                 <IconButton label={layout === 'full' ? 'Back beside the page' : 'Fill the window'} testid="pane-expand"
                   onClick={() => onLayout(layout === 'full' ? 'split' : 'full')}>

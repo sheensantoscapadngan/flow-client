@@ -553,7 +553,7 @@ def valid_state(data):
     for k in ("step", "of"):
         if k in data and not (isinstance(data[k], int) and not isinstance(data[k], bool) and data[k] >= 0):
             return False
-    for k in ("ended", "name", "reason", "code", "message", "set_up", "setting_up", "tab", "run", "at", "differs"):
+    for k in ("ended", "name", "reason", "code", "message", "set_up", "setting_up", "tab", "run", "at", "differs", "after"):
         if k in data and data[k] is not None and not isinstance(data[k], str):
             return False
     return True
@@ -804,13 +804,13 @@ def view(task_dir, recordings, folder, task, offered=True, why_not=None, termina
             "reason": None if offered else flowreasons.public(why_not), "every": True, "now": now, "tests": tests}
 
 
-def ended_message(why, name=None, step=None, of=None, reason=None, differs=None):
+def ended_message(why, name=None, step=None, of=None, reason=None, differs=None, after=None):
     """How a replay ended, in one plain sentence (the event's `message`, the state's), and what went otherwise than when
-    the test ran (`differs`)."""
+    the test ran (`differs`). `after`: how it had ended when the person took it over, None while it played."""
     if why == "done":
         return "%s%s" % ("The replay played every step." if of != 0 else "The replay opened the page this test looked at.",
                          " " + differs if differs else "")
-    if why == "taken_over" and of == 0:
+    if why == "taken_over" and (of == 0 or after):
         return "You took over."
     if why == "taken_over":
         return "You took over at step %d of %d." % (step, of) if step and of else "You took over before the first step."

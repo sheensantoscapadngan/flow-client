@@ -220,7 +220,8 @@ class Session:
     def __init__(self, on_taken=lambda: None):
         self.on_taken = on_taken
         self.taken = self.told = False
-        self.lock = None  # an open file the shell keeps open too (lib/flowplay.py lock_terminal)
+        self.locks = []  # what the shell keeps open too: the files that say this process lives (lib/flowplay.py
+        # lock_terminal, lib/flowres.py beside), by their descriptors
         self.running = None  # the command in front (its process id; 0 while it starts)
         self.folder, self.env = os.getcwd(), dict(os.environ)
         self.tty = os.isatty(0)
@@ -378,8 +379,8 @@ class Session:
             os.chdir(self.folder)
         except OSError:
             pass
-        if self.lock is not None:
-            os.set_inheritable(self.lock.fileno(), True)
+        for fd in self.locks:
+            os.set_inheritable(fd, True)
         shell = person_shell(self.env)
         self.write("\r\n")
         os.execve(shell, [os.path.basename(shell)], self.env)
@@ -422,8 +423,8 @@ def differs_line(differs):
 
 def plan_main(path):
     """Plays a plan with no card behind it: {state: FILE (rewritten as it goes), folder, steps: [{name, argv, exit?,
-    seconds?, cut?}], pace?, env?}. The app's demo and the tests run it in a real terminal. The state file is what the
-    engine keeps of a replay: {state, step, of, pid, started, name?, reason?, message?, differs?}."""
+    seconds?, cut?}], pace?, env?, gate?}. `gate`: a file it waits for before the first command. The app's demo and the tests run it in a real terminal. The state file is what the
+    engine keeps of a replay: {state, step, of, pid, started, name?, reason?, message?, differs?, after?}."""
     import flowplay
     plan = json.loads(Path(path).read_text())
     found = plan["steps"]
@@ -436,7 +437,9 @@ def plan_main(path):
         os.replace(tmp, plan["state"])
 
     def taken():
-        save(state="taken_over", message=flowplay.ended_message("taken_over", step=state["step"], of=state["of"]))
+        after = state["state"] if state["state"] != "playing" else None
+        save(state="taken_over", after=after, message=flowplay.ended_message(
+            "taken_over", step=state["step"], of=state["of"], after=after))
     session = Session(on_taken=taken)
     session.folder, session.env = plan["folder"], dict(os.environ, **plan.get("env") or {})
     session.listen()
@@ -445,6 +448,8 @@ def plan_main(path):
                                 "cut": s.get("cut")}) for n, s in enumerate(found, 1)]
     save()
     try:
+        while plan.get("gate") and not os.path.exists(plan["gate"]):
+            session.pause(LOOK_S)
         end = play_all(session, commands, lambda n, name: save(step=n), plan.get("pace", 1.0))
         save(**dict({k: v for k, v in end.items() if k != "why"}, state=end["why"], message=flowplay.ended_message(
             end["why"], name=end.get("name"), step=state["step"], of=state["of"], reason=end.get("reason"),

@@ -25,6 +25,7 @@ os.environ.update(HOME=str(HOME), XDG_CONFIG_HOME=str(HOME / ".config"), XDG_CAC
 import json  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 
 sys.dont_write_bytecode = True
@@ -34,6 +35,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 import flowapi  # noqa: E402
 import flowdone  # noqa: E402
 import flowmerge  # noqa: E402
+import flowres  # noqa: E402
 
 failures = []
 
@@ -422,7 +424,8 @@ def reopen_test():
     print("== Reopen: out of Done; the worktree comes back when work starts")
     d, main, wt, url = card("REO-1", 61, pr_state="closed")
     head = git("rev-parse", "HEAD", cwd=wt)
-    check(flowdone.auto_due(d, json.loads((d / "state.json").read_text())) == "closed", "a closed PR makes it due")
+    check(flowdone.auto_due(d, json.loads((d / "state.json").read_text())) is None and not API.done_later("REO-1")
+          and wt.is_dir(), "a PR closed without merging ends nothing by itself: the person marks it done")
     r = flow("done", "REO-1", "--json")
     check(r.returncode == 0 and not wt.exists(), "cleaned up (%s)" % r.stderr[-300:])
     r = flow("reopen", "REO-1", "--later", "--json")
@@ -456,6 +459,119 @@ def auto_test():
     check(not API.done_later("AUTO-1"), "once")
     d, main, wt, url = card("AUTO-2", 72, pr_state="open")
     check(not API.done_later("AUTO-2") and flowdone.view(d) is None, "an open PR's card is left alone")
+
+
+def working(d, wants, code):
+    """A command of the card's at work, as flow's hold their resources (lib/flowres.py), until it is stopped."""
+    p = subprocess.Popen([sys.executable, "-c", "import json, sys, time\nsys.path.insert(0, %r)\nimport flowres\n"
+                          "try:\n    with flowres.phase(sys.argv[1], json.loads(sys.argv[2]), {'code': sys.argv[3]}):\n"
+                          "        print('on', flush=True)\n        time.sleep(300)\nexcept KeyboardInterrupt:\n"
+                          "    sys.exit(130)\n" % str(ROOT / "lib"), str(d), json.dumps(wants), code],
+                         stdout=subprocess.PIPE, text=True, start_new_session=True)
+    p.stdout.readline()
+    threading.Thread(target=p.wait, daemon=True).start()
+    return p
+
+
+def events_of(r):
+    return [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
+
+
+def working_card_test():
+    print("== merging from the app: refused by GitHub, the card's work goes on; merged, it stops, then the cleanup")
+    d, main, wt, url = card("WRK-1", 91, pr_state="open")
+    (GH_DIR / "pr-91.json").write_text(json.dumps(answer(91, url=url, headRefOid="h91")))
+    (GH_DIR / "merge-fail-91").write_text("GraphQL: Pull request is not mergeable (mergePullRequest)")
+    test = working(d, {"app": "restart"}, "running.test")
+    r = flow("merge", "WRK-1", "--yes", "--json")
+    check(r.returncode == 1 and test.poll() is None and wt.is_dir() and flowdone.view(d) is None,
+          "a merge GitHub refuses stops nothing (%s)" % r.stderr.strip()[-200:])
+    (GH_DIR / "merge-fail-91").unlink()
+    r = flow("merge", "WRK-1", "--yes", "--json")
+    said = [(l.get("event"), l.get("label")) for l in events_of(r) if l.get("event") in ("merged", "stopping", "done")]
+    check(r.returncode == 0 and said == [("merged", None), ("stopping", "Stopping the test pass"), ("done", None)],
+          "merged first, then it stops the test pass and says so (%r %s)" % (said, r.stderr[-300:]))
+    check(test.poll() is not None and not wt.exists(), "and the worktree goes once that has stopped")
+
+    print("== a delete that is refused stops nothing; one that goes through stops the work first")
+    d, main, wt, url = card("WRK-2", 92, pr_state="open")
+    (wt / "notes.txt").write_text("draft\n")
+    chat = working(d, {"conversation:c1": "turn"}, "running.chat")
+    r = flow("delete", "WRK-2", "--yes", "--json")
+    check(r.returncode == 1 and chat.poll() is None and wt.is_dir(), "work not committed: refused, and the chat goes on")
+    r = flow("delete", "WRK-2", "--yes", "--force", "--json")
+    check(r.returncode == 0 and chat.poll() is not None and not d.exists() and not wt.exists(),
+          "deleted anyway: the chat stopped, then it went (%s)" % r.stderr[-300:])
+
+    print("== what the stopped work left uncommitted keeps the worktree")
+    d, main, wt, url = card("WRK-3", 93, pr_state="merged")
+    build = working(d, {"code": "write"}, "running.run")
+    (wt / "calc.js").write_text("half done\n")
+    check(API.done_later("WRK-3"), "merged while the build runs: the service cleans up by itself")
+    deadline = time.time() + 60
+    while time.time() < deadline and (flowdone.view(d) or {}).get("state") != "done":
+        time.sleep(0.2)
+    view = flowdone.view(d) or {}
+    check(build.poll() is not None and wt.is_dir() and view.get("kept") == "Kept the worktree: 1 file not committed",
+          "the build stopped, and its worktree stays with why (%r)" % view)
+
+    print("== work that will not exit blocks the cleanup, is said on the card, and is tried again once it is gone")
+    d, main, wt, url = card("WRK-4", 94, pr_state="merged")
+    state = json.loads((d / "state.json").read_text())
+    build = working(d, {"code": "write"}, "running.run")
+    signals, flowres._signal = flowres._signal, lambda *a, **kw: None  # nothing reaches it, as one stuck in the system
+    steps = []
+    try:
+        flowdone.Cleanup(d, FLOW, lambda *a: [str(BIN / "flow-stack")] + list(a), put=steps.append).run(
+            ended=lambda *a: flowdone.card_ended(*a, grace=(0.3, 0.3, 0.3)))
+        failed = None
+    except flowdone.DoneError as e:
+        failed = str(e)
+    finally:
+        flowres._signal = signals
+    view = flowdone.view(d)
+    check(failed == view.get("error") == "Flow couldn't stop the build, so nothing was removed. Try again in a moment."
+          and view["state"] == "failed" and wt.is_dir() and [s.get("event") for s in steps] == ["stopping"],
+          "the card says so, and nothing was removed under it (%r, %r)" % (failed, steps))
+    check(flowdone.auto_due(d, state) is None, "while it lives, nothing is tried again")
+    build.kill()
+    build.wait()
+    check(flowdone.auto_due(d, state) == "merged" and API.done_later("WRK-4"), "once it is gone, the cleanup goes on by itself")
+    deadline = time.time() + 60
+    while time.time() < deadline and (flowdone.view(d) or {}).get("state") != "done":
+        time.sleep(0.2)
+    check(not wt.exists(), "to its end")
+
+    print("== two at once (the service saw the merge as the person clicked): the second joins the first")
+    d, main, wt, url = card("WRK-5", 95, pr_state="merged")
+    test = working(d, {"app": "restart"}, "running.test")
+    both = [subprocess.Popen(FLOW + ["done", "WRK-5", "--json"], cwd=str(WORK), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True) for _ in range(2)]
+    outs = [p.communicate(timeout=120) for p in both]
+    ends = [json.loads(o.splitlines()[-1]) for o, _ in outs if o.strip()]
+    check([p.returncode for p in both] == [0, 0] and [e.get("event") for e in ends] == ["done", "done"]
+          and test.poll() is not None and not wt.exists(), "both end well, and it was cleaned up once (%r)"
+          % [e[-200:] for _, e in outs])
+
+    print("== a card across repositories ends by itself only when every PR is merged and no work is left without one")
+    d, main, wt, url = card("WRK-6", 96, pr_state="merged")
+    state = json.loads((d / "state.json").read_text())
+    prs = lambda *rows: [dict({"name": "shop", "worktree": str(wt)}, url=url, state="merged")] + list(rows)  # noqa: E731
+    other = repo("WRK-6-api")[0]
+    git("remote", "set-head", "origin", "main", cwd=other)
+    row = {"name": "api", "worktree": str(other), "url": "https://github.com/acme/api/pull/3"}
+    card_prs, rows = flowdone.card_prs, []
+    flowdone.card_prs = lambda *a: prs(*rows)
+    try:
+        due = lambda *r: (rows.clear(), rows.extend(r), flowdone.auto_due(d, state))[-1]  # noqa: E731
+        check(due(dict(row, state="merged")) == "merged", "both merged: it does")
+        check(due(dict(row, state="closed")) is None, "one merged, the other closed without merging: the person marks it done")
+        check(due(dict(row, state="open")) is None, "one still open: it goes on")
+        check(due(dict(row, url=None)) == "merged", "one linked only to be read, with no PR and no work: it does")
+        (other / "calc.js").write_text("not in any PR\n")
+        check(due(dict(row, url=None)) is None, "one with work and no PR yet: the person marks it done")
+    finally:
+        flowdone.card_prs = card_prs
 
 
 def planning(name):
@@ -637,19 +753,22 @@ def delete_test():
     r = flow("delete", "DEL-5", "--yes", "--json")
     check(r.returncode == 0 and not d.exists(), "deleting again once it can works")
 
-    print("== Refused while its cleanup runs")
+    print("== Asked for while its cleanup runs: it waits for that, saying its step, then deletes")
     d, main, wt = planning("DEL-4")
     import fcntl
-    with open(str(d / flowdone.LOCK), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            flowdone.delete(d, FLOW, lambda *a: ["true"])
-            check(False, "a delete while the cleanup runs is refused")
-        except flowdone.DoneError as e:
-            check(e.reason == "busy" and d.is_dir(), "a delete while the cleanup runs is refused (%s)" % e)
+    (d / flowdone.FILE).write_text(json.dumps({"started": "now", "pid": os.getpid(), "step": {
+        "n": 3, "of": 4, "label": "Removing the worktree", "name": "worktrees"}}))
+    lock = open(str(d / flowdone.LOCK), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    was_there = []
+    threading.Timer(1.0, lambda: (was_there.append(d.is_dir()), lock.close())).start()
+    r = flow("delete", "DEL-4", "--yes", "--json")
+    out, lines = deleted_line(r)
+    check(r.returncode == 0 and was_there == [True] and not d.exists() and lines[0].get("label") == "Removing the worktree",
+          "it is deleted once the cleanup is over (%r %s)" % (lines[:1], r.stderr[-200:]))
 
 
-for suite in (readiness_test, merge_test, cleanup_test, reopen_test, auto_test, delete_test):
+for suite in (readiness_test, merge_test, cleanup_test, reopen_test, auto_test, working_card_test, delete_test):
     suite()
 
 shutil.rmtree(str(TMP), ignore_errors=True)

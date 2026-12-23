@@ -159,6 +159,13 @@ export function manyPage(): unknown {
   }
 }
 
+/** Each of the page's tests that ran a command, with its recording, for its replay (fixtures-replay-cli.ts). */
+export function manyCommands(): Record<string, { name: string; cast: string }[]> {
+  const page = manyPage() as { working: { title: string; obs: string[]; frames: { kind?: string }[] }[]; broken: { title: string; obs: string[]; frames: { kind?: string }[] }[] }
+  const one = (r: (typeof page.working)[number], i: number): [string, { name: string; cast: string }[]] => [r.obs[0].split('/')[0], [{ name: r.title, cast: castText(i, false) }]]
+  return Object.fromEntries([...page.working.slice(0, CASTS).map((r, i) => one(r, i)), ...page.broken.slice(0, 2).map((r, i) => one(r, CASTS + i))])
+}
+
 /** A recording of the page above, as the card's files route serves it; null for any other path. */
 export function manyFile(path: string): Response | null {
   const m = /^test-casts\/M(\d+)(\.base)?\.cast$/.exec(path)

@@ -16,8 +16,8 @@ import {
 } from '../../src/main/terminals'
 import { MachineError, SshManager } from '../../src/main/ssh'
 import {
-  anotherLabel, cardLabel, chatCheckouts, closeQuestion, endedLine, HOME_PANE, keepOpened, nextNumber, onCard, outsideCards, outsideLabel, paneOfWhere,
-  termTheme, termTitle, termToShow, tildePath, toTermInfos, toWhere, type TermInfo, type TermWhere
+  anotherLabel, cardLabel, cardOfPane, chatCheckouts, closeQuestion, endedLine, HOME_PANE, keepOpened, nextNumber, onCard, outsideCards, outsideLabel, paneOfWhere,
+  replayPane, termTheme, termTitle, termToShow, tildePath, toTermInfos, toWhere, type TermInfo, type TermWhere
 } from '../../src/shared/terminal'
 import { chatOpen, toRepoChats } from '../../src/shared/chats'
 import type { TaskStatus } from '../../src/shared/types'
@@ -130,6 +130,7 @@ describe('where a terminal opens', () => {
       return status(key.includes(':') ? '/srv/work/acme-1' : '/home/tester/src/shop-worktrees/acme-1')
     },
     repos: async () => repos,
+    replay: async (card, scenario) => ({ argv: ['/opt/flow/bin/flow', 'replay', card.split(':').pop()!, scenario, '--stay'], cwd: '/srv/work/it\'s here' }),
     sshCommand: async (host, command) => (ssh.push([host, command]), ['ssh', '-tt', host, command]),
     demoFolder: (name) => `/tmp/flow-demo-terminals/${demoName(name)}`,
     isFolder: () => true
@@ -145,6 +146,17 @@ describe('where a terminal opens', () => {
     expect(l).toEqual({ cwd: '/home/tester', folder: '/srv/work/acme-1', machine: 'build-box', argv: ['ssh', '-tt', 'build-box', remoteCommand('/srv/work/acme-1')] })
     expect(ssh.at(-1)).toEqual(['build-box', `cd '/srv/work/acme-1' && exec "$SHELL" -l`])
     expect(remoteCommand("/srv/it's here")).toBe(`cd '/srv/it'"'"'s here' && exec "$SHELL" -l`)
+  })
+
+  it('a test’s replay runs what the card’s own Flow says, there: the window names the test only', async () => {
+    expect(toWhere({ kind: 'replay', card: 'acme-1', scenario: 'T4', argv: ['rm'] })).toEqual({ kind: 'replay', card: 'acme-1', scenario: 'T4' })
+    for (const bad of [{ kind: 'replay', card: 'acme-1' }, { kind: 'replay', card: 'acme-1', scenario: 'T4; ls' }, { kind: 'replay', card: '', scenario: 'T4' }]) expect(toWhere(bad)).toBeNull()
+    expect(await resolveWhere({ kind: 'replay', card: 'acme-1', scenario: 'T4' }, ctx)).toEqual({
+      cwd: '/srv/work/it\'s here', folder: '/srv/work/it\'s here', machine: null, argv: ['/opt/flow/bin/flow', 'replay', 'acme-1', 'T4', '--stay'] })
+    expect(await resolveWhere({ kind: 'replay', card: 'build-box:acme-1', scenario: 'T4' }, ctx)).toMatchObject({ cwd: '/home/tester', machine: 'build-box' })
+    expect(ssh.at(-1)).toEqual(['build-box', `cd '/srv/work/it'"'"'s here' && exec '/opt/flow/bin/flow' 'replay' 'acme-1' 'T4' '--stay'`])
+    // In no panel, but the card's own: its links and files go where the card's do.
+    expect([cardOfPane(replayPane('build-box:acme-1')), cardOfPane('acme-1'), cardOfPane(HOME_PANE)]).toEqual(['build-box:acme-1', 'acme-1', null])
   })
 
   it('a machine that cannot be reached says so', async () => {
@@ -470,13 +482,29 @@ describe('the terminals in the main process', () => {
     terms.open({ kind: 'card', card: 'build-box:acme-1' })
     terms.open({ kind: 'home' })
     await tick()
-    terms.closePane('acme-1')
+    terms.closeCard('acme-1')
     expect(terms.list('acme-1')).toEqual([])
     expect(helpers.slice(0, 2).map((h) => h.written.map((f) => f.kind))).toEqual([['k'], ['k']])
     expect(events.filter((e) => e.payload?.closed).map((e) => e.payload.id)).toEqual([a.id, b.id])
-    terms.closePane('build-box:acme-1')
+    terms.closeCard('build-box:acme-1')
     expect(helpers[2].written.map((f) => f.kind)).toEqual(['k'])
     expect(terms.list().map((i) => i.pane)).toEqual([HOME_PANE])
+  })
+
+  it('a card has one replay at a time: a new one closes the one before, and it goes with the card', async () => {
+    const { terms, helpers } = manager()
+    terms.open({ kind: 'card', card: 'acme-1' })
+    const first = terms.open({ kind: 'replay', card: 'acme-1', scenario: 'T1' })
+    await tick()
+    const second = terms.open({ kind: 'replay', card: 'acme-1', scenario: 'T2' })
+    await tick()
+    expect([first.pane, second.n]).toEqual([replayPane('acme-1'), 1])
+    // In a pane of its own: never among the card's terminals.
+    expect(terms.list('acme-1')).toHaveLength(1)
+    expect(terms.list(replayPane('acme-1')).map((t) => t.id)).toEqual([second.id])
+    expect(helpers).toHaveLength(3)
+    terms.closeCard('acme-1')
+    expect(terms.list()).toEqual([])
   })
 
   it('quitting ends every helper', async () => {
@@ -561,7 +589,7 @@ describe('with the real helper', () => {
   it("a card on another machine runs through ssh in the card's folder, and a machine that is down says so", async () => {
     const ssh = new SshManager({ controlPath: join(dir, 'cm', '%h'), env: env, backoff: { first: 100, max: 400 }, connectTimeout: 5000 })
     const where = (host: string): Promise<Launch> => resolveWhere({ kind: 'card', card: `${host}:acme-1` }, {
-      demo: false, home: dir, repos: async () => [],
+      demo: false, home: dir, repos: async () => [], replay: async () => { throw new Error('none') },
       task: async () => ({ task: { name: 'acme-1', folder: '/f', kind: 'build', title: 'Acme', branch: 'acme-1', worktree: work } }),
       sshCommand: (h, c) => ssh.ttyCommand(h, c)
     })
@@ -577,6 +605,14 @@ describe('with the real helper', () => {
       terms.input(t.id, 'stty size\r')
       await until(() => (out.get(t.id) ?? '').includes('21 77'), 'the resize there')
       terms.close(t.id)
+
+      // A replay there: what that machine's Flow said to run, exactly, in the terminal over the same connection.
+      const replayed = real((w) => resolveWhere(w as TermWhere, {
+        demo: false, home: dir, repos: async () => [], task: async () => ({ task: null }), sshCommand: (h, c) => ssh.ttyCommand(h, c),
+        replay: async () => ({ argv: ['/bin/sh', '-c', 'echo "$1 in $PWD on $(tty | cut -c1-5)"', 'sh', "it's $HOME"], cwd: work })
+      }))
+      const r = replayed.terms.open({ kind: 'replay', card: 'build-box:acme-1', scenario: 'T1' })
+      await until(() => (replayed.out.get(r.id) ?? '').includes(`it's $HOME in ${work} on /dev/`), 'the replay there')
 
       writeFileSync(join(state, 'down-away-box'), '')
       const down = real(async () => where('away-box'))

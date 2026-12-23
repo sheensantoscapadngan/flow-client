@@ -8,15 +8,17 @@ import { toCardRepos } from './multi'
 import type { Repo } from './repos'
 
 /** Where a terminal opens. The window names a card (the main process finds its folder and machine), the home folder,
- * or one of the repositories the app knows; never a folder or a command line of its own. */
-export type TermWhere = { kind: 'card'; card: string } | { kind: 'home' } | { kind: 'repo'; repo: string }
+ * one of the repositories the app knows, or a test of a card to replay (the card's Flow says what that runs, and
+ * where); never a folder or a command line of its own. */
+export type TermWhere = { kind: 'card'; card: string } | { kind: 'home' } | { kind: 'repo'; repo: string } | { kind: 'replay'; card: string; scenario: string }
 
 export type TermState = 'starting' | 'running' | 'ended' | 'failed'
 
 /** One terminal, as the window shows it. */
 export interface TermInfo {
   id: string
-  /** The pane it belongs to: the card's key, or HOME_PANE for the terminals outside any card. */
+  /** The pane it belongs to: the card's key, HOME_PANE for the terminals outside any card, or a card's replay
+   * (replayPane), which is the browser pane's replay tab and in no panel. */
   pane: string
   /** Its number in the pane: "Terminal" is 1, then "Terminal 2". */
   n: number
@@ -42,6 +44,13 @@ export interface TermInfo {
 /** The pane of the terminals opened outside any card (the bottom panel). */
 export const HOME_PANE = 'terminals'
 
+const REPLAY_PANE = 'replay:'
+/** The pane of a card's replay: one terminal at a time (design.md section 41). */
+export const replayPane = (card: string): string => `${REPLAY_PANE}${card}`
+/** The card a pane's terminals belong to; null outside any card. */
+export const cardOfPane = (pane: string): string | null =>
+  pane === HOME_PANE ? null : pane.startsWith(REPLAY_PANE) ? pane.slice(REPLAY_PANE.length) : pane
+
 /** How much of each terminal's output the main process keeps for a window that comes back (a reload, another card). */
 export const SCROLLBACK_BYTES = 512 * 1024
 
@@ -62,12 +71,14 @@ export function toWhere(v: unknown): TermWhere | null {
   if (r.kind === 'home') return { kind: 'home' }
   if (r.kind === 'card' && typeof r.card === 'string' && r.card.trim() && r.card.length <= 300) return { kind: 'card', card: r.card }
   if (r.kind === 'repo' && typeof r.repo === 'string' && r.repo.trim() && r.repo.length <= 1000) return { kind: 'repo', repo: r.repo }
+  if (r.kind === 'replay' && typeof r.card === 'string' && r.card.trim() && r.card.length <= 300 && typeof r.scenario === 'string' && /^[THX]\d+$/.test(r.scenario))
+    return { kind: 'replay', card: r.card, scenario: r.scenario }
   return null
 }
 
 /** The pane a terminal opened at `where` belongs to. */
 export function paneOfWhere(where: TermWhere): string {
-  return where.kind === 'card' ? where.card : HOME_PANE
+  return where.kind === 'card' ? where.card : where.kind === 'replay' ? replayPane(where.card) : HOME_PANE
 }
 
 /** The page a terminal is asked for from, and what "a terminal here" means on it. */
