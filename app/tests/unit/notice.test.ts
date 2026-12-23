@@ -2,7 +2,7 @@
 // sentence its own Next panel shows, and what it asks under keys that hold while words change; plain words for the rest.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FixtureSource } from '../../src/main/fixtures'
 import { toWalkthrough } from '@shared/behaviour'
 import { displayText } from '@shared/display'
@@ -117,6 +117,9 @@ describe('the other words', () => {
   it('the switches are on until turned off, whatever the file holds', () => {
     expect(noticeSettings(undefined)).toEqual(NOTICE_DEFAULTS)
     expect(noticeSettings({ on: false, sound: 'no', other: true })).toEqual({ ...NOTICE_DEFAULTS, on: false })
+    // Where Flow asks first, nothing kept is no answer yet; anything kept of it is one.
+    expect(noticeSettings(undefined, true)).toEqual({ ...NOTICE_DEFAULTS, on: null })
+    expect(noticeSettings({ on: true, sound: false }, true)).toEqual({ ...NOTICE_DEFAULTS, sound: false })
   })
 })
 
@@ -132,30 +135,43 @@ describe('guard: only the notifier shows a notification', () => {
 
   it('the demo data and every test run get the recording one, and only the app’s wiring picks', () => {
     expect(files.filter((f) => /new SystemNotifier\(/.test(code(f)))).toEqual([join('main', 'noticewire.ts')])
-    expect(code('main/noticewire.ts')).toMatch(/o\.record \? new RecordingNotifier\(changed\) : new SystemNotifier\(changed\)/)
+    expect(code('main/noticewire.ts')).toMatch(/o\.record \? new RecordingNotifier\(hear\) : new SystemNotifier\(hear\)/)
     expect(code('main/index.ts')).toMatch(/record: demo\(\) \|\| testRun/)
     for (const env of ["FLOW_APP_DATA === 'fixtures'", 'FLOW_APP_USER_DATA', "FLOW_APP_HIDDEN === '1'"])
       expect(code('main/index.ts').match(/const testRun = .*/)![0]).toContain(env)
+    // They count as answered, so no bar moves another test's page, unless a test asks for the question.
+    expect(code('main/index.ts')).toMatch(/asks: process\.platform === 'darwin' && \(asked \|\| !\(demo\(\) \|\| testRun\)\)/)
   })
 })
 
 describe('the notifier', () => {
-  it('touches nothing of the system’s before there is something to tell, and says only what became of the last one', async () => {
-    const made: { opts: unknown; on: Map<string, () => void>; shown: number; closed: number }[] = []
-    let cleared = 0
-    let badge = -1
+  interface Made { id: string; opts: unknown; on: Map<string, () => void>; shown: number; closed: number }
+  /** Electron's Notification as macOS has it: `there` are the ones delivered, by its ids. */
+  async function system(mac: boolean) {
+    const made: Made[] = []
+    const e = { made, cleared: 0, badge: -1, there: new Set<string>(), looked: 0, objects: [] as { id: string; on: Map<string, () => void> }[], heard: 0 }
+    vi.resetModules()
     vi.doMock('electron', () => ({
-      app: { setBadgeCount: (n: number) => void (badge = n) },
+      app: { setBadgeCount: (n: number) => void (e.badge = n) },
       Notification: class {
-        me = { opts: null as unknown, on: new Map<string, () => void>(), shown: 0, closed: 0 }
+        me: Made
+        id: string
         constructor(opts: unknown) {
-          this.me.opts = opts
-          made.push(this.me)
+          this.id = `n${made.length}`
+          made.push((this.me = { id: this.id, opts, on: new Map(), shown: 0, closed: 0 }))
         }
-        static removeAll = () => void cleared++
+        static removeAll = () => void e.cleared++
         static isSupported = () => false
-        on(e: string, f: () => void) {
-          this.me.on.set(e, f)
+        static getHistory = async () => {
+          e.looked++
+          return [...e.there].map((id) => {
+            const o = { id, on: new Map<string, () => void>() }
+            e.objects.push(o)
+            return { id, on: (name: string, f: () => void) => void o.on.set(name, f) }
+          })
+        }
+        on(name: string, f: () => void) {
+          this.me.on.set(name, f)
         }
         show() {
           this.me.shown++
@@ -165,32 +181,98 @@ describe('the notifier', () => {
         }
       }
     }))
-    const { SystemNotifier } = await import('../../src/main/notifier')
-    const n = new SystemNotifier(() => {}, true)
-    n.badge(3)
-    expect([made.length, cleared, badge]).toEqual([0, 0, 3])
-    n.prepare()
-    n.prepare()
-    expect([made.length, made[0].shown, cleared]).toEqual([1, 0, 1])
-    let clicks = 0
-    n.show('card:cart', { title: 'Cart', body: 'A.' }, { sound: false, click: () => void clicks++ })
-    expect(made[1]).toMatchObject({ opts: { title: 'Cart', body: 'A.', silent: true }, shown: 1 })
-    expect(n.health()).toBe('unknown')
-    made[1].on.get('show')!()
-    expect(n.health()).toBe('shown')
-    // Said again in its place, refused by the system, and taken away.
-    n.show('card:cart', { title: 'Cart', body: 'B.' }, { sound: true, click: () => {} })
-    expect(made[1].closed).toBe(1)
-    made[2].on.get('failed')!()
-    expect(n.health()).toBe('refused')
-    n.show('card:cart', { title: 'Cart', body: 'C.' }, { sound: true, click: () => void clicks++ })
-    made[3].on.get('click')!()
-    n.remove('card:cart')
-    expect([clicks, made[3].closed]).toEqual([1, 0])
-    // A Linux desktop with nothing to show them with says so, once something would be told.
-    const linux = new SystemNotifier(() => {}, false)
-    linux.show('x', { title: 'Cart', body: 'A.' }, { sound: true, click: () => {} })
-    expect([linux.health(), made.length]).toEqual(['none', 4])
+    const { SystemNotifier, FIND_MS } = await import('../../src/main/notifier')
+    return Object.assign(e, { n: new SystemNotifier(() => void e.heard++, mac), FIND_MS })
+  }
+  const say = (body: string) => ({ title: 'Cart', body })
+  const quiet = { sound: false, click: () => {} }
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    vi.useRealTimers()
     vi.doUnmock('electron')
+  })
+
+  it('touches nothing of the system’s before there is something to tell, and says only what became of the last one', async () => {
+    const at = await system(true)
+    at.n.badge(3)
+    expect([at.made.length, at.cleared, at.badge, at.looked]).toEqual([0, 0, 3, 0])
+    at.n.prepare()
+    at.n.prepare()
+    expect([at.made.length, at.made[0].shown, at.cleared]).toEqual([1, 0, 1])
+    let clicks = 0
+    at.n.show('card:cart', say('A.'), { sound: false, click: () => void clicks++ })
+    expect(at.made[1]).toMatchObject({ opts: { title: 'Cart', body: 'A.', silent: true }, shown: 1 })
+    expect(at.n.health()).toBe('unknown')
+    at.there.add('n1')
+    at.made[1].on.get('show')!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(at.n.health()).toBe('shown')
+    // Said again in its place, refused by the system, and taken away.
+    at.n.show('card:cart', say('B.'), quiet)
+    expect(at.made[1].closed).toBe(1)
+    at.made[2].on.get('failed')!()
+    expect(at.n.health()).toBe('refused')
+    at.n.show('card:cart', say('C.'), { sound: true, click: () => void clicks++ })
+    at.made[3].on.get('click')!()
+    at.n.remove('card:cart')
+    expect([clicks, at.made[3].closed, at.n.health()]).toEqual([1, 0, 'shown'])
+  })
+
+  it('one macOS took without an error is dropped, not shown, when it is not among those delivered', async () => {
+    const { n, made, there, FIND_MS } = await system(true)
+    n.show('test', say('A.'), quiet)
+    made[1].on.get('show')!()
+    await vi.advanceTimersByTimeAsync(FIND_MS - 200)
+    expect(n.health()).toBe('unknown')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(n.health()).toBe('dropped')
+    // Sent again in its place once they said yes: there a moment later, and the next ones are taken at their word.
+    n.show('test', say('B.'), quiet)
+    made[2].on.get('show')!()
+    await vi.advanceTimersByTimeAsync(300)
+    there.add('n2')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(n.health()).toBe('shown')
+  })
+
+  it('one taken away or sent again while it is looked for says nothing of the permission', async () => {
+    const at = await system(true)
+    at.n.show('card:cart', say('A.'), quiet)
+    at.made[1].on.get('show')!()
+    await vi.advanceTimersByTimeAsync(300)
+    at.n.remove('card:cart')
+    await vi.advanceTimersByTimeAsync(at.FIND_MS * 2)
+    expect([at.n.health(), at.heard]).toEqual(['unknown', 0])
+  })
+
+  it('once one got through nothing is looked for again', async () => {
+    const at = await system(true)
+    at.there.add('n1')
+    at.n.show('a', say('A.'), quiet)
+    at.made[1].on.get('show')!()
+    await vi.advanceTimersByTimeAsync(0)
+    const looked = at.looked
+    at.n.show('b', say('B.'), quiet)
+    at.made[2].on.get('show')!()
+    await vi.advanceTimersByTimeAsync(at.FIND_MS * 2)
+    expect([at.looked, at.n.health(), at.heard]).toEqual([looked, 'shown', 2])
+  })
+
+  it('a click that comes to the object the look made is the notification’s, once', async () => {
+    const at = await system(true)
+    let clicks = 0
+    at.there.add('n1')
+    at.n.show('a', say('A.'), { sound: false, click: () => void clicks++ })
+    at.made[1].on.get('show')!()
+    await vi.advanceTimersByTimeAsync(0)
+    at.objects[0].on.get('click')!()
+    at.made[1].on.get('click')!()
+    expect(clicks).toBe(1)
+  })
+
+  it('a Linux desktop with nothing to show them with says so, once something would be told', async () => {
+    const at = await system(false)
+    at.n.show('x', say('A.'), quiet)
+    expect([at.n.health(), at.made.length, at.looked]).toEqual(['none', 0, 0])
   })
 })

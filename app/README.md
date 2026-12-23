@@ -189,6 +189,7 @@ Environment variables, for tests and side-by-side runs:
 | `FLOW_APP_SPEED` | how fast fixtures replay turns and runs (tests use 20) |
 | `FLOW_APP_BROWSER_ENDPOINT` | with fixtures, a Chrome debugging endpoint (`http://127.0.0.1:<port>`) for the live pane |
 | `FLOW_APP_SLOT_URL` | with fixtures, what Preview loads for a demo slot (otherwise a stand-in page the app serves on a free local port) |
+| `FLOW_APP_NOTICES` | tests: `quick` watches the boards for notifications, with short waits; `ask` also acts as a Mac where nobody answered Flow's question yet |
 | `FLOW_APP_UPDATE_FAKE` | outside a package, a stand-in updater: each check finds this version (or nothing, with `none`) |
 | `FLOW_APP_UPDATE_FAKE_MS`, `FLOW_APP_UPDATE_FIRST_MS` | how long the stand-in's check takes; when the first check runs (default 10 s) |
 

@@ -1,12 +1,13 @@
 // Notifications put together in the app (design.md "Notifications"): when to tell (notices.ts), what it goes by
-// (noticewatch.ts) and how it shows (notifier.ts), with the windows: what each one shows, the click that brings one
-// forward at a place, and Settings' Notifications section.
+// (noticewatch.ts), whether the person lets it (noticeask.ts) and how it shows (notifier.ts), with the windows: what each
+// one shows, the click that brings one forward at a place, the bar at the top and Settings' Notifications section.
 import { app, BrowserWindow, ipcMain, shell, type WebContents } from 'electron'
 import { hasWalkthrough, toWalkthrough } from '../shared/behaviour'
-import { cardAsk, NOTICE_DEFAULTS, noticeSettings, type InFront, type NoticePlace, type NoticeSettings, type NoticeView } from '../shared/notice'
+import { cardAsk, NOTICE_DEFAULTS, noticeSettings, type InFront, type NoticePlace, type NoticeSettings } from '../shared/notice'
 import { openOf } from '../shared/open'
 import type { StreamLine, TaskSummary } from '../shared/types'
 import type { DataSource } from './datasource'
+import { NoticeAsk } from './noticeask'
 import { NoticeWatch, type WatchOptions } from './noticewatch'
 import { Notices, type NoticeTimes } from './notices'
 import { RecordingNotifier, SystemNotifier } from './notifier'
@@ -21,7 +22,9 @@ export interface NoticeWire {
   record: boolean
   /** The boards are watched (a test on the demo data asks for it, so the others' counts of what was read stand). */
   watch: boolean
-  times?: Partial<NoticeTimes> & { soon?: number }
+  /** A Mac where Flow asks the person before it touches macOS's notifications. */
+  asks: boolean
+  times?: Partial<NoticeTimes> & { soon?: number; again?: number[] }
   ds: () => Promise<DataSource>
   feed: WatchOptions['feed']
   machines: () => string[]
@@ -35,10 +38,18 @@ export function wireNotices(o: NoticeWire) {
   const toWindows = (channel: string, v?: unknown) => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, v)
   }
-  const settings = () => noticeSettings(o.settings.read())
-  const view = (): NoticeView => ({ settings: settings(), health: notifier.health() })
-  const changed = () => toWindows('notices-changed', view())
-  const notifier = o.record ? new RecordingNotifier(changed) : new SystemNotifier(changed)
+  const settings = () => noticeSettings(o.settings.read(), o.asks)
+  /** How many were heard of: Send a test waits for its own. */
+  let heard = 0
+  const hear = () => {
+    heard++
+    ask.heard()
+    changed()
+  }
+  const notifier = o.record ? new RecordingNotifier(hear) : new SystemNotifier(hear)
+  // One state for the bar of every window and for Settings.
+  const changed = () => toWindows('notices-changed', ask.view())
+  const ask = new NoticeAsk({ mac: process.platform === 'darwin', settings, health: () => notifier.health(), confirm: () => notices.test(), changed, again: o.times?.again })
 
   // What each window shows, as it says; a page that reloads says it again.
   const shows = new Map<number, InFront>()
@@ -77,7 +88,7 @@ export function wireNotices(o: NoticeWire) {
     return cardAsk(s, { walkthrough: w, comments, elsewhere: t.machine ?? null })
   }
 
-  const notices = new Notices({ read, notifier, settings, front, open, times: o.times })
+  const notices = new Notices({ read, notifier, settings, front, open, counted: (needs) => ask.waiting({ needs }), times: o.times })
   const watch = new NoticeWatch({
     feed: o.feed, machines: o.machines, soon: o.times?.soon,
     tasks: async () => (await live()).tasks(),
@@ -87,25 +98,31 @@ export function wireNotices(o: NoticeWire) {
     },
     listed: (t) => notices.listed(t), inboxRead: (i) => notices.inboxRead(i)
   })
-  // Off costs nothing: nothing is watched.
-  const follow = () => (o.watch && settings().on ? watch.start() : watch.stop())
+  // Off costs nothing: nothing is watched. Not answered yet is not off: the icon says how many, and the first one that
+  // needs them brings the question.
+  const follow = () => (o.watch && settings().on !== false ? watch.start() : watch.stop())
 
-  ipcMain.handle('notices', () => view())
+  ipcMain.handle('notices', () => ask.view())
   ipcMain.handle('set-notices', (_e, patch: unknown) => {
     const now = settings()
     const asked = patch && typeof patch === 'object' ? (patch as Record<string, unknown>) : {}
-    for (const k of Object.keys(NOTICE_DEFAULTS) as (keyof NoticeSettings)[]) if (typeof asked[k] === 'boolean') now[k] = asked[k]
+    for (const k of [...Object.keys(NOTICE_DEFAULTS), 'hushed'] as (keyof NoticeSettings)[]) if (typeof asked[k] === 'boolean') now[k] = asked[k]
+    // They moved the switch themselves: what macOS holds back from now on is said again.
+    if (typeof asked.on === 'boolean') delete now.hushed
     o.settings.write(now)
     notices.settingsChanged()
     follow()
+    if (typeof asked.on === 'boolean') ask.switched(asked.on)
     changed()
-    return view()
+    return ask.view()
   })
   ipcMain.handle('notices-test', async () => {
+    if (!settings().on) return ask.view()
+    const before = heard
     notices.test()
-    // What became of it is said a moment later, or not at all (macOS is still asking the person).
-    for (const until = Date.now() + TEST_MS; Date.now() < until && notifier.health() === 'unknown';) await new Promise((ok) => setTimeout(ok, 100))
-    return view()
+    // What became of it is said a moment later, or not at all.
+    for (const until = Date.now() + TEST_MS; Date.now() < until && heard === before;) await new Promise((ok) => setTimeout(ok, 100))
+    return ask.view()
   })
   ipcMain.handle('notices-system', () => {
     if (!o.record && process.platform === 'darwin') void shell.openExternal(MAC_SETTINGS)
@@ -125,9 +142,10 @@ export function wireNotices(o: NoticeWire) {
     wanted = null
     return p
   })
-  app.on('browser-window-focus', () => notices.fronted())
+  app.on('browser-window-focus', () => (notices.fronted(), ask.back()))
   app.on('before-quit', () => {
     watch.stop()
+    ask.stop()
     notices.dispose()
     if (notifier instanceof SystemNotifier) notifier.dispose()
   })
@@ -138,6 +156,8 @@ export function wireNotices(o: NoticeWire) {
   return {
     windowListed: (tasks: TaskSummary[], asked: number) => watch.windowListed(tasks, asked),
     windowInbox: (i: Parameters<NoticeWatch['windowInbox']>[0]) => watch.windowInbox(i),
+    /** This computer is set up, or not: nothing is asked of the person before. */
+    setUp: (done: boolean) => ask.waiting({ setUp: done }),
     clicked: notices.clicked.bind(notices),
     woke: () => (notices.woke(), watch.woke()),
     /** A message the person sent in a chat: its lines are read for how the reply ended. */

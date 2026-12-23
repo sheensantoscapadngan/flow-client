@@ -46,7 +46,7 @@ import type { BehaviourWant, CommentAbout } from '../shared/behaviour'
 import { askpassPath, SetupRunner, type SetupInput } from './setup'
 import { registerRemoteSetupIpc } from './setup-remote'
 import { LinuxSetupRunner } from './setup-linux'
-import { forTerminalCheckout, type SetupLine, type SetupStepId } from '../shared/setup'
+import { forTerminalCheckout, onlyStopped, type SetupLine, type SetupStepId } from '../shared/setup'
 import type { DecisionRequest, EvidenceRequest } from '../shared/record'
 import type { DraftAsk } from '../shared/draft'
 import type { CaseOp } from '../shared/tests'
@@ -439,10 +439,15 @@ app.whenReady().then(() => {
     app.relaunch()
     app.exit(0)
   })
-  ipcMain.handle('setup-state', (_e, fresh?: boolean) => setup.state(Boolean(fresh)))
+  ipcMain.handle('setup-state', async (_e, fresh?: boolean) => {
+    const s = await setup.state(Boolean(fresh))
+    notices?.setUp(s.done || Boolean(onlyStopped(s)))
+    return s
+  })
   // Whether to look at all on start: not with demo data (no probing the Mac from fixture tests), and not with
   // FLOW_APP_SETUP=0 (tests of the boards on a stand-in Mac that is not set up).
-  ipcMain.handle('setup-auto', () => process.env.FLOW_APP_SETUP !== '0' && !demo())
+  const setsUp = process.env.FLOW_APP_SETUP !== '0' && !demo()
+  ipcMain.handle('setup-auto', () => setsUp)
   ipcMain.handle('setup-run', (e, id: string, step: SetupStepId, input: SetupInput) =>
     streamed(e.sender, id, async (onLine) => {
       const r = await setup.run(step, input ?? {}, onLine as unknown as (l: SetupLine) => void)
@@ -1187,12 +1192,18 @@ app.whenReady().then(() => {
   // Notifications and the number on the icon (design.md "Notifications"). The demo data and every test run record what
   // they would show. A test asks for the boards to be watched, with waits it need not sit through.
   const testRun = process.env.FLOW_APP_DATA === 'fixtures' || Boolean(process.env.FLOW_APP_USER_DATA) || process.env.FLOW_APP_HIDDEN === '1'
-  const quick = process.env.FLOW_APP_NOTICES === 'quick'
+  // The demo data and the tests count as answered: Flow's question whether to notify is a bar over every page, which
+  // would move the layout in every other test and screenshot. `ask` is quick, on a Mac nobody answered yet.
+  const asked = process.env.FLOW_APP_NOTICES === 'ask'
+  const quick = process.env.FLOW_APP_NOTICES === 'quick' || asked
   notices = wireNotices({
-    record: demo() || testRun, watch: !testRun || quick, times: quick ? { settle: 400, burst: 300, wake: 300, soon: 50 } : undefined,
+    record: demo() || testRun, watch: !testRun || quick, asks: process.platform === 'darwin' && (asked || !(demo() || testRun)),
+    times: quick ? { settle: 400, burst: 300, wake: 300, soon: 50, again: Array<number>(30).fill(500) } : undefined,
     ds, feed, machines: () => homes.machines(), openWindow: createWindow,
     settings: { read: () => readSettings().notices, write: (n) => writeSettings({ ...readSettings(), notices: n }) }
   })
+  // Setup says when it is done as the window asks where it stands; without one there is nothing to wait for.
+  if (!setsUp) notices.setUp(true)
   const holders = new Set<number>()
   ipcMain.handle('feed-watch', (e, key: unknown) => {
     if (typeof key !== 'string' || !key) throw new Error('No card to watch.')

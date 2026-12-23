@@ -8387,18 +8387,39 @@ card just opens. A pull request opens its preview, a reply its chat.
 **The number on the icon** is the sidebar's two counts together, and clears at none. On Linux it shows where the desktop
 supports it (Unity's launcher entries).
 
-**Settings, Notifications**, only this computer's: Tell me when something needs me (on), Play a sound (on), What to tell
+**Settings, Notifications**, only this computer's: Tell me when something needs me, Play a sound (on), What to tell
 me about behind a row (the three kinds), Send a test, and on a Mac Open System Settings beside it, which goes to Flow's
 own page there. Off is off at once: what is shown goes, the icon clears and
 nothing is watched; on again, what waits by then is taken as known. Do Not Disturb and Focus are the system's.
 
-**Permission** (Electron 45.7, read from its source). macOS asks the person the first time an app touches its
-notifications at all, so Flow touches none until there is a card or a waiting pull request to tell of, and then
-prepares one without showing it, so the first real one is not lost behind the question. There is no way to read the
-answer. What is known is what became of the last one: the system took it (a Focus may still keep it quiet) or refused
-it (notifications off for Flow, or an unsigned build). The section says only that; Open System Settings is there
-whatever became of it, as one the system took may still not have been seen. Linux asks nobody and never says one was
-refused; a desktop with nothing to show them says so.
+**On a Mac, Flow asks first** (0.5.13, `main/noticeask.ts`). macOS asks once, in a corner banner that is easy to miss,
+the first time an app touches its notifications at all. So while the person has not answered, Flow touches none, the
+switch in Settings shows off, and only the number on the icon is there, which needs no permission. One slim bar at the
+top of every window, as the update bar is (with that one there, only that one), says what there is to say:
+- *Ask.* Once something needs them (the sidebar's count) and setup is done: "Get notified when a card needs you, even
+  with Flow in the background." **Turn on** has macOS ask now and sends a confirmation, "Flow can notify you". **Not
+  now** is no: the switch is off, the icon clears, and the bar never comes back by itself.
+- *Asking.* macOS is asking, and to choose Allow. The confirmation is sent again now and then for a minute, and when
+  they come back to Flow, always in the last one's place; once one gets through the bar goes by itself.
+- *Blocked.* Whenever one Flow sent is refused, the confirmation or any later one, or macOS's question went unanswered
+  for that minute: notifications are off for Flow in macOS, with **Open System Settings** and **Not now**. Coming back
+  to Flow sends the confirmation again, and the bar goes if it gets through. Not now is for good: only moving the
+  switch in Settings themselves has the bar say it again.
+
+Ticking the switch is Turn on, and always sends the confirmation, so they see at once whether it works. Its row in
+Settings says asking and blocked in the bar's words, also after Not now. What shows is worked out once, in the main
+process, and sent to every window (`NoticeView`), so a click in one clears the others. Kept in the app's settings.json:
+`on`, absent until answered (0.5.12 kept it once any switch was moved, so those people have answered), and `hushed`, the
+Not now to blocked. Linux asks nobody and never says one was refused: on by default, and no bar; a desktop with nothing
+to show them says so.
+
+**What macOS says of permission** (`main/notifier.ts`; Electron 45.7, read from its source). Electron has macOS ask as
+its first notification object is made, and keeps the answer to itself. An error from macOS is `failed`: notifications
+are off for Flow, or the build is unsigned. No error is `show`, and that is not proof: while macOS's own question is
+unanswered it takes a notification, gives no error and drops it (Chromium's own notes say so). So until one got through
+since Flow opened, one that says `show` is looked for among those delivered (`Notification.getHistory`) for a second
+and a half: there, it got through; not there, macOS is still asking. One that got through may still be kept quiet by a
+Focus. With Flow's "Show in Notification Centre" off, one may be missing from that list though its banner showed.
 
 **What it costs** (`main/noticewatch.ts`). The boards are watched on the push stream the windows use (section 46): with
 someone watching, a machine's Flow looks over its cards' folders each second, as it does for an open board, and starts
@@ -8410,7 +8431,10 @@ holds, taken over while no window asks, so GitHub is asked every 3 minutes with 
 
 Everything goes through one small interface, `main/notifier.ts` `Notifier`: the system's, and one that only records,
 used for the demo data and in every test run (`FLOW_APP_DATA=fixtures`, `FLOW_APP_USER_DATA`, `FLOW_APP_HIDDEN`), which
-a test reads as `__flowNotified`. `FLOW_APP_NOTICES=quick` watches the demo's boards in a test, with short waits. Tests:
-`tests/unit/notices.test.ts` (when, on a fake clock), `tests/unit/notice.test.ts` (the words, the places, and that
-nothing but the notifier makes a Notification), `tests/unit/noticewatch.test.ts` (the cost),
-`tests/e2e/notifications.spec.mts`. Screenshots: `docs/ux/notifications-{closed,kinds,refused}-{light,dark}.png`.
+a test reads as `__flowNotified`, and can have refuse or still ask. Those runs count as answered, so no bar moves
+another test's page. `FLOW_APP_NOTICES=quick` watches the demo's boards in a test, with short waits; `ask` does so as a
+Mac where nobody answered. Tests: `tests/unit/notices.test.ts` (when, on a fake clock), `tests/unit/noticeask.test.ts`
+(the bar and what is kept), `tests/unit/notice.test.ts` (the words, the places, what macOS says, and that nothing but
+the notifier makes a Notification), `tests/unit/noticewatch.test.ts` (the cost), `tests/e2e/notifications.spec.mts`.
+Screenshots: `docs/ux/notifications-{closed,kinds,refused}-{light,dark}.png`,
+`docs/ux/notifications-bar-{ask,asking,blocked}-{light,dark}.png`.

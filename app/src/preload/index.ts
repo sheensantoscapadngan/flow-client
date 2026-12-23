@@ -321,8 +321,9 @@ const api = {
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
   /** The Dock's progress bar: how far along the most advanced running command is (0..1), or null for none. */
   dockProgress: (fraction: number | null) => ipcRenderer.send('dock-progress', fraction),
-  /** Notifications (design.md "Notifications"): this computer's switches, a test, the system's own page for them, what
-   * this window shows (so what is in front of the person is not told), and where a click on one leads. */
+  /** Notifications (design.md "Notifications"): this computer's switches and what keeps them back (the bar at the top and
+   * Settings read the same), a test, the system's own page for them, what this window shows (so what is in front of the
+   * person is not told), and where a click on one leads. */
   notices: {
     state: (): Promise<NoticeView> => ipcRenderer.invoke('notices'),
     set: (patch: Partial<NoticeSettings>): Promise<NoticeView> => ipcRenderer.invoke('set-notices', patch),

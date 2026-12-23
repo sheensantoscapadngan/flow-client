@@ -2,17 +2,21 @@
 // `Notifier`, so tests and the demo data never post a real one: they get RecordingNotifier (tests/unit/notice.test.ts
 // fails if anything else makes an Electron Notification).
 //
-// What Electron says of permission (45.7, read from its source): macOS asks the person the first time anything touches
-// its notifications, making a Notification or asking whether they are supported included, so nothing here does before
-// `prepare`. There is no way to read the answer. A notification that the system took says `show`, one it refused
-// (notifications off for Flow, or an unsigned build) says `failed`, with words in the system's language; so what is
-// known is what became of the last one. One the system took may still be kept quiet by a Focus, which is its business.
-// On Linux nobody is asked, and nothing says it was refused.
+// What Electron says of permission (45.7, read from its source, shell/browser/notifications/mac). macOS asks the person
+// the first time anything touches its notifications, making a Notification or asking whether they are supported
+// included (NotificationPresenterMac's constructor), so nothing here does before the person said yes to Flow. The answer
+// goes only to a debug log, and nothing else in 45.7 reads it. `failed` is macOS's own error for one it does not allow:
+// notifications are off for Flow, or the build is unsigned. `show` is only that macOS gave no error, and it gives none
+// while its question is not answered either: it drops the notification and says nothing (Chromium found the same,
+// chrome/services/mac_notifications/mac_notification_service_un.mm). So one that says `show` is looked for among those
+// delivered (`getHistory`), until one was there: found, they get through; not there, macOS is still asking. One it
+// delivered may still be kept quiet by a Focus, which is its business. On Linux nobody is asked, and nothing says it
+// was refused.
 import { app, Notification } from 'electron'
 import type { NoticeHealth, Words } from '../shared/notice'
 
 export interface Notifier {
-  /** There is something to be told about: the system asks the person now, once (macOS). */
+  /** There is something to be told about, and the person wants to be: macOS asks them now, if it never did. */
   prepare(): void
   /** Shows one, in the place of one shown before under the same id. */
   show(id: string, words: Words, opts: { sound: boolean; click: () => void }): void
@@ -25,14 +29,17 @@ export interface Notifier {
 
 /** How many shown ones stay: an object let go takes its notification away with it. */
 const KEPT = 60
+/** How long one macOS took is looked for among those delivered, before it counts as dropped. */
+export const FIND_MS = 1_500
+const FIND_EVERY_MS = 100
 
 export class SystemNotifier implements Notifier {
-  private live = new Map<string, Notification>()
+  private live = new Map<string, { n: Notification; click: () => void }>()
   private state: NoticeHealth = 'unknown'
   private prepared: Notification | null = null
 
-  /** `changed`: what is known of the system's answer moved. */
-  constructor(private changed: () => void = () => {}, private mac = process.platform === 'darwin') {}
+  /** `heard`: what became of one is known, the same as of the last one or not. */
+  constructor(private heard: () => void = () => {}, private mac = process.platform === 'darwin') {}
 
   prepare() {
     if (this.prepared || this.state === 'none') return
@@ -40,8 +47,8 @@ export class SystemNotifier implements Notifier {
       if (!Notification.isSupported()) this.say('none')
       return
     }
-    // Made and never shown: macOS asks now, so the first one is not lost behind the question. What an earlier run left
-    // (it crashed) goes: nothing would answer a click on it.
+    // Made and never shown: macOS asks now, if it never did. What an earlier run left (it crashed) goes: nothing would
+    // answer a click on it.
     this.prepared = new Notification({ title: 'Flow' })
     Notification.removeAll()
   }
@@ -51,24 +58,21 @@ export class SystemNotifier implements Notifier {
     if (this.state === 'none') return
     this.remove(id)
     const n = new Notification({ title: words.title, body: words.body, silent: !sound })
-    n.on('show', () => this.say('shown'))
+    n.on('show', () => void this.taken(id, n))
     n.on('failed', () => {
-      if (this.live.get(id) === n) this.live.delete(id)
+      if (this.live.get(id)?.n === n) this.live.delete(id)
       this.say('refused')
     })
-    n.on('click', () => {
-      this.live.delete(id)
-      click()
-    })
-    this.live.set(id, n)
+    n.on('click', () => this.clicked(n.id))
+    this.live.set(id, { n, click })
     for (const old of [...this.live.keys()].slice(0, Math.max(0, this.live.size - KEPT))) this.remove(old)
     n.show()
   }
 
   remove(id: string) {
-    const n = this.live.get(id)
+    const l = this.live.get(id)
     this.live.delete(id)
-    n?.close()
+    l?.n.close()
   }
 
   badge(n: number) {
@@ -84,10 +88,37 @@ export class SystemNotifier implements Notifier {
     for (const id of [...this.live.keys()]) this.remove(id)
   }
 
+  /** The system gave no error for it: it is there, or macOS dropped it. Once one was there, the next are too, as macOS
+   * says `failed` when the person switches them off. */
+  private async taken(id: string, n: Notification) {
+    for (const until = Date.now() + FIND_MS; this.mac && this.state !== 'shown'; ) {
+      const there = await Notification.getHistory().catch(() => null)
+      // Taken away, clicked or sent again meanwhile: nothing is known of this one.
+      if (this.live.get(id)?.n !== n) return
+      if (!there) break
+      // Each is an object of its own beside the one shown, and the click may come to either.
+      for (const h of there) h.on('click', () => this.clicked(h.id))
+      if (there.some((h) => h.id === n.id)) break
+      if (Date.now() >= until) return this.say('dropped')
+      await new Promise((ok) => setTimeout(ok, FIND_EVERY_MS))
+      if (this.live.get(id)?.n !== n) return
+    }
+    this.say('shown')
+  }
+
+  /** The person clicked it, by the system's id for it: they saw it. */
+  private clicked(id: string) {
+    for (const [key, l] of this.live) {
+      if (l.n.id !== id) continue
+      this.live.delete(key)
+      if (this.state !== 'shown') this.say('shown')
+      return l.click()
+    }
+  }
+
   private say(s: NoticeHealth) {
-    if (this.state === s) return
     this.state = s
-    this.changed()
+    this.heard()
   }
 }
 
@@ -96,25 +127,29 @@ export class RecordingNotifier implements Notifier {
   readonly sent: { id: string; title: string; body: string; sound: boolean; gone: boolean }[] = []
   count = 0
   prepared = 0
-  /** A test's: the system refuses them from now on. */
+  /** A test's: from now on the system refuses them, or is still asking the person and drops them. */
   refuse = false
+  asking = false
+  /** Every one handed to it, those that did not get through included. */
+  tried = 0
   private clicks = new Map<string, () => void>()
   private state: NoticeHealth = 'unknown'
 
-  constructor(private changed: () => void = () => {}) {}
+  constructor(private heard: () => void = () => {}) {}
 
   prepare() {
     this.prepared++
   }
 
   show(id: string, words: Words, { sound, click }: { sound: boolean; click: () => void }) {
-    this.state = this.refuse ? 'refused' : 'shown'
-    if (!this.refuse) {
+    this.tried++
+    this.state = this.refuse ? 'refused' : this.asking ? 'dropped' : 'shown'
+    if (this.state === 'shown') {
       this.remove(id)
       this.sent.push({ id, ...words, sound, gone: false })
       this.clicks.set(id, click)
     }
-    this.changed()
+    this.heard()
   }
 
   remove(id: string) {

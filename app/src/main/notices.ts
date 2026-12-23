@@ -37,6 +37,8 @@ export interface NoticesOptions {
   front: () => InFront | null
   /** Flow comes forward, there; null: just forward. */
   open: (place: NoticePlace | null) => void
+  /** How much needs the person, each time it is counted. */
+  counted?: (n: number) => void
   times?: Partial<NoticeTimes>
 }
 
@@ -183,7 +185,7 @@ export class Notices {
     this.badge()
   }
 
-  /** Send a test: shown at once, whatever is in front. */
+  /** Send a test, and the confirmation when they are switched on: shown at once, whatever is in front. */
   test() {
     this.o.notifier.show('test', TEST_WORDS, { sound: this.o.settings().sound, click: () => this.o.open(null) })
   }
@@ -212,15 +214,19 @@ export class Notices {
 
   private badge() {
     const s = this.o.settings()
+    const off = s.on === false
     // Nothing known yet: the icon keeps what it says until the cards are listed.
-    if (s.on && !this.tasks) return
-    const n = s.on ? whatNeedsYou(this.tasks ?? undefined, this.inbox).total : 0
+    if (!off && !this.tasks) return
+    // The number asks nothing of macOS: it is there before the person answered whether to be told.
+    const n = off ? 0 : whatNeedsYou(this.tasks ?? undefined, this.inbox).total
     if (n !== this.badged) this.o.notifier.badge((this.badged = n))
+    this.o.counted?.(n)
   }
 
   private look() {
-    if (!this.o.settings().on) return
     this.badge()
+    // Off, or not answered yet: nothing is told, nor macOS asked.
+    if (!this.o.settings().on) return
     const tasks = this.tasks
     if (!tasks) return
     if (tasks.length || this.inbox?.prs.length) this.o.notifier.prepare()
