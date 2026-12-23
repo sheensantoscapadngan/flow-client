@@ -184,7 +184,7 @@ flow decide <subject> <decision> [--reason TEXT] [--thread ID]   records a decis
   terminal does, keeps the CLI path Python-only, and the conversation is the same Claude session either
   way. Cost: a few seconds of startup per turn, hidden by streaming.
 - `--done` for plan runs today's after-session logic once: validate plan.md, then if no open decisions,
-  Fable's review; on `revise` it starts the next turn itself with the review prompt (what reopening the
+  the plan review; on `revise` it starts the next turn itself with the review prompt (what reopening the
   session does in the terminal) and streams it. Returns the resulting `phase`.
 - `--done` for discuss runs the fixes check (unattended; progress as events).
 - Today's interactive path is refactored to share these helpers so behavior stays identical; the existing

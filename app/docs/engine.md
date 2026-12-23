@@ -43,9 +43,9 @@ task's branch. Starting a card therefore means creating a branch and a worktree 
 
 ```
 flow plan  -> interactive Claude session (plan-task skill) writes plan.md
-           -> on exit: validate plan.md; if no open decisions, Fable reviews it (review-plan, headless, read-only)
+           -> on exit: validate plan.md; if no open decisions, the plan review reads it (review-plan, headless, read-only)
            -> verdict revise: flow reopens the SAME session with the findings; loop until approve or plan unchanged
-flow approve -> refuses while open decisions or Fable has not approved; then (autopilot) runs flow run
+flow approve -> refuses while open decisions or the plan review has not approved; then (autopilot) runs flow run
 flow run   -> implement (headless Claude, implement-plan) -> deviations.md (may set blocked)
            -> simplicity gate (Code review's tool) up to 2 retries back to implement, then let through
            -> 10 reviews in parallel (on Code review's tool; Bugs, second look on another, the Second look's;
@@ -169,7 +169,7 @@ contract; the Markdown is for people. Formats that matter to the app:
 ### The "needs you" stops of a build
 
 1. Plan has open decisions (answer them in the planning session).
-2. Fable asks for changes (go through `PLAN-n` findings in the planning session).
+2. The plan review asks for changes (go through `PLAN-n` findings in the planning session).
 3. Implementation blocked (`deviations.md` `blocked`; `next_action` returns `needs-you`).
 4. High-severity finding or failing scenario open after the loop (run ends with "needs you"; settle in
    discuss).
@@ -225,7 +225,7 @@ notification).
   The claims are the card's registry of what runs; `flow home` shows "running: <command>" from them, and work that
   conflicts waits its turn, saying so once, instead of being refused.
 - `notify()` prints `>> message` and, with a task, writes it to the event log. It posts no desktop notification.
-- Model choice per stage: `claude_models` (plan review on Fable by default).
+- Model choice per stage: `claude_models` (the plan review on Fable, when it runs on Claude Code).
 
 ## Browser and slots
 

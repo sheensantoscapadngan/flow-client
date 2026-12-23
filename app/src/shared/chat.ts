@@ -310,7 +310,7 @@ const GOOD_OUTCOMES = new Set(['ready', 'checked'])
 
 /** flow's own lines, in words; null for bookkeeping. */
 function flowNote(line: Raw): { text: string; tone: 'info' | 'good' | 'bad' } | null {
-  // The engine names the reviewing model ("Fable approved the plan"); the app says what it is.
+  // An engine before 0.6.1 names the reviewing model ("Fable approved the plan"); the app says what it is.
   const message = typeof line.message === 'string' ? engineLine(line.message.replace(/\bFable\b/g, 'The plan review')) : ''
   switch (line.event) {
     case 'review_started':

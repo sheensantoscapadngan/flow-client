@@ -1,4 +1,4 @@
-"""What each AI tool offers, what it accepted, and what each role last ran on (design.md section 33, "Flow follows
+"""What each AI tool offers, what it accepted, and what each step last ran on (design.md section 33, "Flow follows
 the tool").
 
 Flow keeps no list of models of its own to choose from. Each tool is asked (its adapter's `ask_models`,
@@ -15,7 +15,7 @@ doesn't offer it}.
 
 Also here: `Reported`, which reads from a run's events which exact model answered and whether the tool refused the
 model asked for; `probe`, the one small real run that says whether the tool accepts a typed id; and `current`, the
-model a role moves to when its own is refused or the tool has a newer one in the same family. Stdlib only; nothing
+model a step or group moves to when its own is refused or the tool has a newer one in the same family. Stdlib only; nothing
 here reads another app's files or calls anything but the tool's own CLI.
 """
 import fcntl
@@ -289,13 +289,15 @@ def probe(state_dir, tool, model, timeout=PROBE_TIMEOUT_S):
 
 # ------------------------------------------------------------------------------------------------ a refused model
 
-def refused_words(tool, role_label, model):
-    """Why a run stopped when its tool refused the model: plain, naming the role and the model."""
-    return "%s no longer accepts %s, the model %s is set to" % (flowrunners.runner(tool).title, model, role_label)
+def refused_words(tool, set_on, model):
+    """Why a run stopped when its tool refused the model: plain, naming the model and the step or group whose setting
+    it is (`set_on`, a Choice's `at`), as the Models section names it."""
+    return "%s no longer accepts %s, the model set for \u201c%s\u201d" % (
+        flowrunners.runner(tool).title, model, flowrunners.role(set_on)["label"])
 
 
 def switch(state_dir, tool, model, effort=None):
-    """What a role moves to when `tool` refused `model`: {"spec": the role's new setting, "words": what it is called}.
+    """What a step or group moves to when `tool` refused `model`: {"spec": its new setting, "words": what it is called}.
     The model the tool says replaces it, else its family's moving name, else the tool's own default."""
     to = current(offer(state_dir, tool)["models"], model)
     title = flowrunners.runner(tool).title
@@ -319,7 +321,7 @@ def view(settings, tools_status, state_dir):
         tool.update(models=[m["id"] for m in shown], offers=shown, models_from=offers[tool["id"]]["source"])
     for row in out["roles"]:
         ran, eff, chosen = (data.get("ran") or {}).get(row["id"]), row["effective"], row["set"]
-        # The Second look where it can't run has no `effective`, and nothing it last ran on to show.
+        # The second look where it can't run, or is off, has no `effective`, and nothing it last ran on to show.
         same = bool(eff) and isinstance(ran, dict) and ran.get("runner") == eff["runner"] and \
             (ran.get("asked") or None) == eff["model"]
         row["ran"] = ran if same else None

@@ -1,7 +1,7 @@
 """Changing an approved plan (design.md section 25): the person goes back to the drawing board after the change was
 planned, or built, and changing the plan stays distinct from discussing the change.
 
-`flow plan --reopen` keeps the approved plan (plan.md, Fable's review of it, and the plan, plan-review and approve
+`flow plan --reopen` keeps the approved plan (plan.md, the review of it, and the plan, plan-review and approve
 stages) in the task folder's `replan/` and marks the task as replanning: the plan is not approved while it is open,
 so the card is back in Planning and nothing builds. The planning conversation then changes plan.md. It ends one of
 two ways:

@@ -67,11 +67,10 @@ def ids(offer, hidden=False):
 
 def no_versions_test():
     print("== Flow names families, never versions")
-    recommended = [(r["id"], tool, pick.get("model")) for r in fr.ROLES for tool, pick in r["recommend"].items()
-                   if isinstance(pick, dict)]
     moving = {t: {m["id"] for m in fr.runner(t).fallback_models if m["moving"]} for t in fr.TOOLS}
-    check(all(model is None or model in moving[tool] for _, tool, model in recommended),
-          "every recommendation is a tool's own moving name or its default (%s)" % recommended)
+    second = [(t, m) for t in fr.TOOLS for m in fr.runner(t).second_models]
+    check(second and all(m in moving[t] for t, m in second),
+          "the second look's models on one tool are that tool's own moving names (%s)" % second)
     legacy = [v.get("model") for v in DEFAULTS["claude_models"].values()]
     check(all(m in moving["claude"] for m in legacy), "the stages' default models are Claude's moving names (%s)" % legacy)
     source = open(os.path.join(ROOT, "lib", "flowrunners.py")).read()
@@ -133,9 +132,9 @@ def family_test():
           and fm.switch(sd, "codex", "gpt-7") == {"spec": {"runner": "codex", "model": None, "effort": None},
                                                   "words": "Codex's own default"},
           "a refused model switches to its family's current model, else to the tool's own default")
-    check(fm.refused_words("claude", "Building", "claude-opus-6-2")
-          == "Claude Code no longer accepts claude-opus-6-2, the model Building is set to",
-          "the refusal in plain words names the tool, the model and the role")
+    check(fm.refused_words("claude", "default", "claude-opus-6-2")
+          == "Claude Code no longer accepts claude-opus-6-2, the model set for \u201cDoes the work\u201d",
+          "the refusal in plain words names the tool, the model and what it is set for, as Settings does")
 
 
 def probe_test():
@@ -200,7 +199,7 @@ def reported_test():
 
 
 def view_test():
-    print("== the Models page: what the tools offer, what ran, and a newer model for a chosen one")
+    print("== the Models section: what the tools offer, what ran, and a newer model for a chosen one")
     sd = state("view")
     stand_ins(FAKE_MODELS={"claude": CLAUDE, "codex": CODEX})
     old = {"agents": {"build": {"runner": "claude", "model": "claude-opus-7", "effort": "high"},
@@ -227,15 +226,15 @@ def view_test():
           and rows["code_review"]["newer"] == {"model": "gpt-9", "name": "GPT-9", "resolves": None},
           "and is told what the tool has now for that family, with what to move to")
     check(rows["writeups"]["newer"] is None and rows["plan_review"]["newer"] is None and rows["default"]["newer"] is None,
-          "nothing is said for a model that is its family's current one, a moving name, or a role left to Flow")
+          "nothing is said for a model that is its family's current one, a moving name, or a group left to Flow")
     fm.note_runs(sd, [{"role": "plan_review", "runner": "claude", "asked": "opus", "model": "claude-opus-7-1", "ok": True},
                       {"role": "build", "runner": "claude", "asked": "claude-opus-6", "model": "claude-opus-6", "ok": True},
-                      {"role": "writeups", "runner": "claude", "asked": "claude-sonnet-7", "model": None, "ok": False}])
+                      {"role": "walkthrough", "runner": "claude", "asked": "claude-sonnet-7", "model": None, "ok": False}])
     rows = {r["id"]: r for r in fm.view(settings, STATUS, sd)["roles"]}
     check(rows["plan_review"]["ran"]["model"] == "claude-opus-7-1" and rows["plan_review"]["effective"]["model"] == "opus",
-          "a role on a moving name says the exact model its last run reported")
-    check(rows["build"]["ran"] is None and rows["writeups"]["ran"] is None,
-          "a run on another model than the role is set to now, or one that reported nothing, is not shown")
+          "a step on a moving name says the exact model its last run reported")
+    check(rows["build"]["ran"] is None and rows["walkthrough"]["ran"] is None,
+          "a run on another model than the step is set to now, or one that reported nothing, is not shown")
     check("claude-opus-6" in fm.offer(sd, "claude")["models"][-1]["id"],
           "a model a run went well on is one Flow has seen the tool accept")
 

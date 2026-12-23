@@ -24,6 +24,9 @@
   "claude_models": {
     "doc-": {"model": "sonnet", "effort": "xhigh"},
     "followup-": {"model": "sonnet", "effort": "xhigh"},
+    "comment-": {"model": "sonnet", "effort": "xhigh"},
+    "doc-check": {"model": "opus"},
+    "followup-check": {"model": "opus"},
     "confirm-findings": {"model": "opus"},
     "merge-check": {"model": "opus"},
     "plan-review": {"model": "fable"},

@@ -157,7 +157,7 @@ deliberately goes another way, ask it as an open decision that names the earlier
 
 Write `plan.md` in the task folder as soon as you have a draft, and update it after every decision.
 Then go through it with the user and settle the open decisions together. When nothing is unresolved,
-tell them to exit: flow then has Fable review the plan (see "Plan review" below).
+tell them to exit: flow then has the plan reviewed (see "Plan review" below).
 
 ~~~markdown
 # Plan: <title>
@@ -225,7 +225,7 @@ Markdown. Never use em dashes.
 
 ## Plan review
 
-When a session exits with every decision settled, flow has Fable review the plan against the code and
+When a session exits with every decision settled, flow has another model review the plan against the code and
 saves the result to `plan-review.md`.
 
 **In the desktop app** the user answers each finding with its own buttons on the Decisions tab (Change
@@ -261,16 +261,16 @@ file. Then:
    that raises a question only the user can answer becomes an open decision until they answer it.
 4. Record each finding as it is settled under `## Plan review responses`, placed just before `## Out of
    scope`, one line each: `- **PLAN-1:** changed: <what changed in the plan>` or `- **PLAN-1:** kept:
-   <why the plan stays as it is>`. Fable reads these in the next round, so a `kept` answer gives the
+   <why the plan stays as it is>`. The review reads these in the next round, so a `kept` answer gives the
    evidence that would change its mind. Keep earlier rounds' lines. Add each one to the JSON block's
    `plan_review_responses` too, with the review round it answers (your prompt names it):
    `{"id": "PLAN-1", "round": 1, "outcome": "changed", "text": "<what changed>"}` (or `"kept"` with
    the reason). The app counts a finding as settled once its line for this round is there.
 5. When every open finding is settled, say so in a line and tell the user to exit. flow reviews the
-   revised plan, and repeats until Fable approves; exiting without changing the plan ends the loop
+   revised plan, and repeats until the review approves; exiting without changing the plan ends the loop
    and leaves the review as it was.
 
-`flow approve` refuses until Fable approves the current plan.md, or until what it still raises is only
+`flow approve` refuses until the review approves the current plan.md, or until what it still raises is only
 findings the user kept with a reason (those count as answered). In a terminal, `flow approve
 --skip-plan-review` approves anyway when the user decides the remaining findings are wrong.
 

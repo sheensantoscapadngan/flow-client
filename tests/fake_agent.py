@@ -1320,6 +1320,23 @@ def fake_echo():
         sys.exit(int(os.environ["FAKE_ECHO_EXIT"]))
 
 
+def plan_review_says():
+    """The plan review's final message, counted and kept as any step's."""
+    n = bump("plan-review")
+    open(os.path.join(C, "plan-review-prompt"), "w").write(prompt)
+    open(os.path.join(C, "plan-review-args"), "w").write(" ".join(args[:-1]))
+    mode = os.environ.get("FAKE_PLAN_REVIEW", "")
+    revise = mode == "revise" or (mode == "revise_once" and n == 1)
+    findings = [{"id": "PLAN-1", "severity": "high", "status": "open" if revise else "resolved",
+                 "title": "misses the empty list", "problem": "...", "consequence": "...", "suggestion": "..."}] \
+        if mode else []
+    # FAKE_PLAN_FINDINGS: the review's findings as given (JSON), such as ones `answered_by` what the change settled.
+    if os.environ.get("FAKE_PLAN_FINDINGS"):
+        findings = json.loads(os.environ["FAKE_PLAN_FINDINGS"])
+    return "# Plan review\n\n```json\n%s\n```" % json.dumps(
+        {"review": "plan-review", "round": n, "verdict": "revise" if revise else "approve", "findings": findings})
+
+
 def fake_claude():
     task = os.environ.get("FLOW_TASK_DIR")
     if "--include-partial-messages" in args:
@@ -1526,19 +1543,7 @@ def fake_claude():
             {"id": i, "name": names.get(i, i), "result": "pass"} for i in waited]})
         return
     if "-p" in args and "skills/review-plan/SKILL.md" in prompt:
-        n = bump("plan-review")
-        open(os.path.join(C, "plan-review-prompt"), "w").write(prompt)
-        open(os.path.join(C, "plan-review-args"), "w").write(" ".join(args[:-1]))
-        mode = os.environ.get("FAKE_PLAN_REVIEW", "")
-        revise = mode == "revise" or (mode == "revise_once" and n == 1)
-        findings = [{"id": "PLAN-1", "severity": "high", "status": "open" if revise else "resolved",
-                     "title": "misses the empty list", "problem": "...", "consequence": "...", "suggestion": "..."}] \
-            if mode else []
-        # FAKE_PLAN_FINDINGS: the review's findings as given (JSON), such as ones `answered_by` what the change settled.
-        if os.environ.get("FAKE_PLAN_FINDINGS"):
-            findings = json.loads(os.environ["FAKE_PLAN_FINDINGS"])
-        print("# Plan review\n\n```json\n%s\n```" % json.dumps(
-            {"review": "plan-review", "round": n, "verdict": "revise" if revise else "approve", "findings": findings}))
+        print(plan_review_says())
         return
     if "-p" in args and "address-comments/SKILL.md" in prompt and "Brief mode" in prompt:
         bump("address-brief")
@@ -2239,6 +2244,10 @@ def fake_exec(out):
              "title": "the new code misses what the %s lane looks for" % name}]})
         return
     skill = re.search(r"skills/([a-z-]+)/SKILL\.md", prompt).group(1)
+    if skill == "review-plan":
+        # A checker other than Claude Code reviewing the plan: the same words, as its final message.
+        open(out, "w").write(plan_review_says() + "\n")
+        return
     if skill == "review-merge":
         bump(skill)
         open(os.path.join(C, "review-merge-last-prompt"), "w").write(prompt)

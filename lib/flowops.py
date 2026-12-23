@@ -867,7 +867,11 @@ def bundled(root):
 # before it cleans up, and says nothing meanwhile, so there the app says that it waits.
 # 32: a change worked out in a conversation about anything a card shows (POST /api/decisions {task, thread_change: {id,
 # answer: make|dismiss|undo}}, and the status's `changes`). An older Flow has neither, so there the rows offer Ask alone.
-API_LEVEL = 32
+# 33: the Models section's three groups (Does the work, Checks the work, Small jobs) with the steps under each, a choice
+# reaching its own group only, and the second look off ({"runner": "off"}). An older Flow has the seven roles, where the
+# plan review and the write-ups follow the work and the second look can't be off, and refuses a setting naming a step it
+# doesn't have: Settings gives it the same choice in the roles it has (shared/models.ts wholeModels).
+API_LEVEL = 33
 
 
 def version(root):

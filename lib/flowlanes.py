@@ -4,7 +4,7 @@ override per repository, and lanes of a person's own, in plain words.
 A lane is one review stage: the simplicity gate, review-bugs, review-security, ... A person turns lanes on and off for
 every repository ("default") or for one (`repos["owner/name"]`), picks a preset (Thorough, Standard, Quick), or adds a
 lane of their own: a name and what to look for, run as an open review with its own finding prefix (LNA, LNB, ...), on
-the main reviewer (Code review's model) or, `runs_on: "second"`, on the Second look (another model than Code review's;
+the main reviewer (the AI that checks the work) or, `runs_on: "second"`, on the second look (another model than that one;
 lib/flowrunners.py). Nothing set is Flow's default preset, Standard (`DEFAULT_PRESET`), with none of one's own.
 
 Kept in machine.json under "review_lanes":
@@ -35,7 +35,7 @@ BUILTIN = [
     {"id": "review-cross-repo", "name": "Across repositories", "says": "Where the repositories of a change meet. Only when it spans several."},
 ]
 BUILTIN_IDS = [x["id"] for x in BUILTIN]
-# Where a lane runs: on the main reviewer (Code review), or on the Second look.
+# Where a lane runs: on the main reviewer, or on the second look.
 RUNS_ON = ("main", "second")
 
 PRESETS = [
@@ -309,7 +309,7 @@ def _text(value, limit, what):
 def _runs_on(value):
     """A lane's `runs_on` as kept: {"runs_on": "second"}, or nothing for the main reviewer (the default)."""
     if value not in RUNS_ON:
-        raise ValueError("runs_on is \"main\" (the main reviewer) or \"second\" (the Second look)")
+        raise ValueError("runs_on is \"main\" (the main reviewer) or \"second\" (the second look)")
     return {"runs_on": "second"} if value == "second" else {}
 
 

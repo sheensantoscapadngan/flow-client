@@ -168,14 +168,13 @@ def build_tests():
     check("still has open decisions" in e.flow("approve", expect=1), "approve refuses while a decision is open")
     check(e.n("plan-review") == 0, "the plan is not reviewed while a decision is open")
     out = e.flow("plan", env={"FAKE_PLAN_ANSWER": "yes"})
-    check(e.n("plan-review") == 1 and "Next: `flow approve`" in out and "--model fable" in open(e.count + "/plan-review-args").read()
-          and "--disallowedTools" in open(e.count + "/plan-review-args").read(),
-          "a settled plan gets a read-only Fable review before it can be approved")
-    check("--setting-sources" not in open(e.count + "/plan-review-args").read(),
-          "work on the person's own change keeps the repository's Claude settings")
+    check(e.n("plan-review") == 1 and "Next: `flow approve`" in out and "-s read-only" in open(e.count + "/plan-review-args").read(),
+          "a settled plan gets a read-only review by the tool that checks, before it can be approved")
     e.flow("approve")
     check(e.n("plan-review") == 1, "approve reuses the review of an unchanged plan")
     out = e.flow("run", env={"FAKE_GATE_FAILS": "1"})
+    check("--setting-sources" not in open(e.count + "/test-last-args").read(),
+          "work on the person's own change keeps the repository's Claude settings")
     check(e.n("implement") == 2 and e.n("simplicity-gate") == 2, "a gate failure goes back to implement once, then passes")
     check(all(e.n(r) == 1 for r in ("review-bugs", "review-bugs-codex", "review-security", "review-conventions", "review-impact", "review-usability",
                                      "review-robustness", "review-maintainability", "review-integration")) and e.n("review-writing") == 0,
@@ -5897,7 +5896,7 @@ def shared_branch_test():
 
 
 def plan_review_test():
-    print("== Fable's plan review: revise until it approves")
+    print("== the plan review: revise until it approves")
     e = Env("plan-review")
     e.git("init", "-q", "-b", "main")
     open(e.repo + "/calc.js", "w").write("orig\n")
@@ -5914,22 +5913,22 @@ def plan_review_test():
           and os.path.exists(task + "/plan-review/round-1.md") and os.path.exists(task + "/plan-review/round-2.md"),
           "the second round is given the earlier review, and each round is kept")
     e.flow("approve")
-    check(e.state("TEST-1")["stages"]["approve"]["plan_review"] == "approve", "approval records Fable's approval")
+    check(e.state("TEST-1")["stages"]["approve"]["plan_review"] == "approve", "approval records the review's")
 
     open(task + "/plan.md", "a").write("\nhand edit\n")
     out = e.flow("approve", env={"FAKE_PLAN_REVIEW": "revise"}, expect=1)
-    check(e.n("plan-review") == 3 and "Fable has not approved" in out and "--skip-plan-review" in out,
-          "approving a hand-edited plan reviews it first, and refuses while Fable asks for changes")
+    check(e.n("plan-review") == 3 and "The plan review has not approved" in out and "--skip-plan-review" in out,
+          "approving a hand-edited plan reviews it first, and refuses while it asks for changes")
     check("go through them in `flow plan`" in e.flow("status"), "status points back to planning while changes are asked")
     out = e.flow("plan", env={"FAKE_PLAN_ANSWER": "yes", "FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_NOEDIT": "1"})
-    check("plan-review.md" in open(e.count + "/plan-prompt").read() and "Fable's review stands" in out
+    check("plan-review.md" in open(e.count + "/plan-prompt").read() and "so its review stands" in out
           and e.n("plan-review") == 4,
           "a plain `flow plan` resumes with the findings, and exiting without changing the plan ends the loop")
     out = e.flow("plan", env={"FAKE_PLAN_ANSWER": "yes", "FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_NOEDIT": "1"})
     check(e.n("plan-review") == 4, "an unchanged plan is not reviewed again")
     e.flow("approve", "--skip-plan-review")
     check(e.state("TEST-1")["stages"]["approve"]["plan_review"] == "skipped",
-          "--skip-plan-review approves without Fable and says so")
+          "--skip-plan-review approves without the review and says so")
 
 
 def plan_answer_now_test():
@@ -6317,7 +6316,7 @@ def plan_answer_test():
     open(plan_md, "a").write("\nhand edit\n")
     out = e.flow("approve", "--no-run", env={"FAKE_PLAN_REVIEW": "revise"}, expect=1)
     d = json.loads(e.flow("status", "--json"))
-    check("Fable has not approved" in out and "flow plan-answer" in out and d["plan"]["review"]["needed"] == ["PLAN-1"],
+    check("The plan review has not approved" in out and "flow plan-answer" in out and d["plan"]["review"]["needed"] == ["PLAN-1"],
           "a finding answered Change that the next round keeps open needs an answer again")
     r = subprocess.run([FLOW, "thread", "plan-review:PLAN-1", "--turn", "--message", "Is this real?"], cwd=e.repo,
                        env=dict(e.env, FAKE_THREAD_REPLY="It holds.\n\nHow to change the plan: reject an empty list before the "
@@ -6656,7 +6655,7 @@ def plan_sync_test():
     out = e.flow("approve", "--no-run", env={"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps(only)})
     st = e.state("ABC-130")
     check(st["stages"]["plan-review"]["verdict"] == "approve" and st["stages"]["approve"].get("plan_review") == "approve"
-          and not (st.get("replan") or {}).get("open") and "Fable has not approved" not in out,
+          and not (st.get("replan") or {}).get("open") and "The plan review has not approved" not in out,
           "a review that asks only for syncs does not ask for changes: the new plan is approved (%s)" % out[-300:])
     d = json.loads(e.flow("status", "--json"))
     check(d["plan"]["approved"] and not [x for x in d["needs_you"] if x["code"] == "plan_revise"],
@@ -7331,7 +7330,7 @@ def plan_confirm_test():
     review = d["plan"]["review"]
     shown = {f["id"]: f for f in review["findings"]}
     revise = [x for x in d["needs_you"] if x["code"] == "plan_revise"]
-    check("Fable has not approved" in out and review["needed"] == ["PLAN-2"]
+    check("The plan review has not approved" in out and review["needed"] == ["PLAN-2"]
           and all(shown[i]["verified"] == "unchecked" and "counts" not in shown[i] for i in ("PLAN-1", "PLAN-3", "PLAN-4"))
           and revise and [i.get("key") for i in revise[0].get("items") or []] == ["PLAN-2"],
           "with no check, the serious code claims are shown marked not checked and ask nothing; only the one about "
@@ -7405,7 +7404,7 @@ def events_test():
     seen = len(events(e, "TEST-30"))
     e.flow("plan", env={"FAKE_PLAN_ANSWER": "yes"})
     check(any(x["type"] == "ready" and x["code"] == "plan_ready" for x in events(e, "TEST-30")),
-          "a plan Fable approved is a ready event")
+          "a plan the review approved is a ready event")
     prog = [x for x in events(e, "TEST-30")[seen:] if x["type"] == "progress"]
     check(prog and all(x["command"] == "plan" and x["steps"] == ["Write the plan", "Review the plan"] for x in prog)
           and [x["phase"] for x in prog if x["state"] == "running"] == ["plan", "plan-review"]
@@ -7846,24 +7845,24 @@ def model_stop_test():
         e.flow("approve")
         out = e.flow("run", env={"FAKE_MODEL_REJECT": "claude-opus-6-2"}, expect=1)
         st = status_json(e)["next"]
-        want = "Claude Code no longer accepts claude-opus-6-2, the model Building is set to"
+        want = "Claude Code no longer accepts claude-opus-6-2, the model set for \u201cPlanning and building\u201d"
         check(want in out and st["state"] == "stopped" and st["stopped"]["why"] == "failed"
               and st["stopped"]["error"] == want and st["stopped"]["action"] == "run"
-              and st["stopped"]["model"] == {"role": "build", "label": "Building", "tool": "claude",
+              and st["stopped"]["model"] == {"role": "build", "label": "Planning and building", "tool": "claude",
                                              "model": "claude-opus-6-2", "to": "Opus 7.1",
                                              "switch": {"runner": "claude", "model": "opus", "effort": "high"}},
-              "a run whose tool refuses the role's model stops with a plain reason naming the role and the model, and "
+              "a run whose tool refuses a step's model stops with a plain reason naming the step and the model, and "
               "the family's current model to switch to")
         e.flow("models", "set", json.dumps({"roles": {"build": st["stopped"]["model"]["switch"]}}))
         check("model" not in (status_json(e)["next"].get("stopped") or {}),
-              "once the role is switched, the card no longer says its model is refused")
+              "once the step is switched, the card no longer says its model is refused")
         e.flow("run")
         ran = row("build")["ran"]
         check(e.state("TEST-90")["stages"]["implement"]["status"] == "done" and not e.state("TEST-90").get("model_stop")
               and ran["runner"] == "claude" and ran["asked"] == "opus" and ran["model"] == "stand-in",
               "the run carries on on the moving name, and the Models page says the exact model that answered")
 
-    # A review whose tool refuses its role's model: the review that did not finish says the same reason, with the
+    # A review whose tool refuses its group's model: the review that did not finish says the same reason, with the
     # same switch, as a card's own stop does.
     r = Env("model-stop-review")
     r.env["FAKE_PR_BRANCH"] = "feature"
@@ -7879,16 +7878,16 @@ def model_stop_test():
         r.flow("review", "--yes", "--no-triage", "--no-test", "--no-doc", env={"FAKE_MODEL_REJECT": "claude-opus-6-2"},
                expect=None)
         failed = [x for n in status_json(r)["needs_you"] if n["code"] == "review_failed" for x in n["reviews"]]
-        want = "Claude Code no longer accepts claude-opus-6-2, the model Code review is set to."
+        want = "Claude Code no longer accepts claude-opus-6-2, the model set for \u201cChecks the work\u201d."
         check(failed and all(x["says"] == want and x["model"] == {
-            "role": "code_review", "label": "Code review", "tool": "claude", "model": "claude-opus-6-2", "to": "Opus 7.1",
+            "role": "code_review", "label": "Checks the work", "tool": "claude", "model": "claude-opus-6-2", "to": "Opus 7.1",
             "switch": {"runner": "claude", "model": "opus", "effort": None}} for x in failed),
-            "each review its tool refused says the plain reason naming the role and the model, with the switch (%r)"
+            "each review its tool refused says the plain reason naming the group and the model, with its switch (%r)"
             % [(x["lane"], x.get("says"), x.get("model")) for x in failed][:2])
         r.flow("models", "set", json.dumps({"roles": {"code_review": failed[0]["model"]["switch"]}}) if failed else "{}")
         left = [x for n in status_json(r)["needs_you"] if n["code"] == "review_failed" for x in n["reviews"]]
         check(left and not any(x.get("model") for x in left) and all(x["says"] != want for x in left),
-              "once the role is switched, the failed reviews no longer offer a switch (%r)" % [x.get("says") for x in left][:1])
+              "once the group is switched, the failed reviews no longer offer a switch (%r)" % [x.get("says") for x in left][:1])
 
 
 def status_json_test():
@@ -7933,7 +7932,7 @@ def status_json_test():
     d = status_json(e)
     responses = d["plan"]["responses"]
     check(d["plan"]["ready"] and d["plan"]["review"]["verdict"] == "approve" and d["plan"]["review"]["round"] == 2
-          and not d["needs_you"], "after Fable's second round approves, the plan is ready and nothing waits on you")
+          and not d["needs_you"], "after the review's second round approves, the plan is ready and nothing waits on you")
     check(responses == [{"id": "PLAN-1", "outcome": "changed", "text": "round 1"}],
           "plan review responses written only as Markdown are still read")
     subjects = {x["subject"]: x for x in d["decisions"]}
@@ -9994,7 +9993,7 @@ def plan_turn_test():
     out = e.flow("plan", "--done")
     done = flow_events(ndjson(out), "done")
     check(done and done[-1]["outcome"] == "open_decisions" and done[-1]["decisions"] == ["Q1"] and e.n("plan-review") == 0,
-          "Done with an open decision says so and does not send the plan to Fable")
+          "Done with an open decision says so and does not send the plan to its review")
     r = subprocess.run([FLOW, "plan", "--turn", "--message", "Q1: yes"], cwd=e.repo, env=e.env, capture_output=True,
                        text=True)
     prompts = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")]
@@ -10004,20 +10003,20 @@ def plan_turn_test():
     lines = ndjson(out)
     done = flow_events(lines, "done")
     check(e.n("plan-review") == 1 and flow_events(lines, "review_done")[0]["verdict"] == "revise"
-          and done[-1]["outcome"] == "revise", "Done sends the settled plan to Fable, who asks for changes")
+          and done[-1]["outcome"] == "revise", "Done sends the settled plan to its review, which asks for changes")
     prompts = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")]
     check("plan-review.md" not in prompts[-1]["prompt"] and not any(x.get("type") == "assistant" for x in lines)
           and "Decisions tab" in done[-1]["message"],
           "on revise no turn walks the findings in the chat: each is answered on its row, which the message points to")
     check(any(x["type"] == "needs_you" and x["code"] == "plan_revise" for x in events(e, "TEST-60")),
-          "Fable's revise is a needs_you event")
+          "the review's revise is a needs_you event")
     # The plan changes in the chat (the person asked for it there): the stand-in records an answer as it goes.
     subprocess.run([FLOW, "plan", "--turn", "--message", "Change the plan for it"], cwd=e.repo, env=e.env,
                    capture_output=True, text=True)
     out = e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise_once"})
     done = flow_events(ndjson(out), "done")
     check(e.n("plan-review") == 2 and done[-1]["outcome"] == "ready",
-          "Done after the revision has Fable review it again, and it approves")
+          "Done after the revision has it reviewed again, and it approves")
     check(json.loads(e.flow("status", "--json"))["next"]["action"] == "approve", "the plan then waits for approval")
     check(e.n("plan") == 0, "no terminal session was started")
     out = e.flow("plan", "--done")
@@ -12489,7 +12488,7 @@ def lanes_run_test():
               and json.load(open(b.work + "/TEST-90/state.json"))["lanes"] == ["review-bugs", "review-impact"],
               "a change to the lanes after a build's review never reopens it: it keeps the lanes it ran")
 
-    print("== review lanes on the Second look: with one AI tool, not run and said so; with two, on the other tool")
+    print("== review lanes on the second look: with no other model, not run and said so; with two tools, on the other")
     e = Env("lanes-second")
     e.env["FAKE_PR_BRANCH"] = "feature"
     e.git("init", "-q", "-b", "main")
@@ -12502,13 +12501,13 @@ def lanes_run_test():
     lanes = {"default": ["review-bugs", "review-bugs-codex", "review-security", "review-lane-flags"],
              "custom": [{"id": "flags", "name": "Feature flags", "look_for": "New behaviour sits behind a flag.",
                          "prefix": "LNA", "runs_on": "second"}]}
-    with machine_settings({"review_lanes": lanes, "agent_tools": ["claude"]}):
+    with machine_settings({"review_lanes": lanes, "agent_tools": ["codex"]}):
         out = e.flow("review", "--no-triage", "--no-test")
         st = e.state("review-feature")["stages"]
-        check(e.n("codex-agent") == 0 and e.n("review-bugs") == 1 and e.n("review-security") == 1
+        check(e.n("review-bugs") == 1 and e.n("review-security") == 1
               and e.n("review-bugs-codex") == 0 and e.n("review-lane") == 0
-              and st["review-bugs"]["ran_on"] == "claude" and st["review-security"]["ran_on"] == "claude",
-              "with only Claude Code: every lane runs there, and nothing on Codex")
+              and st["review-bugs"]["ran_on"] == "codex" and st["review-security"]["ran_on"] == "codex",
+              "with only Codex: every lane runs there, and the second look on nothing")
         check(all(st[n]["skipped_code"] == "second_tool" and "needs a second AI tool" in st[n]["skipped"]
                   for n in ("review-bugs-codex", "review-lane-flags"))
               and "Not running Second look at bugs: it needs a second AI tool, and none is set up here." in out
@@ -12528,14 +12527,37 @@ def lanes_run_test():
     with machine_settings({"review_lanes": lanes}):
         out = e.flow("review", "--no-triage", "--no-test")
         st = e.state("review-feature")["stages"]
-        codex = open(e.count + "/codex-agent-steps").read().split() if e.n("codex-agent") else []
+        codex = open(e.count + "/codex-agent-steps").read().split()
         check(e.n("review-bugs-codex") == 1 and e.n("review-lane") == 1 and e.n("review-bugs") == 1
               and st["review-bugs-codex"]["ran_on"] == "claude" and st["review-lane-flags"]["ran_on"] == "claude"
               and not st["review-bugs-codex"].get("skipped") and "second-bug-review" not in codex,
-              "with Codex set up too, the next review runs them, on the Second look's tool (Claude Code), while the "
-              "lanes already done stay as they were")
+              "with Claude Code set up too, the next review runs them there, while the lanes already done stay as "
+              "they were")
         check(json.loads(e.flow("lanes", "--json"))["lanes"][-1]["runs_on"] == "second",
               "the lanes' page says where a lane of one's own runs")
+
+    print("== the second look with one tool runs on another of its models; off, only the extra look at bugs goes")
+    def reviewed(name, **settings):  # noqa: E306
+        e = Env(name)
+        e.env["FAKE_PR_BRANCH"] = "feature"
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/calc.js", "w").write("one\n")
+        e.git("add", ".")
+        e.commit("init")
+        e.git("checkout", "-qb", "feature")
+        open(e.repo + "/calc.js", "w").write("two\n")
+        e.commit("change")
+        with machine_settings(dict({"review_lanes": lanes}, **settings)):
+            out = e.flow("review", "--no-triage", "--no-test")
+        return e, out, e.state("review-feature")["stages"]
+    e, out, st = reviewed("lanes-second-one", agent_tools=["claude"])
+    check(e.n("codex-agent") == 0 and all(st[n]["ran_on"] == "claude" and not st[n].get("skipped") for n in lanes["default"])
+          and "--model fable" in open(glob.glob(e.work + "/review-feature/logs/review-bugs-codex-*.log")[0]).readline(),
+          "with only Claude Code: every lane runs, and Fable looks at the bugs again")
+    e, out, st = reviewed("lanes-second-off", agents={"second_look": {"runner": "off"}})
+    check(e.n("review-bugs-codex") == 0 and st["review-bugs-codex"]["skipped"] == "the second look is off in Settings"
+          and not st["review-bugs-codex"].get("skipped_code") and st["review-lane-flags"]["ran_on"] == "codex",
+          "off: bugs get one look, and a lane of one's own set to run there runs on the main reviewer")
 
 
 ROOT_REFUSAL = "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons"
@@ -12708,8 +12730,9 @@ def agents_test():
               and notes[0]["used"] == "claude",
               "planning in a terminal runs on Claude when Building is on Codex, and Activity says so once, naming the "
               "tools only in its details")
-        check(e.n("plan-review") == 1 and e.n("gemini-agent") == 0 and "--model fable" in open(e.count + "/plan-review-args").read(),
-              "the plan review keeps its own model (Plan review is unset), on Claude")
+        plan_gem = open(e.count + "/gemini-agent-steps").read().split()
+        check(e.n("plan-review") == 1 and plan_gem == ["other"],
+              "the plan is checked by what checks the work, Gemini CLI (%s)" % plan_gem)
         e.flow("approve")
         e.flow("run")
         codex = [json.loads(l) for l in open(e.count + "/codex-agent-args")]
@@ -12733,9 +12756,9 @@ def agents_test():
               "every review, the gate and the confirmation run on Gemini, the bug review as an open review, and "
               "their reports are read from its stream; each review's record says Gemini ran it")
         check("second-bug-review" not in gem and st["review-bugs-codex"]["ran_on"] == "claude",
-              "the second look runs on another tool than Code review's: Claude Code, the first set up")
+              "the second look runs on another tool than the one that checks: Claude Code, the first set up")
         check(e.n("codex-agent") == len(steps) and "simplicity-gate" not in steps,
-              "no review runs on Codex once Code review is set to another tool")
+              "no review runs on Codex once the checks are set to another tool")
 
     print("== runners: a conversation in the app on Codex, and it stays there")
     e = Env("runners-turn")
@@ -12768,7 +12791,7 @@ def agents_test():
         check(r.returncode == 0 and e.n("codex-agent") == before + 1,
               "a conversation started on Codex carries on there after Building moves to Claude")
 
-    print("== runners: the Models page reads and changes this machine's choice through the API")
+    print("== runners: the Models section reads and changes this machine's choice through the API")
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
     api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env={k: e.env[k] for k in e.env if k.startswith(("FLOW_", "FAKE_"))})
@@ -12777,15 +12800,14 @@ def agents_test():
         code, view = api.route("GET", "/api/machine/models", {}, None)
         rows = {x["id"]: x for x in view["roles"]}
         tools = {x["id"]: x for x in view["tools"]}
-        check(code == 200 and list(rows) == ["default", "build", "testing", "plan_review", "code_review", "second_look",
-                                             "writeups"]
-              and rows["code_review"]["effective"]["runner"] == "codex" and "mixed" not in rows["code_review"]
+        check(code == 200 and [x for x in rows if not rows[x]["group"]] == ["default", "code_review", "writeups"]
+              and rows["code_review"]["effective"]["runner"] == "codex" and rows["plan_review"]["group"] == "code_review"
               and rows["second_look"]["effective"]["runner"] == "claude" and rows["build"]["set"] is None
-              and rows["plan_review"]["effective"]["model"] == "fable" and tools["claude"]["signed_in"]
+              and rows["plan_review"]["effective"]["runner"] == "codex" and tools["claude"]["signed_in"]
               and tools["gemini"]["installed"] and not tools["gemini"]["signed_in"]
               and view["used"] == ["claude", "codex", "gemini"] and not view["used_set"],
-              "GET /api/machine/models: seven roles as Flow runs them today, Code review on the tool that didn't "
-              "build, the Second look on the other, each tool's state, and the tools used the ones installed")
+              "GET /api/machine/models: three groups and their steps as Flow runs them today, the checks on the tool "
+              "that didn't build, the second look on the other, each tool's state, and the tools used the ones installed")
         code, view = api.route("POST", "/api/machine/models", {}, {"roles": {"writeups": {"runner": "claude",
                                                                                          "model": "claude-sonnet-5-5"}},
                                                                      "tools": ["claude"]})
@@ -12793,9 +12815,10 @@ def agents_test():
         rows = {x["id"]: x for x in view["roles"]}
         check(saved == {"agents": {"writeups": {"runner": "claude", "model": "claude-sonnet-5-5"}}, "agent_tools": ["claude"]}
               and rows["writeups"]["effective"]["model"] == "claude-sonnet-5-5"
-              and rows["code_review"]["effective"]["runner"] == "claude" and rows["second_look"]["effective"] is None,
-              "POST sets a role and the tools in machine.json; with Claude alone, every review runs on Claude and the "
-              "Second look has nothing to run on")
+              and rows["code_review"]["effective"]["runner"] == "claude"
+              and rows["second_look"]["effective"]["model"] == "fable",
+              "POST sets a group and the tools in machine.json; with Claude alone, every check runs on Claude and "
+              "Fable takes the second look")
         refused = []
         for body in ({"roles": {"nope": {"runner": "claude"}}}, {"roles": {"build": {"runner": "gemini", "effort": "high"}}},
                      {"tools": []}):
@@ -12804,14 +12827,14 @@ def agents_test():
             except flowapi.ApiError as err:
                 refused.append(err.code)
         check(refused == [400, 400, 400] and json.load(open(machine)) == saved,
-              "an unknown role, an effort the tool has none of, or no tools at all is a 400 and changes nothing")
+              "an unknown step, an effort the tool has none of, or no tools at all is a 400 and changes nothing")
         items = {x["id"]: x for x in json.loads(e.flow("doctor", "--json", "--offline", expect=None))}
         check(items["agents.chosen"]["level"] == "ok" and items["agents.chosen"]["used"] == ["claude"]
               and items["agents.chosen"]["tools"]["gemini"]["installed"] and not items["tool.codex"]["required"]
               and not items["signin.codex"]["required"] and items["tool.claude"]["required"],
               "doctor asks only for the tools chosen: Codex is there but no longer needed")
         api.route("POST", "/api/machine/models", {}, {"roles": {"writeups": None}})
-        check(json.load(open(machine)) == {"agent_tools": ["claude"]}, "null puts a role back to its default")
+        check(json.load(open(machine)) == {"agent_tools": ["claude"]}, "null puts a group back to Flow's pick")
         os.remove(machine)
         items = {x["id"]: x for x in json.loads(e.flow("doctor", "--json", "--offline", expect=None))}
         fresh = {x["id"]: x for x in json.loads(e.flow("doctor", "--json", "--offline", expect=None,
@@ -12822,10 +12845,10 @@ def agents_test():
               and not fresh["agents.chosen"]["tools"]["codex"]["installed"],
               "a machine with Flow's usual tools counts as answered; one without them is asked which tools it uses, "
               "pre-filled with what is installed and signed in")
-        check(items["agents.chosen"]["roles"]["codex"] == ["code_review"]
+        check(items["agents.chosen"]["roles"]["codex"] == ["code_review", "plan_review", "review_lanes", "walkthrough_check"]
               and "second_look" in items["agents.chosen"]["roles"]["claude"]
               and "codex" not in fresh["agents.chosen"]["roles"],
-              "doctor says what each tool runs, for setup's words: Codex the main reviewer, Claude Code the second look; "
+              "doctor says what each tool runs, for setup's words: Codex the checks, Claude Code the second look; "
               "a tool not set up runs nothing")
     finally:
         if os.path.exists(machine):

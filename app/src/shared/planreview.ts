@@ -1,4 +1,4 @@
-// The plan review's findings on the card (design.md section 24): when the plan review (Fable's review of plan.md before
+// The plan review's findings on the card (design.md section 24): when the plan review (the review of plan.md before
 // the build) asks for changes, each finding it left open is a row on the Decisions tab (components/PlanReviewRows.tsx),
 // answered there in one click: Change the plan (with a line on how, if the person wants), Keep the plan (with a short
 // reason, which the next round reads), or Ask (a thread about that one finding). The engine keeps the answers beside
