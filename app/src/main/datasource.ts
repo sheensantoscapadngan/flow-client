@@ -26,7 +26,7 @@ import type {
   TaskSummary
 } from '../shared/types'
 import type { Attachment } from '../shared/chat'
-import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, RepoChat } from '../shared/chats'
+import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, NewerCommits, PullLookup, RepoChat } from '../shared/chats'
 import type { Connection, TicketLookup } from '../shared/tickets'
 import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
 import type { AppAction, EngineSlot } from '../shared/browser'
@@ -394,8 +394,16 @@ export interface DataSource {
    * branch"): null where flow cannot read a chosen branch yet, and the app then offers none.
    */
   repoChatBranches?(repo: string): Promise<ChatBranches | null>
-  /** Which branch the chat reads of one of its repositories from its next turn on (`branch` absent: its checkout). */
+  /** Which branch or pull request the chat reads of one of its repositories from its next turn on (neither: its
+   * checkout). */
   repoChatSetBranch?(id: string, repo: ChatRepoRequest): Promise<RepoChat>
+  /**
+   * What GitHub says of a pull request a person pasted (GET /api/chats/pull, a link or owner/name#42; design.md
+   * section 38, "Reading a pull request"): null where flow cannot read one in a chat yet.
+   */
+  repoChatPull?(pr: string): Promise<PullLookup | null>
+  /** The chat's branches and pull requests with commits Flow has not read for an answer yet. */
+  repoChatNewer?(id: string): Promise<NewerCommits[]>
   repoChatUpload?(id: string, file: Upload): Promise<Attachment>
   /** What to build, drafted now from the conversation (Build this with nothing proposed). */
   repoChatBrief?(id: string): Promise<ChatBrief>

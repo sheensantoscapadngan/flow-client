@@ -132,10 +132,10 @@ export function multiSummary(entries: RepoEntry[], branch: string, home?: string
 
 // ------------------------------------------------------------------------------------------------ related PRs
 
-/** A PR a person pasted: its URL or owner/name#number. */
+/** A PR a person pasted: its URL (any page of it, with or without https://) or owner/name#number. */
 export function parsePr(text: string): { owner: string; name: string; number: number; url: string } | null {
   const t = text.trim()
-  const m = t.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/) ?? t.match(/^([\w-]+)\/([\w.-]+)#(\d+)$/)
+  const m = t.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]\S*)?$/i) ?? t.match(/^([\w-]+)\/([\w.-]+)#(\d+)$/)
   if (!m) return null
   return { owner: m[1], name: m[2], number: Number(m[3]), url: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}` }
 }

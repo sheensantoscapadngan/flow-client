@@ -19,7 +19,10 @@ You get one JSON file (its path is in your prompt):
   or `brief` (the person pressed Build this: always write the best brief the conversation allows).
 - `repos`: the repositories the chat is about, each with its `name`, its checkout (`repo`), its
   GitHub name (`github`), and `branch`: the branch the chat read of it, or null when it read the
-  checkout as it is.
+  checkout as it is or a pull request. `pr` is the pull request it read instead, or null: its
+  `number`, `title`, `state`, branch (`head`) and `base`, and `build`, where a change from it starts:
+  the `base` branch, and `why` (`open`: its own branch; `fork`, `merged` or `closed`: the branch it
+  goes into).
 - `turns`, oldest first, each with its `turn` number, what the `person` said, and Flow's reply
   (`flow`, shortened). Only the last turns are given.
 - `cards`: the build cards this chat already started, each with its `task` and `title`.
@@ -55,6 +58,9 @@ even when it is not settled yet. Say what is still open in the notes.
 
   - which branch the change builds on, when the chat read a repository at a `branch`: one line,
     such as "Builds on feature/refunds, the branch this chat read." The card starts from that branch.
+    When it read a pull request, name it and where the change starts from its `build`: "Builds on
+    #42's branch, feature/refunds." or, when the change cannot start from its code, "About #42, which
+    is not merged: this change starts from main, without its code.";
 
   Plain sentences and short bullet lines. Name files or functions only where the conversation did.
   Never add a requirement nobody said, and never invent a reason.

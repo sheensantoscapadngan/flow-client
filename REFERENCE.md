@@ -264,12 +264,14 @@ clean up; only what is going up to GitHub finishes first.
   `.chats/`. `--list`, `--new [--repo PATH | --github OWNER/NAME]` (repeatable; a chat may start with none),
   `<id> --add --repo PATH | --github OWNER/NAME` (a repository added later; the next turn is told),
   `--branch BRANCH` right after a repository (the chat reads that branch, here or on origin, from a detached
-  worktree of Flow's own in the chat's folder; the checkout and its other worktrees never change),
-  `<id> --read --repo PATH [--branch BRANCH]` (another branch from the next turn on; no `--branch`: the checkout
-  again), `<id> --turn --message TEXT`, `<id> --brief` (what to build, drafted from the chat), `--dismiss`,
+  worktree of Flow's own in the chat's folder; the checkout and its other worktrees never change), or `--pr NUMBER`
+  there, or `--pr LINK` (or `OWNER/NAME#NUMBER`) on its own (the chat reads that pull request at its newest commit, a
+  fork's, a merged or a closed one too, and knows what it says and changes),
+  `<id> --read --repo PATH [--branch BRANCH | --pr NUMBER]` (another branch or pull request from the next turn on;
+  neither: the checkout again), `<id> --newer` (which of them have commits the chat has not read yet), `<id> --turn --message TEXT`, `<id> --brief` (what to build, drafted from the chat), `--dismiss`,
   `--build [--title T] [--notes TEXT] [--base BRANCH]` (a build card made as New change makes one, through this
-  machine's flow home, starting from the branch the chat read unless `--base` says otherwise; it needs a
-  repository), `--rename`, `--close`, `--reopen`, `--delete` (its worktrees go with it). A turn reads the code and
+  machine's flow home, starting from the branch the chat read unless `--base` says otherwise, from an open pull
+  request's own branch, and from the branch a fork's, a merged or a closed one goes into; it needs a repository), `--rename`, `--close`, `--reopen`, `--delete` (its worktrees go with it). A turn reads the code and
   runs read-only commands; it edits nothing.
 - `flow logins`: the test logins you saved for the card's repository (the app's Test logins, Saved for), kept in
   its repo settings as `logins.json`, readable only by you. `--json` prints them; `--set-file FILE` replaces them

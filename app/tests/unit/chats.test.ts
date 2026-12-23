@@ -195,7 +195,7 @@ describe('chats about a repository', () => {
     const c = toRepoChat({ id: 'rc-1a2b', title: 'PDF invoices', repos: [{ name: 'app', repo: '/src/app', github: 'acme/app' }, { repo: '/src/tools' }],
       created: '2026-12-15T10:00:00Z', updated: null, turns: 3, running: false, closed: false, cards: [{ task: 'pdf', title: 'Download invoices as PDF' }, { title: 'no task' }],
       proposal: { title: 'Download invoices as PDF', notes: 'One button per row.' } })
-    expect(c?.repos).toEqual([{ name: 'app', repo: '/src/app', github: 'acme/app', branch: null }, { name: 'tools', repo: '/src/tools', github: null, branch: null }])
+    expect(c?.repos).toEqual([{ name: 'app', repo: '/src/app', github: 'acme/app', branch: null, pr: null }, { name: 'tools', repo: '/src/tools', github: null, branch: null, pr: null }])
     // An engine from before chats read a chosen branch gives no `branch`: the chips offer none.
     expect(c?.branches).toBe(false)
     expect(c?.cards).toEqual([{ task: 'pdf', title: 'Download invoices as PDF' }])

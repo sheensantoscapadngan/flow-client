@@ -7,7 +7,9 @@
 // there is a card (/api/chats); one turns into a build card in a click. This file reads what the engine answers, and
 // holds the small rules both views share.
 import type { ChatTurn } from './chat'
-import type { StreamLine } from './types'
+import { parsePr } from './multi'
+import { reasonLine } from './reasons'
+import type { PrState, StreamLine } from './types'
 
 /** One of a card's chats, as GET /api/tasks/<t>/chats and the status's `chats` list it: a chat of the person's own, or
  * (with `session`) one of the card's own conversations shown as a chat, Plan or a review's own chat, of which the list
@@ -27,13 +29,33 @@ export interface CardChat {
   session?: string
 }
 
-/** A repository a repo chat is about: its name, the checkout on this Mac, its GitHub `owner/name`, and the branch the
- * chat reads of it (null: its checkout as it is; design.md section 38, "Reading a branch"). */
+/** The pull request a chat reads of a repository, at its head: all but its number and link null until GitHub has said
+ * (design.md section 38, "Reading a pull request"). */
+export interface ChatPr {
+  number: number
+  url: string
+  title: string | null
+  state: PrState | null
+  /** Its branch, and the branch it goes into. */
+  head: string | null
+  base: string | null
+  /** Its branch is in a fork (`headOwner`'s), so nothing here can go into it. */
+  fork: boolean
+  headOwner: string | null
+  author: string | null
+  /** Where a change built from it starts, and why there: its own branch while it is open, else the branch it goes
+   * into (lib/flowbranches.py build_base); null until GitHub has said. */
+  build: { base: string; why: 'open' | 'fork' | 'merged' | 'closed' } | null
+}
+
+/** A repository a repo chat is about: its name, the checkout on this Mac, its GitHub `owner/name`, and the branch or
+ * the pull request the chat reads of it (neither: its checkout as it is; design.md section 38, "Reading a branch"). */
 export interface ChatRepo {
   name: string
   repo: string | null
   github: string | null
   branch: string | null
+  pr: ChatPr | null
 }
 
 /** What a repo chat proposes to build: the card's title and the notes New change takes. */
@@ -58,6 +80,8 @@ export interface RepoChat {
   /** Its engine reads a chosen branch of each repository (its repositories carry `branch`); an older one cannot, and
    * the chips offer none. */
   branches: boolean
+  /** Its engine reads a pull request (its repositories carry `pr`). */
+  prs: boolean
 }
 
 /** The strip's entries that are not a chat of the card's own (named by their ids, c1, c2, …): the plan's conversation
@@ -129,6 +153,25 @@ function toBrief(v: unknown): ChatBrief | null {
   return { title, notes: typeof o.notes === 'string' ? o.notes : '' }
 }
 
+const PR_STATES: readonly string[] = ['open', 'draft', 'merged', 'closed']
+const BUILD_WHYS: readonly string[] = ['open', 'fork', 'merged', 'closed']
+
+/** A chat's pull request as the engine gives it (lib/flowchats.py pull_public). */
+export function toChatPr(v: unknown): ChatPr | null {
+  const o = obj(v)
+  const number = Number(o?.number)
+  const url = str(o?.url)
+  if (!o || !Number.isInteger(number) || number < 1 || !url) return null
+  const build = obj(o.build)
+  const base = str(build?.base)
+  return {
+    number, url, title: str(o.title)?.trim() || null,
+    state: PR_STATES.includes(String(o.state)) ? (o.state as PrState) : null,
+    head: str(o.head), base: str(o.base), fork: o.fork === true, headOwner: str(o.head_owner), author: str(o.author),
+    build: base && BUILD_WHYS.includes(String(build!.why)) ? { base, why: build!.why as NonNullable<ChatPr['build']>['why'] } : null
+  }
+}
+
 export function toRepoChat(v: unknown): RepoChat | null {
   const o = obj(v)
   const id = str(o?.id)
@@ -138,7 +181,8 @@ export function toRepoChat(v: unknown): RepoChat | null {
     name: str(r.name) ?? str(r.github) ?? (str(r.repo)?.split('/').pop() || 'repository'),
     repo: str(r.repo),
     github: str(r.github),
-    branch: str(r.branch)
+    branch: str(r.branch),
+    pr: toChatPr(r.pr)
   }))
   const cards = (Array.isArray(o.cards) ? o.cards : []).map(obj).filter((c): c is Raw => Boolean(c && str(c.task)))
     .map((c) => ({ task: String(c.task), title: str(c.title) ?? String(c.task) }))
@@ -153,7 +197,8 @@ export function toRepoChat(v: unknown): RepoChat | null {
     closed: o.closed === true,
     cards,
     proposal: toBrief(o.proposal),
-    branches: raw.length > 0 && raw.every((r) => 'branch' in r)
+    branches: raw.length > 0 && raw.every((r) => 'branch' in r),
+    prs: raw.length > 0 && raw.every((r) => 'pr' in r)
   }
 }
 
@@ -170,20 +215,122 @@ export function chatOpen(chats: RepoChat[] | null | undefined, picked: string | 
 }
 
 /** The repositories as POST /api/chats takes them: a checkout by its path, else GitHub's `owner/name`; `branch` when
- * the chat reads a chosen branch of it (sent only to an engine that lists chat branches). */
-export type ChatRepoRequest = ({ repo: string } | { github: string }) & { branch?: string }
-export function chatRepoRequest(repos: { path: string | null; github: string | null; branch?: string | null }[]): ChatRepoRequest[] {
+ * the chat reads a chosen branch of it (sent only to an engine that lists chat branches), `pr` (a number) when it
+ * reads a pull request. */
+export type ChatRepoRequest = ({ repo: string } | { github: string }) & { branch?: string; pr?: number }
+export function chatRepoRequest(repos: { path: string | null; github: string | null; branch?: string | null; pr?: number | null }[]): ChatRepoRequest[] {
   return repos.flatMap((r): ChatRepoRequest[] => {
     const one: ChatRepoRequest[] = r.path ? [{ repo: r.path }] : r.github ? [{ github: r.github }] : []
-    return r.branch ? one.map((x) => ({ ...x, branch: r.branch! })) : one
+    return r.pr ? one.map((x) => ({ ...x, pr: r.pr! })) : r.branch ? one.map((x) => ({ ...x, branch: r.branch! })) : one
   }).slice(0, MAX_CHAT_REPOS)
 }
 
 /** How a chat's repository reads in the list: GitHub's `owner/name`, else its folder's name. */
 export const repoLabel = (r: ChatRepo) => r.github ?? r.name
 
-/** Its header chip: `owner/name · branch` when the chat reads a chosen branch of it, else as repoLabel. */
-export const repoChipLabel = (r: ChatRepo) => (r.branch ? `${repoLabel(r)} · ${r.branch}` : repoLabel(r))
+/** Its header chip: `owner/name · branch` when the chat reads a chosen branch of it, `owner/name #42` when it reads a
+ * pull request, else as repoLabel. */
+export const repoChipLabel = (r: ChatRepo) => (r.pr ? `${repoLabel(r)} #${r.pr.number}` : r.branch ? `${repoLabel(r)} · ${r.branch}` : repoLabel(r))
+
+// ------------------------------------------------------------------------------------------------ pasted links
+
+/** What a pasted link names for a chat to read: a pull request, or a branch, of a GitHub repository. */
+export type ChatLink = { repo: string; url: string } & ({ pr: number; branch?: undefined } | { branch: string; pr?: undefined })
+
+/** One link as GitHub gives it: a pull request's (any page of it, or owner/name#42), or a branch's (/tree/<branch>, its
+ * name with its slashes); null for anything else. */
+export function chatLink(text: string): ChatLink | null {
+  const t = text.trim()
+  const pr = parsePr(t)
+  if (pr) return pr.number ? { repo: `${pr.owner}/${pr.name}`, pr: pr.number, url: pr.url } : null
+  const m = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/tree\/([^?#\s]+)(?:[?#]\S*)?$/i.exec(t)
+  if (!m) return null
+  let branch = m[3]
+  try {
+    branch = decodeURIComponent(branch)
+  } catch {
+    // Not encoded after all: the name as it is.
+  }
+  branch = branch.replace(/\/+$/, '')
+  return okBranchName(branch) ? { repo: `${m[1]}/${m[2]}`, branch, url: `https://github.com/${m[1]}/${m[2]}/tree/${m[3]}` } : null
+}
+
+/** The key a link is told apart by: its repository, and what it names of it. */
+export const linkKey = (l: ChatLink): string => `${l.repo.toLowerCase()}${l.pr ? `#${l.pr}` : `@${l.branch}`}`
+
+/** Every such link in a pasted text, in order, each once: a bare link, or one inside a sentence (its brackets and the
+ * sentence's own punctuation left out). */
+export function chatLinks(text: string): ChatLink[] {
+  const seen = new Set<string>()
+  return text.split(/[\s<>()[\]"'`]+/).flatMap((word) => {
+    const link = chatLink(word.replace(/[.,;:!?*]+$/, ''))
+    if (!link || seen.has(linkKey(link))) return []
+    seen.add(linkKey(link))
+    return [link]
+  })
+}
+
+/** The branch a /tree/ link means, among the ones the repository has: the link may go on into a folder
+ * (/tree/main/src), and a branch's name may hold slashes, so it is the longest listed name the link starts with; as
+ * the link gives it when none is listed. */
+export function linkedBranch(named: string, list: ChatBranches | null | undefined): string {
+  const found = (list?.branches ?? []).map((b) => b.name).filter((b) => named === b || named.startsWith(`${b}/`))
+  return found.sort((a, b) => b.length - a.length)[0] ?? named
+}
+
+/** What GitHub says of a pasted pull request (GET /api/chats/pull): the PR, or why not, in the app's words. */
+export interface PullLookup {
+  pr: ChatPr | null
+  error: string | null
+}
+export function toPullLookup(v: unknown): PullLookup {
+  const o = obj(v)
+  const pr = toChatPr(o?.pr)
+  const why = obj(o?.error)
+  return { pr, error: pr ? null : reasonLine(why && typeof why.code === 'string' ? { code: why.code, fields: obj(why.fields) ?? {} } : 'failed.repo_unread') }
+}
+
+/** A pull request's branches and state, as its line says them: "feature/refunds into main · Merged · from sam's fork". */
+export function prLine(pr: ChatPr): string {
+  const state = { open: null, draft: 'Draft', merged: 'Merged', closed: 'Closed' }[pr.state ?? 'open']
+  return [pr.head && (pr.base ? `${pr.head} into ${pr.base}` : pr.head), state, pr.fork && (pr.headOwner ? `from ${pr.headOwner}’s fork` : 'from a fork')]
+    .filter(Boolean).join(' · ')
+}
+
+/** What Build this says of where a change from the chat's pull request starts: `base` is the branch picked. */
+export function prBuildNote(pr: ChatPr, base: string | null): string {
+  const n = `#${pr.number}`
+  if (!pr.build) return `This chat read ${n}. The change starts from ${base ?? 'the default branch'}.`
+  if (pr.build.why === 'open') {
+    return base === pr.build.base ? `This chat read ${n}, so the change starts from its branch and its pull request goes into it.`
+      : `The change starts from ${base ?? 'the default branch'}, without ${n}’s changes.`
+  }
+  const from = `the change starts from ${base ?? 'the default branch'}`
+  if (pr.build.why === 'merged') return base === pr.build.base ? `${n} is merged, so ${from}, which has it.` : `${n} is merged into ${pr.build.base}; ${from} instead.`
+  if (pr.build.why === 'closed') return `${n} was closed without being merged, so ${from}, without its changes.`
+  return `${n} comes from a fork, which a change here can’t go into, so ${from}, without its changes.`
+}
+
+/** One of a chat's repositories whose branch or pull request has commits Flow has not read for an answer yet. */
+export interface NewerCommits {
+  key: string
+  /** "acme/shop #42", "feature/refunds of acme/shop". */
+  what: string
+}
+export function toNewer(v: unknown): NewerCommits[] {
+  const list = obj(v)?.newer
+  return (Array.isArray(list) ? list : []).map(obj).filter((r): r is Raw => Boolean(r)).map((r) => {
+    const name = str(r.github) ?? str(r.name) ?? 'the repository'
+    return Number(r.pr) > 0 ? { key: `${name}#${Number(r.pr)}`, what: `${name} #${Number(r.pr)}` }
+      : { key: `${name}@${String(r.branch)}`, what: `${str(r.branch) ?? 'The branch'} of ${name}` }
+  })
+}
+
+/** What asks Flow to read a pull request's or a branch's new commits now. */
+export const READ_NEWER = 'What do the new commits change?'
+
+/** A chat about a pull request, before anything is said: what a click asks. */
+export const PR_QUESTIONS = ['What does this change do?', 'What could it break?']
 
 /** One branch a repo chat can read (GET /api/chats/branches): where it is, and its last commit's time. */
 export interface ChatBranch {
@@ -402,6 +549,10 @@ export function flowRoundLine(turns: Pick<ChatTurn, 'user' | 'notes' | 'state'>[
     : notes.some((n) => n.text === 'Checking the fixes…') ? ' · checking them' : ''
   return `Flow made the fixes${outcome}`
 }
+
+/** A chat about a pull request with nothing said yet: Flow reads it, and changes nothing. */
+export const prChatEmpty = (r: ChatRepo): string =>
+  `Ask about ${r.pr?.title ? `“${r.pr.title}”` : `${repoLabel(r)} #${r.pr?.number}`}. Flow reads the pull request at its newest commit, and changes nothing.`
 
 /** A repo chat's empty state: what the place is for. */
 export const REPO_CHAT_EMPTY = 'Talk through an idea, ask how something works, or explore before you build. When you know what to build, Flow turns this into a change.'

@@ -53,10 +53,13 @@ interface Queued {
   answers?: string
   /** Taken out of the queue (its ✕, or Cancel on its row): what else goes with it (the answer taken back). */
   onUnqueue?: () => void
+  /** Done before the message goes, with the message showing as sent meanwhile (a pasted pull request joins the chat):
+   * answers why it could not be, and the message is then back in the box. */
+  before?: () => Promise<string | null>
 }
 
 /** What sendTurn takes beside the words: an answer to a plan question, and what taking it out of the queue undoes. */
-export type TurnOptions = Pick<Queued, 'answers' | 'onUnqueue'>
+export type TurnOptions = Pick<Queued, 'answers' | 'onUnqueue' | 'before'>
 
 interface Session {
   task: string
@@ -181,6 +184,22 @@ async function runTurn(s: Session, q: Queued) {
   s.stopped = false
   s.current = q
   if (q.answers) s.failed = s.failed.filter((k) => k !== q.answers)
+  if (q.before) {
+    s.running = true
+    s.error = null
+    emit(s)
+    const why = await q.before()
+    if (why || s.stopped) {
+      s.running = s.stopping = s.stopped = false
+      s.current = null
+      s.error = why
+      s.lines = s.lines.slice(0, -1)
+      s.returned = [...s.returned, q, ...s.queue]
+      s.queue = []
+      emit(s)
+      return { ok: false, error: why ?? undefined }
+    }
+  }
   // A card's chat may drive Flow's browser: the pane's page goes with the turn, and its browser steps open the pane's
   // live tab (chat-browser.ts).
   const r = await stream(s, (onLine) => {
@@ -436,7 +455,7 @@ function useTurns(lines: StreamLine[]): ChatTurn[] {
     const turns = toChat(lines).map((t) => {
       const last = t.steps[t.steps.length - 1]
       const sig = [t.state, t.steps.length, last?.type === 'tool' ? last.call.status + (last.call.output?.length ?? 0) : last ? last.text.length + String(last.streaming) : '',
-        t.notes.length, t.error, t.durationMs, t.user?.attachments.length, t.steps.filter((x) => x.type === 'tool' && x.call.status === 'running').length].join('|')
+        t.notes.length, t.error, t.getting, t.durationMs, t.user?.attachments.length, t.steps.filter((x) => x.type === 'tool' && x.call.status === 'running').length].join('|')
       const hit = cache.current.get(t.id)
       const kept = hit && hit.sig === sig ? hit.turn : t
       next.set(t.id, { sig, turn: kept })
@@ -496,6 +515,8 @@ export function Chat({
   marks,
   only,
   onSend,
+  onPasteText,
+  sendable,
   placeholder,
   choose,
   className
@@ -531,6 +552,10 @@ export function Chat({
   only?: (t: ChatTurn) => boolean
   /** Sending goes here instead of to `session`: the box with no chat yet, which starts one with the message. */
   onSend?: (text: string, files: Attachment[]) => void
+  /** Text pasted in the box: true when the host took it (a pull request's link in a repository chat). */
+  onPasteText?: (text: string) => boolean
+  /** Send works with nothing typed: `aboveComposer` holds something that goes by itself (a pasted link). */
+  sendable?: boolean
   /** The box's hint instead of "Message Claude" ("What should change in the plan?" while it is being changed). */
   placeholder?: string
   /** What a reply's suggested answers are about, shown as buttons under it (SuggestedChoice.tsx). Without it, a thread
@@ -626,10 +651,10 @@ export function Chat({
   // An upload still running, or a file that was not taken: why the message cannot go yet.
   const held = blocked(files)
   const failed = files.some((f) => f.state === 'failed')
-  const canSend = !snap.finishing && !held && Boolean(draft.trim() || files.length)
+  const canSend = !snap.finishing && !held && Boolean(draft.trim() || files.length || sendable)
   const send = (text = draft) => {
     const t = text.trim()
-    if (snap.finishing || held || (!t && !files.length)) return
+    if (snap.finishing || held || (!t && !files.length && !sendable)) return
     const sent = sentOf(files)
     setDraft('')
     setFiles([])
@@ -756,6 +781,7 @@ export function Chat({
               onStop={stop}
               busy={busy}
               onPasteFiles={addFiles}
+              onPasteText={onPasteText}
               onRemoveLast={files.length ? removeLast : undefined}
               onFocus={live ? () => warmTurn(task, session) : undefined}
               placeholder={shotHint && files.length ? 'Say what’s wrong with this screen, or what to change' : busy ? 'Queue a message' : placeholder ?? 'Message Flow'}

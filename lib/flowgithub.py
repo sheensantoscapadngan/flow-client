@@ -2,6 +2,7 @@
 checks and the latest comments, through `gh pr view --json`, normalised so the app never reads gh's own field names.
 
   pr_details(repo, pr)   the PR, normalised (see below); raises GitHubError
+  chat_pr(repo, number)  what a repository chat about the PR needs of it, in one small answer
   only_you(owner, name)  whether one person alone can push to the repository (see waits_on_author)
   waits_on_author(...)   whether an unresolved review thread on a PR waits on its author
   review_rounds(...)     the PR's commits and review threads, for a reviewer's next round
@@ -24,7 +25,14 @@ import flowrepos
 FIELDS = ("number,title,url,state,isDraft,body,author,labels,additions,deletions,changedFiles,mergeable,"
           "mergeStateStatus,reviewDecision,latestReviews,reviewRequests,statusCheckRollup,headRefName,headRefOid,"
           "baseRefName,comments,updatedAt,mergeCommit")
+# What a repository chat needs of a PR (chat_pr): no checks, reviews or comments, so the answer comes fast.
+CHAT_FIELDS = ("number,title,url,state,isDraft,body,author,additions,deletions,changedFiles,headRefName,headRefOid,"
+               "baseRefName,mergeCommit,updatedAt,isCrossRepository,headRepositoryOwner")
 PR_URL = re.compile(r"^https://github\.com/(%s)/(%s)/pull/(\d+)(?:[/?#].*)?$" % (flowrepos.OWNER, flowrepos.NAME))
+# What gh and git print when they cannot reach GitHub at all.
+OFFLINE = re.compile(r"error connecting to|could not resolve host|no such host|network is (?:unreachable|down)|"
+                     r"failed to connect|couldn't connect|connection (?:refused|timed out|reset)|operation timed out|"
+                     r"took longer than")
 AVATARS = "https://avatars.githubusercontent.com/"
 COMMENTS = 5  # the latest comments by others a card shows
 TEXT_MAX = 4000  # a comment's or review's body, cut beyond this
@@ -38,7 +46,7 @@ ORDER = {"failing": 0, "running": 1, "passing": 2, "skipped": 3}
 
 class GitHubError(Exception):
     """A PR lookup that failed, with `reason`: bad_repo, gh_missing, not_signed_in, sso_required (with `org` and the
-    sign-in `url`), not_found (no such repository), no_pr (no such PR, or none for that branch), gh_failed."""
+    sign-in `url`), not_found (no such repository), no_pr (no such PR, or none for that branch), offline, gh_failed."""
 
     def __init__(self, reason, message, org=None, url=None):
         Exception.__init__(self, message)
@@ -227,6 +235,8 @@ def problem(text, owner):
         return GitHubError("no_pr", last)
     if "could not resolve to a repository" in low or ("not found" in low and "repository" in low):
         return GitHubError("not_found", last)
+    if OFFLINE.search(low):
+        return GitHubError("offline", last)
     return GitHubError("gh_failed", last)
 
 
@@ -259,7 +269,7 @@ def target(repo, pr):
     raise GitHubError("bad_repo", "give a checkout or owner/name, or the PR's URL")
 
 
-def pr_details(repo, pr=None, timeout=30):
+def pr_details(repo, pr=None, timeout=30, fields=FIELDS):
     """The PR, normalised:
     {number, title, url, repo, state: open|draft|merged|closed, draft, body, author: {login, name, avatar, bot},
      labels: [{name, color, description}], base, head, head_sha, merge_commit (once merged), updated, additions,
@@ -271,7 +281,7 @@ def pr_details(repo, pr=None, timeout=30):
     Raises GitHubError (see its reasons)."""
     args, cwd, owner = target(repo, pr)
     try:
-        r = flowrepos.gh(["pr", "view"] + args + ["--json", FIELDS], timeout=timeout, cwd=cwd)
+        r = flowrepos.gh(["pr", "view"] + args + ["--json", fields], timeout=timeout, cwd=cwd)
     except flowrepos.RepoError as e:
         raise GitHubError(e.reason, str(e))
     if r.returncode != 0:
@@ -282,8 +292,18 @@ def pr_details(repo, pr=None, timeout=30):
         raise GitHubError("gh_failed", "gh gave something that is not JSON")
     if not isinstance(raw, dict):
         raise GitHubError("gh_failed", "gh gave something that is not a PR")
-    return normalise(raw)
+    return dict(normalise(raw), **({"fork": bool(raw.get("isCrossRepository")),
+                                    "head_owner": (raw.get("headRepositoryOwner") or {}).get("login") or None}
+                                   if "isCrossRepository" in raw else {}))
 
+
+def chat_pr(repo, number, timeout=20):
+    """PR `number` of owner/name as a repository chat keeps it (lib/flowbranches.py): {number, url, title, state, head,
+    base, fork, head_owner, author, body, additions, deletions, changed_files, merge_commit}. Raises GitHubError."""
+    pr = pr_details(None, "https://github.com/%s/pull/%d" % (repo, int(number)), timeout, CHAT_FIELDS)
+    return dict({k: pr.get(k) for k in ("number", "url", "title", "state", "head", "base", "fork", "head_owner", "body",
+                                        "additions", "deletions", "changed_files", "merge_commit")},
+                author=pr["author"]["login"])
 
 
 # ---------------------------------------------------------------------------------------------------- your own PRs

@@ -699,7 +699,8 @@ def repo_test():
     out = e.json("repo-chat", "--new", "--repo", e.repo, "--json")
     cid = out.get("id", "")
     folder = os.path.join(e.work, ".chats", cid)
-    check(fc.REPO_ID.match(cid) and out["repos"] == [{"name": "repo", "repo": repo, "github": None, "branch": None}]
+    check(fc.REPO_ID.match(cid) and out["repos"] == [{"name": "repo", "repo": repo, "github": None, "branch": None,
+                                                           "pr": None}]
           and os.path.isfile(os.path.join(folder, "chat.json"))
           and not os.path.exists(os.path.join(rt.CONFIG, ".chats")),
           "flow repo-chat --new opens a chat in the work folder, never the private folder")
@@ -830,7 +831,8 @@ def repo_test():
     r = e.run("repo-chat", "--new", "--github", "acme/nothing-here", "--json")
     out = ndjson(r.stdout)
     check(r.returncode == 0 and out and out[-1]["repos"][0] == {"name": "nothing-here", "repo": None,
-                                                                "github": "acme/nothing-here", "branch": None},
+                                                                "github": "acme/nothing-here", "branch": None,
+                                                                "pr": None},
           "a GitHub repository not on this machine is named now and cloned on the first turn")
     check(e.run("repo-chat", "--new", "--repo", "/nope", expect=1).returncode == 1,
           "a folder that is not a checkout is refused")
