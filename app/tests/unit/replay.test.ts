@@ -249,6 +249,8 @@ describe('a test that ran commands, played in a terminal', () => {
     const waits = { res: 'app', what: { code: 'running.test' } }
     const p = replayPhase(cli({ run: 'b', state: 'playing', step: 0, of: 2 }, { state: 'playing', scenario: 'T4', step: 0, of: 2, waits }), inTerm, 3_000, false, there)
     expect(p).toEqual({ kind: 'setting-up', app: false, waits })
+    // Nothing runs yet: Cancel, in the tab, is what there is to press.
+    expect(replayControl(p)).toBeNull()
     expect(replayWords(p, NAME)).toBe(`Waiting its turn: ${NAME}`)
   })
 

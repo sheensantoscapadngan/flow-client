@@ -166,6 +166,8 @@ test('while something else has the app it waits its turn, says what for, and Can
   await replay('scenario:T3')
   await expect(pane().getByTestId('replay-before')).toHaveText(/^Waiting for .* to finish$/)
   await expect(words()).toHaveText(/^Waiting its turn: /)
+  // Nothing runs yet, so there is nothing to pause or take over.
+  await expect(pane().getByTestId('replay-take-over')).toHaveCount(0)
   await shot('replay-terminal-waiting')
   await pane().getByTestId('replay-cancel').click()
   await expect(pane()).toHaveCount(0)
@@ -243,4 +245,34 @@ test('Replay is on the recording too: its terminal’s bar runs the commands aga
   await closeTab()
   await expect(term.getByTestId('replay-quiet')).toHaveText('Replay')
   await page.getByTestId('item-back').click()
+})
+
+test('a test with a page and commands plays both in the order they ran, in the one tab, and both are then there to look at', async () => {
+  await demo('page')
+  // The card's tests as they are now: asked again by the press.
+  await replay('scenario:T3')
+  const place = pane().getByTestId('replay-place')
+  await expect(words()).toHaveText(/step 1 of 2$/)
+  await expect(place).toHaveAttribute('data-show', 'page')
+  await expect(pane().getByTestId('live-frame')).toBeVisible()
+  await expect(pane().getByTestId('replay-step').first()).toHaveText(/The orders page lists the three orders/)
+  await shot('replay-both-page')
+  // Its command: the same tab turns to the terminal.
+  await expect(place).toHaveAttribute('data-show', 'terminal', { timeout: 15_000 })
+  await expect(screen()).toContainText("shop: unknown format 'xml'")
+  await finished()
+  await expect.poll(states).toEqual(['done', 'done'])
+  await pane().getByTestId('replay-show-page').click()
+  await expect(place).toHaveAttribute('data-show', 'page')
+  await expect(pane().getByTestId('live-frame')).toBeVisible()
+  await pane().getByTestId('replay-show-terminal').click()
+  await expect(screen()).toContainText("shop: unknown format 'xml'")
+  await shot('replay-both-done')
+  // Taken over, both are the person's.
+  await pane().getByTestId('replay-take-over').click()
+  await expect(words()).toHaveText('Yours now')
+  await type('echo mi"n"e')
+  await expect(screen()).toContainText('mine')
+  await closeTab()
+  await demo('plain')
 })

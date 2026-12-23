@@ -349,10 +349,10 @@ export function replayPage(view: ReplayView | null, ask: ReplayAsk): string | nu
 export const replayGoing = (p: ReplayPhase) => p.kind === 'starting' || p.kind === 'setting-up' || p.kind === 'playing'
 
 /** The one control: Pause and take over while it plays (or sets up), Take over once it ended with a page to use;
- * none while it starts, nor once it is the person's (taking over is final: there is no way back) or its terminal is
- * gone. */
+ * none while it starts or waits its turn (nothing runs yet: its Cancel is in the tab), nor once it is the person's (taking
+ * over is final: there is no way back) or its terminal is gone. */
 export function replayControl(p: ReplayPhase): 'pause' | 'take' | null {
-  if (p.kind === 'setting-up' || p.kind === 'playing') return 'pause'
+  if (p.kind === 'playing' || (p.kind === 'setting-up' && !p.waits)) return 'pause'
   if (p.kind === 'ended') return p.gone ? null : 'take'
   return null
 }

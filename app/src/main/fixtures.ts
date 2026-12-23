@@ -2304,7 +2304,7 @@ export class FixtureSource implements DataSource {
   }
 
   async replayStandIn(name: string, page: string) {
-    return this.replayDemo.standIn(name, page)
+    return this.replayDemo.standIn(name, page) ?? this.commandReplays.standIn(name, page)
   }
 
   /** A test run of just these scenarios, started by Flow itself (it waits its turn, as any test run does). */

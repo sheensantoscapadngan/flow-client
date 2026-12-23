@@ -10,12 +10,14 @@
 // A test moves it by hand (globalThis.flowDemoCommands(op) in the main process), for the replays asked for after:
 // 'hold' (each command waits for a line once it printed its orders, and says what it got), 'gap' (a long pause before
 // each command but the first), 'queue' / 'free' (it waits its turn for a test pass; it starts), 'gone' (the terminal
-// can't start it), 'plain' (none of these).
+// can't start it), 'page' (the test looks at a page first, in a tab of Flow's browser, then runs its commands), 'plain'
+// (none of these).
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Waits } from '../shared/intent'
 import type { CantReplayCode } from '../shared/replay'
+import { page } from './fixtures-replay'
 import type { ReplayCommand } from './terminals'
 
 /** One command of a test: its step's name, and the recording it comes from (asciicast text). */
@@ -26,6 +28,8 @@ export interface DemoCommand {
 type Test = { id: string; name?: string; exchanges?: { kind?: string; cast?: { src?: string } | null }[]; checks?: unknown }
 
 const GONE = { id: 'T10', code: 'cant_replay.script_gone' as CantReplayCode }
+const PAGE_STEP = 'The orders page lists the three orders'
+const PAGE_MS = 2500
 const WAITS: Waits = { res: 'app', what: { code: 'running.test' } }
 
 /** The demo's `shop`: prints what the recording of this command printed, as fast as it did, and exits as it did. */
@@ -65,6 +69,8 @@ interface Run {
   n: number
   state: string
   gate: string | null
+  /** Its page step before its commands, and the made-up browser tab that is in. */
+  tab: string | null
 }
 type State = { state: string; step: number; of: number; pid: number; started: string; name?: string; reason?: string; message?: string; differs?: string; after?: string | null }
 
@@ -110,7 +116,9 @@ export class DemoCommandReplay {
 
   private read(): State | null {
     try {
-      return this.run ? (JSON.parse(readFileSync(this.run.state, 'utf8')) as State) : null
+      const s = this.run ? (JSON.parse(readFileSync(this.run.state, 'utf8')) as State) : null
+      // Its page step is before the commands the player counts.
+      return s && this.run?.tab ? { ...s, step: s.step + 1, of: s.of + 1 } : s
     } catch {
       return null
     }
@@ -123,11 +131,13 @@ export class DemoCommandReplay {
     const listed = Object.entries(this.commands(card, tests)).map(([id, { name, steps }]) => {
       if (id === GONE.id && card === 'shop-cli-export') return [id, { name, replayable: false, reason: { code: GONE.code, fields: {} }, why: '' }]
       if (!steps.length) return [id, { name, replayable: false, reason: { code: 'cant_replay.not_run', fields: {} }, why: '' }]
-      return [id, { name, replayable: true, steps: steps.map((x) => x.name), commands: steps.map((x) => commandOf(x.cast)), page: false,
-        ...(s && run.scenario === id ? { last: { ...s, pid: undefined, run: `demo-commands-${run.n}`, terminal: true, current: true } } : {}) }]
+      const mine = s && run.scenario === id ? run : null
+      const page = mine ? Boolean(mine.tab) : this.ops.has('page')
+      return [id, { name, replayable: true, steps: [...(page ? [PAGE_STEP] : []), ...steps.map((x) => x.name)], commands: [...(page ? [null] : []), ...steps.map((x) => commandOf(x.cast))], page,
+        ...(mine ? { last: { ...s, pid: undefined, run: `demo-commands-${mine.n}`, terminal: true, current: true, ...(mine.tab ? { tab: mine.tab } : {}) } } : {}) }]
     })
-    const waits = run?.gate && !existsSync(run.gate) ? { waits: WAITS } : {}
-    const now = s?.state === 'playing' ? { state: 'playing', step: s.step, of: s.of, ...waits } : s?.state === 'taken_over' && !this.closed ? { state: 'yours' } : null
+    const waits = run?.gate && !run.tab && !existsSync(run.gate) ? { waits: WAITS } : {}
+    const now = s?.state === 'playing' ? { state: 'playing', step: s.step, of: s.of, ...waits, ...(run?.tab ? { tab: run.tab } : {}) } : s?.state === 'taken_over' && !this.closed ? { state: 'yours' } : null
     return { offered: true, why_not: null, reason: null, every: true, now: now && { ...now, scenario: run!.scenario, name: '' }, tests: Object.fromEntries(listed) }
   }
 
@@ -145,8 +155,10 @@ export class DemoCommandReplay {
     writeFileSync(join(folder, 'bin', 'shop'), SHOP)
     chmodSync(join(folder, 'bin', 'shop'), 0o755)
     const n = ++this.n
-    const gate = this.ops.has('queue') ? join(folder, `go-${n}`) : null
-    this.run = { card, scenario, n, state: join(folder, `state-${n}.json`), gate }
+    const tab = this.ops.has('page') ? `demo-commands-page-${n}` : null
+    const gate = tab || this.ops.has('queue') ? join(folder, `go-${n}`) : null
+    this.run = { card, scenario, n, state: join(folder, `state-${n}.json`), gate, tab }
+    if (tab && !this.ops.has('queue')) setTimeout(() => writeFileSync(gate!, ''), PAGE_MS)
     this.closed = false
     const plan = join(folder, `plan-${n}.json`)
     writeFileSync(plan, JSON.stringify({
@@ -156,6 +168,14 @@ export class DemoCommandReplay {
       steps: found.steps.map((s) => ({ name: s.name, argv: commandOf(s.cast).split(' '), exit: (JSON.parse(s.cast.slice(0, s.cast.indexOf('\n'))) as { flow: { exit: number } }).flow.exit }))
     }))
     return { argv: ['/usr/bin/env', 'python3', player(), '--plan', plan], cwd: folder }
+  }
+
+  /** The invented page a demo replay's page step looks at; null for a tab that is not its own. */
+  standIn(card: string, tab: string): { url: string; html: string } | null {
+    if (this.run?.card !== card || !tab.startsWith('demo-commands-page-')) return null
+    return page('/orders', 'Orders', '<h1>Orders</h1><div class="card"><table><tr><th>Order</th><th>Email</th><th>Total</th></tr>'
+      + '<tr><td>ABC-101</td><td>tester@example.com</td><td>42.00</td></tr><tr><td>ABC-102</td><td>ada@example.com</td><td>18.50</td></tr>'
+      + '<tr><td>ABC-103</td><td>lin@example.com</td><td>7.25</td></tr></table></div>')
   }
 
   /** As POST /api/tasks/<t>/replay/stop: the process that plays it is told, as the engine tells its own. */

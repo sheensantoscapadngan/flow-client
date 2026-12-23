@@ -311,7 +311,7 @@ const words = (e: Rec): string =>
 
 // ------------------------------------------------------------------------------------------------ the stand-in pages
 
-function page(path: string, title: string, body: string): { url: string; html: string } {
+export function page(path: string, title: string, body: string): { url: string; html: string } {
   return {
     url: `http://acme.example${path}`,
     html: `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>
