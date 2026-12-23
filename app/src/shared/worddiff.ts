@@ -47,6 +47,15 @@ export function wordDiff(a: string, b: string): { a: Seg[]; b: Seg[] } {
   return { a: segs(x, keepA), b: segs(y, keepB) }
 }
 
+/** A sentence said so differently that marking what changed would mark nearly all of it: less than a third of the longer
+ * one's words are in both, in their order. Before and after are then read as they are. */
+export function reworded(a: string, b: string): boolean {
+  const kept = (s: Seg[]) => s.filter((g) => !g.on).reduce((n, g) => n + (g.text.match(/\S+/g)?.length ?? 0), 0)
+  const d = wordDiff(a, b)
+  const [longest, side] = tokens(a).length >= tokens(b).length ? [a, d.a] : [b, d.b]
+  return kept(side) * 3 < (longest.match(/\S+/g)?.length ?? 0)
+}
+
 /** Tokens as runs: spaces take the mark of the words around them, so a changed phrase is one mark, not one per word. */
 function segs(t: string[], keep: Set<number>): Seg[] {
   const on = t.map((tok, i) => !keep.has(i) && /\S/.test(tok))

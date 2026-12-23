@@ -14,16 +14,19 @@
 // opens it); a behaviour row has one thread for the row; any other passage has its own, by where it is and its words,
 // and a small marker in the margin beside it once it has replies. The thread is the card's agent with the card in
 // view (flow's thread turns), ending in the conversation's end slot.
-import { MessageSquare, MessageSquarePlus, Minus, PanelRight, X } from 'lucide-react'
+import { MessageSquare, MessageSquarePlus, Minus, PanelRight, PencilLine, X } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { AskAt, AskPlace, DockThread, SavedAsk } from '../../../shared/askdock'
 import { plain, type BehaviourRef, type RowKind } from '../../../shared/behaviour'
+import { CHANGE_ADJUST, CHANGE_THIS, changeMessage } from '../../../shared/changethis'
+import { displayText } from '../../../shared/display'
 import { passageKey, passageOf, passagePreface, repliesLine } from '../../../shared/record'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
-import { Chat } from './Chat'
+import { useCardChanges, useOffer } from '../changeThis'
+import { Chat, sendTurn, sessionLines } from './Chat'
 import { CommentSheet } from './behaviour/Side'
 import { useBehaviourSlots } from './behaviour/slots'
 import type { Quote } from './behaviour/context'
@@ -62,9 +65,11 @@ interface InlineCtx {
   /**
    * Asks about `text` as though it were highlighted in `from` and Ask pressed (a diagram's part, clicked in the
    * diagram's full-size view): `where` names it in place of the part of the page, and the panel sits beside `at`.
-   * False when the card cannot ask about it.
+   * False when the card cannot ask about it. `change`: Change was pressed instead.
    */
-  askAbout: (from: Element, text: string, o?: { where?: string; at?: Element; source?: string; range?: Range }) => boolean
+  askAbout: (from: Element, text: string, o?: { where?: string; at?: Element; source?: string; range?: Range; change?: boolean }) => boolean
+  /** What the card shows can be changed (design.md section 49), so whatever offers Ask offers Change. */
+  change: boolean
   /** On a review, raises `q` as a finding of the reviewer's own, in the sheet a highlight's Raise as finding opens. */
   raise?: (q: Quote) => void
   /** A conversation's own button answers for its thread (useAskSource), true when it opened it: returns the way to stop. */
@@ -178,7 +183,7 @@ interface Entry {
 /** How long a thread reopened before its page drew its source looks for it as the page draws. */
 const PLACE_MS = 5000
 
-export function InlineAsk({ task, kind, session, at, place, passages, threads, className, children }: {
+export function InlineAsk({ task, kind, session, at, place, passages, threads, change = false, className, children }: {
   /** The card's task; none on the Record page, where only the rows (each with its card) can be asked about. */
   task: string | null
   kind: 'build' | 'review'
@@ -191,6 +196,8 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
   /** The card's passage threads and their first messages (status `passages`), for the markers. */
   passages?: Record<string, string>
   threads?: Record<string, number>
+  /** What the card shows can be changed: its highlights and diagram parts offer Change beside Ask. */
+  change?: boolean
   className?: string
   children: ReactNode
 }) {
@@ -198,7 +205,7 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
   const [entries, setEntries] = useState<Record<string, Entry>>({})
   const [open, setOpen] = useState<string | null>(null)
   const [pinned, setPinned] = useState(false)
-  const [pill, setPill] = useState<{ x: number; y: number } | null>(null)
+  const [pill, setPill] = useState<{ x: number; y: number; row: boolean } | null>(null)
   const [comment, setComment] = useState<Quote | null>(null)
   const area = useArea(root)
   const mode: Mode = area.width < NARROW ? 'sheet' : pinned && area.width >= PIN_MIN ? 'pinned' : 'float'
@@ -240,13 +247,15 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
     if (!r) return
     const block = kept?.unplaced ? null : (anchor as HTMLElement | undefined) ?? blockOf(el, r)
     setPill(null)
-    setEntries((e) => ({ ...e, [t.key]: { t: { ...e[t.key]?.t, ...t, range: t.range ?? null }, block, from: el, place: kept?.place ?? hereRef.current } }))
+    setEntries((e) => ({ ...e, [t.key]: { t: { ...e[t.key]?.t, ...t, range: t.range ?? null, change: t.change ?? false }, block, from: el, place: kept?.place ?? hereRef.current } }))
     const was = now.current
     if (was && was !== t.key) toDock(was)
     askDock.take(t.key)
     askDock.front(me)
     setOpen(t.key)
   }, [toDock, me])
+  /** Its change was said: from here on it is a conversation like any other, also reopened from the dock. */
+  const said = useCallback((k: string) => setEntries((e) => (e[k]?.t.change ? { ...e, [k]: { ...e[k], t: { ...e[k].t, change: false } } } : e)), [])
   /** Focus back on the row the thread came from, so `a` and `j`/`k` carry on. */
   const refocus = (k: string | null) => {
     const back = k ? latest.current[k]?.from.closest<HTMLElement>('[data-ask-row], [data-testid="finding"]') : null
@@ -340,7 +349,7 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
 
   // Ask about words in `el`: a decision, evidence or finding row answers in its own thread (the row's view opens it);
   // anything else is a passage thread.
-  const askAbout = useCallback((el: Element, text: string, o: { where?: string; at?: Element; source?: string; range?: Range } = {}) => {
+  const askAbout = useCallback((el: Element, text: string, o: { where?: string; at?: Element; source?: string; range?: Range; change?: boolean } = {}) => {
     const r = root.current
     if (!r || !r.contains(el)) return false
     setPill(null)
@@ -353,18 +362,18 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
     if (!task) return false
     const about = behaviourAt(el)
     const key = about ? passageKey(`behaviour ${about.id}`, '') : passageKey(where, text)
-    openAt(el, { key, task, quote: { text, where, about, item: null }, preface: passagePreface(where, text), range: o.range, source: o.source }, o.at)
+    openAt(el, { key, task, quote: { text, where, about, item: null }, preface: passagePreface(where, text), range: o.range, source: o.source, change: o.change }, o.at)
     return true
   }, [place, task, openAt])
   // Ask about the highlight.
-  const askSelection = useCallback((as: 'ask' | 'comment') => {
+  const askSelection = useCallback((as: 'ask' | 'comment' | 'change') => {
     const r = root.current
     const s = r && selectionIn(r)
     if (!r || !s) return false
     window.getSelection()?.removeAllRanges()
     setPill(null)
     if (as === 'comment') return setComment({ text: s.text, where: partOf(s.el, place) }), true
-    return askAbout(s.el, s.text, { range: s.range })
+    return askAbout(s.el, s.text, { range: s.range, change: as === 'change' })
   }, [place, askAbout])
 
   // The pill follows a highlight made with the mouse; `a` asks about the highlight from the keyboard (⌘. is the
@@ -377,7 +386,7 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
       if (!s || (!task && !s.el.closest('[data-ask-row]'))) return setPill(null)
       const box = s.range.getBoundingClientRect()
       const host = r.getBoundingClientRect()
-      setPill({ x: Math.min(Math.max(box.left + box.width / 2 - host.left, 90), host.width - 90), y: box.top - host.top })
+      setPill({ x: Math.min(Math.max(box.left + box.width / 2 - host.left, 90), host.width - 90), y: box.top - host.top, row: Boolean(s.el.closest(ROW)) })
     })
     const clear = () => !window.getSelection()?.toString().trim() && setPill(null)
     const key = (e: KeyboardEvent) => {
@@ -393,18 +402,20 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
   }, [task, askSelection])
 
   const raise = useMemo(() => (kind === 'review' && task ? (q: Quote) => (setPill(null), setComment(q)) : undefined), [kind, task])
-  const ctx = useMemo<InlineCtx>(() => ({ open: openAt, current: open, close, askAbout, raise, source }), [openAt, open, close, askAbout, raise, source])
+  const ctx = useMemo<InlineCtx>(() => ({ open: openAt, current: open, close, askAbout, raise, change, source }), [openAt, open, close, askAbout, raise, change, source])
 
   return (
     <Ctx.Provider value={ctx}>
       <div ref={root} className={cn('inline-asks relative', className)} data-testid="inline-asks">
         {children}
-        {pill && <AskToolbar at={pill} onAsk={() => askSelection('ask')} onRaise={raise && (() => askSelection('comment'))} />}
+        {pill && <AskToolbar at={pill} onAsk={() => askSelection('ask')}
+          // A decision's or a finding's row is answered on the row itself.
+          onChange={change && !pill.row ? () => askSelection('change') : undefined} onRaise={raise && (() => askSelection('comment'))} />}
         {task && <Markers root={root} task={task} place={place} passages={passages} threads={threads} open={open} onOpen={openAt} />}
       </div>
       {current && createPortal(
         <Panel key={open!} entry={current} session={current.t.session ?? session} mode={mode} area={area}
-          onMinimize={() => minimize()} onClose={() => close(open!)} onPin={() => setPinned((p) => !p)} />,
+          onMinimize={() => minimize()} onClose={() => close(open!)} onPin={() => setPinned((p) => !p)} onSaid={() => said(open!)} />,
         document.body
       )}
       {comment && task && <CommentSheet key={comment.text} task={task} quote={comment} onClose={() => setComment(null)} />}
@@ -412,16 +423,20 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
   )
 }
 
+/** The rows that answer in a thread of their own (askAbout). */
+const ROW = '[data-ask-row], [data-testid="finding"], [data-testid="pick"]'
+
 /**
- * The small bar over a highlight, or over a diagram's part clicked in its full-size view: Ask, and on a review Raise as
- * finding. `at` is the middle of the top of what it is about, in its positioned parent; `below` puts it under a
+ * The small bar over a highlight, or over a diagram's part clicked in its full-size view: Ask, and beside it Change on
+ * the person's own change, or on a review Raise as finding. `at` is the middle of the top of what it is about, in its positioned parent; `below` puts it under a
  * `at` that is the middle of the bottom instead, when there is no room above.
  */
-export function AskToolbar({ at, below, onAsk, onRaise }: { at: { x: number; y: number }; below?: boolean; onAsk: () => void; onRaise?: () => void }) {
+export function AskToolbar({ at, below, onAsk, onChange, onRaise }: { at: { x: number; y: number }; below?: boolean; onAsk: () => void; onChange?: () => void; onRaise?: () => void }) {
   return (
     <div className={cn('absolute z-20 flex -translate-x-1/2 gap-1 rounded-[10px] border border-border bg-surface-raised p-1 shadow-[var(--shadow-raised)]', !below && '-translate-y-full')}
       style={{ left: at.x, top: below ? at.y + 6 : at.y - 6 }} data-testid="selection-ask" onMouseDown={(e) => e.preventDefault()}>
       <Button variant="ghost" size="sm" onClick={onAsk} title="Ask about this (a)"><MessageSquare />Ask</Button>
+      {onChange && <Button variant="ghost" size="sm" onClick={onChange} title="Change this" data-testid="change-selection"><PencilLine />Change</Button>}
       {onRaise && <Button variant="ghost" size="sm" onClick={onRaise} data-testid="raise-finding"><MessageSquarePlus />Raise as finding</Button>}
     </div>
   )
@@ -460,7 +475,7 @@ function place(anchor: DOMRect | null, area: DOMRect): CSSProperties {
 }
 
 /** The thread: a raised panel over the page, anchored to its source, following it as the page scrolls. */
-function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
+function Panel({ entry, session, mode, area, onMinimize, onClose, onPin, onSaid }: {
   entry: Entry
   session: 'plan' | 'discuss'
   mode: Mode
@@ -468,6 +483,8 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
   onMinimize: () => void
   onClose: () => void
   onPin: () => void
+  /** The change it was opened for was said. */
+  onSaid: () => void
 }) {
   const { t, block } = entry
   // A row drawn again (answered and folded, or opened to change) is the same source: found again by its entity.
@@ -487,8 +504,23 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
   }, [])
   // Esc minimizes, from anywhere on the card; inside the panel it never reaches the chat (which would stop a turn).
   useEscape(() => void onMinimize(), true)
-  const slotEnd = useBehaviourSlots().conversationEnd?.({ task: t.task, session, thread: t.key, quote: t.quote, kind: 'ask', about: t.quote.about ?? null })
+  const slots = useBehaviourSlots()
+  const about = { task: t.task, session, thread: t.key, quote: t.quote, kind: 'ask' as const, about: t.quote.about ?? null }
+  const slotEnd = slots.conversationEnd?.(about)
   const end = t.conversation ? t.conversation.end : slotEnd
+  // Opened by Change: the first thing said here is the change, and once an offer waits, saying more adjusts it.
+  const chat = t.conversation?.session ?? `thread:${t.key}`
+  const changing = Boolean(t.change)
+  const box = useRef<HTMLDivElement>(null)
+  // `t` is new each time it is opened: Change pressed again, with the panel already there, is ready to type in too.
+  useEffect(() => {
+    if (t.change) box.current?.querySelector('textarea')?.focus({ preventScroll: true })
+  }, [t])
+  const say = (text: string, files: Parameters<typeof sendTurn>[3]) => {
+    onSaid()
+    void sendTurn(t.task, chat, (t.preface && !sessionLines(t.task, chat).length ? t.preface : '') + changeMessage(text), files)
+  }
+  const offered = useOffer(t.task, t.conversation ? null : t.key)?.change.state === 'open'
   const style: CSSProperties = mode === 'sheet'
     // Over the card's foot, never over what sits below it (the terminals, the dock of conversations).
     ? { left: area.left, width: area.width, bottom: Math.max(0, window.innerHeight - area.bottom), maxHeight: Math.round(window.innerHeight * 0.6) }
@@ -496,12 +528,14 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
       ? { right: Math.max(12, window.innerWidth - area.right + 12), top: area.top + 12, bottom: Math.max(12, window.innerHeight - area.bottom + 12), width: pinWidth(area) }
       : { ...place(anchor(), area), width: WIDTH }
   return (
-    <div role="dialog" aria-label={t.conversation?.label ?? 'Ask about this'} data-testid="inline-ask" data-thread={t.key} data-mode={mode} data-inline-ask="" style={style}
-      onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && (e.preventDefault(), e.stopPropagation(), onMinimize())}
+    <div role="dialog" aria-label={t.conversation?.label ?? (changing ? 'Change this' : 'Ask about this')} data-testid="inline-ask" data-thread={t.key} data-mode={mode} data-inline-ask="" style={style}
+      // Its own keys only: a picture or a diagram opened from it, over it, sends its keys through here too, and Esc is that one's first.
+      onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && e.currentTarget.contains(e.target as Node) && (e.preventDefault(), e.stopPropagation(), onMinimize())}
       className={cn('fixed z-30 flex flex-col overflow-hidden border border-border bg-surface-raised shadow-[var(--shadow-raised)]',
         mode === 'sheet' ? 'rounded-t-[var(--radius)] border-b-0' : 'rounded-[var(--radius)]')}>
       <div className="flex flex-none items-start gap-1.5 border-b border-border py-2 pr-2 pl-3">
         <div className="min-w-0 flex-1">
+          {changing && <div className="mb-1 text-[13px] font-medium text-text" data-testid="inline-change">Change this</div>}
           {t.conversation?.title && <div className="mb-1 truncate text-[13px] font-medium text-text" data-testid="inline-title" title={t.conversation.title}>{t.conversation.title}</div>}
           {t.source && <div className="mb-1 truncate text-[11px] text-faint" data-testid="inline-source" title={t.source}>{t.source}</div>}
           <blockquote className="m-0 border-l-2 border-[var(--running)] pl-2.5 text-[12px] leading-[18px] text-muted [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden"
@@ -515,10 +549,11 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin }: {
         <HeadButton label="Minimize (Esc)" onClick={onMinimize} testid="ask-minimize"><Minus /></HeadButton>
         <HeadButton label="Close" onClick={onClose} testid="inline-close"><X /></HeadButton>
       </div>
-      <div className={cn('flex min-h-0 flex-1 flex-col [&_.convo]:min-h-0',
+      <div ref={box} className={cn('flex min-h-0 flex-1 flex-col [&_.convo]:min-h-0',
         mode === 'pinned' ? '[&_.convo]:h-full [&_[role=log]]:justify-end' : '[&_.convo]:h-auto')}>
-        <Chat task={t.task} session={t.conversation?.session ?? `thread:${t.key}`} empty="" compact flush autoFocus preface={t.preface} suggestions={t.suggestions ?? PASSAGE_SUGGESTIONS}
-          className="border-0 bg-transparent px-2 pt-2 pb-1" aboveComposer={end ? <div className="pb-2 empty:hidden" data-slot="conversation-end">{end}</div> : undefined} />
+        <Chat task={t.task} session={chat} empty="" compact flush autoFocus preface={t.preface} suggestions={changing ? NO_SUGGESTIONS : t.suggestions ?? PASSAGE_SUGGESTIONS}
+          onSend={changing ? say : undefined} placeholder={changing ? CHANGE_THIS : offered ? CHANGE_ADJUST : undefined}
+          className="border-0 bg-transparent px-2 pt-2 pb-1" atEnd={t.conversation ? undefined : slots.conversationOffer?.(about)} aboveComposer={end ? <div className="pb-2 empty:hidden" data-slot="conversation-end">{end}</div> : undefined} />
       </div>
     </div>
   )
@@ -534,6 +569,7 @@ function HeadButton({ label, onClick, testid, on, children }: { label: string; o
   )
 }
 
+const NO_SUGGESTIONS: string[] = []
 const PASSAGE_SUGGESTIONS = ['What does this mean?', 'Why is it this way?', 'Is this right?']
 
 /** A small marker in the margin beside each passage whose thread has replies, found again by its words; a click
@@ -551,6 +587,8 @@ function Markers({ root, task, place, passages, threads, open, onOpen }: {
     const p = passageOf(first)
     return p && key !== open ? [{ key, ...p, n: threads?.[key] ?? 1 }] : []
   }), [passages, threads, open])
+  // A change asked of a highlighted passage has no row to say so: its marker does.
+  const changed = useCardChanges(task)
   const [found, setFound] = useState<{ key: string; el: Element; where: string; text: string; n: number; x: number; y: number }[]>([])
   useEffect(() => {
     const r = root.current
@@ -585,14 +623,18 @@ function Markers({ root, task, place, passages, threads, open, onOpen }: {
   if (!found.length) return null
   return (
     <div data-inline-ask="">
-      {found.map((f) => (
-        <button key={f.key} type="button" data-testid="passage-marker" aria-label={repliesLine(f.n)} title={`${repliesLine(f.n)}: reopen`}
+      {found.map((f) => {
+        const l = changed?.get(f.key)?.at(-1)
+        const says = l ? `${l.lead}: ${displayText(l.summary)}` : repliesLine(f.n)
+        return (
+        <button key={f.key} type="button" data-testid="passage-marker" data-change={l?.state} aria-label={says} title={`${says}${l ? '' : ': reopen'}`}
           onClick={() => onOpen(f.el, { key: f.key, task, quote: { text: f.text, where: f.where || place, about: behaviourAt(f.el), item: null } })}
           className="absolute z-10 inline-flex h-5 -translate-x-full cursor-pointer items-center gap-0.5 rounded-full bg-surface-2 px-1.5 text-[11px] font-medium tabular-nums text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3"
           style={{ left: f.x - 4, top: f.y }}>
-          <MessageSquare aria-hidden />{f.n}
+          {l ? <PencilLine aria-hidden /> : <MessageSquare aria-hidden />}{f.n}
         </button>
-      ))}
+        )
+      })}
     </div>
   )
 }

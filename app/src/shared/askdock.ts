@@ -39,6 +39,8 @@ export interface SavedAsk {
   session?: 'plan' | 'discuss'
   source?: string
   conversation?: { session: string; label: string; title?: string }
+  /** Opened by Change, with nothing said yet: it asks what should be different, and the first thing said is that change. */
+  change?: boolean
 }
 
 /** A minimized thread: a chip on the dock. */

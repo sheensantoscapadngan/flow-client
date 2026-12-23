@@ -6,7 +6,7 @@ import { cn } from '../../ui/cn'
 
 /** One row standing for something long, "An export, from the click to the file · Show diagram"; it opens in place
  * and mounts its content only then (so a diagram draws when asked for). */
-export function ShowRow({ label, detail, verb = 'Show', right, below, children, testid, attrs, className, startOpen = false, fold, unfold, onToggle }: {
+export function ShowRow({ label, detail, verb = 'Show', right, below, closed, children, testid, attrs, className, startOpen = false, fold, unfold, onToggle }: {
   label: ReactNode
   detail?: ReactNode
   /** What the row's end says it shows ("Show diagram"); null for a row whose chevron is enough (a test). */
@@ -14,6 +14,8 @@ export function ShowRow({ label, detail, verb = 'Show', right, below, children, 
   right?: ReactNode
   /** Under the row's line, open or not (what changed since it was read). */
   below?: ReactNode
+  /** Under the row's line while it is closed: what its content says for itself once open (a change asked of it). */
+  closed?: ReactNode
   children: ReactNode
   testid?: string
   /** The row's own attributes; a read row's (record/ReadMark.tsx) carry its handlers too. */
@@ -53,6 +55,7 @@ export function ShowRow({ label, detail, verb = 'Show', right, below, children, 
         {right}
       </div>
       {below}
+      {!open && closed}
       {open && <div className="pb-4 pt-1">{children}</div>}
     </div>
   )

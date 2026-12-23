@@ -838,9 +838,15 @@ export function itemAsk(p: Page, item: PageItem): { text: string; where: string;
     text: [title, ...itemLines(p, item)].join('\n'),
     where: `Behavior · ${itemGroup(item)}`,
     about,
-    thread: about ? passageKey(`behaviour ${about.id}`, '') : passageKey(`page ${item.key}`, '')
+    thread: itemThread(item.key)
   }
 }
+
+/** The conversation of one shift of The change, which stays the same as its words are captioned again. */
+export const shiftThread = (id: string): string => passageKey(`page shift:${id}`, '')
+
+/** The conversation of an item of the page, by its key (itemAsk). */
+export const itemThread = (key: string): string => (key.startsWith('item:') ? passageKey(`behaviour ${key.slice(5)}`, '') : passageKey(`page ${key}`, ''))
 
 /** The find bar's place for an item of the page (`data-entity` on the item and on the pane showing it). */
 export const pageEntity = (key: string) => `page:${key}`

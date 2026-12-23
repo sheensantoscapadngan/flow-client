@@ -790,12 +790,7 @@ class Task:
         self.pending = self.dir / ".pending"
         self.logs = self.dir / "logs"
         self.state_path = self.dir / "state.json"
-        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else None
-        if self.state and self.state.get("pr_now") and pr_now_stale(self, self.state):
-            # An Open the PR now that stopped part-way is read as never chosen (pr_now_stale). In `_loaded` too, so a
-            # save keeps whatever is on disk then (a new opening's) instead of writing this over it.
-            self.state["pr_now"] = None
-        self._loaded = copy.deepcopy(self.state) or {}
+        self.read_state()
         self.kind = (self.state or {}).get("kind") or kind or "build"
         self.fix_base = fix_base
         self._fix_head = None
@@ -930,6 +925,16 @@ class Task:
                  "and what the user decided; read them in place of a plan:" % origin, ""]
         lines += ["- %s" % src for src in sources if Path(src).exists()]
         self.p("fix-context.md").write_text("\n".join(lines) + "\n")
+
+    def read_state(self):
+        """The card's state as it is on disk: when this command starts, and again after a wait, when what it read
+        first may be old. Nothing it changed and has not saved is kept."""
+        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else None
+        if self.state and self.state.get("pr_now") and pr_now_stale(self, self.state):
+            # An Open the PR now that stopped part-way is read as never chosen (pr_now_stale). In `_loaded` too, so a
+            # save keeps whatever is on disk then (a new opening's) instead of writing this over it.
+            self.state["pr_now"] = None
+        self._loaded = copy.deepcopy(self.state) or {}
 
     def refresh(self):
         """Forget the cached diff, so the next look at the change sees the worktree as it is now."""
@@ -5024,10 +5029,12 @@ def replan_keep(t):
     hold(t, conversation("plan"), "running.plan", label="run")
     fp = replan_lib()
     try:
-        fp.keep_plan(t.dir, t.state)
+        was = fp.keep_plan(t.dir, t.state)
     except fp.ReplanError as e:
         raise FlowError(str(e))
     t.save()
+    change_lib().plan_kept(t.dir, was.get("at"))
+    changes_after_first_build(t)
     emit(t, "notice", code="replan_kept", message="Kept the old plan.")
 
 
@@ -5624,9 +5631,10 @@ def earlier_note(t, sid, words):
 PREPARED = None  # in a prepared turn command: {phase: warm | turn, values, stamp, valid, task}
 # What a turn writes itself, and what the reads write as they go (findings.md, the manifest): never a reason to read
 # again.
-STAMP_SKIP_DIRS = {"logs", "conversations", ".res", "progress", ".pending", "chat-files", "threads", "sessions"}
+STAMP_SKIP_DIRS = {"logs", "conversations", ".res", "progress", ".pending", "chat-files", "threads", "sessions",
+                   "changes"}
 STAMP_SKIP_FILES = {"events.jsonl", "progress.json", "findings.md", "manifest.md", ".manifest-key", SESSIONS_FILE,
-                    "passes.json"}
+                    "passes.json", "changes.json"}
 
 
 def turn_stamp(t, code):
@@ -6164,6 +6172,7 @@ def plan_app(t, args):
             link_worktree(t, link["worktree"], base_ref=link.get("base"))
         # Behind the planning session in a terminal, the message waits, said once in the chat (StreamOut).
         hold(t, conversation("plan"), "running.plan", label="run", stream=StreamOut())
+        t.read_state()  # the wait may have been for the plan's approval
         if t.p("plan.md").exists() and approved(t):
             # Changing an approved plan is never a side effect of a message: it is reopened first, on purpose. Once
             # it is built, a change in what it does is a decision instead (design.md section 25).
@@ -6186,8 +6195,14 @@ def plan_app(t, args):
             if replanning(t):
                 told = replan_told(t, told)
             told = plan_review_told(t, plan_history_told(t, told))
-            code = run_turn(t, "plan", st["session_id"], told, False, stream, shown=words,
-                            attachments=attached, files=main_chat_files(t), answered=True)
+            told, agreed = plan_changes_told(t, told)
+            code = None  # a turn that is stopped never says how it ended
+            try:
+                code = run_turn(t, "plan", st["session_id"], told, False, stream, shown=words,
+                                attachments=attached, files=main_chat_files(t), answered=True)
+            finally:
+                if agreed:
+                    change_lib().plan_heard(t.dir, agreed, t.plan_hash(), code == 0)
         else:
             st["session_id"] = str(uuid.uuid4())
             t.save()
@@ -6302,6 +6317,25 @@ def plan_answered_told(t, told):
                                          "on the card). Write each answer into plan.md now, word for word as the "
                                          "question's `answer`, update what follows from it, and never ask them "
                                          "again:\n" + "\n".join(lines)) if x)
+
+
+def plan_changes_told(t, told):
+    """A planning turn's words, with the changes the person said yes to on the card's own rows (thread_change) that the
+    conversation was not told yet, each with the file that holds exactly what they were shown. Returns the words and the
+    changes' ids."""
+    fc = change_lib()
+    new = fc.for_plan(t.dir)
+    if not new:
+        return told, []
+    fc.plan_told(t.dir, [c["id"] for c in new], t.plan_hash())
+    return "\n\n".join(x for x in (told, (
+        "The user already agreed to %s, on the card, after seeing exactly what changes: do not ask about it again. Read "
+        "each file, make plan.md say it now (the acceptance criteria, the test scenarios, the approach, whatever it "
+        "touches), keep what the file says stays the same, and leave the rest of the plan as it is. Then say in one or "
+        "two plain sentences what else in the plan changed with it.\n%s"
+        % ("this change to the plan" if len(new) == 1 else "these changes to the plan",
+           "\n".join("- %s: %s" % (c["summary"], t.p(fc.FOLDER) / ("%s.md" % c["id"])) for c in new)))) if x), \
+        [c["id"] for c in new]
 
 
 def plan_history_told(t, told):
@@ -7688,6 +7722,7 @@ def cmd_run(t, args):
         else:
             mode = "implement"
         run_implement(t, mode, imp.get("gate_report") if mode == "resume" else None)
+    changes_after_first_build(t)  # in the background: what the person said meanwhile never holds the build up
 
     # Review-fix loop: fixes change the code, so reviews run again on them before the walk. The first round reviews
     # the whole change; later rounds run only DELTA_REVIEWS, on just the last round's fixes, and every finding the
@@ -13448,7 +13483,38 @@ def passage_thread_prompt(t):
         thread_where(t),
         "Context:\n" + context_lines(t, intent_lines(t)),
         "Read what the passage rests on (the plan, the code, the test report, the walkthrough) before you answer, and "
-        "answer plainly and briefly. Do not edit any file. " + SETTLED_HERE])
+        "answer plainly and briefly. Do not edit any file. " + (CHANGE_RULE + " " if changeable(t) else "")
+        + SETTLED_HERE])
+
+
+# How a conversation about anything the card shows of the person's own change changes it (thread_tool, propose_change).
+CHANGE_RULE = (
+    "The user can change anything here by saying so. When they ask for a change (their message starts with \"Change "
+    "this:\", or says it in their own words), or settle on one while you talk, work it out against the plan and the "
+    "code and give it to Flow with the propose_change tool (mcp__decide__propose_change; load it with ToolSearch if it "
+    "is deferred): Flow shows it under your reply, the same thing they are looking at as it is now and as it would be, "
+    "and makes it only once they click Make this change. Until they ask for one or agree to one, answer and propose "
+    "nothing: \"What if it returned the total?\" is a question, \"Make it return the total\" and \"Yes, let's do that\" "
+    "are changes. Do not ask whether to go ahead: the offer does. If they adjust it, call the tool again with the whole "
+    "change as it stands.")
+
+
+def change_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowchange
+    return flowchange
+
+
+def change_ended(t):
+    """Whether the person's own change is finished, as the app has it (shared/done.ts isDone): every PR it has merged,
+    or cleaned up after. What it does is then changed by a new change."""
+    fd = done_lib()
+    return bool(fd.view(t.dir)) or fd.prs_closed(fd.card_prs(t.dir, t.state)) == "merged"
+
+
+def changeable(t):
+    """Whether what the card shows can be changed from it: the person's own change, not finished yet."""
+    return t.kind == "build" and not change_ended(t)
 
 
 REVIEW_THREAD_KEY = re.compile(r"^pr:([A-Za-z0-9_-]+)$")
@@ -14363,14 +14429,20 @@ def cmd_thread(t, args):
     # change already, and the item comes with its brief, so the agent need not read it again.
     passed = pass_turn(t, args.key, info["session_id"], target, words, first) \
         if pass_kind(t, target) and live_on() else None
+    change = passage and changeable(t)
     if passed:
         prompt = passed
     elif first:
         with timed("opening"):
             opening = prepared("thread_opening", lambda: thread_opening(t, *target))
         prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY)
+    elif change and not info.get("change_rule"):
+        # Begun before what it is about could be changed from here: told once.
+        prompt = CHANGE_RULE + "\n\nThe user: " + (words or ATTACHED_ONLY)
     else:
         prompt = words or ATTACHED_ONLY
+    if change:
+        info["change_rule"] = True
     # What the person decides here is recorded through the agent's call (thread_tool): a decision's own choice, a
     # finding's buttons. A turn that went to a pass group's agent has the group's tool (pass_extra).
     group = agent_of(t, info["session_id"])["session"] if passed else None
@@ -14403,6 +14475,7 @@ def cmd_thread(t, args):
     recorded = None
     if asked and code == 0:
         recorded = thread_decided(t, args.key, entity[1], info, asked, stream) if entity else \
+            change_proposed(t, args.key, info, asked, stream) if passage else \
             finding_decided(t, args.key, asked, stream)
     current = [p for p in notes_json(t.p("discuss-notes.md"), "points") if isinstance(p, dict)
                and p.get("finding") == args.key] if t.p("discuss-notes.md").exists() else []
@@ -14412,6 +14485,144 @@ def cmd_thread(t, args):
                 entity={"kind": entity[0], "id": entity[1].get("id")} if entity else None, passage=passage,
                 recorded=(recorded.get("id") or recorded.get("point")) if recorded else None)
     return 0 if code == 0 else 1
+
+
+def thread_at(t, info):
+    """The turn a thread is on, as its transcript numbers them (lib/flowdraft.py turns): one that was stopped has its
+    place there, and is none of `info`'s, which counts the ones answered."""
+    return len(draft_lib().turns(t.dir, "thread-%s" % info["session_id"])) or info["turns"]
+
+
+def change_proposed(t, key, info, asked, stream):
+    """The change the agent worked out in this turn, as its propose_change call gives it (the turn's last): kept
+    (lib/flowchange.py) and shown under the reply for the person to say yes to. It makes nothing."""
+    found = decide_lib().changes(str(asked[0]), key, asked[1])
+    if found:
+        whole = change_lib().propose(t.dir, key, found[-1], thread_at(t, info), "thread-%s" % info["session_id"])
+        stream.flow("change_proposed", change=whole)
+    return None
+
+
+def change_item(t, key):
+    """What a change's conversation is about, as the person saw it on their card: the passage its first message quotes."""
+    m = re.match(r"^About this passage \((.*?)\):\n\n((?:> ?.*(?:\n|$))+)", thread_passages(t).get(key) or "")
+    if not m:
+        return ""
+    return "%s\n\n%s" % (m.group(1), "\n".join(re.sub(r"^> ?", "", line) for line in m.group(2).strip().split("\n")))
+
+
+def first_build(t):
+    """Whether the change is being built for the first time: its plan approved and its run going or about to, or the
+    approval itself, whose checks of the plan come before it is written as approved."""
+    going = {h["command"] for h in task_locks(t) + task_asked(t)}
+    return not built_change(t) and ("approve" in going or approved(t) and bool(going & {"run", "next"}))
+
+
+def change_way(t):
+    """Where a change the person said yes to goes as the card stands now, whatever button said it: `decision`, one Flow
+    makes, once the change is built; `waits` for the first build while that is on its way; into the `plan` before."""
+    return "decision" if built_change(t) else "waits" if first_build(t) else "plan"
+
+
+def thread_change(t, fr, body, check=True):
+    """What the person answered to a change proposed in a conversation about something on their card: {id, answer:
+    make | dismiss | undo, about?}. Make this change puts it where it goes now (change_put): a decision Flow makes the
+    code follow once the change is built, told exactly what the person was shown; before that into the plan, by the
+    plan's own conversation (plan_changes_told), which the app opens and tells; while the first build is being written
+    it waits for it, then is made (changes_after_first_build). One said yes to before and not made yet is put again as
+    the card stands now (Try again, Update the plan); one that is a decision already, or in the plan, is answered as it
+    stands, so a second click changes nothing. `undo`: taken back while nothing was made of it yet. Returns {change:
+    {id, state, summary, ...}, ...}, with the decision as stored when it is one, or `plan`: approved (to be opened to
+    change first) | open."""
+    fc = change_lib()
+    cid, answer = str(body.get("id") or ""), body.get("answer")
+    if answer not in ("make", "dismiss", "undo"):
+        raise FlowError("the answer to a change is make, dismiss or undo")
+    try:
+        with fc.making(t.dir) as making:
+            c = fc.find(t.dir, cid)
+            if c is None:
+                raise FlowError("this change is no longer on the card")
+            if answer == "dismiss":
+                return {"change": fc.settle(t.dir, cid, "dismissed", was=("open",))[0]}
+            if answer == "undo":
+                return {"change": c if c.get("told") else fc.settle(
+                    t.dir, cid, "open", was=("plan", "waits"), before=None)[0]}
+            if c["state"] not in ("open", "waits", "plan"):
+                return {"change": c}
+            if change_ended(t):
+                raise FlowError("this change is finished; start a new one for it")
+            if c["state"] == "open":
+                fc.write_for_agent(t.dir, cid, change_item(t, c["key"]))
+                c["about"] = [a for a in body.get("about") or [] if isinstance(a, str)]
+            return change_put(t, fr, c, making, check)
+    except fc.ChangeError as e:
+        raise FlowError(str(e))
+
+
+def change_put(t, fr, c, making, check=True):
+    """Puts a change the person said yes to where it goes now (change_way), and says what thread_change answers."""
+    fc, about = change_lib(), c.get("about") or []
+    way = change_way(t)
+    if way == "waits":
+        c = fc.settle(t.dir, c["id"], "waits", told=False, about=about)[0]
+        # The build may have ended since this command read the card, and looked for what waits before this did.
+        t.read_state()
+        way = change_way(t)
+    if way == "decision":
+        return change_made(t, fr, c, making, check)
+    if way == "plan":
+        c = fc.settle(t.dir, c["id"], "plan", told=False, about=about)[0]
+        return {"change": c, "plan": "approved" if approved(t) else "open"}
+    return {"change": c}
+
+
+def change_made(t, fr, c, making, check=True):
+    """Records a change the person said yes to as the decision Flow makes the code follow. The change says so only once
+    it is recorded; one recorded by a command that ended before it could say so is found by the file it names."""
+    fc = change_lib()
+    agreed = "%s/%s.md" % (fc.FOLDER, c["id"])
+    have = next((d for d in fr.own(t.dir)["decisions"] if isinstance(d, dict) and d.get("agreed") == agreed), None)
+    if have:
+        return dict(have, change=fc.settle(t.dir, c["id"], "decision", decision=have["id"])[0])
+    p = fc.whole(t.dir, c["id"])
+    given = {"question": CHANGE_QUESTION, "chosen": c["summary"], "why": "", "after_build": "asked",
+             "about": c.get("about") or [], "agreed": agreed,
+             "from": {"conversation": c.get("conversation"), "turn": c.get("turn")}}
+    if p.get("expect"):
+        given["expect"] = [{"what": p["expect"], "via": "test"}]
+    kept = {}
+
+    def said(d):
+        # On its row from the moment it is recorded, before its check, which nothing else waits for.
+        kept["change"] = fc.settle(t.dir, c["id"], "decision", decision=d["id"])[0]
+        making.release()
+    out = decision_recorded(t, fr, given, check=check, said=said)
+    return dict(out, change=kept["change"])
+
+
+def changes_after_first_build(t):
+    """The changes the person said yes to that nothing says yet (flowchange.unmade), once the change is built: each is
+    a decision like any made after the build. In the background (`flow record --changes`): recording one runs its check,
+    and the build goes on meanwhile. Never fails the command that calls it."""
+    try:
+        if built_change(t) and change_lib().unmade(t.dir):
+            start_background(t, "record-changes", ["record", "--changes"], "prepare")
+    except Exception as e:  # noqa: BLE001 - what it follows (a build, the old plan kept) is done, whatever became of this
+        print("Couldn't take in the changes you made meanwhile (%s); they wait on the card." % e, file=sys.stderr)
+
+
+def record_changes(t, fr):
+    """`flow record --changes`: makes a decision of each change waiting for the first build, now that it is built. One
+    that could not be recorded waits on, and the others go on."""
+    fc, failed = change_lib(), 0
+    for c in fc.unmade(t.dir):
+        try:
+            thread_change(t, fr, {"id": c["id"], "answer": "make", "about": c.get("about")})
+        except (FlowError, fr.RecordError) as e:
+            failed += 1
+            print("%s: %s" % (c["summary"], e), file=sys.stderr)
+    return 1 if failed else 0
 
 
 def decide_spec(t, name):
@@ -14458,11 +14669,16 @@ def thread_tool(t, path, key, target, group=None):
     call (lib/flowdecidemcp.py), never read from its words: {name, items, noun, several, about}, or None. A decision's
     own thread (decidable: what they choose, thread_decided), and a finding's thread on their change or on a review of
     someone else's PR (its buttons, finding_decided), whose turn may go to its pass group's agent (`group`, its
-    session: the group's one tool, pass_extra). Not for the reviewers' threads on the person's own PR (their Fix it and
-    Reply carry words the person writes or checks before anything is posted), nor a walkthrough item, a passage or a
-    plan review finding: what those settle is drafted for the record from the conversation (skills/draft-record), or
+    session: the group's one tool, pass_extra). A conversation about anything else the card shows of their own change (a
+    behaviour, a contract, a diagram, any passage) has propose_change instead (change_proposed): what they want
+    different there, worked out for them to say yes to. Not for the reviewers' threads on the person's own PR (their Fix
+    it and Reply carry words the person writes or checks before anything is posted), nor a walkthrough item or a plan
+    review finding: what those settle is drafted for the record from the conversation (skills/draft-record), or
     answered on their own rows."""
     plan_f, item, entity, passage, review, f = target
+    if passage and changeable(t):
+        return {"name": path.stem, "noun": "change", "several": False, "about": {"noun": "change"},
+                "items": [{"key": key, "title": ""}]}
     if entity and entity[0] == "decision" and decidable(t, entity[1]):
         e = entity[1]
         options = [o for o in e.get("options") or [] if isinstance(o, str)]
@@ -14551,7 +14767,7 @@ def thread_decided(t, key, e, info, asked, stream):
     subject = str(e.get("subject") or e.get("id") or "")
     body = {"question": e.get("question") or "", "chosen": c["choice"], "why": c.get("why") or "", "who": "user",
             "options": [o for o in e.get("options") or [] if isinstance(o, str)],
-            "from": {"conversation": "thread-%s" % info["session_id"], "turn": info["turns"]}}
+            "from": {"conversation": "thread-%s" % info["session_id"], "turn": thread_at(t, info)}}
     if fr.PLAN_SUBJECT.match(subject) or fr.ANSWER_SUBJECT.match(subject):
         body["subject"] = subject
         if e.get("covers"):
@@ -28355,6 +28571,8 @@ def status_snapshot(t):
            "stages": stages, "next": {"action": action, "why": why}, "running": locks,
            "events": t.p(EVENT_LOG).exists() and sum(1 for _ in open(str(t.p(EVENT_LOG)), "rb")),
            "walkthrough": walkthrough_view(t), "threads": thread_counts(t), "passages": thread_passages(t),
+           # The changes proposed on what the card shows, by conversation (lib/flowchange.py): waiting, being made, made.
+           "changes": change_lib().shown(t.dir),
            # Every chat the card shows, open and closed, its own conversations' among them (lib/flowchats.py), so
            # the app needs no poll of its own.
            "chats": chats_lib().card_shown(t.dir, t.kind),
@@ -28827,7 +29045,7 @@ def record_draft(t, body):
         return fd.pending_view(t.dir, session, answers=card_answers(t))
     status = status_json(t)
     findings = ((status.get("findings") or {}).get("open") or []) if t.kind == "review" else []
-    answers = card_answers(t)
+    answers = card_answers(t) + change_lib().answers(t.dir)
     try:
         given = fd.draft_input(t.dir, t.state, status.get("record") or {}, body.get("session"), hint=body.get("hint"),
                                proposal=body.get("proposal"), said=body.get("said"), item=body.get("item"),
@@ -28839,6 +29057,12 @@ def record_draft(t, body):
         raise FlowError(str(e))
     done = {"proposals": [], "from_turn": fd.last_turn(given), "conversation": given["conversation"]}
     if not (given["turns"] or given["said"] or given["item"]):
+        return done
+    # A change worked out in the newest turn is offered under its reply already (change_proposed): the same words are
+    # never offered a second time as a decision.
+    about = str(body.get("session") or "").split(":", 1)
+    if about[0] == "thread" and not (body.get("said") or body.get("hint")) \
+            and change_lib().proposed_since(t.dir, about[-1], done["from_turn"]):
         return done
     replaces = str((body.get("proposal") or {}).get("id") or "") if body.get("hint") else None
     # Before a proposal is shown it is checked against what the card already answered, and on a review against its
@@ -28958,6 +29182,7 @@ def cmd_record(argv):
     p.add_argument("--link", action="store_true")
     p.add_argument("--again", action="store_true")
     p.add_argument("--check", action="append", metavar="SUBJECT", help=argparse.SUPPRESS)
+    p.add_argument("--changes", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--recent", action="store_true")
     p.add_argument("--since")
     p.add_argument("--limit", type=int)
@@ -29026,6 +29251,10 @@ def cmd_record(argv):
         t = Task()
         t.require()
         return record_check(t, args.check)
+    if args.changes:
+        t = Task()
+        t.require()
+        return record_changes(t, fr)
     if args.add_decision or args.add_evidence or args.save or args.link:
         t = Task()
         t.require()
@@ -29426,8 +29655,17 @@ def change_already(d):
     return bool(c.get("already"))
 
 
-def change_fix_note(d):
-    """The fix's instruction for the discussion turn that makes it (pending_changes_line)."""
+def change_fix_note(t, d):
+    """The fix's instruction for the discussion turn that makes it (pending_changes_line). One agreed on in a
+    conversation about something on the card (thread_change) names the file that holds exactly what the person was
+    shown."""
+    return change_fix_words(d) + (
+        " The user saw exactly what this changes and said yes to it: read %s first, and make the result match it, what "
+        "stays the same included. Where the code makes a part of it impossible, make the rest and say plainly which part "
+        "differs and why." % t.p(d["agreed"]) if d.get("agreed") else "")
+
+
+def change_fix_words(d):
     if d.get("after_build") == "plan_edit":
         return ("make the code do what the plan says now: the person edited plan.md after the build and decided the "
                 "code should match it (decision %s: %s). plan.md already says it; add \"(decision %s)\" to each "
@@ -29486,7 +29724,7 @@ def sync_change_fixes(t):
                     continue
                 pid = "D%d" % (max(numbers or [0]) + 1)
                 numbers.append(int(pid[1:]))
-                note = change_fix_note(d)
+                note = change_fix_note(t, d)
                 kept.append({"id": pid, "decision": "change", "status": "pending", "change_of": did, "record": did,
                              "summary": d["chosen"], "note": note, "source": "app", "decided": d.get("at") or now()})
                 sections.append("## %s (decided in the app, after the build)\n\nChange: %s\n\nDecision: make it. %s"
@@ -29872,6 +30110,13 @@ def record_add(t, args, fr):
             out = fr.settle_conflict(t.dir, rec.get("decisions") or [], str(s.get("decision") or ""),
                                      str(s.get("with") or ""), s.get("how"), s.get("winner"), s.get("said"))
             emit(t, "conflict_settled", pair=out["pair"], how=out["how"], winner=out.get("winner"))
+        elif args.add_decision and isinstance(body, dict) and isinstance(body.get("thread_change"), dict):
+            # Make this change, Not now or Cancel on a change proposed in a conversation about something on the card.
+            out = thread_change(t, fr, body["thread_change"], check=not args.no_check)
+            out.setdefault("id", out["change"]["id"])
+            if out["change"]["state"] != "decision":
+                print(json.dumps(out) if args.json else "%s: %s." % (out["change"]["summary"], out["change"]["state"]))
+                return 0
         elif args.add_decision and isinstance(body, dict) and "take_back" in body:
             # Cancel on an answer to a plan question that still waits for the plan's conversation: taken off the
             # record, and the answer before it, if any, stands again (lib/flowrecord.py take_back).

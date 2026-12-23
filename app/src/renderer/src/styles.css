@@ -353,17 +353,17 @@ input[type='email'], input[type='password'] { border: 1px solid var(--border-str
 [data-read-collapsed] .code-places-toggle { display: none; }
 
 /* How it's built's rows marked read (behaviour/BuiltRead.tsx): each folds to its line, dimmed, its chips and its mark still
-   in view; a click opens it again. A part keeps its label, a row its first line, a line (a choice, a change from the
+   in view, and what becomes of a change asked of it (ChangeThis.tsx ItemChanges); a click opens it again. A part keeps its label, a row its first line, a line (a choice, a change from the
    plan, a place the repositories meet) what it says first: what was chosen, what the build did, what was compared. */
 [data-built-read][data-read-collapsed] { cursor: pointer; }
-[data-built-read='part'][data-read-collapsed] > :not(:first-child) { display: none; }
+[data-built-read='part'][data-read-collapsed] > :not(:first-child, [data-testid='item-changes']) { display: none; }
 [data-built-read='part'][data-read-collapsed] > :first-child { margin-bottom: 0; }
 [data-built-read='row'][data-read-collapsed] { color: var(--muted); }
-[data-built-read='row'][data-read-collapsed] > .basis-full { display: none; }
+[data-built-read='row'][data-read-collapsed] > .basis-full:not([data-testid='item-changes']) { display: none; }
 [data-built-read='show'][data-read-collapsed] > :first-child [data-testid='show-row'],
 [data-built-read='show'][data-read-collapsed] > :first-child [data-testid='show-row'] .font-mono { color: var(--muted); }
 [data-built-read='line'][data-read-collapsed] { padding-block: 8px; }
-[data-built-read='line'][data-read-collapsed] > :not(:first-child) { display: none; }
+[data-built-read='line'][data-read-collapsed] > :not(:first-child, [data-testid='item-changes']) { display: none; }
 [data-built-read='line'][data-read-collapsed] :is([data-testid='choice-made'], [data-testid='deviation-summary'], [data-testid='seam-what']) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; color: var(--muted); }
 /* Next unread's row, for a moment. */
 [data-read-key][data-focused='true'] { background: var(--hover); }

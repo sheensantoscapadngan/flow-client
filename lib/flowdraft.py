@@ -106,12 +106,14 @@ def build_kinds(state, session, approved=False):
     chats (the plan's, the discussion, a chat of its own), what could go on the pull request and bringing its branch up
     to date with its base branch; and, from any conversation on it once the plan is approved and not already open to
     change (a chat or a thread too: 0.4.3, so "This changes what's built" is offered wherever it is said), a plan
-    change."""
+    change. Not from a conversation about something the card shows (`thread:ask:...`): its own agent works the change out
+    and Flow offers it under the reply (bin/flow change_proposed)."""
     kinds = ["decision", "evidence"]
     chat = session in ("plan", "discuss") or str(session).startswith("chat:")
     if chat:
         kinds += ["pull_request", "update_base"]
-    if (chat or str(session).startswith("thread:")) and session != "plan" and approved \
+    thread = str(session).startswith("thread:") and not str(session).startswith("thread:ask:")
+    if (chat or thread) and session != "plan" and approved \
             and not ((state or {}).get("replan") or {}).get("open"):
         kinds.append("plan_change")
     return kinds

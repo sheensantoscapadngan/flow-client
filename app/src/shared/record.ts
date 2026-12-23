@@ -1664,6 +1664,9 @@ export interface DecisionRequest {
   /** Takes back the person's newest answer to a plan question (`plan:Q1`) the plan has not taken in yet (Cancel while
    * it waits, shared/planquestions.ts): the other fields are not sent. */
   take_back?: string
+  /** Answers a change proposed in a conversation about something on the card (shared/changethis.ts): made, put aside, or
+   * taken back while nothing was made of it. The engine says which way it is made. */
+  thread_change?: { id: string; answer: 'make' | 'dismiss' | 'undo'; about?: string[] }
 }
 
 /** The engine's name for one of the app's conversations: plan, discuss, or thread-<finding> (letters, digits, ._-). */

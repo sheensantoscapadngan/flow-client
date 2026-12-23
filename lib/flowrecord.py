@@ -408,6 +408,12 @@ def add_decision(task_dir, body, diff_hash=None):
     after_build = body.get("after_build")
     if after_build is not None and after_build not in AFTER_BUILD:
         raise RecordError("after_build is one of %s" % ", ".join(AFTER_BUILD))
+    # The file that holds exactly what the person was shown and said yes to (lib/flowchange.py write_for_agent), for the
+    # agent that makes the change: only on a change after the build, and only a file of the card's own.
+    agreed = body.get("agreed")
+    if agreed is not None and (not after_build or not isinstance(agreed, str)
+                               or not re.match(r"^changes/ch-[0-9a-f]{10}\.md$", agreed)):
+        raise RecordError("agreed names a change proposed on the card")
     # The decision whose choice settled this question (an open plan question it closed, check_decision `closes`).
     settled_by = _text(body, "settled_by", limit=200)
     if settled_by and not (subject and PLAN_SUBJECT.match(subject)):
@@ -426,6 +432,8 @@ def add_decision(task_dir, body, diff_hash=None):
             d["covers"] = covers
         if after_build:
             d["after_build"] = after_build
+        if agreed:
+            d["agreed"] = agreed
         if settled_by:
             d["settled_by"] = settled_by
         if expect is not None:

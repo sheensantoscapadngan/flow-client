@@ -45,6 +45,8 @@ export interface BehaviourSlots {
   trailing?: (b: BehaviourRef, task: string, open?: () => void) => ReactNode
   /** Under a conversation about a part: what it settled, proposed for the record, and Record a decision. */
   conversationEnd?: (c: ConversationEnd) => ReactNode
+  /** The transcript's last word: a change its conversation worked out, to say yes to (design.md section 49). */
+  conversationOffer?: (c: ConversationEnd) => ReactNode
 }
 
 let slots: BehaviourSlots = {}

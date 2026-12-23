@@ -179,7 +179,7 @@ export function Sheet({ title, sub, onClose, actions, children, testid, dismiss,
   )
 }
 
-const TITLE: Record<AskKind, string> = { ask: 'Ask about this', comment: 'Comment on this', discuss: 'Discuss' }
+const TITLE: Record<AskKind, string> = { ask: 'Ask about this', comment: 'Comment on this', discuss: 'Discuss', change: 'Change this' }
 
 let nonce = 1
 
@@ -210,7 +210,9 @@ export function AskSheet({ task, session, quote, kind, onClose, thread: own, sug
   const thread = own ?? (kind === 'discuss' && quote.item ? quote.item : null)
   const pending: Pending | null = useMemo(() => (thread ? null : { message: askMessage(quote, kind), nonce: nonce++, send: false }), [quote, kind, thread])
   // The conversation ends with the option to record a decision from it (design.md section 19); the record supplies it.
-  const end = useBehaviourSlots().conversationEnd?.({ task, session, thread, quote, kind, about: quote.about ?? null })
+  const slots = useBehaviourSlots()
+  const about = { task, session, thread, quote, kind, about: quote.about ?? null }
+  const end = slots.conversationEnd?.(about)
   return (
     <Sheet title={TITLE[kind]} sub={quote.where} onClose={onClose} testid="ask-sheet">
       <blockquote className="m-0 max-h-32 flex-none overflow-hidden border-b border-border px-4 py-3 text-[12px] text-muted [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:5]"
@@ -219,7 +221,7 @@ export function AskSheet({ task, session, quote, kind, onClose, thread: own, sug
       </blockquote>
       <div className="flex min-h-0 flex-1 flex-col">
         <Chat key={thread ?? pending?.nonce} task={task} session={thread ? `thread:${thread}` : session} pending={pending} bare
-          suggestions={suggestions} autoFocus={Boolean(own)} preface={preface}
+          suggestions={suggestions} autoFocus={Boolean(own)} preface={preface} atEnd={slots.conversationOffer?.(about)}
           aboveComposer={end ? <div className="pb-2 empty:hidden" data-slot="conversation-end">{end}</div> : undefined}
           empty={own ? 'This has its own conversation. Ask what you want to know; Flow reads the code to answer, and it can end in a decision.'
             : thread ? 'This point has its own conversation. Ask what you want to know; Flow answers with the code in view, and it can end in a decision.'

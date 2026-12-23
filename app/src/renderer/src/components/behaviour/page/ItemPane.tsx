@@ -8,7 +8,7 @@
 // person's step, "Also check that…" at the bottom of a row's detail, and the choices of the finding a broken row shows
 // (a review's comment, drop and ask; a build's own, as Decisions has them). Ask, in its head, opens the item's thread (the card's threads, InlineAsk), quoting
 // everything the detail shows of it, so the thread knows what it is about.
-import { ArrowLeft, MessageSquare } from 'lucide-react'
+import { ArrowLeft, MessageSquare, MessageSquarePlus, PencilLine } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
@@ -28,7 +28,7 @@ import { AlsoCheck } from '../../record/AlsoCheck'
 import { LineReplay, Replays } from '../../Replay'
 import { useProof } from '../../record/Evidence'
 import { YourStepPanel } from '../../YourStep'
-import { useBehaviour } from '../context'
+import { PartChanges, useBehaviour, type AskKind } from '../context'
 import { BeforeAfter } from '../Parts'
 import { typingIn, useEscape } from '../../../ui/escape'
 import { useFullView } from '../../../ui/tab-view'
@@ -100,12 +100,9 @@ export function ItemPane({ task, view, page, items, at, record, watch, ended, on
   const group = item ? itemGroup(item) : ''
   const title = item ? itemTitle(item) : ''
   const c = useBehaviour()
-  // One Ask for whatever the detail shows: the item's thread, quoting all of it.
-  const ask = () => {
-    if (!item) return
-    const q = itemAsk(page, item)
-    c.ask({ text: q.text, where: q.where, about: q.about, thread: q.thread }, 'ask')
-  }
+  // Ask, and Change on the person's own change or Raise on a review, for whatever the detail shows: the item's one
+  // thread, quoting all of it.
+  const ask = (kind: AskKind = 'ask') => item && c.ask(itemAsk(page, item), kind)
   return (
     <section ref={self} aria-label={displayText(title)} className="flex min-w-0 flex-col" data-testid="item-pane">
       {/* In view as the detail scrolls: the way back, what this is and where it is among the items. The item's place for
@@ -120,8 +117,15 @@ export function ItemPane({ task, view, page, items, at, record, watch, ended, on
             <h2 className="m-0 text-[15px] leading-snug font-medium" data-testid="item-pane-title">{displayText(title)}</h2>
             <div className="text-[12px] text-muted" data-testid="item-pane-sub">{i >= 0 ? `${group} · ${i + 1} of ${items.length} · ↑↓ to move` : group}</div>
           </div>
-          {item && <Button variant="ghost" size="sm" onClick={ask} title="Ask about this" data-testid="pane-ask"><MessageSquare />Ask</Button>}
+          {item && (
+            <div className="flex flex-none items-center gap-1">
+              <Button variant="ghost" size="sm" onClick={() => ask()} title="Ask about this" data-testid="pane-ask"><MessageSquare />Ask</Button>
+              {c.change && <Button variant="ghost" size="sm" onClick={() => ask('change')} title="Change this" data-testid="pane-change"><PencilLine />Change</Button>}
+              {c.kind === 'review' && <Button variant="ghost" size="sm" onClick={() => ask('comment')} title="Raise as finding" data-testid="pane-raise"><MessageSquarePlus />Raise</Button>}
+            </div>
+          )}
         </div>
+        {item && c.changes && <PartChanges q={itemAsk(page, item)} />}
       </header>
       <div className="pt-4" data-testid="item-pane-body" data-item={at} data-entity={pageEntity(at)}>
         {item?.kind === 'row' && <RowBody key={at} task={task} view={view} page={page} row={item.row} record={record} watch={watch} ended={ended} />}
@@ -162,7 +166,7 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
   // The choices about the row, who made them and why; one the row goes against leads (W1's one place, 0.5.1).
   const choices = useMemo(() => (record ? rowChoices(record, row) : []), [record, row])
   const c = useBehaviour()
-  const askChoice = (d: RecDecision) => c.ask({ text: [d.title, d.chosen].filter(Boolean).join(': ') + (d.why ? `\n\nWhy: ${d.why}` : ''), where: 'Behavior' }, 'ask')
+  const choice = (d: RecDecision) => ({ text: [d.title, d.chosen].filter(Boolean).join(': ') + (d.why ? `\n\nWhy: ${d.why}` : ''), where: 'Behavior' })
   return (
     <div className="flex flex-col" data-testid="pane-row" data-group={row.group}>
       {row.group === 'broken' && (rowSaw(row) || row.expected) && (
@@ -222,7 +226,8 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
         <>
           <Label>Decided</Label>
           <div className="flex flex-col gap-3" data-testid="pane-decisions">
-            {choices.map(({ d, against }) => <ChoiceWhy key={d.id} d={d} record={record} against={against} onAsk={() => askChoice(d)} />)}
+            {choices.map(({ d, against }) => <ChoiceWhy key={d.id} d={d} record={record} against={against} onAsk={() => c.ask(choice(d), 'ask')}
+              onChange={c.change ? () => c.ask(choice(d), 'change') : undefined} changes={c.changes && <PartChanges q={choice(d)} />} />)}
           </div>
         </>
       )}

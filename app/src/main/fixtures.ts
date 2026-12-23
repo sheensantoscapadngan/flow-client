@@ -74,8 +74,9 @@ import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
 import { DemoStopped } from './fixtures-stopped'
 import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
+import { DemoChangeThis } from './fixtures-changethis'
 import { MANY_CARD, manyCardOn, manyCommands, manyFile, manyPage } from './fixtures-many'
-import { isBuilt } from '../shared/change'
+import { CHANGE_QUESTION, isBuilt } from '../shared/change'
 import { DemoPrNow, PR_NOW_CARD, prNowCardOn } from './fixtures-prnow'
 import { DemoSteps } from './fixtures-step'
 import { goAhead } from '../shared/unblock'
@@ -542,6 +543,7 @@ export class FixtureSource implements DataSource {
   private planReview = new DemoPlanReview()
   /** Changes in what a built card does, each a decision made as a fix (fixtures-change.ts). */
   private changeDemo = new DemoChange()
+  private changeThis = new DemoChangeThis()
   private prNowDemoOf?: DemoPrNow
   private get prNowDemo(): DemoPrNow {
     return (this.prNowDemoOf ??= new DemoPrNow(this.speed))
@@ -628,7 +630,7 @@ export class FixtureSource implements DataSource {
     // And a failure the person accepted (FLOW_APP_DEMO_ACCEPTED).
     const flaky = c.kind === 'build' ? acceptedDemo(c.name, keptDemo(c.name, retestDemo(c.name, proving, c.proved), c.proved)) : proving
     // The steps a test pass left for the person (fixtures-step.ts), and Flow setting one up by itself after its pass.
-    const stepped = this.steps.over(c.name, withDemoChecks(c.name, { ...flaky, threads, passages }), (id) => this.tests.ran(c.name, id),
+    const stepped = this.steps.over(c.name, withDemoChecks(c.name, this.changeThis.over(c.name, { ...flaky, threads, passages })), (id) => this.tests.ran(c.name, id),
       (id) => void this.autoSetup(c, id))
     // What waited for the card goes once it is free (lib/flowapi.py queue_next): Show it working, then Test again.
     const out = this.retests.over(c.name, this.show.over(c.name, this.multi.status(c.name, this.tests.status(c.name, c.kind, stepped))),
@@ -1158,6 +1160,10 @@ export class FixtureSource implements DataSource {
     if (session.startsWith('thread:')) {
       const key = session.slice('thread:'.length)
       if (!(await play(this.threadReply(c, key, message), 12))) return
+      // A change worked out here is shown under the reply (fixtures-changethis.ts).
+      const first = String(lines.find((l) => l.type === 'flow' && l.event === 'turn_start')?.text ?? lines.find((l) => l.type === 'user_message')?.text ?? message)
+      const change = c.kind === 'build' && key.startsWith('ask:') ? this.changeThis.propose(c.name, key, message, first, lines) : null
+      if (change) push({ type: 'flow', event: 'change_proposed', change, at: new Date().toISOString() } as unknown as StreamLine)
       end()
       // The person chose in a plan question's own thread: recorded through the agent's call, said under the reply.
       const settled = threadChoice(this.status(c), c.name, key, message, lines.filter((l) => l.type === 'flow' && l.event === 'turn_start').length)
@@ -1191,6 +1197,7 @@ export class FixtureSource implements DataSource {
     const slow = session === 'plan' && twoQuestions() && /^Q\d+:/.test(message)
     if (!(await play(slow ? [{ type: HOLD, ms: ANSWER_TURN_MS } as unknown as StreamLine, ...turn] : turn, 8))) return
     if (session === 'plan') takeIn(c, message)
+    if (session === 'plan') this.changeThis.planned(c.name, message)
     if (session === 'plan' && c.at === AT['1-planning-open-decision'] && !questionsLeft(c)) {
       push({ type: 'flow', event: 'plan_updated' })
       c.at = AT['2-plan-ready']
@@ -2226,6 +2233,14 @@ export class FixtureSource implements DataSource {
           kept_conflicts: [...((e.kept_conflicts as unknown[] | undefined) ?? []), { with: other, how: kept.how, winner: kept.winner, at: kept.at }] })
       }
       return { recorded: true, decision: kept }
+    }
+    if (d.thread_change) {
+      const s = await this.task(c.name)
+      const { thread_change, ...given } = d
+      const decision = await this.changeThis.answer(c.name, thread_change, { built: isBuilt(s), approved: s.phase !== 'planning' && s.plan?.approved !== false && !s.replan?.open }, async (made) =>
+        (await this.recordDecision({ ...given, question: CHANGE_QUESTION, chosen: made.summary, why: '', options: [], settles: null, who: 'user', after_build: 'asked',
+          about: thread_change.about ?? [], from: { conversation: `thread-${made.key}`, turn: null, quote: null } } as DecisionRequest)).decision as Record<string, unknown>)
+      return { recorded: true, decision }
     }
     if (d.take_back) return { recorded: true, decision: takeBack(c as typeof c & { recorded: NonNullable<Card['recorded']> }, d.take_back) }
     const { task: _task, ...rest } = d

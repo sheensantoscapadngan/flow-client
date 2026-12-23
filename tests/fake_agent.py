@@ -4,7 +4,7 @@ Each fake writes valid output files where flow's prompt says to, and counts its 
 $FAKE_COUNTER_DIR. FAKE_SLEEP delays each agent; FAKE_GATE_FAILS fails the gate N times; FAKE_T2=fail
 fails a test scenario; FAKE_FINISH_EDITS=1 makes the finish agent edit code; FAKE_WALK_PARTIAL=1 leaves a walk unfinished;
 FAKE_WALK_SLEEP keeps the walk open (with FAKE_WALK_UNTIL_BRIEFS=<n>, until flow has kept n prepared chapters, at most that long); FAKE_UI_PARTIAL=1 leaves one UI shot unjudged; FAKE_GAP=<skill> makes one skill review leave the last
-manifest file out of files_reviewed on its first run (on every run with FAKE_GAP_STICKY=1); FAKE_SLOW=<skill> with FAKE_SLOW_SECS makes one skill review slow (with FAKE_SLOW_UNTIL=<file>, until that file exists; FAKE_SLOW=test holds the test pass so, FAKE_SLOW=writing-pass the writing check's pass); FAKE_BARRIER=<n> holds each skill review until n are running and counts barrier-met or barrier-missed; FAKE_PR_BRANCH names the branch
+manifest file out of files_reviewed on its first run (on every run with FAKE_GAP_STICKY=1); FAKE_SLOW=<skill> with FAKE_SLOW_SECS makes one skill review slow (with FAKE_SLOW_UNTIL=<file>, until that file exists; FAKE_SLOW=test holds the test pass so, FAKE_SLOW=writing-pass the writing check's pass, FAKE_SLOW=implement the build); FAKE_BARRIER=<n> holds each skill review until n are running and counts barrier-met or barrier-missed; FAKE_PR_BRANCH names the branch
 that has a PR, FAKE_PR_AUTHOR its author, and FAKE_THREADS a JSON file of review threads for `gh api graphql`;
 FAKE_ADDRESS_PARTIAL=1 decides only the first thread in an address session (=check: only in a fixes check's session); FAKE_AUTOFIX=none makes the
 review-fix agent reject every finding without changing code, FAKE_AUTOFIX=bad leaves one finding undecided, and
@@ -35,7 +35,7 @@ them changes what the change is for.
 video a real two-second webm (tests/fixtures/stand-in-video.webm). FAKE_TURN_FAIL fails a session turn; FAKE_THREAD_EDIT=1
 makes a finding thread's turn edit calc.js, and FAKE_THREAD_REPLY adds its words to a thread turn's reply.
 FAKE_THREAD_DECIDE (JSON {choice, why[, about]}, or a thread-decide.json file in the counter dir for the next turn)
-makes a thread's turn call its record_decision tool, and
+makes a thread's turn call its record_decision tool (FAKE_THREAD_PROPOSE its propose_change tool), and
 FAKE_CHECK_VERDICT is more of check-decision's verdict (JSON).
 FAKE_TURN_TOOLS=1 (or a turn-tools file in the counter dir) makes a turn think and use tools; FAKE_TURN_SLEEP (or a turn-sleep file) keeps a turn running that long (SIGINT ends it); a turn with images records its stream-json input in stream-input.jsonl.
 FAKE_TURN_BROWSER=1 makes a turn drive the chat's browser (one Playwright MCP tool call), as a reply Flow carries on with
@@ -920,6 +920,12 @@ def fake_turn():
         bump("thread-decide")
         open(os.path.join(C, "thread-decide-said"), "a").write(said + "\n")
         reply += "\n\n" + said
+    proposed = os.environ.get("FAKE_THREAD_PROPOSE")
+    if kind == "thread" and proposed and "--mcp-config" in args:
+        # The person asked for a change to what the thread is about: the agent hands it to Flow with the turn's
+        # propose_change tool (bin/flow thread_tool). What the tool said is kept, a refusal included.
+        said = mcp_call(args[args.index("--mcp-config") + 1], "decide", "propose_change", json.loads(proposed))
+        open(os.path.join(C, "thread-propose-said"), "a").write(said + "\n")
     # A blocked test's own chat (Let Flow set it up): a turn writes Flow's plan; the go ahead "sets it up" (a marker in
     # its folder) and says how it went (FAKE_SETUP=fail: not ready; =edit: it edits the change's code too), and may
     # propose keeping it for the repository (FAKE_SETUP_REMEMBER=1). FAKE_PLAN: fields of the plan to say instead (JSON,
@@ -1921,6 +1927,11 @@ def fake_claude():
             open(path, "w").write("# feat(%s): the client side\n\n## Context\ny\n" % name)
         return
     n = bump("implement")
+    if os.environ.get("FAKE_SLOW") == "implement" and os.environ.get("FAKE_SLOW_UNTIL"):
+        # Held being written until the test says so (the file exists), FAKE_SLOW_SECS at most.
+        deadline = time.time() + float(os.environ.get("FAKE_SLOW_SECS", "120"))
+        while not os.path.exists(os.environ["FAKE_SLOW_UNTIL"]) and time.time() < deadline:
+            time.sleep(0.2)
     open(os.path.join(C, "implement-last-prompt"), "w").write(prompt)
     if os.environ.get("FAKE_IMPLEMENT_SEES_BEFORE"):
         # Whether the Before pass's agent starts while the code is being written (30 s at most).
