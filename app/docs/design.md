@@ -8388,15 +8388,17 @@ card just opens. A pull request opens its preview, a reply its chat.
 supports it (Unity's launcher entries).
 
 **Settings, Notifications**, only this computer's: Tell me when something needs me (on), Play a sound (on), What to tell
-me about behind a row (the three kinds), Send a test. Off is off at once: what is shown goes, the icon clears and
+me about behind a row (the three kinds), Send a test, and on a Mac Open System Settings beside it, which goes to Flow's
+own page there. Off is off at once: what is shown goes, the icon clears and
 nothing is watched; on again, what waits by then is taken as known. Do Not Disturb and Focus are the system's.
 
 **Permission** (Electron 45.7, read from its source). macOS asks the person the first time an app touches its
 notifications at all, so Flow touches none until there is a card or a waiting pull request to tell of, and then
 prepares one without showing it, so the first real one is not lost behind the question. There is no way to read the
 answer. What is known is what became of the last one: the system took it (a Focus may still keep it quiet) or refused
-it (notifications off for Flow, or an unsigned build). The section says only that, with Open System Settings when one
-was refused. Linux asks nobody and never says one was refused; a desktop with nothing to show them says so.
+it (notifications off for Flow, or an unsigned build). The section says only that; Open System Settings is there
+whatever became of it, as one the system took may still not have been seen. Linux asks nobody and never says one was
+refused; a desktop with nothing to show them says so.
 
 **What it costs** (`main/noticewatch.ts`). The boards are watched on the push stream the windows use (section 46): with
 someone watching, a machine's Flow looks over its cards' folders each second, as it does for an open board, and starts

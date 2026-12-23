@@ -133,12 +133,17 @@ test("Settings' Notifications: on by default, kinds behind a row, a test, what i
   await expect(box.getByTestId('notices-sound')).toBeChecked()
   await expect(box.getByTestId('notices-kinds')).toContainText('Cards, pull requests, chat replies')
   await expect(box.getByTestId('notices-cards')).toHaveCount(0)
+  // On a Mac the way to the system's own page is there before anything was sent or refused.
+  const system = box.getByTestId('notices-system')
+  await expect(system).toHaveCount(process.platform === 'darwin' ? 1 : 0)
   await shot('closed')
 
   // A test shows one, and says so; it claims no permission it can't read.
   await box.getByTestId('notices-test').click()
   await expect.poll(async () => (await sent()).map((s) => s.title)).toEqual(['Flow can notify you'])
   await expect(box.getByTestId('notices-test-says')).toContainText("Sent. If you didn't see it")
+  if (process.platform === 'darwin') await expect(system).toBeVisible()
+  await shot('sent')
   await click('test')
   await expect(box).toBeVisible()
 
@@ -152,8 +157,11 @@ test("Settings' Notifications: on by default, kinds behind a row, a test, what i
   // The system refuses the next one: said here, with the way to its settings.
   await app.evaluate(() => void ((globalThis as unknown as Main).__flowNotified.refuse = true))
   await box.getByTestId('notices-test').click()
-  if (process.platform === 'darwin') await expect(box.getByTestId('notices-refused')).toContainText("macOS didn't show Flow's last notification")
-  await expect(box.getByTestId('notices-system')).toBeVisible()
+  await expect(box.getByTestId('notices-refused')).toBeVisible()
+  if (process.platform === 'darwin') {
+    await expect(box.getByTestId('notices-refused')).toContainText("macOS didn't show Flow's last notification")
+    await expect(system).toBeVisible()
+  }
   await box.getByTestId('notices-kinds').click()
   await shot('refused')
   await app.evaluate(() => void ((globalThis as unknown as Main).__flowNotified.refuse = false))

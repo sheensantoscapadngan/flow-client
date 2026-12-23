@@ -1,7 +1,7 @@
 // Settings' Notifications (design.md "Notifications"): one switch, whether they make a sound, and which kinds behind a
 // row until asked for; Send a test shows one. They are this computer's own, kept by the app. macOS never says whether
-// Flow may show notifications: the section says only what became of the last one it showed, and leads to the system's
-// own page.
+// Flow may show notifications: the section says only what became of the last one it showed, and always leads to the
+// system's own page, where the person allows them.
 import { useEffect, useState, type ReactNode } from 'react'
 import type { NoticeKind, NoticeSettings, NoticeView } from '../../../shared/notice'
 import { flow } from '../api'
@@ -58,9 +58,11 @@ export function Notifications() {
   }
   const chosen = KINDS.filter((k) => s[k.id]).map((k) => k.name)
   const mac = OS === 'mac'
-  const says = tested && health === 'shown' ? `Sent. If you didn't see it, look for Flow under Notifications in ${mac ? 'System Settings' : "your desktop's settings"}.`
+  const says = tested && health === 'shown' ? `Sent. If you didn't see it, check that ${mac ? 'System Settings allows' : "your desktop's settings allow"} Flow's notifications${mac ? ' and that no Focus is on' : ''}.`
     : tested && health === 'unknown' ? `Sent. ${mac ? 'If macOS asks whether Flow may notify you, choose Allow, then send another.' : ''}`.trim()
     : 'See what one looks like.'
+  // On a Mac always there, not only once macOS refused one: whoever is told to look in System Settings can go.
+  const system = mac && <Button size="sm" onClick={() => void flow().notices.systemSettings()} data-testid="notices-system">Open System Settings</Button>
   return (
     <Section title="Notifications" testid="notifications" aside={<span className="min-w-0 truncate text-[12px] text-muted">Only on {thisMachine}</span>}>
       <ul className={PANEL}>
@@ -81,7 +83,7 @@ export function Notifications() {
                 </span>
                 <span className="flex flex-none items-center gap-2">
                   <Button size="sm" loading={testing} onClick={() => void test()} data-testid="notices-test">Send a test</Button>
-                  <Button size="sm" onClick={() => void flow().notices.systemSettings()} data-testid="notices-system">Open System Settings</Button>
+                  {system}
                 </span>
               </li>
             ) : health === 'none' ? (
@@ -92,7 +94,10 @@ export function Notifications() {
                   <span className="font-medium">Send a test</span>
                   <span className="text-[12px] text-muted" data-testid="notices-test-says">{says}</span>
                 </span>
-                <Button size="sm" loading={testing} onClick={() => void test()} data-testid="notices-test">Send</Button>
+                <span className="flex flex-none items-center gap-2">
+                  <Button size="sm" loading={testing} onClick={() => void test()} data-testid="notices-test">Send</Button>
+                  {system}
+                </span>
               </li>
             )}
           </>
