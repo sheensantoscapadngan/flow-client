@@ -100,6 +100,8 @@ interface Target {
   repo: Repo | null
   branch: string | null
   pull: PullRef | null
+  /** GitHub did not give the pull request: nothing is said to be cloned for it. */
+  failed?: boolean
 }
 
 let targetKeys = 0
@@ -111,7 +113,7 @@ const targetsRequest = (list: Target[]) =>
   chatRepoRequest(list.filter((t) => t.repo || t.pull).map((t) => ({ path: t.repo?.path ?? null, github: t.pull?.repo ?? t.repo?.github ?? null, branch: t.branch, pr: t.pull?.number })))
 
 /** A chat's rows, one per repository, and the links pasted into the dialog: each takes the row it was pasted in, the
- * row that has its repository, the first empty one, or a new one while there is room. */
+ * row that has its repository, the first empty one, the only one there can be, or a new one while there is room. */
 function useTargets(max: number, onFull: () => void) {
   const [targets, setTargets] = useState<Target[]>(() => [noTarget()])
   const latest = useRef(targets)
@@ -119,7 +121,7 @@ function useTargets(max: number, onFull: () => void) {
   const set = (key: number, t: Target | null) => put(t ? latest.current.map((x) => (x.key === key ? t : x)) : latest.current.filter((x) => x.key !== key))
   const take = (link: ChatLink, at?: number) => {
     const now = latest.current
-    const row = now.find((t) => targetRepo(t) === link.repo.toLowerCase()) ?? now.find((t) => t.key === at) ?? now.find((t) => !targetRepo(t))
+    const row = now.find((t) => targetRepo(t) === link.repo.toLowerCase()) ?? now.find((t) => t.key === at) ?? now.find((t) => !targetRepo(t)) ?? (max === 1 ? now[0] : undefined)
     if (!row && now.length >= max) return onFull()
     // The repository as its name says it, until Flow says where it is on this computer.
     const repo: Repo = row?.repo && targetRepo(row) === link.repo.toLowerCase() ? row.repo
@@ -127,7 +129,9 @@ function useTargets(max: number, onFull: () => void) {
     const t: Target = { key: targetKeys++, repo, branch: link.branch ?? null, pull: pullRef(link) }
     put(row ? now.map((x) => (x === row ? t : x)) : [...now, t])
     void flow().repos(link.repo).then((r) => {
-      const found = r.ok && r.value ? [r.value.resolved, ...r.value.local, ...r.value.recent].find((x) => x?.github?.toLowerCase() === link.repo.toLowerCase()) : null
+      // The checkout here before GitHub's own entry for it: only one that is nowhere here is cloned.
+      const known = (r.ok && r.value ? [...r.value.recent, ...r.value.local, r.value.resolved] : []).filter((x) => x?.github?.toLowerCase() === link.repo.toLowerCase())
+      const found = known.find((x) => x?.path) ?? known[0]
       const cur = latest.current.find((x) => x.key === t.key)
       if (found && cur) set(t.key, { ...cur, repo: found })
     }).catch(() => {})
@@ -169,7 +173,7 @@ function TargetRow({ t, onChange, onLink, onRemove, taken, testid, branchTestid,
     if (branch !== t.branch) change.current({ ...t, branch })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list])
-  if (t.pull) return <div className="min-w-0" data-target={t.key}><PullField pull={t.pull} onRemove={disabled ? undefined : onRemove} testid="chat-pull" /></div>
+  if (t.pull) return <div className="min-w-0" data-target={t.key}><PullField pull={t.pull} onRemove={disabled ? undefined : onRemove} onFailed={(failed) => failed !== Boolean(t.failed) && change.current({ ...t, failed })} testid="chat-pull" /></div>
   const github = t.repo?.github ?? null
   return (
     <div className="flex min-w-0 items-center gap-1.5" data-target={t.key} data-testid={n > 1 ? 'repo-row' : undefined}>
@@ -199,7 +203,7 @@ export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted
   useEffect(() => setError(null), [targets])
 
   const chosen = targets.filter((t) => t.repo || t.pull)
-  const clones = chosen.filter((t) => !t.repo?.path)
+  const clones = chosen.filter((t) => !t.repo?.path && !t.failed)
   const takenBy = (t: Target) => new Set(targets.filter((x) => x !== t && x.repo).map((x) => x.repo!.key))
 
   const start = async () => {
@@ -275,7 +279,7 @@ export function AddChatRepo({ chat, onClose, onAdded }: { chat: RepoChat; onClos
         </div>
         <TargetRow key={t.key} t={t} n={1} onChange={(x) => set(t.key, x)} onLink={(l) => take(l, t.key)} onRemove={t.pull ? () => set(t.key, null) : undefined} taken={taken} disabled={busy}
           preselect={!chat.repos.length} testid="chat-add-repo-pick" branchTestid="chat-add-branch" />
-        {(t.repo || t.pull) && !t.repo?.path && <p className="-my-1 m-0 text-[12px] text-muted">Flow clones {t.pull?.repo ?? t.repo?.github ?? t.repo?.name} first.</p>}
+        {(t.repo || t.pull) && !t.repo?.path && !t.failed && <p className="-my-1 m-0 text-[12px] text-muted">Flow clones {t.pull?.repo ?? t.repo?.github ?? t.repo?.name} first.</p>}
         {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
@@ -370,7 +374,8 @@ export function BuildSheet({ chat, brief, onClose, onStart }: {
     onStart({ title: title.trim(), notes: notes.trim(), ...(base && (read || base !== branches?.default) ? { base } : {}) })
   }
   useCmdEnter(() => void start())
-  const where = chat.repos.map(repoChipLabel).join(', ')
+  // Whether it goes into the pull request the chat read is the base branch's to say, below.
+  const where = chat.repos.map((r) => (r.pr ? repoLabel(r) : repoChipLabel(r))).join(', ')
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>

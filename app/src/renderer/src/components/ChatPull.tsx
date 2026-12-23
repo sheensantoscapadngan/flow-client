@@ -55,10 +55,13 @@ export function PullIcon({ state, className }: { state: ChatPr['state']; classNa
 }
 
 /** The pull request a chat reads, in place of its repository and branch pickers; × takes it back. */
-export function PullField({ pull, onRemove, testid, className }: { pull: PullRef; onRemove?: () => void; testid: string; className?: string }) {
+export function PullField({ pull, onRemove, onFailed, testid, className }: { pull: PullRef; onRemove?: () => void; onFailed?: (failed: boolean) => void; testid: string; className?: string }) {
   const { found, retry } = usePull(pull.url)
   const pr = found?.pr ?? null
   const error = found === null ? NO_PRS : found?.error ?? null
+  const failed = useRef(onFailed)
+  failed.current = onFailed
+  useEffect(() => void failed.current?.(Boolean(error)), [error])
   return (
     <div className={cn('flex min-w-0 items-start gap-2 rounded-md border border-border-strong bg-surface py-2 pr-1.5 pl-2.5 text-[13px]', className)}
       data-testid={testid} data-pr={pull.number} data-state={error ? 'failed' : pr ? 'found' : 'looking'}>

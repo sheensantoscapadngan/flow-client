@@ -177,8 +177,11 @@ test('a pull request from a fork, beside a repository at a branch', async () => 
   await paste('https://github.com/acme/api/tree/feature/refunds')
   await expect(page.getByTestId('extra-repo-value')).toHaveText('acme/api')
   await expect(page.getByTestId('chat-branch-2-value')).toHaveText('feature/refunds')
+  // Only what is not on this computer is cloned.
+  await expect(page.getByTestId('chat-clones')).toHaveText('Flow clones acme/api first.')
   await shot('fork')
   await page.getByTestId('chat-start').click()
+  await expect(page.getByTestId('new-chat')).toHaveCount(0)
   await expect(chip()).toHaveCount(2)
   await expect(chip().nth(1)).toHaveAttribute('data-branch', 'feature/refunds')
   await ask('Do these two agree on the currency?')
@@ -197,6 +200,7 @@ test('no access is said where it was pasted and in the chat, with what to do', a
   await paste(PR('acme/secret', 7))
   await expect(page.getByTestId('chat-pull-name')).toHaveText('acme/secret #7')
   await expect(page.getByTestId('chat-pull-error')).toContainText('GitHub shows your account no repository acme/secret. Check the link, or ask for access to it, then try again.')
+  await expect(page.getByTestId('chat-clones')).toHaveCount(0)
   await shot('no-access')
   await page.getByTestId('chat-pull-retry').click()
   await expect(field()).toHaveAttribute('data-state', 'looking')
@@ -207,6 +211,8 @@ test('no access is said where it was pasted and in the chat, with what to do', a
   await expect(page.getByTestId('chat-pull-error')).toContainText('acme/shop has no pull request #404. Check the link.')
   // Nothing is refused: started all the same, the answer says why.
   await page.getByTestId('chat-start').click()
+  await expect(page.getByTestId('new-chat')).toHaveCount(0)
+  await expect(chip()).toHaveAttribute('data-pr', '404')
   await ask('What is this?')
   await expect(lastTurn()).toHaveAttribute('data-state', 'failed', { timeout: 30_000 })
   await expect(lastTurn()).toContainText('acme/shop has no pull request #404. Check the link.')
@@ -234,7 +240,21 @@ test('the author pushes: the chat says so and reads the new commits when asked; 
   await answered()
   await expect(page.getByTestId('chat-newer')).toHaveCount(0)
 
-  await page.getByTestId('repo-chat-pr').click()
+  // Add takes a link too, in place of the repository picked there.
+  await page.getByTestId('repo-chat-add-repo').click()
+  await page.getByTestId('chat-add-repo-pick-button').click()
+  await page.getByTestId('chat-add-repo-pick-search').fill('acme/web')
+  await page.getByTestId('chat-add-repo-pick-option').filter({ hasText: 'acme/web' }).first().click()
+  await expect(page.getByTestId('chat-add-repo-pick-value')).toHaveText('acme/web')
+  await page.getByTestId('chat-add-repo').click({ position: { x: 10, y: 10 } })
+  await paste(PR('acme/api', 42, '/commits'))
+  await expect(page.getByTestId('chat-pull-name')).toHaveText('acme/api #42')
+  await page.getByTestId('chat-add-repo-save').click()
+  await expect(page.getByTestId('chat-add-repo')).toHaveCount(0)
+  await expect(chip()).toHaveCount(2)
+  await expect(chip().nth(1)).toHaveAttribute('data-pr', '42')
+
+  await page.getByTestId('repo-chat-pr').first().click()
   await expect(page.getByTestId('chat-pull-pick-name')).toHaveText('acme/app #58')
   await shot('sheet')
   await page.getByTestId('chat-pull-pick-remove').click()
@@ -242,7 +262,7 @@ test('the author pushes: the chat says so and reads the new commits when asked; 
   await paste('https://github.com/acme/app/tree/release/2.4')
   await expect(page.getByTestId('chat-branch-pick-value')).toHaveText('release/2.4')
   await page.getByTestId('chat-branch-save').click()
-  await expect(chip()).toHaveAttribute('data-branch', 'release/2.4')
+  await expect(chip().first()).toHaveAttribute('data-branch', 'release/2.4')
 })
 
 test('an older engine that cannot read a pull request says so', async () => {

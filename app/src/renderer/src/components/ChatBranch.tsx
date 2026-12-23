@@ -133,7 +133,7 @@ export function ChatBranchSheet({ chat, repo, onClose, onSaved }: { chat: RepoCh
         <div className="flex flex-col gap-1">
           <h1 className="m-0 text-[15px] font-semibold">What to read</h1>
           <p className="m-0 text-[12px] text-muted">
-            Pick a branch of {repoLabel(repo)}{chat.prs && repo.github ? ', or paste a pull request’s link' : ''}. Flow reads it from its next answer on, from a copy of its own. Your checkout stays as it is.
+            Pick a branch of {repoLabel(repo)}{chat.prs && repo.github ? ', or paste a pull request’s link' : ''}. Flow reads it from its next answer on. Your checkout stays as it is.
           </p>
         </div>
         {list === null ? (

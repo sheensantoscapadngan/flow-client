@@ -105,8 +105,8 @@ function Row({ c, active, onOpen }: { c: RepoChat; active: boolean; onOpen: () =
         <span className={cn('min-w-0 flex-1 truncate text-[13px] text-text', active && 'font-medium')} data-testid="repo-chat-title">{c.title}</span>
       </span>
       <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
-        <span className="min-w-0 truncate">{c.repos.map(repoChipLabel).join(', ')}</span>
-        <span className="-ml-1 flex-none" title={c.updated ?? c.created ?? undefined}>· {timeAgo(c.updated ?? c.created) || 'new'}</span>
+        {c.repos.length > 0 && <span className="min-w-0 truncate">{c.repos.map(repoChipLabel).join(', ')}</span>}
+        <span className={cn('flex-none', c.repos.length > 0 && '-ml-1')} title={c.updated ?? c.created ?? undefined}>{c.repos.length > 0 && '· '}{timeAgo(c.updated ?? c.created) || 'new'}</span>
       </span>
       {building && (
         <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted" data-testid="repo-chat-row-building">
@@ -219,7 +219,8 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   const refused = useRef(new Set<string>())
   const same = (a: string | null, b: string) => a?.toLowerCase() === b.toLowerCase()
   const pasted = (text: string): boolean => {
-    if (!chat.prs) return false
+    // A chat with no repository yet cannot say whether its Flow reads one: the chip's lookup does.
+    if (!chat.prs && chat.repos.length) return false
     const found = chatLinks(text).filter((l) => !refused.current.has(linkKey(l))
       && !chat.repos.some((r) => same(r.github, l.repo) && (l.pr ? r.pr?.number === l.pr : r.branch === l.branch)))
     if (!found.length) return false
