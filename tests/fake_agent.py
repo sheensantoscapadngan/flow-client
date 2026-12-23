@@ -2013,6 +2013,10 @@ def codex_says(cwd):
     sys.stderr.flush()
 
 
+SMALL_JOBS = {"check-decision", "draft-build", "draft-record", "draft-scenario", "explain-failure", "glance-pr",
+              "link-behaviours", "plain-words", "same-finding", "same-meaning", "second-look"}
+
+
 def fake_codex():
     if args[0] == "exec" and "--json" in args:
         foreign_agent("codex")
@@ -2023,6 +2027,13 @@ def fake_codex():
             open(args[args.index("-o") + 1], "w").write(ECHO + "\n")
             print(ECHO)
             return
+        used = re.search(r"skills/([a-z-]+)/SKILL\.md", prompt)
+        if used.group(1) in SMALL_JOBS if used else "Change only the flagged sentences" in prompt:
+            # The small jobs (and a wording fix, which has no skill of its own) say the same on any tool: answered as
+            # the Claude stand-in does.
+            said, code = as_claude(["-p", "--output-format", "text", prompt])
+            open(args[args.index("-o") + 1], "w").write(said)
+            sys.exit(code)
         fake_exec(args[args.index("-o") + 1])
     else:
         fake_session()

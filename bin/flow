@@ -2134,7 +2134,9 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
     resume_id = None
     if resume:
         owner, resume_id = session_owner(t, resume)
-        if owner != choice.runner:
+        if owner != choice.runner and tool_gone(owner):
+            prompt, resume, resume_id, fork = told_before(t, resume, owner) + prompt, None, None, False
+        elif owner != choice.runner:
             # A conversation lives with the tool that started it: it carries on there, on that tool's own model.
             choice = fr.fallback(dict(CONFIG, agent_tools=[owner]), label, ())
     r = fr.runner(choice.runner)
@@ -2210,6 +2212,55 @@ def session_owner(t, sid):
         if native:
             update_sessions(t, lambda data: data.__setitem__(sid, dict(entry, native=native)))
     return name, native
+
+
+def tool_gone(name):
+    """Whether this tool is no longer on this machine."""
+    return shutil.which(runners_lib().runner(name).bin()) is None
+
+
+def told_before(t, sid, was):
+    """What a conversation came to, for the tool that carries it on when the one it was with is gone: how it began, what
+    was decided on the change, and its last exchanges word for word. "" when nothing of it was kept."""
+    fb, exchanges, summary = briefs_lib(), [], None
+    folder = t.p(CONVERSATIONS) if getattr(t, "dir", None) is not None else None
+    for path in sorted(folder.glob("*-%s.jsonl" % sid)) if folder else ():
+        earlier, since = fb.since_summary(path)
+        summary, exchanges = earlier or summary, exchanges + since
+    if not exchanges and not summary:
+        return ""
+    try:
+        entry = json.loads((t.dir / SESSIONS_FILE).read_text()).get(sid) or {}
+    except (OSError, ValueError, AttributeError):
+        entry = {}
+    began = first_message(entry.get("native") or sid) if was == "claude" else ""
+    if entry.get("log") and not began:
+        # Another tool's first run: Flow's log of it holds what it was sent.
+        with contextlib.suppress(OSError):
+            began = Path(entry["log"]).read_text(errors="replace").partition("--- prompt ---\n")[2].partition("--- stderr ---")[0]
+    record, tail = decided_so_far(t), last_exchanges(exchanges)
+    return "\n\n".join(x for x in [
+        "Flow: this conversation was with another tool, %s, which is no longer on this machine, so it carries on with you. "
+        "Below are how it began, what was decided on the change, and its last exchanges word for word. The user still sees "
+        "the whole conversation; carry on from where it stopped, and never mention this note."
+        % runners_lib().runner(was).title,
+        "How it began:\n\n" + began.strip() if began.strip() else "",
+        "Decided on this change so far:\n" + "\n".join("- " + r for r in record) if record else "",
+        "Summary of what was said before:\n" + summary if summary else "",
+        "The last exchanges, word for word:\n\n" + "\n\n---\n\n".join(tail) if tail else "",
+        "What the user says now:"] if x) + "\n\n"
+
+
+def carry_over(t, sid, was, name):
+    """Moves conversation `sid` to the tool `name`: a new session there, under the same id of Flow's. Returns what its
+    first message starts with (told_before)."""
+    fr, note = runners_lib(), told_before(t, sid, was)
+    update_sessions(t, lambda data: data.__setitem__(sid, dict(
+        {"runner": name}, **({"native": str(uuid.uuid4()), "started": False} if name == "claude" else {"native": None, "log": ""}))))
+    emit(t, "notice", code="runner_fallback", message="This conversation carries on with another of your tools",
+         detail="%s isn't on this machine any more, so it carries on with %s." % (fr.runner(was).title, fr.runner(name).title),
+         chosen=was, used=name)
+    return note
 
 
 def claude_headless(t, label, prompt, session_id, chrome=False, live=False, cwd=None, browser=None, tap=None,
@@ -2317,11 +2368,20 @@ def on_model(cmd, choice):
     return cmd[:1] + runners_lib().runner("claude").model_args(run) + cmd[1:]
 
 
+def terminal_tool():
+    """Says so before a session in this terminal begins that it needs Claude Code, when it isn't installed."""
+    if shutil.which(CLAUDE) is None:
+        fr = runners_lib()
+        raise FlowError("A session in the terminal runs on Claude Code, which isn't installed here. In the Flow app the "
+                        "same step runs on %s." % " or ".join(fr.runner(x).title for x in fr.used_tools(CONFIG)))
+
+
 def interactive(t, cmd, label="session"):
     """A Claude session in this terminal, on the model and effort chosen for `label`'s step. Only Claude Code holds a
     terminal session Flow names up front and resumes later, so a step whose role is on another tool runs here on Claude,
     with a note that says so."""
     if cmd and cmd[0] == CLAUDE:
+        terminal_tool()
         cmd = on_model(cmd, choose_runner(t, label, needs=("terminal",)))
     cmd = review_card_cmd(t, cmd)
     print("$ " + " ".join(c if len(c) < 80 else "<prompt>" for c in cmd))
@@ -5074,6 +5134,7 @@ def cmd_plan(t, args):
             return 0
     if getattr(args, "turn", False) or getattr(args, "done", False):
         return plan_app(t, args)
+    terminal_tool()
     words = " ".join(args.request).strip()
     if replanning(t):
         # The plan's request stays what it was; the person's words go to the conversation.
@@ -5549,6 +5610,24 @@ def first_message(session):
     return ""
 
 
+def decided_so_far(t):
+    """What the person decided on this card, a line each."""
+    return ["%s -> %s" % (" ".join(str(a.get("question") or a.get("id")).split()), " ".join(str(a["answer"]).split()))
+            for a in card_answers(t) if a.get("answer")]
+
+
+def last_exchanges(exchanges):
+    """The last exchanges word for word, as many as fit, for a session that carries a conversation on."""
+    tail, used = [], 0
+    for q, a in reversed(exchanges[-ROLLOVER_TAIL:]):
+        text = "The user: %s\n\nYou: %s" % (q.strip(), a.strip())
+        if used + len(text) > ROLLOVER_TAIL_CHARS:
+            break
+        tail.insert(0, text)
+        used += len(text)
+    return tail
+
+
 def session_rollover(t, kind, sid):
     """Moves conversation `sid` (and every conversation sharing its agent session, a pass's items) to a new session
     whose first message, sent with the person's next one, holds what the old one knew: how it began, the card's
@@ -5570,9 +5649,7 @@ def session_rollover(t, kind, sid):
         exchanges += since
     if not exchanges:
         return 0
-    answers = card_answers(t)
-    record = ["%s -> %s" % (" ".join(str(a.get("question") or a.get("id")).split()), " ".join(str(a["answer"]).split()))
-              for a in answers if a.get("answer")]
+    record = decided_so_far(t)
     folder = t.p("sessions")
     folder.mkdir(exist_ok=True)
     given = folder / ("%s.rollover.json" % old)
@@ -5594,13 +5671,7 @@ def session_rollover(t, kind, sid):
         return 1
     summary = " ".join(str(got.get("summary") or "").split()) if isinstance(got, dict) else ""
     prefs = [str(x) for x in (got.get("preferences") or []) if isinstance(x, str)] if isinstance(got, dict) else []
-    tail, used = [], 0
-    for q, a in reversed(exchanges[-ROLLOVER_TAIL:]):
-        text = "The user: %s\n\nYou: %s" % (q.strip(), a.strip())
-        if used + len(text) > ROLLOVER_TAIL_CHARS:
-            break
-        tail.insert(0, text)
-        used += len(text)
+    tail = last_exchanges(exchanges)
     new = str(uuid.uuid4())
     seed = folder / ("%s.seed.md" % new)
     seed.write_text("\n\n".join(x for x in [
@@ -5919,6 +5990,11 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     choice = choose_runner(t, step, legacy_models=False,
                            needs=("images",) if any(a["kind"] == "image" for a in attachments) else ())
     name, native = (choice.runner, None) if first else session_owner(t, session_id)
+    # A conversation whose tool is no longer on this machine begins again on the one there is, told what was said.
+    begins = first or name != choice.runner and tool_gone(name)
+    if begins and not first:
+        prompt = carry_over(t, session_id, name, choice.runner) + prompt
+        name, native = choice.runner, None
     if name != choice.runner:
         # The person chose another tool since this conversation started: it carries on where it lives.
         choice = fr.Choice(runner=name, model=None, effort=fr.effort_for(CONFIG, choice["role"], name), role=choice["role"])
@@ -5970,8 +6046,8 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
 
     def made(mode):
         return fr.Run(prompt, t.worktree, model=choice["model"], effort=choice["effort"], mode=mode,
-                      session=(agent_sid if agent_first else None) if claude else (session_id if first else None),
-                      resume=(None if agent_first else agent_sid) if claude else (None if first else native),
+                      session=(agent_sid if agent_first else None) if claude else (session_id if begins else None),
+                      resume=(None if agent_first else agent_sid) if claude else (None if begins else native),
                       read_only=not claude and read_only, images=images,
                       writable=() if claude else fr.guard_roots(env or t.env()) + ([str(files)] if files else []),
                       extra=list(extra) if claude else (),
@@ -5981,7 +6057,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                       # A server in `extra` (a decision thread's record_decision, thread_decide) too.
                       mcp=None if claude else mcp_servers(list(browser) + list(extra),
                                                           off=CHAT_BROWSER_OFF if browser else ()))
-    if not claude and not first and not native:
+    if not claude and not begins and not native:
         raise FlowError("this conversation's %s session can't be found; start a new one" % r.title)
     command = r.command(made("kept" if live else "turn"))
     cmd = review_card_cmd(t, command.argv)
@@ -6071,7 +6147,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                         # the agent's process ends and Flow's bookkeeping runs.
                         told_answered = True
                         stream.flow("answered")
-                if not claude and first and state.get("session") and not native:
+                if not claude and begins and state.get("session") and not native:
                     native = state["session"]
                     update_sessions(t, lambda data: data.__setitem__(session_id, {"runner": name, "native": native}))
             code = proc.wait()
@@ -11854,6 +11930,7 @@ def cmd_discuss(t, args):
             if staged:
                 # Stopped or failed: what the turn wrote is kept all the same (merging twice does nothing).
                 merge_notes(t, staged)
+    terminal_tool()
     notes, staged = staged_notes(t)
     lines = opening()
     base = [CLAUDE, "--dangerously-skip-permissions", "--settings", guard_settings()]
@@ -33544,6 +33621,7 @@ def agent_session(skill, prompt, workdir, label):
     the folder is backed up first so `flow fix --undo` can put it back."""
     backup = ops().backup_private_folder(CONFIG_DIR, label)
     env = dict(os.environ, FLOW_WORKTREE=str(CONFIG_DIR), FLOW_TASK_DIR=str(workdir))
+    terminal_tool()
     body = agent_body(skill, prompt, backup)
     fr = runners_lib()
     choice = fr.resolve(CONFIG, "repair")

@@ -12934,6 +12934,163 @@ def chosen_everywhere_test():
           % (", ".join(sorted(want)), left, {k: sorted(v) for k, v in seen.items()}))
 
 
+def one_tool_test():
+    print("== Models: with one AI tool on the machine, a whole build and a whole review run on it alone")
+    tools = ("claude", "codex", "gemini")
+    said = {t: [] for t in tools}
+
+    def env(tool, name):
+        """A machine with this tool alone: the others are neither named nor found, here or on this computer."""
+        e = Env("one-%s-%s" % (tool, name))
+        root = os.path.dirname(e.repo)
+        bin_dir, config = os.path.join(root, "bin"), os.path.join(root, "config")
+        os.makedirs(bin_dir)
+        os.makedirs(config)
+        for f in os.listdir(BIN):
+            if f not in tools:
+                os.symlink(os.path.join(BIN, f), os.path.join(bin_dir, f))
+        json.dump({"agent_tools": [tool]}, open(os.path.join(config, "machine.json"), "w"))
+        open(os.path.join(config, "config.json"), "w").write("{}\n")
+        paths = [bin_dir] + [os.path.dirname(shutil.which(x)) for x in ("git", "python3")] + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        e.env.update(FLOW_CONFIG_DIR=config, PATH=":".join(p for p in paths if p in (bin_dir,) or not any(
+            os.path.exists(os.path.join(p, t)) for t in tools)))
+        for t in tools:
+            e.env["FLOW_%s_BIN" % t.upper()] = (GEMINI if t == "gemini" else BIN + "/" + t) if t == tool else "/nonexistent/" + t
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/calc.js", "w").write("orig\n")
+        open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
+        e.git("add", ".")
+        e.commit("init")
+        return e
+
+    def flow(e, tool, *a, **extra):
+        r = subprocess.run([FLOW] + list(a), cwd=e.repo, env=dict(e.env, **extra), capture_output=True, text=True,
+                           input="", timeout=FLOW_TIMEOUT_S)
+        said[tool].append((" ".join(a[:3]), r.stdout + r.stderr))
+        return r.stdout + r.stderr
+
+    def ran(e):
+        """Each AI run's step and tool, from the command its log starts with."""
+        out = []
+        for folder, _, files in os.walk(e.work):
+            for f in files:
+                head = open(os.path.join(folder, f), errors="replace").readline() if f.endswith(".log") else ""
+                m = re.match(r"\$ .*?/(claude|codex|gemini)(?: |$)", head)
+                if m:
+                    out.append((re.sub(r"-\d{8}.*|-2\d{3}.*", "", f[:-4]), m.group(1)))
+        return out
+
+    results = {}
+
+    def build(tool):
+        e = env(tool, "build")
+        e.git("checkout", "-qb", "TEST-92")
+        if tool != "claude":
+            out = flow(e, tool, "plan", "TEST-92")
+            check("A session in the terminal runs on Claude Code, which isn't installed here. In the Flow app the same step "
+                  "runs on %s." % {"codex": "Codex", "gemini": "Gemini CLI"}[tool] in out and "Traceback" not in out,
+                  "%s alone: a session in the terminal says what it needs (%s)" % (tool, out[-300:]))
+        # As the app starts one.
+        flow(e, tool, "plan", "TEST-92", "--turn", "--message", "Make average handle empty lists", FAKE_PLAN_ANSWER="yes")
+        flow(e, tool, "approve")
+        done = flow(e, tool, "run", FLOW_RUN_DOC="1")
+        flow(e, tool, "discuss", "--turn", "--message", "why this way?")
+        results[(tool, "build")] = (e, done, ran(e))
+
+    def review(tool):
+        r = env(tool, "review")
+        r.env["FAKE_PR_BRANCH"] = "feature"
+        r.git("checkout", "-qb", "feature")
+        open(r.repo + "/calc.js", "w").write("changed\n")
+        r.commit("change")
+        done = flow(r, tool, "review", "--yes", "--no-triage")
+        flow(r, tool, "comments", "--draft-only")
+        results[(tool, "review")] = (r, done, ran(r))
+
+    work = [threading.Thread(target=f, args=(t,)) for t in tools for f in (build, review)]
+    for x in work:
+        x.start()
+    for x in work:
+        x.join()
+    for tool in tools:
+        for kind in ("build", "review"):
+            if (tool, kind) not in results:
+                check(False, "%s alone: the %s ended early" % (tool, kind))
+                continue
+            e, done, runs = results[(tool, kind)]
+            steps = {label for label, _ in runs}
+            check(runs and all(t == tool for _, t in runs), "%s alone: every AI run of the %s is on it (%d runs: %s)" % (
+                tool, kind, len(runs), ", ".join(sorted(steps))))
+            want = {"build": {"plan-turn", "plan-review", "implement", "review-bugs", "doc-outline", "discuss-turn"}, "review": {"review-bugs"}}[kind]
+            check(all(any(s.startswith(w) for s in steps) for w in want), "%s alone: the %s did its work (%s)" % (tool, kind, done[-600:]))
+        # (A run also ends with 1 when it leaves the person something to decide.)
+        for kind in ("build", "review"):
+            for folder, _, files in os.walk(results[(tool, kind)][0].work if (tool, kind) in results else ""):
+                for f in files:
+                    text = open(os.path.join(folder, f), errors="replace").read() if f.endswith(".log") else ""
+                    if "Traceback" in text:
+                        said[tool].append((f, "Traceback" + text.rsplit("Traceback", 1)[1]))
+        bad = [(what, out[-2500:]) for what, out in said[tool]
+               if re.search(r"/nonexistent/|Traceback|No such file|command not found|did not finish|exited \d", out)]
+        check(not bad, "%s alone: nothing reached for a tool that isn't there, and nothing failed (%r)" % (tool, bad[:3]))
+
+
+def tool_gone_test():
+    print("== Models: a conversation whose tool is no longer on the machine carries on with the one there is")
+    names = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
+
+    def moves(was, now):
+        e = Env("gone-%s-%s" % (was, now))
+        config = os.path.join(os.path.dirname(e.repo), "config")
+        os.makedirs(config)
+        open(os.path.join(config, "config.json"), "w").write("{}\n")
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/calc.js", "w").write("orig\n")
+        e.git("add", ".")
+        e.commit("init")
+        e.git("checkout", "-qb", "TEST-93")
+        bins = {"claude": BIN + "/claude", "codex": BIN + "/codex", "gemini": GEMINI}
+
+        def on(tool):
+            json.dump({"agent_tools": [tool]}, open(os.path.join(config, "machine.json"), "w"))
+            e.env.update({"FLOW_%s_BIN" % t.upper(): bins[t] if t == tool else "/nonexistent/" + t for t in bins}, FLOW_CONFIG_DIR=config)
+
+        def turn(words):
+            r = subprocess.run([FLOW, "plan", "TEST-93", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
+            logs = os.path.join(e.work, "TEST-93", "logs")
+            last = max((os.path.join(logs, f) for f in os.listdir(logs) if f.startswith("plan-turn")), key=os.path.getmtime)
+            return r, open(last).read()
+
+        on(was)
+        turn("Round the average to a whole number")
+        time.sleep(1.1)  # each turn's log is named by its second
+        on(now)
+        r, log = turn("And what about an empty list?")
+        told = log.partition("--- prompt ---")[2]
+        flows = [l for l in ndjson(r.stdout) if l.get("type") == "flow"]
+        check(r.returncode == 0 and "Traceback" not in r.stderr and any(l["event"] == "turn_end" for l in flows)
+              and re.match(r"\$ .*?/%s[ -]" % now, log), "from %s to %s: the next message is answered there (%s)" % (was, now, r.stderr[-400:]))
+        check("this conversation was with another tool, %s, which is no longer on this machine" % names[was] in told
+              and "The user: Round the average to a whole number" in told
+              and told.index("What the user says now:") < told.index("And what about an empty list?"),
+              "from %s to %s: it is told how it began and what was said (%s)" % (was, now, told[:300]))
+        check([l["text"] for l in flows if l["event"] == "turn_start"] == ["And what about an empty list?"],
+              "from %s to %s: the person sees their own words, not the note" % (was, now))
+        time.sleep(1.1)
+        r, log = turn("Thanks, go on")
+        check(r.returncode == 0 and "resume" in log.splitlines()[0] and "is no longer on this machine" not in log,
+              "from %s to %s: from then on it is one conversation there (%s)" % (was, now, log.splitlines()[0][:300]))
+        events = open(os.path.join(e.work, "TEST-93", "events.jsonl")).read()
+        check(events.count("%s isn't on this machine any more, so it carries on with %s." % (names[was], names[now])) == 1,
+              "from %s to %s: the card says so once" % (was, now))
+
+    both = [threading.Thread(target=moves, args=p) for p in (("claude", "codex"), ("codex", "claude"), ("claude", "gemini"))]
+    for x in both:
+        x.start()
+    for x in both:
+        x.join()
+
+
 def update_base_test():
     print("== update-base: the base branch brought into the change's branch, conflicts resolved, pushed on confirm")
     e = Env("updatebase")
@@ -20028,7 +20185,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
