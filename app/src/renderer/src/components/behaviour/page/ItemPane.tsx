@@ -12,7 +12,7 @@ import { ArrowLeft, MessageSquare } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, stepItem, partWaits, unseenTag, unseenWhy, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, RESULT_WORD, rowMedia, rowObservations, checkSays, isSaid, rowSaid, rowSaw, rowSeenOn, rowTests, stepItem, testsOf, partWaits, unseenTag, unseenWhy, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -25,7 +25,7 @@ import { MediaViewer, Recording, type Zoomed } from '../../Media'
 import { RetestLink } from '../../record/Retest'
 import { ShowItSlot } from '../../record/ShowIt'
 import { AlsoCheck } from '../../record/AlsoCheck'
-import { Replay } from '../../Replay'
+import { LineReplay, Replays } from '../../Replay'
 import { useProof } from '../../record/Evidence'
 import { YourStepPanel } from '../../YourStep'
 import { useBehaviour } from '../context'
@@ -34,8 +34,8 @@ import { typingIn, useEscape } from '../../../ui/escape'
 import { useFullView } from '../../../ui/tab-view'
 import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
-import { TerminalRunView } from './CastPlayer'
-import { frameGroups } from '../../../../../shared/session'
+import { RunReplay } from './RunReplay'
+import { frameGroups, type FrameGroup } from '../../../../../shared/session'
 import { isChecklist, stepLine } from '../../../../../shared/checklist'
 import { Checklist } from './Checklist'
 import { useCodePlaces, type CodePlace } from '../../CodePlaces'
@@ -126,7 +126,12 @@ export function ItemPane({ task, view, page, items, at, record, watch, ended, on
       <div className="pt-4" data-testid="item-pane-body" data-item={at} data-entity={pageEntity(at)}>
         {item?.kind === 'row' && <RowBody key={at} task={task} view={view} page={page} row={item.row} record={record} watch={watch} ended={ended} />}
         {item?.kind === 'unseen' && <UnseenBody key={at} task={task} page={page} u={item.unseen} ended={ended} />}
-        {item?.kind === 'unchanged' && <ObservationList task={task} obs={[item.obs]} />}
+        {item?.kind === 'unchanged' && (
+          <div className="flex flex-col gap-3">
+            {!ended && testsOf([item.obs]).length > 0 && <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions"><Replays task={task} scenarios={testsOf([item.obs])} label="Replay it" /></div>}
+            <ObservationList task={task} obs={[item.obs]} replay={!ended} />
+          </div>
+        )}
         {/* What the change no longer does: why, and what was last seen of it (its proof stays in the card's record). */}
         {item?.kind === 'gone' && (
           <div className="flex flex-col" data-testid="pane-gone">
@@ -149,7 +154,8 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
   const proof = useProof()
   const obs = rowObservations(page, row)
   const media = rowMedia(page, row)
-  const scenarios = [...new Set(obs.filter((o) => o.source === 'test' && o.scenario).map((o) => o.scenario!))]
+  const said = rowSaid(row)
+  const scenarios = rowTests(page, row)
   const tests = proof?.setup.change.s.test?.scenarios
   const nameOf = (id: string | null) => (id && tests?.find((t) => t.id === id)?.name) || ''
   const retest = !ended ? proof?.setup.retest ?? null : null
@@ -159,9 +165,9 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
   const askChoice = (d: RecDecision) => c.ask({ text: [d.title, d.chosen].filter(Boolean).join(': ') + (d.why ? `\n\nWhy: ${d.why}` : ''), where: 'Behaviour' }, 'ask')
   return (
     <div className="flex flex-col" data-testid="pane-row" data-group={row.group}>
-      {row.group === 'broken' && (
+      {row.group === 'broken' && (rowSaw(row) || row.expected) && (
         <div className={cn('mb-3 flex flex-col gap-1 text-[13px]', READ)} data-testid="pane-saw">
-          <div><span className="text-muted">Saw: </span>{displayText(row.seen)}</div>
+          {rowSaw(row) && <div><span className="text-muted">Saw: </span>{displayText(row.seen)}</div>}
           {row.expected && <div><span className="text-muted">Expected: </span>{displayText(row.expected)}</div>}
         </div>
       )}
@@ -179,18 +185,22 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
           {media.videos.map((v, n) => (
             <figure key={v.src} className="m-0 flex flex-col gap-1">
               <Recording src={fileUrl(task, v.src, v.seen)} play={watch && n === 0} label={nameOf(v.scenario) || displayText(row.title)} testid="pane-video" />
-              {media.videos.length > 1 && nameOf(v.scenario) && <figcaption className="text-[12px] text-muted">{displayText(nameOf(v.scenario))}</figcaption>}
+              {/* One recording has the detail's own Replay right under it; of several, each has its test's. */}
+              {media.videos.length > 1 && nameOf(v.scenario) && (
+                <figcaption className="flex min-w-0 items-start gap-2 text-[12px] text-muted">
+                  <span className="min-w-0 flex-1 py-1">{displayText(nameOf(v.scenario))}</span>
+                  {!ended && v.scenario && <LineReplay task={task} scenarios={[v.scenario]} inDetail />}
+                </figcaption>
+              )}
             </figure>
           ))}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
         {retest && <RetestLink retest={retest} ids={scenarios} strong={row.group === 'broken'} />}
-        {/* Replay it (design.md section 41): the test again in Flow's browser, to take over at any step, or why it
-            can't be, with what to do. Only a browser test says either; with more than one, each says which. */}
-        {!ended && scenarios.map((id) => (
-          <Replay key={id} task={task} scenario={id} className="self-auto" label="Replay it" named={scenarios.length > 1} testAgainBeside={Boolean(retest)} />
-        ))}
+        {/* Replay it (design.md section 41): the test again, live, to take over at any step, or why it can't be, with
+            what to do. Every test says one of them; with more than one, each says which. */}
+        {!ended && <Replays task={task} scenarios={scenarios} label="Replay it" testAgainBeside={Boolean(retest)} />}
       </div>
       {/* Its heading only over what shows under it: a finding the card no longer has shows nothing. */}
       {row.findings.length > 0 && proof?.setup.finding && !ended && proof.setup.finding(row.findings, <Label>The finding it shows</Label>)}
@@ -199,13 +209,12 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
       {isChecklist(media.frames, media.videos.length) ? (
         <>
           <Label>What was checked</Label>
-          <Checklist task={task} obs={obs} frames={media.frames} names={nameOf} view={view} name={`checklist:${row.key}`} />
+          <Checklist task={task} obs={obs} frames={media.frames} names={nameOf} view={view} name={`checklist:${row.key}`} replay={!ended} said={said} />
         </>
       ) : (
         <>
-          <Frames task={task} frames={media.frames} />
-          <Label>What was checked</Label>
-          <ObservationList task={task} obs={obs} pictures={false} />
+          <Frames task={task} frames={media.frames} replay={!ended} said={said} />
+          <ObservationList task={task} obs={obs} pictures={false} said={said} label="What was checked" />
         </>
       )}
       <Detail ids={row.items} page={page} />
@@ -227,9 +236,12 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
   )
 }
 
-/** Every frame full width with its caption; a click on a picture opens it, and the rest in order, in the viewer (a
- * pair's Before and After each their own). */
-function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
+/** What a frame, or a terminal session, says was seen. */
+const captionsOf = (g: FrameGroup): string[] => (g.kind === 'run' ? g.run.captions : [g.frame.caption].filter(Boolean))
+
+/** Every frame full width with its caption, unless that was said already (`said`, or a picture above it); a click on a
+ * picture opens it, and the rest in order, in the viewer (a pair's Before and After each their own). */
+function Frames({ task, frames, replay, said = [] }: { task: string; frames: PageFrame[]; replay?: boolean; said?: string[] }) {
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   const groups = useMemo(() => frameGroups(frames), [frames])
   if (!frames.length) return null
@@ -242,10 +254,10 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
       <div className={cn('flex w-full flex-col gap-3', FRAME_MAX)} data-testid="pane-frames">
         {/* The commands one test ran next to each other are one terminal session (shared/session.ts frameGroups), plain
             lines until played; a picture or a call is drawn once near the part in view (ui/near.tsx). */}
-        {groups.map((g) => (
+        {groups.map((g, n) => (
           <figure key={g.key} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
-            {g.kind === 'run' ? <TerminalRunView task={task} run={g.run} size="full" /> : <Near><FrameView task={task} f={g.frame} size="full" onOpen={open} /></Near>}
-            {(g.kind === 'run' ? g.run.captions : [g.frame.caption].filter(Boolean)).map((c, i) => <figcaption key={i} className="text-[12px] text-muted">{displayText(c)}</figcaption>)}
+            {g.kind === 'run' ? <RunReplay task={task} run={g.run} replay={Boolean(replay)} /> : <Near><FrameView task={task} f={g.frame} size="full" onOpen={open} /></Near>}
+            {captionsOf(g).filter((c, k) => !isSaid(c, [...said, ...groups.slice(0, n).flatMap(captionsOf), ...captionsOf(g).slice(0, k)])).map((c) => <figcaption key={c} className="text-[12px] text-muted" data-testid="pane-caption">{displayText(c)}</figcaption>)}
           </figure>
         ))}
       </div>
@@ -254,30 +266,38 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
   )
 }
 
-/** Each check with its result, what it was to show, what was seen, the input, and how long its step took; with
+/** Each check with its result, what it was to show, what was seen, the input, and how long its step took, each unless
+ * it was said above it (`said`); a row's one check that adds nothing to the row is not listed. `label`: its heading. With
  * `pictures`, its recording first (on the first check it shows, when checks share one), then its frames. */
-function ObservationList({ task, obs, pictures = true }: { task: string; obs: PageObservation[]; pictures?: boolean }) {
+function ObservationList({ task, obs, pictures = true, replay, said = [], label }: { task: string; obs: PageObservation[]; pictures?: boolean; replay?: boolean; said?: string[]; label?: string }) {
+  const alone = obs.length === 1
+  const shown = obs.map((o) => ({ o, says: checkSays(o, said, alone) }))
+    .filter(({ o, says }) => says.saw || says.what || says.seenOn || o.input || stepLine(o) || o.source === 'you' || (pictures && (o.video || o.frames.length > 0)))
+  if (!shown.length) return null
   const firstWith = (o: PageObservation) => Boolean(o.video) && obs.find((x) => x.video === o.video) === o
   return (
-    <div className={cn('flex flex-col gap-2', READ)} data-testid="pane-cases">
-      {obs.map((o) => (
-        <div key={o.id} className="rounded-md border border-border px-3 py-2 text-[13px]" data-testid="pane-case" data-result={o.result}>
-          <div className="flex items-start gap-2">
-            <Badge tone={TONE[o.result]} className="mt-px flex-none">{RESULT_WORD[o.result]}</Badge>
-            <span className="min-w-0 flex-1">{displayText(o.caption)}</span>
-            {o.source === 'you' && <span className="flex-none text-[11px] text-muted">You saw it</span>}
+    <>
+      {label && <Label>{label}</Label>}
+      <div className={cn('flex flex-col gap-2', READ)} data-testid="pane-cases">
+        {shown.map(({ o, says }) => (
+          <div key={o.id} className="rounded-md border border-border px-3 py-2 text-[13px]" data-testid="pane-case" data-result={o.result}>
+            <div className="flex items-start gap-2">
+              <Badge tone={TONE[o.result]} className="mt-px flex-none">{RESULT_WORD[o.result]}</Badge>
+              <span className="min-w-0 flex-1">{displayText(says.saw ?? says.what ?? '')}</span>
+              {o.source === 'you' && <span className="flex-none text-[11px] text-muted">You saw it</span>}
+            </div>
+            {says.saw && says.what && <div className="mt-1 text-[12px] text-muted">Checked: {displayText(says.what)}</div>}
+            {o.input && <div className="mt-0.5 text-[12px] text-muted">With: {displayText(o.input)}</div>}
+            {stepLine(o) && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(stepLine(o))}</div>}
+            {says.seenOn && <div className="mt-0.5 text-[12px] text-needs" data-testid="obs-older">{says.seenOn}</div>}
+            {pictures && firstWith(o) && <Recording src={fileUrl(task, o.video!, o.at)} label={displayText(o.caption)} className={cn('mt-2', FRAME_MAX)} />}
+            {pictures && framesBeside(o.frames, o.video ? [o.video] : []).length > 0 && (
+              <div className="mt-2"><Frames task={task} frames={framesBeside(o.frames, o.video ? [o.video] : [])} replay={replay} said={[...said, o.caption]} /></div>
+            )}
           </div>
-          {o.what && o.what !== o.caption && <div className="mt-1 text-[12px] text-muted">Checked: {displayText(o.what)}</div>}
-          {o.input && <div className="mt-0.5 text-[12px] text-muted">With: {displayText(o.input)}</div>}
-          {stepLine(o) && <div className="mt-0.5 text-[12px] text-muted" data-testid="pane-step">{displayText(stepLine(o))}</div>}
-          {obsSeenOn(o) && <div className="mt-0.5 text-[12px] text-needs" data-testid="obs-older">{obsSeenOn(o)}</div>}
-          {pictures && firstWith(o) && <Recording src={fileUrl(task, o.video!, o.at)} label={displayText(o.caption)} className={cn('mt-2', FRAME_MAX)} />}
-          {pictures && framesBeside(o.frames, o.video ? [o.video] : []).length > 0 && (
-            <div className="mt-2"><Frames task={task} frames={framesBeside(o.frames, o.video ? [o.video] : [])} /></div>
-          )}
-        </div>
-      ))}
-    </div>
+        ))}
+      </div>
+    </>
   )
 }
 
@@ -341,6 +361,8 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
   const places = useRefPlaces(u.refs)
   const held = rowObservations(page, u)
   const retest = !ended ? proof?.setup.retest ?? null : null
+  // Its own test, and the ones behind what held so far; a test that waits on the person says it in their step.
+  const tests = [...new Set([...(u.scenario && u.why !== 'waits_on_you' ? [u.scenario] : []), ...testsOf(held)])]
   const showable = !ended && proof?.setup.built !== false && u.action === 'show' && u.items[0] && proof?.show
   return (
     <div className="flex flex-col gap-2" data-testid="pane-unseen" data-why={u.why} {...places.row}>
@@ -351,6 +373,7 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
         {showable && <ShowItSlot task={task} id={u.items[0]} fails={false} show={proof!.show} />}
         {retest && u.scenario && u.why !== 'waits_on_you' && <RetestLink retest={retest} ids={[u.scenario]} />}
+        {!ended && <Replays task={task} scenarios={tests} label="Replay it" testAgainBeside={Boolean(retest && u.scenario && u.why !== 'waits_on_you')} />}
         {places.toggle}
       </div>
       {places.list}
@@ -358,7 +381,7 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
       {held.length > 0 && (
         <div data-testid="pane-held">
           <Label>{u.standIn ? `What held with the ${u.standIn} stand-in` : 'What held so far'}</Label>
-          <ObservationList task={task} obs={held} />
+          <ObservationList task={task} obs={held} replay={!ended} />
         </div>
       )}
       <Detail ids={u.items} page={page} />

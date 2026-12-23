@@ -140,7 +140,7 @@ export function VideoTile({ src, onOpen }: { src: string; onOpen: () => void }) 
   const [length, setLength] = useState<number | null>(null)
   const frame = poster || first
   return (
-    <button type="button" onClick={onOpen} data-testid="evidence-video" data-frame={frame} aria-label="Play the recording"
+    <button type="button" onClick={onOpen} data-testid="evidence-video" data-frame={frame} aria-label="Watch the recording"
       className="relative flex h-14 w-24 flex-none cursor-pointer items-center justify-center overflow-hidden rounded-md border border-border bg-surface-2 p-0 text-muted hover:text-text">
       <img src={posterOf(src)} alt="" crossOrigin="anonymous" aria-hidden data-testid="video-poster"
         className={cn('absolute inset-0 size-full object-cover', !poster && 'invisible')}

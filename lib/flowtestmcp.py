@@ -11,9 +11,10 @@ from the same config). The spec: {"pass": <this pass's token>, "file": <where to
 Tools (each a schema the tester cannot get wrong: an id of this pass, a result from four words):
 - scenario_started(id, name): it starts on a scenario.
 - scenario_result(id, result, summary): pass, fail, needs-you or untestable, with one line of what it saw.
-- step_started(id, name): it starts the next step of a recorded browser scenario (the step's name as the report's
-  `steps` gives it), so the scenario's recording groups its browser actions under the steps a person reads
-  (lib/flowreplay.py reads these calls from the pass's stream).
+- step_started(id, name): it starts the next step of a browser scenario (the step's name as the report's `steps`
+  gives it), so the scenario's recording groups its browser actions under the steps a person reads.
+lib/flowreplay.py reads these calls from the pass's stream too: a scenario with no video is recorded from its
+scenario_started to its scenario_result.
 - scenarios_chosen(rerun, keep): a scoped retest's choice, before its first scenario (only when the spec is scoped).
 
 Each call rewrites the file atomically (lib/flowscenarios.py reported() reads it): {"pass", "updated" (epoch),
@@ -98,7 +99,8 @@ def tools(spec):
     out = [
         {"name": "scenario_started",
          "description": "Call this right before you start a scenario (after the app is set up), so the card shows "
-                        "which one you are on. Call it again if you restart the scenario.",
+                        "which one you are on: what the browser does until its scenario_result is recorded as this "
+                        "scenario's. Call it again if you restart the scenario.",
          "inputSchema": {"type": "object", "additionalProperties": False, "required": ["id", "name"], "properties": {
              "id": sid,
              "name": {"type": "string", "description": "The scenario's name in plain words, as the plan or the "
@@ -114,7 +116,7 @@ def tools(spec):
                                                        "untestable."},
                              "summary": {"type": "string", "description": "One plain line of what you saw."}}}},
         {"name": "step_started",
-         "description": "In a UI scenario you record on video, call this right before each step you will list in its "
+         "description": "In a scenario you run in the browser, call this right before each step you will list in its "
                         "`steps` (\"open the Invoices page\", \"save the invoice\"), with the step's name exactly as you "
                         "will write it there, so Flow can replay the test step by step.",
          "inputSchema": {"type": "object", "additionalProperties": False, "required": ["id", "name"], "properties": {

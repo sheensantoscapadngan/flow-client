@@ -10,7 +10,8 @@
 // FLOW_APP_DEMO_REPLAY=manual: it moves only when a test says, with globalThis.flowDemoReplay(op) in the main
 // process: 'next' (the next phase), 'break' (the step it is on can't be done), 'fail-setup' (its setup doesn't work),
 // 'busy' / 'free' (a test pass uses Flow's browser, or not: a replay asked for meanwhile is saved, and starts once it
-// is free), 'not-offered' (this Flow has no browser of its own);
+// is free), 'not-offered' (this Flow has no browser of its own), 'silent' / 'answers' (Flow doesn't answer what can be
+// replayed, or does again);
 // each answers where the replay is ({ playing, ended, yours }), so a test can see what closing its tab did.
 //
 // A replay that broke is called out on the test until the person acts (design.md section 41, "A replay that broke",
@@ -40,6 +41,19 @@ const NOT_OFFERED: CantReplayCode = 'cant_replay.no_browser'
  * code itself). */
 const reason = (code: CantReplayCode) => ({ code, fields: {} })
 const said = (code: CantReplayCode) => CANT_REPLAY[code].say
+const cant = (name: string, code: CantReplayCode) => ({ name, replayable: false, reason: reason(code), why: said(code) })
+
+/** A test of the card, as its status lists it. */
+type DemoTest = Pick<NonNullable<TaskStatus['test']>['scenarios'][number], 'id' | 'name' | 'via' | 'result' | 'exchanges'>
+
+/** Why a test has no recording to replay, as lib/flowplay.py no_recording says it. */
+function notKept(t: DemoTest): CantReplayCode {
+  if (t.result !== 'pass' && t.result !== 'fail') return 'cant_replay.not_run'
+  if (t.via === 'ui') return 'cant_replay.not_kept'
+  const kinds = new Set((t.exchanges ?? []).map((x) => x.kind))
+  if (kinds.has('cli') || t.via === 'cli' || t.via === 'suite') return 'cant_replay.no_commands'
+  return kinds.has('http') || t.via === 'api' ? 'cant_replay.requests' : 'cant_replay.not_kept'
+}
 
 type Ending = 'done' | 'taken_over' | 'stopped' | 'broke' | 'setup'
 
@@ -76,6 +90,7 @@ export class DemoReplay {
   private n = 0
   private busy = false
   private offered = true
+  private silent = false
   private breakNext = false
   private manual = process.env.FLOW_APP_DEMO_REPLAY === 'manual'
   private stepMs: number
@@ -100,6 +115,7 @@ export class DemoReplay {
       }
     }
     else if (op === 'not-offered') this.offered = false
+    else if (op === 'silent' || op === 'answers') this.silent = op === 'silent'
     else if (op === 'next' && this.run && !this.run.end) this.run.moved++
     else if (op === 'break') this.breakNext = true
     else if (op === 'fail-setup' && this.run && !this.run.end) this.finish('setup', 0, { reason: 'the sign-in didn’t work: no Sign in button on the page' })
@@ -178,10 +194,12 @@ export class DemoReplay {
     return `Couldn't set up this test: ${e.reason}`
   }
 
-  /** As GET /api/tasks/<t>/replay. */
-  view(name: string) {
+  /** As GET /api/tasks/<t>/replay: every test of the card (`all`, its status's tests), each with Replay or why not. */
+  view(name: string, all: DemoTest[]) {
+    if (this.silent) throw new Error('Flow did not answer.')
     const off = this.offered ? { why_not: null, reason: null } : { why_not: said(NOT_OFFERED), reason: reason(NOT_OFFERED) }
-    if (name !== CARD) return { offered: this.offered, ...off, now: null, tests: {} }
+    const others = Object.fromEntries(all.map((t) => [t.id, cant(t.name ?? '', notKept(t))]))
+    if (name !== CARD) return { offered: this.offered, ...off, every: true, now: null, tests: others }
     const r = this.run
     const playing = r && !r.end && this.phase() >= 0
     const page = r && (r.end || this.phase() >= 1) ? r.tab : null
@@ -191,12 +209,13 @@ export class DemoReplay {
       ...(page ? { tab: page } : {}), current: true
     } : null
     return {
-      offered: this.offered, ...off,
+      offered: this.offered, ...off, every: true,
       now: playing ? { state: 'playing', scenario: TEST, name: NAME, step: this.step(), of: STEPS.length, ...(page ? { tab: page } : {}) }
         : r?.yours ? { state: 'yours', scenario: TEST, name: NAME, tab: r.tab } : null,
       tests: {
+        ...others,
         [TEST]: { name: NAME, replayable: true, steps: STEPS, ...(last ? { last } : {}) },
-        [REFUSED.id]: { name: REFUSED.name, replayable: false, reason: reason(REFUSED.reason), why: 'it answers a dialog the page opened' }
+        [REFUSED.id]: cant(REFUSED.name, REFUSED.reason)
       }
     }
   }
@@ -221,7 +240,7 @@ export class DemoReplay {
    * replaced). */
   start(name: string, scenario: string): ReplayStart {
     const no = (code: CantReplayCode, word: string): ReplayStart => ({ started: false, reason: word, code, message: said(code) })
-    if (name !== CARD || (scenario !== TEST && scenario !== REFUSED.id)) return no('cant_replay.not_browser', 'no_recording')
+    if (name !== CARD || (scenario !== TEST && scenario !== REFUSED.id)) return no('cant_replay.not_kept', 'no_recording')
     if (scenario === REFUSED.id) return no(REFUSED.reason, 'not_replayable')
     if (!this.offered) return no(NOT_OFFERED, 'no_browser')
     this.begin()
@@ -293,7 +312,7 @@ const words = (e: Rec): string =>
 
 // ------------------------------------------------------------------------------------------------ the stand-in pages
 
-function page(path: string, title: string, body: string): { url: string; html: string } {
+export function page(path: string, title: string, body: string): { url: string; html: string } {
   return {
     url: `http://acme.example${path}`,
     html: `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>

@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourShows, changedSinceLook, claimedFindings, framesBeside, goneLine, isPicture, itemAsk, itemGroup, itemLines, itemTitle, lookHash, lookKey, obsSeenOn, pageItems, pageOf, picturesOf, posterOf, rowMedia, rowSeenOn, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame } from '../../src/shared/page'
+import { behaviourShows, changedSinceLook, claimedFindings, framesBeside, goneLine, isPicture, itemAsk, itemGroup, itemLines, itemTitle, lookHash, lookKey, obsSeenOn, pageItems, pageOf, picturesOf, posterOf, rowMedia, rowSeenOn, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame, checkSays, isSaid, rowSaid, rowSaw, rowTests } from '../../src/shared/page'
 import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
@@ -431,5 +431,42 @@ describe('a row’s recordings, first in its detail (video first)', () => {
     const paired = frame({ kind: 'poster', src: 'test-videos/T1.jpg', base: { frame: shot, stale: false, steps: 'same', before: null } })
     expect(framesBeside([poster, shot, paired], ['test-videos/T1.webm'])).toEqual([shot, paired])
     expect(framesBeside([poster, shot], [])).toEqual([poster, shot])
+  })
+})
+
+describe('the test a row’s Replay plays', () => {
+  const like = Object.values(page.observations)[0]
+  const seen = (id: string, result: 'works' | 'broken') => ({ ...like, id, scenario: id.split('/')[0], source: 'test' as const, result })
+  const p: Page = { ...page, observations: { 'T1/c1': seen('T1/c1', 'works'), 'T2/c1': seen('T2/c1', 'works'), 'T3/c1': seen('T3/c1', 'broken'), 'T2/c2': seen('T2/c2', 'works') } }
+  const obs = ['T1/c1', 'T2/c1', 'T3/c1', 'T2/c2']
+
+  it('is the one that doesn’t work, then the one whose picture shows, then the rest, each once', () => {
+    expect(rowTests(p, { obs, frames: [{ obs: 'T2/c1' } as PageFrame] })).toEqual(['T3', 'T2', 'T1'])
+    expect(rowTests(p, { obs: ['T1/c1', 'T2/c1'], frames: [] })).toEqual(['T1', 'T2'])
+    expect(rowTests(p, { obs: [], frames: [] })).toEqual([])
+  })
+})
+
+describe('each sentence said once', () => {
+  const SAW = 'A plan with no price opens an empty page'
+  const row = { ...page.broken[0], title: SAW, seen: `${SAW}.`, expected: 'A plan with no price says so', fresh: false, commit: 'a1b2c3d' }
+  const o = { ...Object.values(page.observations)[0], result: 'broken' as const, caption: SAW, what: 'A plan with no price says so', fresh: false, commit: 'a1b2c3d' }
+
+  it('knows a sentence by its words, whatever its case, spacing and full stop', () => {
+    expect(isSaid('It opens.', ['it  opens'])).toBe(true)
+    expect(isSaid('It opens', ['It opens a page', null])).toBe(false)
+    expect(isSaid('', [''])).toBe(false)
+  })
+
+  it('leaves out Saw when the title is that sentence, on the row and in what Ask quotes; another one stays', () => {
+    expect(rowSaw(row)).toBeNull()
+    expect(rowSaw({ ...row, title: 'Plans with no price' })).toBe(`${SAW}.`)
+    expect(itemLines(page, { kind: 'row', key: row.key, row }).filter((l) => l.startsWith('Saw: '))).toEqual([])
+  })
+
+  it('a row’s one check adds only what the row did not say; one of several keeps what it saw', () => {
+    expect(checkSays(o, rowSaid(row), true)).toEqual({ saw: null, what: null, seenOn: null })
+    expect(checkSays({ ...o, what: 'The page of a plan with no price' }, rowSaid(row), true)).toMatchObject({ saw: null, what: 'The page of a plan with no price' })
+    expect(checkSays(o, rowSaid(row), false)).toMatchObject({ saw: SAW, what: null })
   })
 })

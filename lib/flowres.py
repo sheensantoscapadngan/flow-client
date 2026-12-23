@@ -445,11 +445,14 @@ def _legacy_files(folder):
     return out
 
 
-def beside(folder, pid):
+def beside(folder, pid, terminal=False):
     """The claim of a process the service runs for the card that takes nothing and is no work of Flow's (Try it's
     command, a chat's agent between two messages): kept beside the registry, so the card never shows it as Flow working,
-    and stopped with the rest when the card's work ends (ended). release() it once the process has gone."""
-    claim = Claim(_beside(card_of(folder)), folder, {}, {"code": "running.other"}, pid=pid, extra={"beside": True})
+    and stopped with the rest when the card's work ends (ended). release() it once the process has gone. `terminal`: it
+    has a terminal of its own and may be the person's shell by then (a replay's, lib/flowcommands.py), so it is ended as
+    closing its terminal does: a shell takes no notice of Ctrl+C or SIGTERM."""
+    claim = Claim(_beside(card_of(folder)), folder, {}, {"code": "running.other"}, pid=pid,
+                  extra={"beside": True, "terminal": terminal})
     claim._open()
     claim._write()
     return claim
@@ -988,6 +991,8 @@ def _end_all(card, claim, said, note, grace, post_grace, poll):
                              sorted(entries, key=lambda x: -len(x.get("holds") or {}))
                              if int(x["pid"]) == pid and not x.get("beside") and not x.get("reserve")]
                     work[pid] = {"pid": pid, "stage": None, "family": {pid}, "stuck": False,
+                                 "first": signal.SIGHUP if any(x.get("terminal") for x in entries if int(x["pid"]) == pid)
+                                 else signal.SIGINT,
                                  "folder": card.parent / (c.get("folder") or card.name),
                                  "code": max(codes, key=lambda code: code.count(".")) if codes else None}
                 work[pid]["posting"] = False
@@ -1002,7 +1007,7 @@ def _end_all(card, claim, said, note, grace, post_grace, poll):
                 if w["stage"] is None and not w["posting"] and _alive(w["pid"]):
                     if note:
                         note(w["folder"], w["pid"])
-                    _signal(w["pid"], signal.SIGINT, group=False)
+                    _signal(w["pid"], w["first"], group=False)
                     w.update(stage=0, at=now)
         left = [w for w in work.values() if any(_alive(p) for p in w["family"])]
         for w in left:
@@ -1042,13 +1047,15 @@ def _codes(left, started):
 
 
 def _another(c, card, rows):
-    """Whether an old `.lock*` file's pid is another process by now: one that started after the file was written. A claim
-    needs no such look, as its lock is only held while its own process lives."""
-    if not c.get("file"):
+    """Whether an entry's pid is another process by now: one that started after the entry was written. An old `.lock*`
+    file can say so, and a terminal's claim (beside), whose lock what a person's shell left in the background may hold
+    longer than the shell lived. Any other claim needs no such look: its lock is only held while its own process lives."""
+    if not c.get("file") and not c.get("terminal"):
         return False
     row = rows.get(int(c["pid"]))
     try:
-        written = (card.parent / c["folder"] / lock_file_name(c["legacy"])).stat().st_mtime
+        written = c["created"] / 1e9 if c.get("terminal") else \
+            (card.parent / c["folder"] / lock_file_name(c["legacy"])).stat().st_mtime
     except OSError:
         return True
     # `ps` counts whole seconds. One it cannot say is never stopped on a guess.

@@ -359,7 +359,7 @@ def action_line(a):
     if do in ("click", "dblclick", "hover", "check", "uncheck"):
         return "%s %s" % ({"dblclick": "double-click"}.get(do, do), _target(a.get("target")))
     if do in ("fill", "type"):
-        what = "the login's password" if a.get("secret") else _quoted(a.get("text") or "")
+        what = "the login's password" if a.get("secret") else "a password" if a.get("password") else _quoted(a.get("text") or "")
         return "%s %s with %s" % (do, _target(a.get("target")) if a.get("target") else "the keyboard", what)
     if do == "press":
         return "press %s%s" % (a.get("key"), " in %s" % _target(a.get("target")) if a.get("target") else "")

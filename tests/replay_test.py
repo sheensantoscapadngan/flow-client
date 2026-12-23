@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -244,12 +245,23 @@ REPORT = {
                {"label": "Plan", "value": "Pro"}]}
 
 
+class Records(list):
+    """What a capture's file holds, with what the Capture itself holds in memory (`typed`), as bin/flow gives build both."""
+    typed = None
+
+
+def build(records, *a, **k):
+    return fr.build(records, *a, typed=getattr(records, "typed", None), **k)
+
+
 def captured(lines, path=None, token="pass-1", fresh=True):
     path = path or os.path.join(TMP, "capture-%d.jsonl" % len(os.listdir(TMP)))
     cap = fr.Capture(path, token, task_dir=TASK, secrets={"login": SECRET}, fresh=fresh)
     for line in lines:
         cap.line(line)
-    return path, fr.read_capture(path, token)
+    records = Records(fr.read_capture(path, token))
+    records.typed = cap.typed
+    return path, records
 
 
 def capture_test():
@@ -259,9 +271,10 @@ def capture_test():
     text = open(path).read()
     check(SECRET not in text and "acme-dev-pass" not in text,
           "the login file's password never reaches the captured file")
-    check(not [r for r in records if r.get("tool") in ("browser_take_screenshot", "browser_evaluate")],
-          "a screenshot and a timing read are left out")
-    out = fr.build(records, REPORT, secrets={"login": SECRET}, recorded="2026-12-18T10:00:00")
+    check(not [r for r in records if r.get("tool") == "browser_evaluate" or r.get("tool") == "browser_take_screenshot"
+               and ("actions" in r or "why" in r)],
+          "a timing read is left out, and a screenshot is only a look: nothing to repeat")
+    out = build(records, REPORT, secrets={"login": SECRET}, recorded="2026-12-18T10:00:00")
     check(sorted(out) == ["T1", "T2", "X1"], "a recording for each browser test of the report, none for the API "
                                              "one (%s)" % sorted(out))
     t1, t2, x1 = out["T1"], out["T2"], out["X1"]
@@ -314,9 +327,13 @@ def capture_test():
     cap = fr.Capture(path2, "pass-1", task_dir=TASK, secrets={"login": SECRET})
     for ev in events:
         cap.event(ev)
-    check(fr.build(fr.read_capture(path2, "pass-1"), REPORT, secrets={"login": SECRET},
-                   recorded="2026-12-18T10:00:00") == out,
+    codex_out = build(fr.read_capture(path2, "pass-1"), REPORT, secrets={"login": SECRET},
+                         recorded="2026-12-18T10:00:00")
+    untimed = lambda recs: {i: {k: v for k, v in r.items() if k != "times"} for i, r in recs.items()}  # noqa: E731
+    check(untimed(codex_out) == untimed(out) and len(codex_out["T1"]["times"]) == 2,
           "a pass on Codex, whose results come as the MCP's JSON, records the same")
+    check(len(t1["times"]) == 2 and t1["times"] == sorted(t1["times"]) and "times" not in x1,
+          "a recording says when each step's first action ran, so a replay can put it among the test's commands")
 
 
 def tool(tid, name, inp):
@@ -366,7 +383,7 @@ def matching_test():
     report = {"scenarios": [{"id": i, "name": "scenario %s" % i} for i in ("T1", "T2", "T3", "X1")]}
 
     def built(lines):
-        return fr.build(captured(lines)[1], report, recorded="r")
+        return build(captured(lines)[1], report, recorded="r")
     out = built(stretch(10, chapter="T2: the second"))
     check(list(out) == ["T2"], "with no reporting call, the chapter title names it (%s)" % list(out))
     out = built(stretch(10, copy_to="T3"))
@@ -428,7 +445,7 @@ def rules_test():
         for n, b in enumerate(body):
             lines += b
         lines += browser(99, "browser_stop_video", {}, text="### Result\n- [Video](/tmp/out/v.webm)\n")
-        return fr.build(captured(lines)[1], report, secrets={"login": SECRET}, recorded="r").get("T1")
+        return build(captured(lines)[1], report, secrets={"login": SECRET}, recorded="r").get("T1")
     fill = "await page.getByRole('textbox', { name: 'Password' }).fill('%s');"
     check(one(browser(3, "browser_type", {}, code=fill % "flow-test-Kd82qx"))["replayable"],
           "a throwaway account's password (in the report's logins) is kept")
@@ -471,12 +488,405 @@ def rules_test():
           "looking (snapshots, screenshots, console, a timing read) and a failed action are left out")
 
 
+SHOT = "// Screenshot %s and save it as /tmp/out/p.png\nawait page%s.screenshot({ type: 'png', path: '/tmp/out/p.png' });"
+
+
+def click(n, name, url=None):
+    return browser(n, "browser_click", {}, code="await page.getByRole('button', { name: '%s' }).click();" % name, url=url)
+
+
+def opened(n, url):
+    return browser(n, "browser_navigate", {"url": url}, code="await page.goto('%s');" % url, url=url)
+
+
+def looked(n, element=None, url=None):
+    return browser(n, "browser_take_screenshot", {}, code=SHOT % (("Fees", element) if element else ("viewport", "")),
+                   url=url)
+
+
+def test_of(sid, *calls, result="pass"):
+    lines = flow_call(1, "scenario_started", id=sid, name="x")
+    for c in calls:
+        lines += c
+    return lines + (flow_call(2, "scenario_result", id=sid, result=result, summary="ok") if result else [])
+
+
+def names(rec):
+    return [(s["name"], [a["do"] for a in s["actions"]]) for s in rec["steps"]]
+
+
+def no_video_test():
+    print("== a test with no video is recorded too: what the browser did between its start and its result")
+    report = {"scenarios": [{"id": i, "name": "scenario %s" % i} for i in ("T1", "T2", "T3")]}
+    shop = "http://localhost:8101"
+
+    def built(lines):
+        return build(captured(lines)[1], report, recorded="r")
+    signin = (opened(3, shop + "/login") + browser(4, "browser_type", {}, code="await page.getByLabel('Password').fill('%s');"
+                                                    % SECRET) + click(5, "Sign in", url=shop + "/orders"))
+    step = lambda n, sid, name: flow_call(n, "step_started", id=sid, name=name)  # noqa: E731
+    out = built(signin + test_of("T1", step(10, "T1", "open the filters"), click(11, "Filters"),
+                                 step(12, "T1", "choose unpaid"), click(13, "Unpaid"), looked(14))
+                + test_of("T2", click(20, "New order")))
+    t1, t2 = out.get("T1") or {}, out.get("T2") or {}
+    check(t1.get("replayable") and t1["start"] == shop + "/orders" and names(t1) == [
+        ("open the filters", ["click"]), ("choose unpaid", ["click"])] and len(t1["times"]) == 2,
+          "it starts on the page the browser was on, with its steps by name (%r)" % t1)
+    check([a["do"] for a in t1["lead_in"]] == ["goto", "fill", "click"] and t1["lead_in"][1].get("secret") == "login",
+          "what came before it is its lead-in: the sign-in, the login's password as a reference (%r)" % t1["lead_in"])
+    check(names(t2) == [("scenario T2", ["click"])] and t2["lead_in"] == t1["lead_in"],
+          "the next test leads in with the pass's last sign-in, never with the first test's steps (%r)" % t2)
+    out = built(test_of("T1", opened(3, shop + "/orders"), click(4, "Filters")))
+    check(out["T1"]["start"] == shop + "/orders" and names(out["T1"]) == [("scenario T1", ["click"])],
+          "the page it opens first is the page it starts on (%r)" % out["T1"])
+    out = built(opened(1, shop + "/teams") + test_of("T1", step(3, "T1", "open the orders"), opened(4, shop + "/orders"),
+                                                     step(5, "T1", "filter them"), click(6, "Filters")))
+    check(out["T1"]["start"] is None and names(out["T1"]) == [("open the orders", ["goto"]), ("filter them", ["click"])],
+          "unless opening it is a step of its own: then the replay begins with that step (%r)" % out["T1"])
+    # Whose an action is must be clear: nothing of another test between a test's start and its result.
+    out = built(flow_call(1, "scenario_started", id="T1", name="x") + click(2, "A") + flow_call(
+        3, "scenario_started", id="T2", name="x") + click(4, "B") + flow_call(
+        5, "scenario_result", id="T1", result="pass", summary="ok") + click(6, "C") + flow_call(
+        7, "scenario_result", id="T2", result="pass", summary="ok"))
+    check(out == {}, "two tests at once: neither is recorded, rather than guessed (%s)" % list(out))
+    out = built(flow_call(1, "scenario_started", id="T1", name="x") + click(2, "A") + test_of("T2", click(4, "B")))
+    check(list(out) == ["T2"], "one that never got a result has no end, so none; the one after it is clear (%s)"
+          % list(out))
+    out = built(test_of("T1", click(3, "A"), step(4, "T2", "another's step"), click(5, "B")))
+    check(out == {}, "a step of another test inside it: not clear either (%s)" % list(out))
+    out = built(test_of("T1", click(3, "A"), result=None) + test_of("T1", click(5, "B")))
+    check(names(out["T1"]) == [("scenario T1", ["click"])] and out["T1"]["steps"][0]["actions"][0]["target"][0][
+        "name"] == "B" and out["T1"]["lead_in"] == [], "a test started again counts from there (%r)" % out["T1"])
+    # A video's bounds stay what they are.
+    out = built(stretch(10, sid_started="T1", chapter="T1: the first") + click(20, "After the video") + flow_call(
+        21, "scenario_result", id="T1", result="pass", summary="ok"))
+    check(out["T1"]["steps"][0]["actions"][0]["target"][0]["name"] == "Save" and len(out["T1"]["steps"][0][
+        "actions"]) == 1, "a test with a video is what its video recorded, no more (%r)" % out["T1"]["steps"])
+    out = built(stretch(10, sid_started="T1", chapter="T2: another") + flow_call(
+        21, "scenario_result", id="T1", result="pass", summary="ok"))
+    check(out == {}, "a video left out for naming another test isn't replaced by a guess (%s)" % list(out))
+    out = built(test_of("T1", click(3, "Save")) + stretch(10, sid_started="T2", chapter="T2: next"))
+    check(sorted(out) == ["T1", "T2"] and [a["do"] for a in out["T2"]["lead_in"]] == ["goto"],
+          "a test with a video after one without leads in with what came between the two (%r)" % out["T2"]["lead_in"])
+    # What Flow can't repeat, and what is no part of the test.
+    out = built(test_of("T1", click(3, "A"), browser(4, "browser_navigate", {}, text="The browser did not answer "
+                        "browser_navigate for 90 s, so Flow stopped it.", err=True), click(5, "B")))
+    check(out == {}, "a test cut in two by a browser restart isn't recorded in part (%s)" % list(out))
+    out = built(test_of("T1", click(3, "A"), browser(4, "browser_close", {}), click(5, "B")))
+    check(out["T1"].get("reason") == fr.WHY_OTHER, "nor one that closed the browser on its way (%r)" % out["T1"])
+    tab = lambda n, what: browser(n, "browser_tabs", {"action": what, "index": 1}, text="### Result\n- 1: x\n",  # noqa: E731
+                                  url=shop + "/orders")
+    out = built(test_of("T1", tab(3, "select"), click(4, "A"), tab(5, "close"), browser(6, "browser_close", {})))
+    check(out["T1"].get("start") == shop + "/orders" and names(out["T1"]) == [("scenario T1", ["click"])],
+          "choosing its tab first and closing it last are no part of it (%r)" % out["T1"])
+    out = built(test_of("T1", click(3, "A"), tab(4, "select"), click(5, "B")))
+    check(out["T1"].get("reason") == fr.WHY_TABS, "changing tabs on its way is (%r)" % out["T1"])
+    # A test of something else, during which the tester only read the page, isn't a browser test.
+    snap = browser(3, "browser_snapshot", {}, text="### Snapshot\n- x\n", url=shop + "/orders")
+    lines = opened(1, shop + "/orders") + test_of("T3", snap)
+    check(built(lines) == {} and list(build(captured(lines)[1], {"scenarios": [
+        {"id": "T3", "name": "Read the orders", "via": "ui"}]}, recorded="r")) == ["T3"] and built(test_of("T3")) == {},
+          "an API test's recording is none, unless the report says it ran in the browser or it took a picture")
+
+
+def only_looked_test():
+    print("== a test that only looked opens its page again, at the one place it looked at")
+    docs = "https://docs.example.com/orders/refunds"
+    report = {"scenarios": [{"id": "T1", "name": "The refunds page says who pays the fee", "via": "ui",
+                             "needs": "the docs served from the project's copy with `mkdocs serve`"}]}
+
+    def one(*calls):
+        return build(captured(test_of("T1", *calls))[1], report, recorded="r").get("T1") or {}
+    heading = [role("heading", "Fees")]
+    got = one(opened(3, docs), looked(4))
+    check(got == {"replay": 1, "id": "T1", "name": "The refunds page says who pays the fee", "recorded": "r",
+                  "replayable": True, "start": docs, "lead_in": [], "steps": [],
+                  "needs": "the docs served from the project's copy with `mkdocs serve`"} and fr.validate(got),
+          "its page and no steps, with what it needs in words (%r)" % got)
+    at = ".getByRole('heading', { name: 'Fees' })"
+    check(one(opened(3, docs), looked(4, at)).get("place") == heading, "a picture of one element is the place")
+    scroll = lambda n, where, fn: browser(n, "browser_evaluate", {"function": fn},  # noqa: E731
+                                          code="await page%s.evaluate('%s');" % (where, fn.replace("'", "\\'")))
+    got = one(opened(3, docs), scroll(4, at, "(el) => el.scrollIntoView({ block: 'center' })"), looked(5))
+    check(got.get("place") == heading and got["steps"] == [], "so is an element it scrolled to (%r)" % got)
+    got = one(opened(3, docs), scroll(4, "", "() => { document.querySelector('#fees').scrollIntoView(); }"))
+    check(got.get("place") == [{"by": "css", "selector": "#fees"}, {"by": "first"}], "by the page's own script too (%r)" % got)
+    got = one(opened(3, docs), scroll(4, "", "() => document.getElementById('fees').scrollIntoView()"))
+    check(got.get("place") == [{"by": "css", "selector": '[id="fees"]'}, {"by": "first"}], "or by its id (%r)" % got)
+    got = one(opened(3, docs), scroll(4, "", "() => window.scrollTo(0, 800)"), looked(5))
+    check(got.get("replayable") and "place" not in got, "a scroll to no element opens the page at its top (%r)" % got)
+    got = one(opened(3, docs), browser(4, "browser_wait_for", {}, code="await page.getByText(\"The shop pays\").first()"
+                                                                     ".waitFor({ state: 'visible' });"), looked(5))
+    check(got.get("steps") == [] and got.get("place") == [{"by": "text", "text": "The shop pays"}, {"by": "first"}],
+          "waiting for its words is looking at them (%r)" % got)
+    got = one(opened(3, docs), scroll(4, "", "() => document.getElementById('fees').scrollIntoView()"), looked(5, at))
+    check(got.get("place") == heading, "the picture says what it looked at, however it got there (%r)" % got)
+    got = one(opened(3, docs), looked(4, at), looked(5, ".getByRole('heading', { name: 'Limits' })"))
+    check(got.get("steps") == [] and "place" not in got, "two places are no one place (%r)" % got)
+    got = one(flow_call(9, "step_started", id="T1", name="open the refunds page"), opened(3, docs), looked(4))
+    check(got.get("start") == docs and got["steps"] == [], "naming the step that opened it changes nothing (%r)" % got)
+    got = one(opened(3, docs), scroll(4, "", "() => window.scrollTo(0, 800)"), click(5, "Show more"))
+    check(got.get("reason") == fr.WHY_SCRIPT, "a scroll before a click may have loaded what it clicked: a page script, "
+                                              "as before (%r)" % got)
+    got = one(opened(3, docs), scroll(4, "", "() => window.scrollTo(0, 800)"), opened(5, docs + "/limits"), click(6, "More"))
+    check(got.get("replayable") and names(got) == [("The refunds page says who pays the fee", ["goto", "click"])],
+          "one on a page it then left doesn't count (%r)" % got)
+    got = build(captured(opened(1, docs) + scroll(2, "", "() => window.scrollTo(0, 800)") + test_of("T1", click(
+        3, "Show more")))[1], report, recorded="r")["T1"]
+    check(got.get("reason") == fr.WHY_SCRIPT, "nor does it matter whether the scroll came before the test (%r)" % got)
+    for fn in ("() => { document.querySelector('#fees').remove(); window.scrollTo(0, 1) }", "() => window.scroll",
+               "() => { document.body.top = 1; scrollTo(0, 1) }", "() => fetch('/x').then(() => scrollTo(0, 1))"):
+        check(one(opened(3, docs), scroll(4, "", fn)).get("reason") == fr.WHY_SCRIPT, "not only a scroll: %s" % fn)
+    # The same with a video: it started on its page and did nothing there.
+    lines = opened(1, docs) + flow_call(2, "scenario_started", id="T1", name="x") + browser(
+        3, "browser_start_video", {}) + looked(4, at) + browser(
+        5, "browser_stop_video", {}, text="### Result\n- [Video](/tmp/out/v.webm)\n")
+    got = build(captured(lines)[1], report, recorded="r")["T1"]
+    check(got.get("start") == docs and got["steps"] == [] and got["place"] == heading,
+          "a video in which the test only looked is one to open again too (%r)" % got)
+
+
+def no_video_secrets_test():
+    print("== no credential in the recording of a test with no video: its lead-in, its steps, its addresses")
+    report = {"scenarios": [{"id": i, "name": i, "via": "ui"} for i in ("T1", "T2")],
+              "logins": [{"where": "x", "user": "a@example.com", "password": "flow-test-Kd82qx", "made_by": "T1"}]}
+    shop = "http://localhost:8101"
+
+    def built(*calls):
+        path, records = captured([x for c in calls for x in c])
+        return build(records, report, secrets={"login": SECRET}, recorded="r"), open(path).read()
+    fill = lambda n, text: browser(n, "browser_type", {}, code="await page.getByLabel('Password').fill('%s');" % text)  # noqa: E731
+    keys = lambda n, text: browser(n, "browser_press_sequentially", {"text": text}, code="// Press %s\nawait page."  # noqa: E731
+                                                                       "keyboard.type('%s');" % (text, text))
+    field = browser(4, "browser_click", {}, code="await page.getByLabel('Password').click();")
+    out, kept = built(opened(3, shop + "/login"), fill(4, SECRET), click(5, "Sign in"), test_of("T1", click(6, "Save")),
+                      test_of("T2", fill(7, SECRET), click(8, "Confirm")))
+    check([a.get("secret") for a in out["T1"]["lead_in"]] == [None, "login", None]
+          and out["T2"]["steps"][0]["actions"][0].get("secret") == "login" and SECRET not in json.dumps(out) + kept,
+          "the login's password is a reference in the lead-in and in the steps (%r)" % out)
+    out, _ = built(fill(4, "flow-test-Kd82qx"), test_of("T1", click(6, "Save")))
+    check(out["T1"]["replayable"], "a throwaway account's password may lead in")
+    out, _ = built(fill(4, "hunter22"), click(5, "Sign in"), test_of("T1", click(6, "Save")), test_of("T2", click(7, "X")))
+    check([out[i].get("reason") for i in ("T1", "T2")] == [fr.WHY_PASSWORD] * 2 and "hunter22" not in json.dumps(out),
+          "any other password in the lead-in, a later test's borrowed sign-in too, makes it unreplayable (%r)" % out)
+    out, _ = built(test_of("T1", fill(4, "hunter22"), click(6, "Save")))
+    check(out["T1"].get("reason") == fr.WHY_PASSWORD, "and one typed in its steps (%r)" % out)
+    out, _ = built(test_of("T1", field, keys(5, "hunter22")))
+    check(out["T1"].get("reason") == fr.WHY_PASSWORD and "hunter22" not in json.dumps(out),
+          "one typed key by key into a password field too (%r)" % out)
+    out, _ = built(field, keys(5, "hunter22"), test_of("T1", click(6, "Save")), test_of("T2", click(7, "X")))
+    check([out[i].get("reason") for i in ("T1", "T2")] == [fr.WHY_PASSWORD] * 2, "in every test it leads in to (%r)" % out)
+    out, kept = built(field, keys(5, "flow-test-Kd82qx"), test_of("T1", click(6, "Save")))
+    check(out["T1"]["replayable"] and out["T1"]["lead_in"][1] == {"do": "type", "text": "flow-test-Kd82qx"}
+          and "Kd82qx" not in kept, "a throwaway account's is typed as it was, and never in the capture (%r)" % out)
+    records = captured(field + keys(5, "flow-test-Kd82qx") + test_of("T1", click(6, "Save")))[1]
+    check(fr.build(records, report, recorded="r")["T1"].get("reason") == fr.WHY_PASSWORD,
+          "what an earlier process of the pass typed is known to no later one: not replayable")
+    out, kept = built(field, keys(5, SECRET), test_of("T1", click(6, "Save")))
+    check(out["T1"]["replayable"] and out["T1"]["lead_in"][1] == {"do": "type", "secret": "login"} and SECRET not in kept,
+          "but the login's, which is a reference (%r)" % out)
+    out, _ = built(test_of("T1", field, result=None), test_of("T1", keys(5, "hunter22")))
+    check(out["T1"].get("reason") == fr.WHY_PASSWORD, "wherever the field was chosen: before the test, here (%r)" % out)
+    out, kept = built(test_of("T1", browser(4, "browser_type", {"element": "Password", "text": "hunter22"},
+                                            code="await page.getByTitle('Password').fill('hunter22');")))
+    check(out["T1"].get("reason") == fr.WHY_OTHER and "getByTitle" in out["T1"]["detail"]
+          and "hunter22" not in json.dumps(out) + kept, "nor is one in the code kept of a step Flow can't read (%r)" % out)
+    out, kept = built(click(3, "Sign in", url=shop + "/orders?user=a&password=" + SECRET), test_of("T1", looked(4)))
+    check(out["T1"]["start"] == shop + "/orders" and SECRET not in json.dumps(out) + kept,
+          "a page whose address carries the password is kept without it (%r)" % out)
+    docs = "https://docs.example.com"
+    out, kept = built(test_of("T1", opened(3, docs + "/preview?token=tok-7q3"), looked(4)),
+                      test_of("T2", opened(5, "https://tester:pw-7q3@docs.example.com/"), looked(6)))
+    check([out[i].get("reason") for i in ("T1", "T2")] == [fr.WHY_SECRET] * 2 and "7q3" not in json.dumps(out) + kept,
+          "a public page opened with a token or a sign-in in its address isn't kept (%r)" % out)
+    out, _ = built(test_of("T1", opened(3, shop + "/invites?token=tok-7q3"), looked(4)))
+    check(out["T1"].get("start") == shop + "/invites?token=tok-7q3", "the test's own app's throwaway link is")
+    out, kept = built(test_of("T1", opened(3, shop + "/keys"), looked(4, ".getByText('Key %s')" % SECRET)))
+    check(out["T1"]["replayable"] and "place" not in out["T1"] and SECRET not in kept,
+          "a place named by a password is no place to keep (%r)" % out)
+
+
+def typed_by_key_test():
+    print("== text typed by key goes to whatever has the focus: kept only when that is known to be no secret field")
+    report = {"scenarios": [{"id": i, "name": i, "via": "ui"} for i in ("T1", "T2")],
+              "logins": [{"where": "x", "user": "a@example.com", "password": "flow-test-Kd82qx", "made_by": "T1"}]}
+    page = "http://localhost:8101/join"
+    fields = lambda *names, on=None: "```yaml\n- generic [ref=e1]:\n%s\n```" % "\n".join(  # noqa: E731
+        "  - textbox%s%s [ref=e%d]" % (' "%s"' % n if n else "", " [active]" if n == on else "", i + 2)
+        for i, n in enumerate(names))
+
+    def seen(text, n=90, **inp):
+        return browser(n, "browser_snapshot", inp, text="### Snapshot\n%s\n" % text)
+
+    def act(n, name, code, shot=None):
+        return browser(n, name, {}, text="### Ran Playwright code\n```js\n%s\n```\n### Page\n- Page URL: %s\n%s" % (
+            code, page, "### Snapshot\n%s\n" % shot if shot else ""))
+
+    def press(n, *keys):
+        return [x for i, k in enumerate(keys) for x in browser(
+            n * 1000 + i, "browser_press_key", {"key": k},
+            code="// Press %s\nawait page.keyboard.press('%s');" % (k, k))]
+    email = lambda n=5: act(n, "browser_type", "await page.getByLabel('Email').fill('a@example.com');")  # noqa: E731
+    begin = lambda shot=None: act(3, "browser_navigate", "await page.goto('%s');" % page, shot)  # noqa: E731
+    secret = "hunter22"
+
+    def built(*calls):
+        path, records = captured([x for c in calls for x in c])
+        out = build(records, report, secrets={"login": SECRET}, recorded="r")
+        kept = open(path).read()
+        done = [a for r in records for a in r.get("actions") or []]
+        return out, kept, "".join(a.get("key") or a.get("text") or "" for a in done if not a.get("target")), done
+
+    def hidden(what, *calls, spaces=0):
+        out, kept, typed, done = built(*calls)
+        by_key = [{k: v for k, v in a.items() if k != "typed"} for a in done if a.get("password")]
+        letters = [a["key"] for a in done if a["do"] == "press" and len(a["key"].replace("Shift+", "")) == 1]
+        check(out["T1"].get("reason") == fr.WHY_PASSWORD and by_key == [{"do": "type", "password": True}]
+              and letters == [" "] * spaces
+              and secret not in kept + json.dumps(out) and secret not in typed, "%s (%r)" % (what, done))
+
+    def shown(what, text, *calls):
+        out, _, typed, done = built(*calls)
+        check(out["T1"]["replayable"] and text in typed and not any(a.get("password") for a in done),
+              "%s (%r, %s)" % (what, typed, out["T1"].get("reason")))
+    sign_up = fields("Email", "Password")
+    hidden("Tab into a password field: that a secret was typed, not its letters or how many",
+           test_of("T1", begin(sign_up), email(), press(6, "Tab", *secret)))
+    hidden("Shift+Tab back into one", test_of("T1", begin(sign_up), email(), press(6, "Shift+Tab", *secret)))
+    hidden("typed as one text", test_of("T1", begin(sign_up), email(), press(6, "Tab"), browser(
+        7, "browser_press_sequentially", {"text": secret}, code="await page.keyboard.type('%s');" % secret)))
+    hidden("into the field the page says has the focus, letters, capitals and spaces alike", test_of(
+        "T1", begin(sign_up), press(5, "Tab"), seen(fields("Email", "Password", on="Password")),
+        press(6, "Shift+H", " ", *secret)))
+    hidden("a one-time code", test_of("T1", begin(fields("Email", "Enter the 6-digit code")), email(), press(6, "Tab", *secret)))
+    hidden("a field with no name, which may be one", test_of("T1", begin(fields("Email", "")), email(), press(6, "Tab", *secret)))
+    hidden("a frame the page's snapshot doesn't look into", test_of(
+        "T1", begin(fields("Email").replace("\n```", "\n  - iframe [ref=e9]\n```")), email(), press(6, "Tab", *secret)))
+    hidden("the lead-in's too", begin(sign_up), email(), press(6, "Tab", *secret), test_of("T1", click(7, "Save")))
+    plain = fields("Email", "Name", "Postal code")
+    shown("Tab between ordinary fields keeps the text, spaces too", "acme shop", test_of(
+        "T1", begin(plain), email(), press(6, "Tab", *"acme shop")))
+    shown("and through a second Tab, to one called a code that is no secret", "acmeTab90210", test_of(
+        "T1", begin(plain), email(), press(6, "Tab", *"acme"), press(7, "Tab", *"90210")))
+    shown("on a page with a password field, the page's own word on which field it is decides", "acme", test_of(
+        "T1", begin(fields("Email", "Name", "Password")), press(5, "Tab"),
+        seen(fields("Email", "Name", "Password", on="Name")), press(6, *"acme")))
+    shown("a click on a field by its name does too", "acme", test_of("T1", begin(sign_up), act(
+        5, "browser_click", "await page.getByRole('textbox', { name: 'Email' }).click();"), press(6, *"acme")))
+    out, kept, _, _ = built(test_of("T1", begin(sign_up), email(), press(6, "Tab", *"flow-test-Kd82qx")))
+    check(out["T1"]["replayable"] and out["T1"]["steps"][0]["actions"][2:] == [{"do": "type", "text": "flow-test-Kd82qx"}]
+          and "Kd82" not in kept, "a throwaway account's password, key by key, is one text to type again (%r)" % out)
+    # The focus isn't known, and neither is the page.
+    hidden("Tab on a page whose fields Flow never saw", test_of("T1", begin(), email(), press(6, "Tab", *secret)))
+    hidden("a click on something Flow doesn't know", test_of("T1", begin(plain), act(
+        5, "browser_click", "await page.locator('#next').click();"), press(6, *secret)))
+    hidden("Enter, which may open another page", test_of("T1", begin(plain), email(), press(6, "Enter", *secret)))
+    hidden("a button pressed with Space, then Tab", test_of("T1", begin(plain), email(), press(6, "Tab", " ", "Tab", *secret)),
+           spaces=1)
+    hidden("a snapshot of only a part of the page", test_of("T1", begin(), seen(plain, target="e4"), press(6, "Tab", *secret)))
+    hidden("a snapshot kept outside the task's folder", test_of(
+        "T1", begin("- [Snapshot](%s.yml)" % os.path.abspath(__file__)), press(6, "Tab", *secret)))
+    hidden("one linked in a way Flow doesn't read", test_of("T1", begin("- [Snapshot](page.txt)"), press(6, "Tab", *secret)))
+    # A script's own typing makes the test unreplayable, and none of its code is kept.
+    script = "await (async (page) => { await page.keyboard.press('Tab'); await page.keyboard.type('%s'); })(page);" % secret
+    out, kept, _, done = built(test_of("T1", begin(plain), act(5, "browser_run_code_unsafe", script), press(6, *secret)))
+    check(out["T1"].get("reason") == fr.WHY_SCRIPT and secret not in kept + json.dumps(out)
+          and done[-1].get("password") is True, "a page script: neither what it typed nor what follows (%r)" % out)
+    # The snapshot as the browser's tools give it: a file in the task's folder.
+    with tempfile.TemporaryDirectory() as folder:
+        for name, shot in (("plain", plain), ("sign-up", sign_up)):
+            open(os.path.join(folder, name + ".yml"), "w").write(shot)
+        got = []
+        for name in ("plain", "sign-up"):
+            c = fr.Capture(os.path.join(folder, name + ".jsonl"), "p", task_dir=folder)
+            for ev in begin("- [Snapshot](%s)" % os.path.join(folder, name + ".yml")) + press(6, "Tab", *"acme"):
+                c.line(ev)
+            got.append([a.get("key") or a["do"] for r in fr.read_capture(c.path, "p") for a in r.get("actions") or []][1:])
+        check(got == [["Tab"] + list("acme"), ["Tab", "type"]], "read from the file the result links to (%r)" % got)
+        # The test log, which shows each call as it is made.
+        c = fr.Capture(os.path.join(folder, "log.jsonl"), "p", task_dir=folder)
+        line = '* browser.browser_press_key: {"key": "%s"}'
+        for ev in begin(sign_up) + press(6, "Tab") + press(7, "h")[:1]:
+            c.line(ev)
+        log = [c.mask(line % k) for k in ("h", "Tab")]
+        c.line(press(7, "h")[1])
+        log.append(c.mask("     // Press h"))
+        for ev in seen(fields("Email", "Password", on="Email")) + press(8, "a")[:1]:
+            c.line(ev)
+        check(log == [line % fr.MASK, line % "Tab", "     // Press " + fr.MASK] and c.mask(line % "a") == line % "a",
+              "the test log hides the same characters, and no key's name (%r)" % log)
+
+
+def filled_test():
+    print("== a password filled into its field is in no file: the page says which fields are secret, whatever their name")
+    page = "http://localhost:8101/join"
+    report = {"scenarios": [{"id": "T1", "name": "T1", "via": "ui"}],
+              "logins": [{"where": "x", "user": "a@example.com", "password": "flow-test-Kd82qx", "made_by": "T1"}],
+              "values": [{"label": "Team name", "value": "flow-test-acme", "fresh": True}]}
+    shot = "- generic [ref=e1]:\n  - textbox \"E-post\" [ref=e2]\n  - textbox \"Lozinka\" [ref=e3] [type=password]\n" \
+           "  - textbox [ref=e4] [autocomplete=one-time-code]\n  - textbox [ref=e5] [type=text]\n  - textbox [ref=e6]"
+    begin = browser(3, "browser_navigate", {"url": page}, text="### Ran Playwright code\n```js\nawait page.goto('%s');\n```\n"
+                    "### Page\n- Page URL: %s\n### Snapshot\n```yaml\n%s\n```\n" % (page, page, shot))
+
+    def fill(ref, code, text, tool="browser_type", element="", **inp):
+        return browser(5, tool, dict(inp, element=element, target=ref, text=text), code="await page.%s.fill('%s');" % (code, text))
+
+    def built(*calls, page_said=True):
+        path, records = captured((begin if page_said else opened(3, page)) + [x for c in calls for x in c]
+                                 + flow_call(9, "scenario_result", id="T1", result="pass", summary="ok"))
+        out = build(records, report, secrets={"login": SECRET}, recorded="r")["T1"]
+        done = [a for r in records for a in r.get("actions") or [] if a["do"] == "fill"]
+        return out, open(path).read(), done
+    started = flow_call(1, "scenario_started", id="T1", name="x")
+    named = lambda n: "getByRole('textbox', { name: '%s' })" % n  # noqa: E731
+    for what, ref, code, element in (
+            ("a field called so", "e9", "getByLabel('Password')", ""),
+            ("one the page says is, named in a language Flow doesn't know", "e3", named("Lozinka"), ""),
+            ("the same, told by its name when the tester used no ref", "#x", named("Lozinka"), ""),
+            ("a one-time code the page says is, with no name", "e4", "getByRole('textbox').nth(2)", ""),
+            ("one with no name that nothing is said of", "e6", "getByRole('textbox').nth(4)", ""),
+            ("one the tester calls so, chosen by a selector", "#x", "locator('#x')", "Passcode input"),
+            ("one chosen by a selector on a page that has a secret field", "#x", "locator('#x')", "the input field")):
+        out, kept, done = built(started, fill(ref, code, "hunter22", element=element))
+        check(out.get("reason") == fr.WHY_PASSWORD and "hunter22" not in kept + json.dumps(out)
+              and done[0].get("password") is True and "text" not in done[0] and done[0]["target"], "%s (%r)" % (what, done))
+    for what, ref, code, element in (
+            ("an ordinary field on the same page", "e2", named("E-post"), ""),
+            ("one with no name the page says is no secret", "e5", "getByRole('textbox').nth(3)", ""),
+            ("one chosen by a selector, as the tester calls it", "#x", "locator('#x')", "Nickname field")):
+        out, _, done = built(started, fill(ref, code, "hunter22", element=element))
+        check(out["replayable"] and done[0].get("text") == "hunter22", "kept: %s (%r)" % (what, done))
+    out, _, done = built(started, fill("e2", "getByLabel('Email')", "x@example.com"), page_said=False)
+    check(out["replayable"] and done[0].get("text") == "x@example.com", "without the page's word, its name decides (%r)" % done)
+    # What a replay needs: the login's password as its reference, the test's own accounts' as they were typed.
+    out, kept, _ = built(started, fill("#u", "locator('#u')", "a@example.com"), fill("e3", named("Lozinka"), "flow-test-Kd82qx"),
+                         fill("#t", "locator('#t')", "flow-test-acme"), fill("e3", named("Lozinka"), SECRET))
+    acts = out["steps"][0]["actions"] if out["replayable"] else []
+    check([a.get("text") or a.get("secret") for a in acts if a["do"] == "fill"]
+          == ["a@example.com", "flow-test-Kd82qx", "flow-test-acme", "login"]
+          and not any(k in a for a in acts for k in ("password", "typed"))
+          and "Kd82" not in kept and SECRET not in kept + json.dumps(out),
+          "the test's own account signs in again, and the capture holds neither password (%r)" % out)
+    # A form filled in one call: each field by its own ref.
+    form = browser(5, "browser_fill_form", {"fields": [
+        {"name": "Mail", "type": "textbox", "target": "e2", "value": "x@example.com"},
+        {"name": "Word", "type": "textbox", "target": "e3", "value": "hunter22"}]},
+        code="await page.%s.fill('x@example.com');\nawait page.%s.fill('hunter22');" % (named("E-post"), named("Lozinka")))
+    _, kept, done = built(started, form)
+    check([a.get("text") for a in done] == ["x@example.com", None] and "hunter22" not in kept, "a form's too (%r)" % done)
+    # The test log, for the call and for its result.
+    cap = fr.Capture(os.path.join(TMP, "filled-log.jsonl"), "p", task_dir=TASK)
+    for line in begin + fill("e3", named("Lozinka"), "hunter22")[:1] + fill("e2", named("E-post"), "x@example.com")[:1]:
+        cap.line(line)
+    check(cap.mask("fill('hunter22') x@example.com") == "fill('%s') x@example.com" % fr.MASK, "and the test log hides it")
+
+
 # ----------------------------------------------------------------------------------------------- the shape
 
 def shape_test():
     print("== the shape: what a reader accepts, and what it drops")
     lines = open(FIXTURE).read().splitlines()
-    out = fr.build(captured(lines)[1], REPORT, secrets={"login": SECRET}, recorded="2026-12-18T10:00:00")
+    out = build(captured(lines)[1], REPORT, secrets={"login": SECRET}, recorded="2026-12-18T10:00:00")
     good = out["T1"]
     check(fr.validate(good) and fr.validate(out["X1"]), "a built recording is valid, replayable or not")
 
@@ -502,8 +912,14 @@ def shape_test():
         "a fresh value without a label": lambda d: d["fresh"].append({"value": "x"}),
         "a wait of an hour": lambda d: d["steps"][0]["actions"].append({"do": "wait", "seconds": 3600}),
         "an unreplayable one with steps": lambda d: d.update(replayable=False, reason=fr.WHY_OTHER),
-        "a replayable one with no steps": lambda d: d.update(steps=[]),
+        "one with no steps and no page to open": lambda d: d.update(steps=[], times=[], start=None),
+        "a place on a test that has steps": lambda d: d.update(place=[role("heading", "Teams")]),
+        "a place Flow can't find on a page": lambda d: d.update(steps=[], times=[], place=[{"by": "xpath", "x": "//a"}]),
+        "times that aren't one a step": lambda d: d.update(times=[1.5]),
+        "a time that is no number": lambda d: d.update(times=[1.5, "now"]),
     }
+    check(not broken(lambda d: None) is False and broken(lambda d: d.update(steps=[], times=[], place=[
+        role("heading", "Teams")])), "no steps, on a page it knows: a test that only looked, with the place it looked at")
     for what, change in bad.items():
         check(not broken(change), "not valid: %s" % what)
 
@@ -532,7 +948,7 @@ def setup_test():
 def folder_test():
     print("== the folder: a rerun replaces its scenarios' recordings, keeps the others, drops a malformed file")
     folder = os.path.join(TMP, "test-replays")
-    out = fr.build(captured(open(FIXTURE).read().splitlines())[1], REPORT, secrets={"login": SECRET}, recorded="r")
+    out = build(captured(open(FIXTURE).read().splitlines())[1], REPORT, secrets={"login": SECRET}, recorded="r")
     check(fr.write_all(folder, out, ["T1", "T2", "X1", "T3"], everything=True) == ["T1", "T2", "X1"]
           and sorted(os.listdir(folder)) == ["T1.json", "T2.json", "X1.json"],
           "a full pass writes one file per browser test (%s)" % sorted(os.listdir(folder)))
@@ -541,7 +957,8 @@ def folder_test():
     open(os.path.join(folder, "X2.json"), "w").write("not json")
     check(fr.load(os.path.join(folder, "T9.json")) is None and fr.load(os.path.join(folder, "X2.json")) is None
           and fr.load(os.path.join(folder, "nothing.json")) is None, "a malformed or missing file reads as none")
-    redo = dict(out["T2"], steps=[{"name": "ask for help", "actions": [{"do": "click", "target": [role("button")]}]}])
+    redo = dict(out["T2"], times=[1.5], steps=[{"name": "ask for help", "actions": [
+        {"do": "click", "target": [role("button")]}]}])
     fr.write_all(folder, {"T2": redo}, ["T2", "X1"])
     check(sorted(os.listdir(folder)) == ["T1.json", "T2.json"] and fr.load(os.path.join(folder, "T2.json")) == redo
           and fr.load(os.path.join(folder, "T1.json")) == out["T1"],
@@ -560,7 +977,7 @@ def capture_file_test():
     captured(lines[:half], path, token="p1")
     captured(lines[half:], path, token="p1", fresh=False)
     records = fr.read_capture(path, "p1")
-    out = fr.build(records, REPORT, secrets={"login": SECRET}, recorded="r")
+    out = build(records, REPORT, secrets={"login": SECRET}, recorded="r")
     check(sorted(out) == ["T1", "T2", "X1"] and [a["do"] for a in out["T2"]["lead_in"]][-1] == "goto",
           "a pass stopped after T1 and continued records every scenario (%s)" % sorted(out))
     captured(lines[:5], path, token="p2")
@@ -608,10 +1025,10 @@ def reasons_test():
         2, "browser_navigate", {}, code="await page.goto('http://localhost:8101/teams');") + browser(
         3, "browser_start_video", {}) + browser(4, "browser_snapshot", {}, text="### Snapshot\n- x") + browser(
         5, "browser_stop_video", {}, text="### Result\n- [Video](/tmp/out/v.webm)\n")
-    got = fr.build(captured(lines)[1], report, recorded="r")["T1"]
+    got = build(captured(lines)[1], report, recorded="r")["T1"]
     check(got == {"replay": 1, "id": "T1", "name": "Look at the teams page", "recorded": "r", "replayable": False,
                   "reason": fr.WHY_NO_STEPS} and fr.validate(got),
-          "a video in which the test only looked has no steps to play: cant_replay.no_steps (%r)" % got)
+          "a test that only looked, on a page Flow never saw the address of: cant_replay.no_steps (%r)" % got)
     folder = os.path.join(TMP, "older")
     os.makedirs(folder, exist_ok=True)
     older = {"replay": 1, "id": "X1", "name": "Answer the dialog", "recorded": "r", "replayable": False,
@@ -622,6 +1039,34 @@ def reasons_test():
           and fr.load(os.path.join(folder, "X2.json"))["reason"] == fr.WHY_OTHER
           and "why" not in fr.load(os.path.join(folder, "X1.json")),
           "a recording from before the codes is read by the words it has: its code, else the general one")
+    # A test that only looked, as a Flow before 0.5.12 kept it: not replayable, its page only in what its pass captured.
+    card = os.path.join(TMP, "older-card")
+    looked = {"replay": 1, "id": "T1", "name": "Look at the teams page", "recorded": "2026-12-18T10:00:00",
+              "replayable": False, "reason": fr.WHY_NO_STEPS}
+    os.makedirs(os.path.join(card, fr.FOLDER))
+    path = os.path.join(card, fr.FOLDER, "T1.json")
+    json.dump(dict(looked, start="http://localhost:8101/teams"), open(path, "w"))
+    now = {k: v for k, v in looked.items() if k != "reason"}
+    now.update(replayable=True, start="http://localhost:8101/teams", lead_in=[], steps=[])
+    check(fr.load(path) == now, "one that holds its page reads as a replay that opens it (%r)" % fr.load(path))
+    json.dump(looked, open(path, "w"))
+    check(fr.load(path) == looked, "one whose page nothing knows reads as it was")
+    capture = captured(flow_call(1, "scenario_started", id="T1", name="x") + browser(
+        2, "browser_navigate", {}, code="await page.goto('http://localhost:8101/teams');",
+        url="http://localhost:8101/teams") + browser(3, "browser_start_video", {}) + browser(
+        5, "browser_stop_video", {}, text="### Result\n- [Video](/tmp/out/v.webm)\n"),
+        os.path.join(card, fr.CAPTURE))[0]
+    check(fr.load(path) == looked, "what a later pass captured is not its own")
+    wrote = time.mktime((2026, 12, 18, 9, 59, 58, 0, 0, -1))
+    os.utime(capture, (wrote, wrote))
+    check(fr.load(path) == dict(now, lead_in=[{"do": "goto", "url": "http://localhost:8101/teams"}]),
+          "what its own pass captured gives its page and its lead-in (%r)" % fr.load(path))
+    lines = open(capture).read().splitlines()
+    typed = json.dumps({"pass": "pass-1", "k": "browser", "tool": "browser_press_key", "error": False,
+                        "actions": [{"do": "press", "key": "h"}]})
+    open(capture, "w").write("\n".join(lines[:1] + [typed] + lines[1:]) + "\n")
+    os.utime(capture, (wrote, wrote - 1))
+    check(fr.load(path) == looked, "not when it typed by key before: that Flow kept what was typed wherever it went")
     check(not fr.validate(dict(older, reason="cant_replay.nothing_known")) and not fr.validate(older),
           "a reason that is no code of the list, or none, is not a valid recording")
 
@@ -629,7 +1074,8 @@ def reasons_test():
 def main():
     try:
         for t in (parser_forms_test, parser_locators_test, parser_quoting_test, parser_rejects_test, timing_probe_test,
-                  capture_test, matching_test, rules_test, shape_test, setup_test, folder_test, capture_file_test,
+                  capture_test, matching_test, rules_test, no_video_test, only_looked_test, no_video_secrets_test,
+                  typed_by_key_test, filled_test, shape_test, setup_test, folder_test, capture_file_test,
                   mask_test, reasons_test):
             t()
     finally:

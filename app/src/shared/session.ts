@@ -29,6 +29,8 @@ export interface TerminalRun {
   beforeLabel: string
   /** What its frames say was seen, each once, in order. */
   captions: string[]
+  /** The test that ran them, when its frames say. */
+  scenario: string | null
 }
 
 /** Whether a frame is a command run: a recording, or a command written down. */
@@ -74,7 +76,8 @@ export function runOf(frames: PageFrame[]): TerminalRun {
     after,
     before: before.length ? before : null,
     beforeLabel: based?.base ? beforeLabel(based.base) : 'Before',
-    captions: [...new Set(frames.map((f) => f.caption).filter(Boolean))]
+    captions: [...new Set(frames.map((f) => f.caption).filter(Boolean))],
+    scenario: frames[0] ? testOf(frames[0]) : null
   }
 }
 

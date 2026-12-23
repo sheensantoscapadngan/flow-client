@@ -238,15 +238,32 @@ def view_test():
           "(%r)" % got["tests"].get("X1"))
     check(got["tests"]["T2"] == {"name": "Open the orders page", "replayable": False,
                                  "reason": {"code": "cant_replay.not_kept", "fields": {}},
-                                 "why": "Flow didn't keep its steps when it last tested it"} and "T3" not in got["tests"],
-          "a test with a video and no recording: Flow didn't keep its steps; a test with no video (not a browser "
-          "test) isn't listed (%r)" % got["tests"].get("T2"))
-    check(got["tests"].get("T4", {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}}
-          and "T5" not in got["tests"],
-          "a browser test whose last pass kept no recording and no video says so too; one that never ran in the "
-          "browser isn't listed (%r)" % got["tests"].get("T4"))
+                                 "why": "Flow didn't keep its steps when it last tested it"},
+          "a test with a video and no recording: Flow didn't keep its steps (%r)" % got["tests"].get("T2"))
+    check(got["tests"].get("T4", {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}},
+          "a browser test whose last pass kept no recording and no video says so too (%r)" % got["tests"].get("T4"))
+    # The guard: a test shows Replay or why not, whatever its kind and however far it got. A new `via`, a result or an
+    # exchange Flow has no rule for still gets a reason, so none can arrive without a word.
+    kinds = [{"via": via, "result": result, **({"exchanges": x} if x is not None else {})}
+             for via in ("ui", "api", "cli", "suite", "something-new", None)
+             for result in ("pass", "fail", "untestable", "needs-you", None)
+             for x in (None, [], [{"kind": "http", "http": "test-http/a.http"}], [{"kind": "cli", "request": "shop"}],
+                       ["nonsense"])]
+    every = os.path.join(TMP, "every")
+    os.makedirs(every)
+    json.dump({"v": 1, "scenarios": [dict(k, id="T%d" % n, name="Test %d" % n) for n, k in enumerate(kinds, 1)]},
+              open(os.path.join(every, "test-record.json"), "w"))
+    listed = fp.view(every, fr, None, "every")
+    silent = [k for n, k in enumerate(kinds, 1) if not (listed["tests"].get("T%d" % n) or {}).get("replayable")
+              and not str(((listed["tests"].get("T%d" % n) or {}).get("reason") or {}).get("code")).startswith("cant_replay.")]
+    check(listed["every"] is True and not silent and len(listed["tests"]) == len(kinds),
+          "every test of a card is listed, with its steps or a reason (%d of %d without: %r)"
+          % (len(silent), len(kinds), silent[:3]))
+    shown = fp.view(every, fr, None, "every", terminal=True)["tests"]
+    told = [k for n, k in enumerate(kinds, 1) if (shown["T%d" % n].get("reason") or {}).get("code") == fp.NOT_BROWSER]
+    check(not told, "an app that has a terminal for it is never told one is missing (%r)" % told[:3])
     check([fp.no_recording(task, sid) for sid in ("T2", "T4", "T3", "T5", "T9")]
-          == [fp.NOT_KEPT, fp.NOT_KEPT, fp.NOT_BROWSER, fp.NOT_BROWSER, fp.NOT_BROWSER],
+          == [fp.NOT_KEPT, fp.NOT_KEPT, fp.REQUESTS, fp.NOT_RUN, fp.NOT_RUN],
           "a refused replay gives the same reason the view does, for a test the card has or not")
     got = fp.view(task, fr, None, "view", offered=False, why_not="cant_replay.no_browser")
     check(not got["offered"] and got["reason"] == {"code": "cant_replay.no_browser", "fields": {}}
@@ -363,8 +380,10 @@ def start_player(plan, task):
 
 
 def page_text(endpoint, target):
-    """The text of tab `target`, read through the same Playwright (a one-off script, not the player)."""
-    script = ("const p=require(process.env.PW);(async()=>{const b=await p.chromium.connectOverCDP(process.argv[1]);"
+    """The text of tab `target`, read through the same Playwright (a one-off script, not the player), or why it wasn't
+    read (`error`)."""
+    script = ("const p=require(process.env.PW);(async()=>{const b=await p.chromium.connectOverCDP(process.argv[1],"
+              "{timeout:60000,maxPageAttachTime:3000});"
               "for(const pg of b.contexts()[0].pages()){const s=await b.contexts()[0].newCDPSession(pg);"
               "const {targetInfo:i}=await s.send('Target.getTargetInfo');if(i.targetId===process.argv[2]){"
               "console.log(JSON.stringify({url:pg.url(),text:await pg.innerText('body')}))}}process.exit(0)})()")
@@ -372,9 +391,18 @@ def page_text(endpoint, target):
               "path.join(d,'..','@playwright','mcp','package.json');if(path.basename(d)==='.bin'&&fs.existsSync(p)){"
               "console.log(require('module').createRequire(p).resolve('playwright-core'));break}}")
     pw = subprocess.run(player_cmd()[:-1] + ["-e", finder], capture_output=True, text=True).stdout.strip()
-    out = subprocess.run(["node", "-e", script, endpoint, target], capture_output=True, text=True,
-                         env=dict(os.environ, PW=pw)).stdout.strip()
-    return json.loads(out) if out else {}
+    r = subprocess.run(["node", "-e", script, endpoint, target], capture_output=True, text=True,
+                       env=dict(os.environ, PW=pw))
+    return json.loads(r.stdout) if r.stdout.strip() else {"error": r.stderr.strip()[-300:] or "no such tab"}
+
+
+def end(proc):
+    """Kills a process this test started, with its group, whether or not it already ended (macOS then refuses it)."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
 
 
 def player_test():
@@ -392,9 +420,17 @@ def player_test():
     open(os.path.join(site, "v2", "teams.html"), "w").write(TEAMS % "Save team")
     open(os.path.join(site, "slow-login.html"), "w").write(SLOW_LOGIN)
 
+    held, release = threading.Event(), threading.Event()
+
     class Quiet(__import__("http.server").server.SimpleHTTPRequestHandler):
         def __init__(self, *a, **k):
             super().__init__(*a, directory=site, **k)
+
+        def do_GET(self):  # /hold: no answer until the test lets go, so a page that asks for it is stuck, at no cost
+            if self.path == "/hold":
+                held.set()
+                release.wait(120)
+            super().do_GET()
 
         def do_POST(self):  # the slow sign-in: answers after a second
             time.sleep(1)
@@ -475,7 +511,22 @@ def player_test():
         page = page_text(endpoint, tab) if tab else {}
         check(evs and evs[-1]["ev"] == "done" and "Signed in as tester@example.com" in page.get("text", ""),
               "a lead-in moves on only once the sign-in's request has its answer, as when it was recorded (%s)"
-              % (evs[-1] if evs else err[-300:]))
+              % ([evs[-1] if evs else err[-300:], page],))
+        # Another tab of the browser doesn't answer: its page is stuck on a request. The replay needs only its own.
+        open(os.path.join(site, "stuck.html"), "w").write(
+            "<script>const r = new XMLHttpRequest(); r.open('GET', '/hold', false); r.send()</script>")
+        subprocess.run(["curl", "-sf", "-X", "PUT", endpoint + "/json/new?" + app + "/stuck.html"], capture_output=True)
+        check(held.wait(60), "(the other tab is stuck)")
+        evs, made, path, err = run(rec, app)
+        tab = next((e["target"] for e in evs if e["ev"] == "tab"), None)
+        check([e["ev"] for e in evs][-1:] == ["done"], "a replay plays beside a tab that doesn't answer (%s %s)"
+              % (evs[-1:], err[-300:]))
+        evs, _, path, err = run(dict(rec, steps=rec["steps"][:1]), app, tab=tab, start=None, lead_in=[])
+        check([e["ev"] for e in evs] == ["ready", "tab", "lead_in", "started", "step", "done"] and evs[1]["target"] == tab,
+              "and goes on in the tab an earlier part of it left (%s %s)" % (evs, err[-300:]))
+        evs, _, path, err = run(dict(rec, steps=rec["steps"][:1]), app, tab="NO-SUCH-TAB", start=None, lead_in=[])
+        check(evs and evs[-1].get("reason") == "the page was closed", "or says at once that it was closed (%s)" % evs)
+        release.set()
         # The app changed: the button now says Save team. The replay stops at that step, saying why.
         evs, made, path, err = run(rec, app, action_timeout_ms=2000, start=app + "/v2/teams.html")
         broke = evs[-1] if evs else {}
@@ -485,21 +536,21 @@ def player_test():
         # Stopped mid-replay: killed after it said step 1, the page stays as it was, nothing more happens.
         played, made = fp.prepare(rec, app=app)
         proc, path = start_player(fp.player_plan(played, endpoint, task, {"login": "acme-dev-pass"}, pace=30), task)
-        tab = None
+        tab, ev = None, {}
         for line in proc.stdout:
             ev = json.loads(line)
             tab = ev.get("target") or tab
             if ev["ev"] == "step":
                 break
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
-        page = page_text(endpoint, tab)
+        end(proc)
+        check(ev.get("ev") == "step", "(it got to step 1 before it was stopped: %s)" % ev)
+        page = page_text(endpoint, tab) if tab else {}
         check(page.get("url") == app + "/teams.html" and "created" not in page.get("text", ""),
               "stopped after step 1: the tab stays on its page, and step 2 never runs (%s)"
-              % page.get("text", "")[:120].replace("\n", " "))
+              % (page.get("error") or page.get("text", ""))[:120].replace("\n", " "))
     finally:
-        os.killpg(browser.pid, signal.SIGTERM)
-        browser.wait()
+        release.set()
+        end(browser)
         web.shutdown()
 
 

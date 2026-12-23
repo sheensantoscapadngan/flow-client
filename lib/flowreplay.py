@@ -7,15 +7,22 @@ Playwright MCP's browser tools with its result's "Ran Playwright code" section, 
 as `<ID>.webm`. Each code section is parsed at once by a strict parser (`parse_code`) into structured actions. Code
 is never run, evaluated or stored to be run: a line outside the small set of accepted forms makes its scenario not
 replayable, with its reason (a cant_replay code of lib/flowreasons.json). After the pass, `build` cuts what was
-captured into one recording per browser test (the actions between its `browser_start_video` and `browser_stop_video`
-are its steps, the browser actions before since the previous video its lead-in), adds what the report says about
-setting it up again (`setup`, `needs`, fresh `values`), and bin/flow writes each as `test-replays/<ID>.json` beside
-the videos (`write_all`). A file that does not hold the documented shape is dropped (`load`), never fatal.
+captured into one recording per test that used the browser (`segment`): the actions between its `browser_start_video`
+and `browser_stop_video` are its steps, or, with no video, those between its `scenario_started` and `scenario_result`;
+the browser actions before, since the previous test's, are its lead-in. It adds what the report says about setting it
+up again (`setup`, `needs`, fresh `values`), and bin/flow writes each as `test-replays/<ID>.json` beside the videos
+(`write_all`). A file that does not hold the documented shape is dropped (`load`), never fatal.
 """
+import functools
 import json
 import os
 import re
 import tempfile
+import time
+import uuid
+from urllib.parse import unquote_plus
+
+import flowscenarios
 
 VERSION = 1
 FOLDER = "test-replays"
@@ -33,7 +40,7 @@ WHY_FILE = "cant_replay.file"
 WHY_PASSWORD = "cant_replay.password"
 WHY_SECRET = "cant_replay.secret"
 WHY_OTHER = "cant_replay.other"
-# A video with no browser action in it: the test only looked at its start page.
+# A test that only looked, on a page Flow doesn't know the address of. (Until 0.5.12: any test that only looked.)
 WHY_NO_STEPS = "cant_replay.no_steps"
 # The codes a recording can carry. A recording from 0.4.2 to 0.5.7 says its reason in these words instead: load reads
 # them as their code (any other words as WHY_OTHER).
@@ -465,16 +472,22 @@ def _statement(r):
         raise Unreplayable(WHY_SCRIPT)
     if name == "mouse":
         raise Unreplayable(WHY_MOUSE)
+    name, target = _chain(r, name)
+    if not target:
+        raise _Bad("page.%s" % name)
+    return _locator_action(name, r.args(), target)
+
+
+def _chain(r, name):
+    """The locator chain a statement goes through after `page.`, from its link `name`: (the method called on it, the
+    target), an empty target for a method of the page itself."""
     target = []
-    while True:
-        if name not in LOCATOR_LINKS:
-            if not target:
-                raise _Bad("page.%s" % name)
-            return _locator_action(name, r.args(), target)
+    while name in LOCATOR_LINKS:
         seg = _segment(name, r.args())
         target += seg if isinstance(seg, list) else [seg]
         r.take("p", ".")
         name = r.take("id")
+    return name, target
 
 
 def parse_code(code):
@@ -586,6 +599,52 @@ def _arrow_params(toks):
     return out
 
 
+# ----------------------------------------------------------------------------------------------- looking at a place
+
+# What a page script that only scrolls may name (`el => el.scrollIntoView()`, `() => window.scrollTo(0, 800)`).
+_SCROLLS = {"scrollIntoView", "scrollTo", "scrollBy"}
+_SCROLL_NAMES = _SCROLLS | {"window", "document", "body", "documentElement", "scrollingElement", "scrollHeight",
+                            "querySelector", "getElementById", "behavior", "block", "inline", "top", "left", "true",
+                            "false"}
+
+
+def looked_at(code):
+    """What a screenshot of one element, or a page script that only scrolls, looked at, from the code the MCP printed:
+    {"scroll": bool, "target": the element or None}. None for any other code (a script that does more, a screenshot of
+    the whole page)."""
+    try:
+        r = _Reader(tokens(re.sub(r"^```[a-z]*\n|\n?```\s*$", "", (code or "").strip())))
+        r.take("id", "await")
+        r.take("id", "page")
+        r.take("p", ".")
+        method, target = _chain(r, r.take("id"))
+        if method == "screenshot":
+            return {"scroll": False, "target": target} if target else None
+        if method != "evaluate":
+            return None
+        r.take("p", "(")
+        toks = tokens(r.take("str"))
+    except _Bad:
+        return None
+    params = _arrow_params(toks)
+    given = {toks[i][1] for i in params or ()}
+    if params is None or toks.count(("p", "=>")) != 1 or ("p", "=") in toks or not any(
+            kind == "id" and v in _SCROLLS for kind, v in toks) or not all(
+            v in _SCROLL_NAMES or v in given for kind, v in toks if kind == "id"):
+        return None
+    if target:
+        return {"scroll": True, "target": target}
+    for i in range(len(toks) - 5):
+        find, op, arg, close, dot, call = toks[i:i + 6]
+        if arg[0] == "str" and (op, close, dot, call) == (("p", "("), ("p", ")"), ("p", "."), ("id", "scrollIntoView")):
+            css = arg[1] if find == ("id", "querySelector") else '[id=%s]' % json.dumps(arg[1])
+            try:
+                return {"scroll": True, "target": [{"by": "css", "selector": _css(css)}, {"by": "first"}]}
+            except _Bad:
+                break
+    return {"scroll": True, "target": None}
+
+
 # ------------------------------------------------------------------------------------------------------ capture
 
 # Playwright MCP tools whose calls only look (or record), never act on the page: left out of a recording.
@@ -598,6 +657,9 @@ OBSERVE = {"browser_snapshot", "browser_take_screenshot", "browser_console_messa
            "browser_stop_recording", "browser_video_show_actions", "browser_video_hide_actions", "browser_pdf_save",
            "browser_verify_element_visible", "browser_verify_list_visible", "browser_verify_text_visible",
            "browser_verify_value", "browser_webmcp_list", "browser_route_list", "browser_resume", "browser_install"}
+# Those that look at the page itself: kept as a look, so a test that only looked is known to have used the browser, on
+# which page, and at what.
+LOOKS = {"browser_snapshot", "browser_take_screenshot", "browser_find"}
 BROWSER_TOOL = re.compile(r"^mcp__(.+?)__(browser_[a-z_]+)$")
 FLOW_TOOL = re.compile(r"^mcp__flow__(scenario_started|scenario_result|step_started)$")
 # What Flow's watchdog (lib/flowmcpwatch.py) answers when it restarted the browser: a new browser, signed out.
@@ -633,11 +695,11 @@ def sections(text):
     return out
 
 
-def redact(text, secrets):
-    for value in (secrets or {}).values():
-        if value:
-            text = text.replace(value, "<password>")
-    return text
+def redact(text, values):
+    """`text` with each of the passwords in `values` hidden, and any other credential in it."""
+    for value in sorted((v for v in values if v), key=len, reverse=True):
+        text = text.replace(value, "<password>")
+    return flowscenarios.hide_secrets(text)
 
 
 def _secret_refs(actions, secrets):
@@ -655,14 +717,21 @@ def _secret_refs(actions, secrets):
 
 class Capture:
     """Reads a test pass's stream as it comes (bin/flow pump_stream's `tap`) and appends what a recording needs to
-    `path`, one JSON object a line, each with the pass's `token`:
+    `path`, one JSON object a line, each with the pass's `token` and `at`, when the call was made:
     - {"k": "start"}: a run of the pass began (a continued pass appends to the same file).
-    - {"k": "browser", "tool", "error", "url", "actions" | "why"+"detail", "tab"?, "videos"?, "chapter"?, "probe"?}:
-      one Playwright MCP call and its result, its code already parsed (never kept as code to run).
+    - {"k": "browser", "tool", "error", "url", "actions" | "why"+"detail", "tab"?, "videos"?, "chapter"?, "look"?,
+      "scroll"?}: one Playwright MCP call and its result, its code already parsed (never kept as code to run). A call
+      that only looked at the page has neither actions nor why; `look`: the one element it looked at; `scroll`: a page
+      script that only scrolls.
     - {"k": "flow", "tool": "scenario_started" | "scenario_result" | "step_started", "id", "name"?}: Flow's reporting.
     - {"k": "copy", "videos": {recorded file's name: scenario id}}: a command that copied a video as `<ID>.webm`.
     `task_dir` is the task folder (a file uploaded from it is kept relative to it); `secrets` ({name: value}) are
     values that never go in the file. Never raises: what it can't read is left out.
+
+    Text goes into the file only when it is known to go into no field for a password or a one-time code. `fields` are the
+    page's fields, from the browser's own snapshots (page_fields), and `focus` whether what is typed by key now goes
+    into a secret one; each is None when it isn't known. Any other text is kept as {"do", "target"?, "password": true,
+    "typed": <its key in `typed`>}: `typed` holds it in memory only, for build to tell the test's own accounts by.
 
     It also keeps the pass's passwords out of the test log (`mask`, which pump_stream applies to every line it shows
     before the line is written): the `secrets`, the `hidden` ones given (the earlier report's logins), and each one it
@@ -673,6 +742,11 @@ class Capture:
         self.secrets = {k: v for k, v in (secrets or {}).items() if v}
         self.hidden = {v for v in list(self.secrets.values()) + list(hidden or ()) if isinstance(v, str) and len(v) >= 3}
         self.calls = {}
+        self.focus = self.fields = None
+        self.typed, self.run = {}, uuid.uuid4().hex[:8]
+        self.typing = False  # the last thing done was typing by key: a space now is text, not a press of a button
+        self.keyed = False  # the event being shown types a character the test log hides
+        self.last = None
         try:
             with open(self.path, "w" if fresh else "a") as f:
                 f.write(json.dumps({"pass": token, "k": "start"}) + "\n")
@@ -680,6 +754,7 @@ class Capture:
             pass
 
     def _write(self, rec):
+        self.last = rec
         rec = dict(rec, **{"pass": self.token})
         try:
             with open(self.path, "a") as f:
@@ -706,45 +781,55 @@ class Capture:
             for value in sorted(self.hidden, key=len, reverse=True):
                 if value in text:
                     text = text.replace(value, MASK)
+            if self.keyed:
+                text = KEY_SHOWN.sub(lambda m: m.group(1) + MASK, text)
         except Exception:  # noqa: BLE001 - a line is shown as it is rather than not at all
             pass
         return text
 
     def _learn(self, name, inp):
         """The passwords a tool call types into a password field (browser_type, browser_fill_form) or sends as one (a
-        command's `"password": "..."`), hidden from then on."""
+        command's `"password": "..."`), hidden from then on. Returns whether it presses a key the log should hide."""
         found = []
-        if name.endswith("__browser_type") and PASSWORDISH.search(str(inp.get("element") or "")):
+        # A call sent before the one ahead of it was answered: what that one does to the focus isn't known yet.
+        unsure = self._may_be_secret(self.focus) or any(BROWSER_TOOL.match(c[0]) for c in self.calls.values())
+        if name.endswith("__browser_type") and self._may_be_secret(self._into([], inp)) or name.endswith(
+                "__browser_press_sequentially") and unsure:
             found.append(inp.get("text"))
         if name.endswith("__browser_fill_form"):
             found += [f.get("value") for f in inp.get("fields") or [] if isinstance(f, dict)
-                      and PASSWORDISH.search(str(f.get("name") or ""))]
+                      and self._may_be_secret(self._into([], f))]
         for s in _strings_in(inp):
             found += PASSWORD_PAIR.findall(s)
         self.hidden |= {v for v in found if isinstance(v, str) and len(v) >= 3}
+        return name.endswith("__browser_press_key") and unsure
 
     def _event(self, ev):
         if not isinstance(ev, dict) or ev.get("type") not in ("assistant", "user"):
             return
+        self.keyed = False
         for c in (ev.get("message") or {}).get("content") or []:
             if not isinstance(c, dict):
                 continue
             if c.get("type") == "tool_use":
                 name = str(c.get("name") or "")
                 inp = c.get("input") if isinstance(c.get("input"), dict) else {}
-                self._learn(name, inp)
+                keyed = self._learn(name, inp)
+                self.keyed = self.keyed or keyed
                 if name == "Bash" or BROWSER_TOOL.match(name) or FLOW_TOOL.match(name):
-                    self.calls[str(c.get("id"))] = (name, inp)
+                    self.calls[str(c.get("id"))] = (name, inp, time.time(), keyed)
             elif c.get("type") == "tool_result":
                 call = self.calls.pop(str(c.get("tool_use_id")), None)
                 if call:
+                    self.keyed = self.keyed or call[3]
                     text, err = result_text(c.get("content"))
                     err = bool(c.get("is_error")) or err
                     if call[0] == "Bash":
                         if not err:  # a copy that was refused or failed copied nothing
                             self._copy(str(call[1].get("command") or ""))
                     else:
-                        self._result(call[0], call[1], text, err)
+                        self._result(call[0], call[1], text, err, call[2])
+                        self._seen(call[0], call[1], text)
 
     def _copy(self, command):
         # Each word of the command once, up to its last `.webm`: a command is as long as the tester made it.
@@ -756,12 +841,12 @@ class Capture:
             if srcs:
                 self._write({"k": "copy", "videos": srcs})
 
-    def _result(self, name, inp, text, err):
+    def _result(self, name, inp, text, err, at):
         flow = FLOW_TOOL.match(name)
         if flow:
             sid = str(inp.get("id") or "").strip().upper()
             if not err and SCENARIO_ID.match(sid):
-                rec = {"k": "flow", "tool": flow.group(1), "id": sid}
+                rec = {"k": "flow", "tool": flow.group(1), "id": sid, "at": at}
                 if isinstance(inp.get("name"), str):
                     rec["name"] = " ".join(inp["name"].split())[:200]
                 self._write(rec)
@@ -769,15 +854,25 @@ class Capture:
         tool = BROWSER_TOOL.match(name).group(2)
         part = sections(text)
         err = err or "Error" in part
-        rec = {"k": "browser", "tool": tool, "error": err}
+        rec = {"k": "browser", "tool": tool, "error": err, "at": at}
         url = re.search(r"^- Page URL: (\S+)", part.get("Page", ""), re.M)
         if url:
-            rec["url"] = url.group(1)
+            rec["url"] = self._address(url.group(1))
         if err:
+            self._moved()
             rec["restarted"] = bool(RESTARTED.match(text.strip()))
             self._write(rec)
             return
+        code = part.get("Ran Playwright code")
+        look = looked_at(code) if tool in ("browser_take_screenshot", "browser_evaluate") else None
+        if look:
+            if look["target"] and not any(v in s for s in _strings_in(look["target"]) for v in self.hidden):
+                rec["look"] = look["target"]
+            if look["scroll"]:
+                rec["scroll"] = True
         if tool in OBSERVE:
+            if tool in LOOKS:
+                self._write(rec)
             return
         if tool == "browser_video_chapter":
             rec["chapter"] = str(inp.get("title") or "")[:200]
@@ -790,21 +885,134 @@ class Capture:
         if tool not in ("browser_start_video", "browser_stop_video", "browser_video_chapter", "browser_close"):
             if tool == "browser_tabs":
                 rec["tab"] = str(inp.get("action") or "")
+            # What it did to the focus and the page isn't known, unless its actions or its snapshot say.
+            before = self.focus, self.fields, self.typing
+            self._moved()
             try:
                 if tool == "browser_handle_dialog":
                     raise Unreplayable(WHY_DIALOG)
-                code = part.get("Ran Playwright code")
                 if code is None:
                     if tool != "browser_tabs":
                         raise Unreplayable(WHY_OTHER, tool)
                     actions = []
                 else:
                     actions = _secret_refs(self._files(parse_code(code)), self.secrets)
-                    self.hidden |= {a["text"] for a in actions if _password_fill(a) and len(a.get("text") or "") >= 3}
+                    self.focus, self.fields, self.typing = before
+                    # What the tester said each field is: one for the call, or a form's, which it fills in order.
+                    form = [f for f in inp.get("fields") or [] if isinstance(f, dict)] if tool == "browser_fill_form" else []
+                    actions = [self._follow(a, form[i] if len(form) == len(actions) else {} if form else inp)
+                               for i, a in enumerate(actions)]
+                    if any(a["do"] == "goto" and self._address(a["url"]) != a["url"] for a in actions):
+                        raise Unreplayable(WHY_SECRET)
                 rec["actions"] = actions
             except Unreplayable as e:
-                rec["why"], rec["detail"] = e.why, redact(e.detail or "", self.secrets)[:2000]
+                rec["why"] = e.why
+                rec["detail"] = "a page script that types" if e.why == WHY_SCRIPT and SCRIPT_TYPES.search(
+                    e.detail or "") else redact(e.detail or "", self.hidden.union(self.secrets.values()))[:2000]
+        now, last = (_hidden_keys(x) for x in (rec, self.last or {}))
+        if now and last:  # the next character of the same text
+            more = self.typed.pop(now)
+            self.typed[last] = None if more is None or self.typed.get(last) is None else self.typed[last] + more
+            return
         self._write(rec)
+
+    def _moved(self):
+        self.focus = self.fields = None
+        self.typing = False
+
+    def _may_be_secret(self, field):
+        """Whether text typed into `field` goes, or may go, into one for a password or a one-time code: True or False as
+        the page or its name says, None when neither does, which any other secret field on the page may then be."""
+        if field is not None:
+            return bool(field)
+        return self.fields is None or any(f["secret"] is not False for f in self.fields)
+
+    def _into(self, target, said):
+        """Whether the field an action fills is a secret one (True, False, or None when nothing says): as the page's
+        snapshot has it by its ref, else by what the recording's target and the tester (`said`, the call's input) call
+        it. A field called as a secret one on the page is one."""
+        ref = str(said.get("target") or said.get("ref") or "")
+        field = next((f for f in self.fields or [] if ref and f["ref"] == ref), None)
+        if field:
+            return field["secret"]
+        called = str(said.get("element") or said.get("name") or "")
+        words = "%s %s %s" % (_target_words(target), called, ref)
+        name = _field_name(target) or JUST_A_FIELD.sub("", called).strip()
+        if _secret_name(words) or any(f["secret"] and f["name"].lower() == name.lower() for f in self.fields or []):
+            return True
+        return False if name else None
+
+    def _hide(self, a, text):
+        """The action as it is kept when what it typed may be a secret, `text` (None: not known)."""
+        key = "%s-%d" % (self.run, len(self.typed) + 1)
+        self.typed[key] = text
+        if text and len(text) >= 3:
+            self.hidden.add(text)
+        return dict({"do": "type" if a["do"] == "press" else a["do"], "password": True, "typed": key},
+                    **({"target": a["target"]} if a.get("target") else {}))
+
+    def _follow(self, a, said):
+        """One action as it is kept, with the focus and the page's fields brought up to it. Filling a field leaves the
+        page's fields as they were seen; anything else that may change them makes them not known."""
+        do, target, key = a["do"], a.get("target"), a.get("key") or ""
+        if do in ("fill", "type") and target:
+            self.focus, self.typing = self._into(target, said), False
+            return a if "secret" in a or not self._may_be_secret(self.focus) else self._hide(a, a["text"])
+        text = do == "type" or do == "press" and not target and bool(CHARACTER.match(key)) and (
+            key != " " or self.typing or bool(self.focus))
+        if text:
+            self.typing = True
+            if "secret" in a or not self._may_be_secret(self.focus):
+                return a
+            self.focus = self.focus or MAYBE  # the rest of what is typed there is the same secret
+            return self._hide(a, a["text"] if do == "type" else key if len(key) == 1 else
+                              key[-1].upper() if key[:-1] == "Shift+" and key[-1].isalpha() else None)
+        if do == "press" and key in ("Tab", "Shift+Tab"):
+            self.focus, self.typing = None, False
+        elif do == "press" and EDIT_KEY.match(key):
+            self.focus = self._into(target, said) if target else self.focus
+        elif do == "click":
+            # It may be no field, or another one than its words say; its snapshot, when it has one, says which.
+            focus = self._into(target, said) if _field_name(target) else PASSWORDISH.search(_target_words(target)) and True
+            self._moved()
+            self.focus = focus
+        else:
+            self._moved()
+        return a
+
+    def _seen(self, name, inp, text):
+        """What a result's snapshot of the page says: which field has the focus, and what its fields are."""
+        tool = BROWSER_TOOL.match(name)
+        shot = sections(text).get("Snapshot") if tool else None
+        link = SNAPSHOT_FILE.search(shot or "")
+        if link:
+            path, root = os.path.realpath(link.group(1)), os.path.realpath(self.task_dir or os.devnull)
+            try:
+                if not path.startswith(root + os.sep) or os.path.getsize(path) > SNAPSHOT_MAX:
+                    return
+                with open(path, errors="replace") as f:
+                    shot = f.read()
+            except OSError:
+                return
+        if not shot:
+            return
+        focus, fields = page_fields(shot)
+        part = tool.group(2) == "browser_snapshot" and (inp.get("target") or inp.get("depth"))
+        if not part:
+            self.fields = fields
+        # A field the test itself called a password stays one, whatever its name on the page.
+        if self.focus is not True and (focus is not None or not part):
+            self.focus = focus
+
+    def _address(self, url):
+        """A page's address as a recording keeps it: without a sign-in in it, and without its query when that holds a
+        credential (the login file's password, a password, and on a page that isn't this machine's a token too: a
+        test's own app gives out throwaway ones)."""
+        url = re.sub(r"^(https?://)[^/?#]*@", r"\1", url)
+        page, query = re.match(r"([^?#]*)(.*)", url, re.S).groups()
+        said = query + " " + unquote_plus(query)
+        found = (URL_PASSWORD if LOCAL.match(url) else flowscenarios.SECRET_PARAM).search(query)
+        return page if found or any(v in said for v in self.secrets.values()) else url
 
     def _files(self, actions):
         """An uploaded file is kept relative to the task folder; one from anywhere else can't be replayed."""
@@ -843,8 +1051,78 @@ def read_capture(path, token):
 PASSWORDISH = re.compile(r"pass(?:word|code|phrase)|secret|token|api[ _-]?key|\bpin\b", re.I)
 # A password a command sends ("password": "...", password=...), which the test log hides from then on.
 PASSWORD_PAIR = re.compile(r"""\bpass(?:word|wd|code|phrase)?\b["']?\s*[:=]\s*["']?([^"'\s&,}]{3,200})""", re.I)
+# A password in an address's query, and the addresses that are this machine's own.
+URL_PASSWORD = re.compile(r"(?i)[?&#;](?:password|passwd|secret|client_secret)=[^&#]")
+LOCAL = re.compile(r"(?i)^https?://(?:localhost|127\.[\d.]+|0\.0\.0\.0|\[::1\]|[\w.-]+\.localhost)(?=[:/?#]|$)")
 # What the test log shows in place of a password.
 MASK = "•••"
+
+
+# A field for a one-time code, or for a password by another name, and the codes that are neither.
+SECRET_NAME = re.compile(r"one[ -]?time|two[ -]factor|authenticator|\b(?:otp|totp|2fa|mfa|code|digit|passwd|senha|clave)\b|"
+                         r"passwort|kennwort|contrase|mot de passe|wachtwoord|пароль|密码|密碼|パスワード|비밀번호", re.I)
+PLAIN_CODE = re.compile(r"\b(?:postal|post|zip|discount|promo|promotion|coupon|voucher|country|area|product|item|"
+                        r"currency|language|colou?r)[ _-]code\b", re.I)
+# A key that types a character, one that edits the text of the field it is in, and how the test log shows a character.
+CHARACTER = re.compile(r"^(?:(?:Shift|Alt)\+){0,2}.$", re.S)
+EDIT_KEY = re.compile(r"^(?:Backspace|Delete|Home|End|Arrow(?:Left|Right)|(?:Control|Meta|ControlOrMeta)\+[acvxz])$")
+KEY_SHOWN = re.compile(r'''("key": "|// Press )(?:(?:Shift|Alt)\+){0,2}(?:\\u[0-9a-f]{4}|\\.|[^"\\])(?="|\s*$)''', re.M)
+MAYBE = "maybe"  # the focus, once text was typed into a field that may be a secret one
+# A page script that types: its code may hold what it typed, wherever that went.
+SCRIPT_TYPES = re.compile(r"\.(?:type|fill|press|pressSequentially|insertText)\s*\(")
+# The page's snapshot in a result (a file, or the text itself): its lines, and the roles that take text.
+SNAPSHOT_FILE = re.compile(r"^- \[Snapshot\]\(([^)\n]+\.yml)\)", re.M)
+SNAPSHOT_MAX = 4_000_000
+SNAPSHOT_LINE = re.compile(r'''^ *- ['"]?([a-z]+)(?: "((?:[^"\\]|\\.)*)")?((?: \[[^\]\n]*\])*)(.*)$''')
+FIELD_ROLES = ("textbox", "searchbox", "combobox", "spinbutton")
+
+
+# How a snapshot marks a field the page itself says is secret, and one that is not and has no name (lib/flowfields.js).
+SECRET_MARK = re.compile(r"\[(?:type=password|autocomplete=[a-z-]+)\]")
+# What a tester may call any field: no word on which one it is.
+JUST_A_FIELD = re.compile(r"\b(?:the|an?|text|box|textbox|input|field|element|form|first|second|third|last)\b", re.I)
+FIELD_REF = re.compile(r"\[ref=(\w+)\]")
+
+
+def _hidden_keys(rec):
+    """The key of what a record's one action typed by key and hid, or None."""
+    acts = rec.get("actions") or []
+    return acts[0].get("typed") if len(acts) == 1 and not acts[0].get("target") else None
+
+
+def _secret_name(words):
+    """Whether a field called `words` is one for a password or a one-time code."""
+    return bool(PASSWORDISH.search(words) or SECRET_NAME.search(PLAIN_CODE.sub("", words)))
+
+
+def _field_name(target):
+    """What the field a target is, is called; None when the target may be no field, or doesn't say."""
+    seg = next((s for s in reversed(target or []) if s.get("by") not in ("first", "last", "nth", "filter")), {})
+    named = seg.get("by") in ("label", "placeholder") or seg.get("by") == "role" and seg.get("role") in FIELD_ROLES
+    return _target_words([seg]).strip() or None if named else None
+
+
+def page_fields(snapshot):
+    """(whether the field that has the focus is a secret one: True, False, or None when nothing says; the page's fields)
+    in the browser's snapshot of a page. A field is {ref, name, secret}: for a password or a one-time code (True) as the
+    page says (SECRET_MARK) or its name does. One with no name that nothing is said of may be one (None), and so may what
+    a frame holds that the snapshot doesn't look into. The fields are None for a text that is no snapshot."""
+    focus, fields = None, None
+    for line in snapshot.splitlines():
+        m = SNAPSHOT_LINE.match(line)
+        if not m:
+            continue
+        fields = fields or []
+        role, name, marks, rest = m.groups()
+        name, ref = (name or "").strip(), FIELD_REF.search(marks)
+        if role in FIELD_ROLES:
+            secret = True if SECRET_MARK.search(marks) or _secret_name(name) else False if name or "[type=" in marks else None
+            fields.append({"ref": ref and ref.group(1), "name": name, "secret": secret})
+            if "[active]" in marks:
+                focus = secret
+        elif role == "iframe" and not rest.lstrip("'\"").startswith(":"):
+            fields.append({"ref": None, "name": "", "secret": None})
+    return focus, fields
 
 
 def _target_words(target):
@@ -857,7 +1135,45 @@ def _target_words(target):
 
 
 def _password_fill(a):
-    return a.get("do") in ("fill", "type") and ("secret" in a or PASSWORDISH.search(_target_words(a.get("target"))))
+    """Whether an action types a password: into a field called one, or that is or may be one as Capture saw it
+    (`password`; its characters were never kept)."""
+    return a.get("do") in ("fill", "type") and ("secret" in a or a.get("password") is True or bool(
+        PASSWORDISH.search(_target_words(a.get("target")))))
+
+
+def _own_passwords(actions, passwords):
+    """Whether every password the actions type is the login file's (a reference) or one of `passwords`, the test's own
+    accounts'."""
+    return all("secret" in a or a.get("text") in passwords for a in actions if _password_fill(a))
+
+
+def _plain(actions):
+    """The actions as a recording holds them, without Capture's own marks."""
+    return [{k: v for k, v in a.items() if k not in ("password", "typed")} for a in actions]
+
+
+def _with_accounts(records, typed, report, secrets):
+    """The records with what the capture hid put back where it is no secret after all, or is one a replay may type: the
+    login file's password as its reference, and the test's own accounts' (the report's `logins`) and the values the report
+    lists as they were typed. `typed` ({key: text}) is what the pass that captured them holds in memory; what only an
+    earlier process saw stays hidden."""
+    logins = [e for e in report.get("logins") or [] if isinstance(e, dict)]
+    passwords = {e.get("password") for e in logins}
+    plain = {e.get("user") for e in logins} | {v.get("value") for v in report.get("values") or [] if isinstance(v, dict)
+                                               and not _secret_name(str(v.get("label") or ""))}
+
+    def back(a):
+        text = (typed or {}).get(a.get("typed"))
+        if not text:
+            return a
+        rest = {k: v for k, v in a.items() if k != "typed"}
+        name = next((n for n, v in (secrets or {}).items() if v == text), None)
+        if name:
+            return dict(rest, secret=name)
+        if text in passwords:
+            return dict(rest, text=text)
+        return dict({k: v for k, v in rest.items() if k != "password"}, text=text) if text in plain else a
+    return [dict(r, actions=[back(a) for a in r["actions"]]) if r.get("actions") else r for r in records]
 
 
 def _signin(actions):
@@ -885,113 +1201,233 @@ def _strings_in(value):
                 yield s
 
 
-def _stretch():
-    return {"items": [], "bad": None}
+class _Stretch:
+    """The captured calls records[lo:hi] as one stretch: `items`, its actions as (record's position, when, action), and
+    `bad`, the first thing in it a replay can't repeat ((why, detail), or None). A page script that only scrolled is
+    bad only when the test then did something on that page (it may have loaded what it acted on); `scrolled` is one
+    nothing followed yet, given to the stretch after it. A lead-in leaves out choosing and closing a tab, since the
+    replay has a tab of its own."""
+
+    def __init__(self, records, lo, hi, lead=False, scrolled=None):
+        self.items, self.bad, self.scrolled = [], None, scrolled
+        for i in range(lo, hi):
+            r = records[i]
+            if _tab_only(r):
+                if not lead:
+                    self.bad = self.bad or (WHY_TABS, "")
+            elif r.get("why"):
+                why = (r["why"], r.get("detail", ""))
+                if r.get("scroll"):
+                    self.scrolled = self.scrolled or why
+                else:
+                    self.bad = self.bad or why
+            else:
+                acts = [a for a in r.get("actions") or [] if isinstance(a, dict)]
+                for do in (a.get("do") for a in acts):
+                    if do == "goto":
+                        self.scrolled = None
+                    elif do != "wait":
+                        self.bad = self.bad or self.scrolled
+                self.items += [(i, r.get("at"), a) for a in acts]
+
+    @property
+    def actions(self):
+        return [a for _, _, a in self.items]
 
 
-def _add(stretch, rec):
-    """A browser record's actions joined to a stretch; the first one that can't be replayed is remembered."""
-    if rec.get("why"):
-        if not stretch["bad"]:
-            stretch["bad"] = (rec["why"], rec.get("detail", ""))
-        return
-    stretch["items"] += rec.get("actions") or []
+def _tab_only(r):
+    return r.get("tab") in ("select", "close")
 
 
 def segment(records):
-    """Cuts a pass's captured records into recordings: [{"id", "start", "lead", "steps": [(mark name or None,
-    [actions])], "bad": (why, detail) | None}], one per scenario id (its last video wins), in the order recorded.
-    A video is matched to its scenario by Flow's reporting first (the scenario started and not yet reported when the
-    video starts, else the first one started while it records), then the chapter title, then the `<ID>.webm` copy;
-    when the chapter or the copy names another scenario than the one chosen, the video is left out, never guessed."""
+    """Cuts a pass's captured records into recordings, one per scenario id: [{"id", "video" (whether a video bounds it),
+    "looked" (only a page snapshot says it used the browser: False), "start", "lead", "steps": [(mark name or None,
+    [actions])], "times", "place", "bad": (why, detail) | None}], in the order recorded.
+
+    A test with a video is what the video recorded (its last one wins), matched to its scenario by Flow's reporting
+    first (the scenario started and not yet reported when the video starts, else the first one started while it
+    records), then the chapter title, then the `<ID>.webm` copy; when the chapter or the copy names another scenario
+    than the one chosen, the video is left out, never guessed. A test with no video is what the browser did between its
+    `scenario_started` and its `scenario_result`, when nothing was reported of another test between the two: otherwise
+    it isn't clear whose each action was, and it gets no recording."""
     copies = {}
     for r in records:
         if r.get("k") == "copy":
             copies.update(r.get("videos") or {})
-    found, lead, open_, current, done = {}, _stretch(), None, None, set()
+    # `recs`: every browser call so far. `floor`: where the last test's ended, so what comes after is the next one's
+    # lead-in. `video` and `test`: the video recording now, and the test started and not yet reported.
+    found, recs, floor, video, test, current, done = {}, [], 0, None, None, None, set()
     last_url, signin = None, None
+
+    def ended(lead=(0, 0), body=None):
+        """Everything so far is a test's (or gone with its browser): what follows leads in to the next one."""
+        nonlocal floor, signin
+        body = body or (floor, len(recs))
+        signin = _signin(_Stretch(recs, *lead).actions) or _signin(_Stretch(recs, *body).actions) or signin
+        floor = len(recs)
+
+    def recorded(sid, start, lo, at, hi, marks, by_video):
+        lead = _Stretch(recs, lo, at, lead=True)
+        body = _Stretch(recs, at, hi, scrolled=lead.scrolled)
+        own = _signin(lead.actions) or _signin(body.actions)
+        got = dict({"id": sid, "video": by_video, "bad": lead.bad or body.bad,
+                    "lead": lead.actions if own or not signin else signin + lead.actions},
+                   **_steps(recs[at:hi], body.items, marks, start, by_video))
+        found.pop(sid, None)
+        found[sid] = got
+        return got
+
     for r in records:
         k, tool = r.get("k"), r.get("tool")
         if k == "start":
-            lead, open_, last_url = _stretch(), None, None
+            ended()
+            video, test, last_url = None, None, None
             continue
         if k == "flow":
             sid = r.get("id")
             if tool == "scenario_started":
                 current = sid
                 done.discard(sid)
-                if open_ is not None and not open_["inside"]:
-                    open_["inside"] = sid
+                if video is not None and not video["inside"]:
+                    video["inside"] = sid
+                if test and test["id"] == sid and len(recs) > test["at"]:
+                    ended((test["floor"], test["at"]), (test["at"], len(recs)))  # it starts over: only this run counts
+                if not (found.get(sid) or {}).get("video"):
+                    found.pop(sid, None)
+                test = {"id": sid, "floor": floor, "at": len(recs), "start": last_url, "marks": [], "video": False,
+                        "clear": True, "closed": None}
             elif tool == "scenario_result":
                 done.add(sid)
                 if current == sid:
                     current = None
-            elif tool == "step_started" and open_ is not None:
-                open_["marks"].append((len(open_["body"]["items"]), r.get("name")))
+                if test and test["id"] == sid:
+                    if test["clear"] and not test["video"]:
+                        _own_test(recs, test, recorded)
+                        if any(x.get("actions") or x.get("why") for x in recs[test["at"]:]):
+                            ended((test["floor"], test["at"]), (test["at"], len(recs)))
+                    elif test["video"] and video is not None:
+                        ended((video["floor"], video["at"]), (video["at"], len(recs)))
+                    test = None
+                elif test:
+                    test["clear"] = False
+            elif tool == "step_started":
+                if video is not None:
+                    video["marks"].append((len(recs), r.get("name")))
+                if test and test["id"] == sid:
+                    test["marks"].append((len(recs), r.get("name")))
+                elif test:
+                    test["clear"] = False
             continue
         if k != "browser":
             continue
         if r.get("error"):
             if r.get("restarted"):
-                lead, open_ = _stretch(), None  # a new browser: signed out, not recording
+                ended()  # a new browser: signed out, not recording
+                video, test = None, None
             continue
         if tool == "browser_start_video":
-            open_ = {"start": last_url, "lead": lead, "at_start": current if current not in done else None,
-                     "inside": None, "chapter": None, "marks": [], "body": _stretch()}
+            if video is not None:
+                ended((video["floor"], video["at"]), (video["at"], len(recs)))  # it never stopped: no video, no test
+            video = {"start": last_url, "floor": floor, "at": len(recs), "at_start": current if current not in done
+                     else None, "inside": None, "chapter": None, "marks": []}
+            if test:
+                test["video"] = True
         elif tool == "browser_video_chapter":
             m = re.match(r"\s*([THXB]\d+)\b", r.get("chapter") or "", re.I)
-            if open_ is not None and m and not open_["chapter"]:
-                open_["chapter"] = m.group(1).upper()
+            if video is not None and m and not video["chapter"]:
+                video["chapter"] = m.group(1).upper()
         elif tool == "browser_stop_video":
-            if open_ is not None:
-                own = _signin(open_["lead"]["items"]) or _signin(open_["body"]["items"])
+            if video is not None:
                 copied = {copies[v] for v in r.get("videos") or [] if v in copies}
-                pick = open_["at_start"] or open_["inside"] or open_["chapter"] or (
+                pick = video["at_start"] or video["inside"] or video["chapter"] or (
                     sorted(copied)[0] if len(copied) == 1 else None)
-                others = ({open_["chapter"]} | copied) - {None, pick}
+                others = ({video["chapter"]} | copied) - {None, pick}
                 if pick and not others:
-                    lead_items = open_["lead"]["items"]
-                    if not own and signin:
-                        lead_items = signin + lead_items
-                    found.pop(pick, None)
-                    found[pick] = {"id": pick, "start": open_["start"], "lead": lead_items,
-                                   "steps": _grouped(open_["body"]["items"], open_["marks"]),
-                                   "bad": open_["lead"]["bad"] or open_["body"]["bad"]}
-                signin = own or signin
-            open_, lead = None, _stretch()
+                    recorded(pick, video["start"], video["floor"], video["at"], len(recs), video["marks"], True)
+                if test:
+                    test["video"] = True
+                ended((video["floor"], video["at"]), (video["at"], len(recs)))
+            else:
+                ended()
+            video = None
         elif tool == "browser_close":
-            lead = _stretch()
-        elif r.get("tab") in ("select", "close"):
-            # The replay has a tab of its own: switching or closing tabs during the lead-in is left out, during the
-            # test it can't be repeated.
-            if open_ is not None:
-                _add(open_["body"], {"why": WHY_TABS})
+            if video is None:
+                ended()
+                if test and len(recs) == test["at"]:
+                    test["floor"] = floor
+                elif test and test["closed"] is None:
+                    test["closed"] = len(recs)
         else:
-            _add(open_["body"] if open_ is not None else lead, r)
+            recs.append(r)
         if r.get("url"):
             last_url = r["url"]
-        if open_ is None:
-            signin = _signin(lead["items"]) or signin
     return list(found.values())
 
 
+def _own_test(recs, test, recorded):
+    """Records a test no video bounds, by its own start and result. Choosing its tab first and closing it last are no
+    part of it, and it starts on the page it was on at its first action."""
+    lo, hi, start = test["at"], len(recs), test["start"]
+    while lo < hi and _tab_only(recs[lo]):
+        start = recs[lo].get("url") or start
+        lo += 1
+    while hi > lo and _tab_only(recs[hi - 1]):
+        hi -= 1
+    if lo == hi:
+        return
+    for r in recs[lo:hi]:
+        if r.get("actions") or r.get("why"):
+            break
+        start = r.get("url") or start
+    got = recorded(test["id"], start, test["floor"], lo, hi, test["marks"], False)
+    if test["closed"] is not None and lo < test["closed"] < hi:
+        got["bad"] = got["bad"] or (WHY_OTHER, "browser_close")
+
+
+def _steps(recs, items, marks, start, by_video):
+    """What a test did as a replay plays it: {"start", "steps", "times", "place", "looked"}. A test with no video that
+    opens a page first starts there; when its step has a name, opening it is that step. A test that only looked (it did
+    nothing but open its page and wait for what is there) has no steps: a replay opens the page, at the one place it
+    looked at (`place`, an element it scrolled to, took a picture of or waited for) when there is one."""
+    opens = not by_video and bool(items) and items[0][2].get("do") == "goto"
+    rest = items[1:] if opens else items
+    page, place = items[0][2]["url"] if opens else start, None
+    if page and all(a.get("do") == "wait" for _, _, a in rest):
+        # What it took a picture of says best what it was looking at, then what it scrolled to, then what it waited for.
+        places = [r["look"] for r in recs if r.get("look") and not r.get("scroll")] or [
+            r["look"] for r in recs if r.get("look")] or [a["target"] for _, _, a in rest if a.get("state") == "visible"]
+        place = places[0] if places and all(p == places[0] for p in places) else None
+        start, items = page, []
+    elif opens and marks and marks[0][0] <= items[0][0]:
+        start = None
+    elif opens:
+        start, items = page, rest
+    groups = _grouped(items, marks)
+    times = [acts[0][1] for _, acts in groups]
+    return {"start": start, "place": place, "steps": [(name, [a for _, _, a in acts]) for name, acts in groups],
+            "times": times if times and all(times) else None,
+            "looked": by_video or any(r.get("actions") or r.get("why") or r.get("tool") == "browser_take_screenshot"
+                                      for r in recs)}
+
+
 def _grouped(items, marks):
-    """[(name, actions)]: the actions after each step mark, in order; actions before the first mark join the first
+    """[(name, items)]: the actions after each step mark, in order; actions before the first mark join the first
     step; with no marks, one unnamed step."""
     if not marks:
         return [(None, items)] if items else []
     out = []
     for n, (at, name) in enumerate(marks):
-        end = marks[n + 1][0] if n + 1 < len(marks) else len(items)
-        out.append((name, items[0 if n == 0 else at:end]))
+        end = marks[n + 1][0] if n + 1 < len(marks) else None
+        out.append((name, [x for x in items if (n == 0 or x[0] >= at) and (end is None or x[0] < end)]))
     return [(name, acts) for name, acts in out if acts]
 
 
-def build(records, report, secrets=None, recorded=None, slot=None):
-    """{scenario id: recording} for the scenarios of `report` (a test report's JSON block) that a video was recorded
-    for this pass, as app/docs/shapes-replay.md gives it. `secrets` ({name: value}): the stack's login password,
+def build(records, report, secrets=None, recorded=None, slot=None, typed=None):
+    """{scenario id: recording} for the scenarios of `report` (a test report's JSON block) that used the browser in
+    this pass, as app/docs/shapes-replay.md gives it. `secrets` ({name: value}): the stack's login password,
     never kept (a fill of it becomes a reference, a setup request names it `{{login_password}}`). `slot`: where the
-    app ran ({url, api}), kept as `app` and `api` so a replay moves the addresses to where it runs then."""
+    app ran ({url, api}), kept as `app` and `api` so a replay moves the addresses to where it runs then. `typed`: the
+    Capture's, what it typed into secret fields (_with_accounts)."""
     where = {k: re.match(r"^https?://[^/?#\s]+", (slot or {}).get(src) or "") for k, src in (("app", "url"),
                                                                                          ("api", "api"))}
     where = {k: m.group(0) for k, m in where.items() if m}
@@ -1001,10 +1437,10 @@ def build(records, report, secrets=None, recorded=None, slot=None):
                     if isinstance(v, dict) and v.get("fresh") is True and isinstance(v.get("label"), str)
                     and isinstance(v.get("value"), str) and v["value"].strip()]
     out = {}
-    for rec in segment(records):
+    for rec in segment(_with_accounts(records, typed, report, secrets)):
         sc = scenarios.get(rec["id"])
-        if sc is None:
-            continue
+        if sc is None or not (rec["looked"] or sc.get("via") == "ui"):
+            continue  # not of the report, or a test of something else during which the tester read the page
         name = " ".join(str(sc.get("name") or rec["id"]).split())
         base = {"replay": VERSION, "id": rec["id"], "name": name, "recorded": recorded or ""}
         steps_named = {str(s.get("name")).strip().lower(): str(s.get("name")).strip()
@@ -1012,17 +1448,16 @@ def build(records, report, secrets=None, recorded=None, slot=None):
         steps = [{"name": steps_named.get((n or "").strip().lower(), n) if n else name, "actions": acts}
                  for n, acts in rec["steps"]]
         bad = rec["bad"]
-        if not bad:
-            for a in rec["lead"] + [a for s in steps for a in s["actions"]]:
-                if _password_fill(a) and "secret" not in a and a.get("text") not in passwords:
-                    bad = (WHY_PASSWORD, "")
-                    break
-        if not bad and not any(s["actions"] for s in steps):
+        if not bad and not _own_passwords(rec["lead"] + [a for s in steps for a in s["actions"]], passwords):
+            bad = (WHY_PASSWORD, "")
+        if not bad and not steps and not rec["start"]:
             bad = (WHY_NO_STEPS, "")
         if bad:
             out[rec["id"]] = dict(base, replayable=False, reason=bad[0], **({"detail": bad[1]} if bad[1] else {}))
             continue
-        data = dict(base, replayable=True, start=rec["start"], lead_in=rec["lead"], steps=steps, **where)
+        data = dict(base, replayable=True, start=rec["start"], lead_in=_plain(rec["lead"]),
+                    steps=[dict(s, actions=_plain(s["actions"])) for s in steps], **where)
+        data.update({k: rec[k] for k in ("times", "place") if rec[k]})
         setup = clean_setup(sc.get("setup"))
         if setup:
             data["setup"] = _setup_secrets(setup, secrets)
@@ -1212,11 +1647,17 @@ def validate(data):
         return False
     if not isinstance(data.get("lead_in"), list) or not all(valid_action(a) for a in data["lead_in"]):
         return False
+    # A test that only looked has no steps: a replay opens its page, at the one place it looked at.
     steps = data.get("steps")
-    if not isinstance(steps, list) or not steps or not all(
+    if not isinstance(steps, list) or not (steps or start) or not all(
             isinstance(s, dict) and set(s) == {"name", "actions"} and isinstance(s["name"], str) and s["name"].strip()
             and isinstance(s["actions"], list) and s["actions"] and all(valid_action(a) for a in s["actions"])
             for s in steps):
+        return False
+    if "place" in data and (steps or not _valid_target(data["place"])):
+        return False
+    if "times" in data and not (isinstance(data["times"], list) and len(data["times"]) == len(steps) and all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) for x in data["times"])):
         return False
     if "setup" in data and clean_setup(data["setup"]) != data["setup"]:
         return False
@@ -1230,7 +1671,8 @@ def validate(data):
 def load(path):
     """A recording read from `path`, or None when there is none or it does not hold the documented shape (it is
     dropped, as a malformed login in a test report is: never fatal). One from before the reason codes says why it
-    can't be replayed only in words (`why`): it is read as the code of those words."""
+    can't be replayed only in words (`why`): it is read as the code of those words. One from before a test that only
+    looked could be replayed (`no_steps`) reads as one that can, where its page is known (_only_looked)."""
     try:
         with open(str(path)) as f:
             data = json.load(f)
@@ -1239,7 +1681,48 @@ def load(path):
     if isinstance(data, dict) and data.get("replayable") is False and "reason" not in data \
             and isinstance(data.get("why"), str):
         data = dict({k: v for k, v in data.items() if k != "why"}, reason=_WORDS_BEFORE.get(data["why"], WHY_OTHER))
-    return data if validate(data) else None
+    if not validate(data):
+        return None
+    return _only_looked(str(path), data) or data if data.get("reason") == WHY_NO_STEPS else data
+
+
+def _only_looked(path, data):
+    """A `no_steps` recording as a later Flow keeps it, or None: its page is the file's own `start`, else the one its
+    pass captured (CAPTURE beside the folder), read only while that file is still of the pass that wrote it."""
+    known = {"start": data["start"], "lead_in": []} if data.get("start") else None
+    if not known and os.path.basename(os.path.dirname(path)) == FOLDER:
+        capture = os.path.join(os.path.dirname(os.path.dirname(path)), CAPTURE)
+        try:
+            if os.path.getmtime(capture) <= time.mktime(time.strptime(data["recorded"], "%Y-%m-%dT%H:%M:%S")) + 1:
+                known = _captured_page(capture, os.stat(capture).st_mtime_ns, data["id"])
+        except (OSError, ValueError, OverflowError):
+            pass
+    got = dict({k: data[k] for k in ("replay", "id", "name", "recorded")}, replayable=True, steps=[], **known) \
+        if known else None
+    return got if got and validate(got) else None
+
+
+@functools.lru_cache(maxsize=256)
+def _captured_page(capture, stamp, sid):
+    """The page and lead-in of test `sid`, which only looked, in a captured file as it was at `stamp`, or None."""
+    with open(capture) as f:
+        token = next((rec.get("pass") for rec in map(_json, f) if isinstance(rec, dict)), None)
+    # Nothing says here which passwords were the test's own accounts': a lead-in that types one is not taken.
+    rec = next((x for x in segment(read_capture(capture, token)) if x["id"] == sid), None)
+    if not rec or rec["bad"] or rec["steps"] or not rec["start"] or not _own_passwords(rec["lead"], ()):
+        return None
+    # An earlier Flow kept what was typed by key wherever it went.
+    if any(a["do"] in ("type", "press") and not a.get("target") and (a["do"] == "type" or CHARACTER.match(a["key"]))
+           for a in rec["lead"]):
+        return None
+    return {"start": rec["start"], "lead_in": _plain(rec["lead"])}
+
+
+def _json(line):
+    try:
+        return json.loads(line)
+    except ValueError:
+        return None
 
 
 def write_all(folder, recordings, ran, everything=False):

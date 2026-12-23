@@ -2941,10 +2941,111 @@ def fix_check_test():
           "the gate reviews the fixes in a check too")
 
 
+def with_npx(e):
+    """An npx on this environment's PATH, whatever the machine has: the test pass's browser runs with it."""
+    folder = os.path.join(e.count, "npx-bin")
+    os.makedirs(folder)
+    open(os.path.join(folder, "npx"), "w").write("#!/bin/sh\nexit 1\n")
+    os.chmod(os.path.join(folder, "npx"), 0o755)
+    e.env["PATH"] = folder + ":" + e.env["PATH"]
+
+
+def suite_page_test():
+    print("== no stack: a page the pass looked at and a command it ran are both kept to replay; a rerun replaces both")
+    e = Env("suite-page")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    with_npx(e)
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/tests")
+    open(e.repo + "/pyproject.toml", "w").write("[project]\nname = 'calc'\n\n[tool.pytest.ini_options]\n")
+    open(e.repo + "/calc.py", "w").write("print(3)\n")
+    open(e.repo + "/tests/test_calc.py", "w").write("import calc\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/calc.py", "w").write("print('the average is 3')\n")
+    e.commit("change")
+
+    def stream(name, pages):
+        """The tester's stream: each test in `pages` opens its page and takes a picture of it, with no video."""
+        lines, n = [], 0
+        for sid, url in pages:
+            for tool, inp, text in (
+                    ("mcp__flow__scenario_started", {"id": sid, "name": "x"}, "Noted."),
+                    ("mcp__browser__browser_navigate", {"url": url},
+                     "### Ran Playwright code\n```js\nawait page.goto('%s');\n```\n### Page\n- Page URL: %s\n" % (url, url)),
+                    ("mcp__browser__browser_take_screenshot", {}, "### Result\n- [Screenshot of viewport](/tmp/p.png)\n"),
+                    ("mcp__flow__scenario_result", {"id": sid, "result": "pass", "summary": "ok"}, "Noted.")):
+                n += 1
+                lines += [{"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "u%d" % n, "name": tool, "input": inp}]}},
+                    {"type": "user", "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "u%d" % n, "content": [{"type": "text", "text": text}]}]}}]
+        path = os.path.join(e.count, name)
+        open(path, "w").write("\n".join(json.dumps(x) for x in lines) + "\n")
+        return path
+
+    docs = "http://127.0.0.1:8123"
+    needs = "the docs, served from a copy of the project with mkdocs serve -a 127.0.0.1:8123"
+    cache = os.path.join(e.count, "cache")
+    os.makedirs(os.path.join(cache, "agent-browser", "users"))
+    out = e.flow("test", env={"FAKE_TEST_STREAM": stream("both.jsonl", [("T1", docs + "/average"), ("T2", docs + "/empty")]),
+                              "FAKE_REC": "python3 calc.py", "FAKE_SUITE_PAGE": needs, "FLOW_BROWSER": "cdp-local",
+                              "FLOW_CDP_ENDPOINT": "http://127.0.0.1:9", "FLOW_CACHE_DIR": cache})
+    task = e.work + "/review-feature"
+    server = json.load(open(task + "/test-browser-mcp.json"))["mcpServers"]["browser"]["args"]
+    check("--isolated" in server and "--headless" in server and "http://127.0.0.1:9" not in server
+          and "own tab" not in open(e.count + "/test-last-prompt").read(),
+          "where Flow's tests share the browser the person watches, this pass still has its own (%s)" % server)
+    replay = lambda sid: json.load(open(task + "/test-replays/%s.json" % sid))  # noqa: E731
+    kept = sorted(os.listdir(task + "/test-replays")) if os.path.isdir(task + "/test-replays") else []
+    t2 = replay("T2") if "T2.json" in kept else {}
+    check(kept == ["T1.json", "T2.json"] and t2.get("replayable") is True and t2["start"] == docs + "/empty"
+          and t2["steps"] == [] and t2.get("needs") == needs and "app" not in t2,
+          "each page is kept with what it needs to be there again, in words (%s, %r)" % (kept, t2))
+    cast = task + "/test-casts/T2-run.cast"
+    check(os.path.isfile(cast) and "the average is 3" in open(cast).read(), "beside the command the same test ran")
+    # Replayed, that test plays both, in the order they ran: its page in Flow's browser, its command in the terminal.
+    from pty_term import Term
+    stand = ReplayStandIn()
+    env = dict(e.env, FLOW_BROWSER="cdp-local", FLOW_CDP_ENDPOINT=stand.url, FLOW_CACHE_DIR=cache, FLOW_REPLAY_PACE="0",
+               FLOW_REPLAY_PLAYER=json.dumps(["/usr/bin/python3", os.path.join(HERE, "fake_agent.py"), "player"]))
+    term = Term([FLOW, "replay", "review-feature", "T2"], e.repo, env)
+    try:
+        last = lambda: json.load(open(task + "/replays/T2.json")) if os.path.exists(task + "/replays/T2.json") else {}  # noqa: E731
+        term.until(lambda: last().get("state") not in (None, "playing"), 60)
+        asked = open(os.path.join(e.count, "replay-setup-prompt.txt")).read()
+        check(last().get("state") == "done" and e.n("player") == 1 and "the average is 3" in term.text() and needs in asked,
+              "a replay of it sets up what its page needs, plays the page, then the command (%s, %r)"
+              % (last(), term.text()[-200:]))
+    finally:
+        term.close()
+        stand.close()
+    first, earlier = open(task + "/test-replays/T1.json").read(), open(cast).read()
+    e.flow("test", "--only", "T2", env={"FAKE_TEST_STREAM": stream("again.jsonl", [("T2", docs + "/none")]),
+                                        "FAKE_REC": "python3 calc.py again", "FAKE_SUITE_PAGE": needs})
+    check(replay("T2")["start"] == docs + "/none" and open(cast).read() != earlier and "calc.py again" in open(cast).read()
+          and open(task + "/test-replays/T1.json").read() == first,
+          "Test again replaces the test's page and its command, and leaves the other test's (%r)" % replay("T2"))
+    e.flow("test", "--only", "T2")
+    d = json.loads(e.flow("status", "--json"))
+    row = next(s for s in d["test"]["scenarios"] if s["id"] == "T2")
+    check(sorted(os.listdir(task + "/test-replays")) == ["T1.json"] and not row.get("exchanges"),
+          "a rerun that opened no page and ran no command leaves it neither (%r)" % row.get("exchanges"))
+    # Nothing here can fail a pass: the recordings have nowhere to go, and the results are kept all the same.
+    shutil.rmtree(task + "/test-replays")
+    open(task + "/test-replays", "w").write("in the way")
+    out = e.flow("test", env={"FAKE_TEST_STREAM": stream("last.jsonl", [("T1", docs + "/average")])})
+    d = json.loads(e.flow("status", "--json"))
+    check("recordings were not kept" in out and d["test"]["status"] == "done" and len(d["test"]["scenarios"]) == 3,
+          "recordings that can't be written never fail the pass (%s)" % out[-300:])
+
+
 def suite_pass_test():
     print("== no stack: the test pass runs the project's own tests, in a copy outside the worktree")
     e = Env("suite")
     e.env["FAKE_PR_BRANCH"] = "feature"
+    with_npx(e)
     e.git("init", "-q", "-b", "main")
     os.makedirs(e.repo + "/tests")
     open(e.repo + "/pyproject.toml", "w").write("[project]\nname = 'calc'\n\n[tool.pytest.ini_options]\n")
@@ -2963,11 +3064,17 @@ def suite_pass_test():
     prompt = open(e.count + "/test-last-prompt").read() if e.n("test") else ""
     args = open(e.count + "/test-last-args").read() if e.n("test") else ""
     check(e.n("test") == 1 and "project's own tests (pytest)" in out and "NOT TESTED" not in out
-          and "- No stack:" in prompt and "`pytest` (pyproject.toml)" in prompt and "Screenshots folder" not in prompt,
+          and "- No stack:" in prompt and "`pytest` (pyproject.toml)" in prompt,
           "a repository with no stack but its own tests gets a test pass that runs them, not a skip")
-    check("rule against suites on a PR does not apply" in prompt and "--no-chrome" in args
-          and "test-browser-mcp.json" not in args,
-          "on a PR under review the pass runs the suites CI also runs, with no browser")
+    check("rule against suites on a PR does not apply" in prompt,
+          "on a PR under review the pass runs the suites CI also runs")
+    given = json.load(open(e.work + "/review-feature/test-browser-mcp.json"))["mcpServers"] \
+        if "test-browser-mcp.json" in args else {}
+    server = (given.get("browser") or {}).get("args") or []
+    check("--isolated" in server and "--headless" in server and "--cdp-endpoint" not in server and "--no-chrome" in args
+          and "nobody watches" in prompt and "Only a scenario about a page needs it" in prompt
+          and "- Videos folder:" in prompt and "- Screenshots folder:" in prompt,
+          "it has a browser of its own for a page, never the person's: headless, signed in to nothing (%s)" % server)
     copied = open(e.count + "/test-suite-copy").read().split() if os.path.exists(e.count + "/test-suite-copy") else []
     task = e.work + "/review-feature"
     check({"calc.py", "tests/test_calc.py", "pyproject.toml", "helpers.py"} <= set(copied)
@@ -16220,7 +16327,7 @@ def test_reporting_test():
     config = json.load(open(os.path.join(folder, "test-browser-mcp.json")))["mcpServers"]
     browser, flow = config["browser"], config.get("flow") or {}
     check(browser["args"][0].endswith("lib/flowmcpwatch.py") and "--limit" in browser["args"]
-          and browser["args"][browser["args"].index("--") + 1:][:2] == ["npx", "-y"]
+          and browser["args"][browser["args"].index("--") + 1:][:3] == ["npx", "--prefer-offline", "-y"]
           and "--timeout-navigation" in browser["args"] and "--init-page" in browser["args"]
           and flow.get("args", [""])[0].endswith("lib/flowtestmcp.py"),
           "the test browser runs under Flow's watchdog, beside Flow's own reporting server (%r)" % sorted(config))
@@ -17237,8 +17344,8 @@ def replay_play_test():
         check("Can't replay this test: it does something Flow can't repeat step by step." in out,
               "a test whose recording was refused says why it can't be replayed (%s)" % out.strip()[-160:])
         out = e.flow("replay", task, "T9", expect=1)
-        check("Can't replay this test: it isn't a browser test" in out,
-              "a test with no video and no recording isn't a browser test (%s)" % out.strip()[-160:])
+        check("Nothing to replay yet: this test hasn't run to its end." in out,
+              "a test the card never ran says so (%s)" % out.strip()[-160:])
         # Claude in Chrome, with no Flow browser open: no replay, and why.
         with machine_settings({"browser": "chrome-extension"}):
             env = {k: v for k, v in e.env.items() if k != "FLOW_CDP_ENDPOINT"}
@@ -17280,14 +17387,14 @@ def replay_play_test():
         check(code == 200 and got["offered"] and set(got["tests"]) == {"T1", "T2", "X1"},
               "GET /api/tasks/<t>/replay: the card's recordings and their replays")
         # Refused with the test's own reason code, which the app words: its recording can't be replayed, or it has
-        # none (no video: not a browser test).
+        # none (the card never ran it).
         refused = {}
         for sid in ("X1", "T9"):
             try:
                 api.replay_start(task, {"scenario": sid})
             except flowapi.ApiError as err:
                 refused[sid] = (err.code, flowowner.reason_of(err)["code"])
-        check(refused == {"X1": (409, "cant_replay.other"), "T9": (404, "cant_replay.not_browser")},
+        check(refused == {"X1": (409, "cant_replay.other"), "T9": (404, "cant_replay.not_run")},
               "POST …/replay refuses a test it can't replay with why as a code (%s)" % refused)
         code, got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {})
         check(code == 200 and got == {"result": "not running"}, "POST …/replay/stop with nothing playing (%s)" % got)
@@ -17315,6 +17422,306 @@ def replay_play_test():
     finally:
         os.unlink(login)
         stand.close()
+
+
+def replay_terminal_test():
+    print("== flow replay runs a test's commands again in a real terminal: from what flow rec kept, where the test ran, to "
+          "take over at any moment")
+    from pty_term import Term
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    import flowcast
+    import flowcommands
+    import flowplay
+    import flowres
+    e = Env("replay-terminal")
+    e.env.update(FAKE_PR_BRANCH="feature", SHELL="/bin/sh", FLOW_REPLAY_PACE="0")
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/bin")
+    open(e.repo + "/bin/shop", "w").write("#!/bin/sh\necho \"v1 $*\"\n")
+    os.chmod(e.repo + "/bin/shop", 0o755)
+    open(e.repo + "/gone.txt", "w").write("old\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/bin/shop", "a").write("# more\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test")
+    task = "review-feature"
+    folder = os.path.join(e.work, task)
+    copy = os.path.join(folder, "suite-env", "src")
+    # A pass with no stack: its copy of the code, with something installed in it, and its commands recorded from there.
+    shutil.copytree(e.repo, copy, ignore=shutil.ignore_patterns(".git"), symlinks=True)
+    json.dump(["bin/shop", "gone.txt"], open(os.path.join(folder, "suite-env", "copied.json"), "w"))
+    os.makedirs(os.path.join(copy, "node_modules"))
+    open(os.path.join(copy, "node_modules", "dep.txt"), "w").write("installed\n")
+    open(os.path.join(copy, "in.csv"), "w").write("id\n42\n")
+    base = {k: v for k, v in e.env.items()}
+    env = dict(base, FLOW_TASK_DIR=folder, FLOW_WORKTREE=e.repo, FLOW_ENV_MARKS=flowcast.env_marks(base), SHOP_MODE="fast")
+
+    def rec(name, *argv, cwd=copy, stdin=None, **more):
+        r = subprocess.run([FLOW, "rec", "--as", name, "--"] + list(argv), cwd=cwd, env=dict(env, **more), text=True,
+                           capture_output=True, stdin=stdin or subprocess.DEVNULL)
+        return r
+    r = rec("T1-export", "sh", "-c", "bin/shop orders $SHOP_MODE; pwd; cat")
+    check(r.returncode == 0 and "kept test-casts/T1-export.cast" in r.stderr,
+          "flow rec runs in the copy of the code a pass with no stack works in (%s)" % r.stderr.strip()[-200:])
+    rec("T1-count", "sh", "-c", "cat; ls node_modules", stdin=open(os.path.join(copy, "in.csv")))
+    quiet, writer = os.pipe()  # nothing in it and not closed, as an agent's own standard input is
+    rec("T2-wait", "sh", "-c", "echo ready; test -t 0 && read x; echo got $x", stdin=quiet)
+    os.close(quiet)
+    os.close(writer)
+    rec("T2-after", "sh", "-c", "touch after.txt")
+    os.unlink(os.path.join(copy, "after.txt"))
+    rec("T3", "false")
+    open(os.path.join(copy, "ok"), "w").write("")
+    rec("T4", "sh", "-c", "test -f ok")
+    os.unlink(os.path.join(copy, "ok"))
+    header = json.loads(open(os.path.join(folder, "test-casts", "T1-export.cast")).readline())
+    check(header["flow"]["run"]["in"] == {"of": "copy", "path": ""} and header["flow"]["run"]["env"] == {"SHOP_MODE": "fast"}
+          and header["flow"]["run"]["argv"][0] == "sh",
+          "its recording keeps the command, where it ran and what the test had set (%s)" % header["flow"]["run"])
+    test = lambda sid, *casts, **more: dict({  # noqa: E731
+        "id": sid, "name": "Test " + sid, "via": "cli", "result": "pass", "exchanges": [
+            {"kind": "cli", "cast": "test-casts/%s.cast" % c} for c in casts]}, **more)
+    json.dump({"v": 1, "scenarios": [
+        test("T1", "T1-export", "T1-count", checks=[{"id": "c1", "what": "the orders are exported", "exchange": 0}]),
+        test("T2", "T2-wait", "T2-after"), test("T3", "T3", result="fail"), test("T4", "T4")]},
+        open(os.path.join(folder, "test-record.json"), "w"))
+    state = lambda sid: json.load(open(os.path.join(folder, "replays", sid + ".json")))  # noqa: E731
+    is_ = lambda sid, *want: lambda: os.path.exists(  # noqa: E731
+        os.path.join(folder, "replays", sid + ".json")) and state(sid)["state"] in want
+    # The code moved on since that pass, and the copy holds what it did then.
+    open(e.repo + "/bin/shop", "w").write("#!/bin/sh\necho \"v2 $*\"\n")
+    os.unlink(e.repo + "/gone.txt")
+    status = e.git("status", "--porcelain")
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env, browser_dir=None)
+    terms = []
+
+    def opened(sid, wait="done"):
+        """As the app does it: how to start it from the service, then a terminal of its own."""
+        code, how = api.route("POST", "/api/tasks/%s/replay/terminal" % task, {}, {"scenario": sid})
+        term = Term(how["argv"], how["cwd"], base)
+        terms.append(term)
+        if wait:
+            term.until(is_(sid, wait), 40)
+        return term
+    try:
+        at = len(events(e, task))
+        term = opened("T1")
+        text = term.text()
+        check("v2 orders fast" in text and copy in text and "id\n42\n" in text and "dep.txt" in text,
+              "it runs the code as it is now, in the test's own copy, with what the test had set and gave it (%r)" % text)
+        check(e.git("status", "--porcelain") == status and not os.path.exists(os.path.join(copy, "gone.txt"))
+              and os.path.exists(os.path.join(copy, "node_modules", "dep.txt")),
+              "never in the worktree; the copy follows it, and keeps what was installed")
+        seen = [x for x in events(e, task)[at:] if x["type"] == "replay"]
+        check([x["state"] for x in seen] == ["started", "step", "step", "ended"] and seen[1]["step_name"]
+              == "the orders are exported" and seen[-1]["why"] == "done" and state("T1")["terminal"] is True,
+              "it says each step as a browser replay does (%s)" % [(x["state"], x.get("step_name")) for x in seen])
+        view = api.route("GET", "/api/tasks/%s/replay" % task, {"terminal": ["1"]}, None)[1]
+        check(view["now"] is None and view["tests"]["T1"]["commands"][1].startswith("sh -c") and view["tests"]["T1"]["last"][
+            "state"] == "done" and "pid" not in view["tests"]["T1"]["last"] and not view["offered"],
+              "the app's view: its commands and how it went, on a machine with no browser of Flow's (%s)" % view["tests"]["T1"])
+        check(not flowres.holders(folder), "its terminal still open holds nothing of the card")
+        got = json.loads(e.flow("replay", task, "T1", "--stop", "--take-over", "--json"))
+        term.type("pwd; echo $SHOP_MODE\n")
+        check(got == {"result": "taken_over"} and term.until("fast\n") and state("T1")["state"] == "taken_over"
+              and state("T1")["after"] == "done" and state("T1")["message"] == "You took over.",
+              "taken over after its end, it is the person's shell where the test ran (%r)" % term.text()[-120:])
+        # The next replay of the card takes its place.
+        term2 = opened("T2", None)
+        check(term2.until("ready") and is_("T2", "playing")() and term.close(), "another replay ends the one before it")
+        view = api.route("GET", "/api/tasks/%s/replay" % task, {"terminal": ["1"]}, None)[1]
+        check(view["now"] == {"state": "playing", "scenario": "T2", "name": "Test T2", "step": 1, "of": 2},
+              "while it plays, the card's view says where it is (%s)" % view["now"])
+        check([h["what"]["code"] for h in flowres.holders(folder)] == ["running.replay"], "and it holds the app as a test does")
+        got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {"take_over": True, "scenario": "T2"})[1]
+        term2.type("mine\n")
+        check(got == {"result": "taken_over"} and term2.until("got mine") and term2.until("mine>", 5)
+              and not os.path.exists(os.path.join(copy, "after.txt"))
+              and state("T2")["message"] == "You took over at step 1 of 2.",
+              "taken over while a command runs, their keys go to it, and no other starts (%r, %s)"
+              % (term2.text()[-160:], state("T2")["message"]))
+        check(not flowres.holders(folder), "from there it holds nothing: Flow's own work never waits for the person")
+        # A new pass with no stack while they work there: the copy is put aside for them, never taken away.
+        view = api.route("GET", "/api/tasks/%s/replay" % task, {"terminal": ["1"]}, None)[1]
+        check(view["now"]["state"] == "yours" and view["now"]["scenario"] == "T2", "the view says it is theirs")
+        e.flow("test", expect=None)
+        term2.type("ls node_modules; echo still here\n")
+        check(term2.until("\nstill here\n") and "dep.txt" in term2.text().split("ls node_modules")[-1],
+              "a test pass that makes its copy anew leaves theirs as it was (%r)" % term2.text()[-120:])
+        check(json.loads(e.flow("replay", task, "T2", "--stop", "--json")) == {"result": "closed"} and term2.close(),
+              "closed, their shell ends")
+        os.makedirs(copy, exist_ok=True)
+        # How a command ended then is what it is held to.
+        term = opened("T3")
+        check(state("T3")["state"] == "done", "a test that failed then and fails the same way now plays to its end")
+        term.close()
+        term = opened("T4", "broke")
+        check(state("T4")["message"].endswith("it failed (exit 1), and it worked when the test ran")
+              and not os.path.exists(os.path.join(folder, "replays", "broke-T4.json")),
+              "one that worked then and fails now says so on the replay, and marks nothing on the card (%s)"
+              % state("T4")["message"])
+        term.close()
+        # Its turn: a test pass drives the app. It says what it waits for, and Cancel (its terminal closed) ends that.
+        with flowres.phase(folder, {"app": "drive"}, "running.test", command="test"):
+            term = opened("T1", None)
+            check(term.until(lambda: is_("T1", "playing")() and state("T1").get("waits"), 30), "it waits its turn")
+            view = api.route("GET", "/api/tasks/%s/replay" % task, {"terminal": ["1"]}, None)[1]
+            check(view["now"]["waits"]["res"] == "app" and view["now"]["waits"]["what"] == {"code": "running.test"}
+                  and "$ sh" not in term.text(), "and says what for, starting nothing (%s)" % view["now"])
+            check(term.close() and state("T1")["state"] == "stopped", "closed meanwhile, it never runs")
+            term = opened("T1", None)
+            term.until(lambda: is_("T1", "playing")() and state("T1").get("waits"), 30)
+        check(term.until(is_("T1", "done"), 30), "and once the pass ends, it plays")
+        term.close()
+        # Not a terminal (an app from before these, a script): never run where nobody sees it.
+        out = e.flow("replay", task, "T1", expect=1)
+        check("Can't replay this test here: it runs commands, which need a terminal" in out, "with no terminal it doesn't run (%s)"
+              % out.strip()[-160:])
+        try:
+            api.replay_start(task, {"scenario": "T1"})
+            check(False, "nor from an app that has no terminal for it")
+        except flowapi.ApiError as err:
+            check(err.code == 404 and err.refusal == "cant_replay.not_browser", "nor from an app that has no terminal for it")
+        # A process id that is another program's now is never signalled.
+        sleeper = subprocess.Popen(["sleep", "30"])
+        kept = dict(state("T1"), state="playing", pid=sleeper.pid)
+        json.dump(kept, open(os.path.join(folder, "replays", "T1.json"), "w"))
+        out = json.loads(e.flow("replay", task, "--stop", "--json"))
+        check(out == {"result": "not running"} and sleeper.poll() is None,
+              "a replay whose process id is another program's by now is over, and that program is left alone")
+        sleeper.kill()
+        sleeper.wait()
+        check(flowcommands.NO_COMMANDS and flowplay.in_terminal(folder) is None, "nothing is left running")
+    finally:
+        for term in terms:
+            try:
+                term.close()
+            except ChildProcessError:
+                pass
+
+
+def suite_replay_test():
+    print("== no stack, the whole path: a page test and a command test of one pass both have Replay on their row, both "
+          "play, and both can be taken over; ending the card ends them")
+    from pty_term import Term
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    import flowdone
+    import flowplay
+    import flowres
+    e = Env("suite-replay")
+    with_npx(e)
+    e.git("init", "-q", "-b", "main")
+    os.makedirs(e.repo + "/tests")
+    os.makedirs(e.repo + "/tools")
+    open(e.repo + "/pyproject.toml", "w").write("[project]\nname = 'calc'\n\n[tool.pytest.ini_options]\n")
+    open(e.repo + "/tools/average.py", "w").write("print('the average is 2')\n")
+    open(e.repo + "/tests/test_calc.py", "w").write("import calc\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    open(e.repo + "/tools/average.py", "w").write("print('the average is 3')\n")
+    e.commit("change")
+    docs = "http://127.0.0.1:8123/average"
+    lines = []
+    for n, (tool, inp, text) in enumerate((
+            ("mcp__flow__scenario_started", {"id": "T1", "name": "average"}, "Noted."),
+            ("mcp__flow__step_started", {"id": "T1", "name": "open the average page"}, "Noted."),
+            ("mcp__browser__browser_navigate", {"url": docs},
+             "### Ran Playwright code\n```js\nawait page.goto('%s');\n```\n### Page\n- Page URL: %s\n" % (docs, docs)),
+            ("mcp__flow__step_started", {"id": "T1", "name": "show the average"}, "Noted."),
+            ("mcp__browser__browser_click", {"target": "e4", "element": "Show"},
+             "### Ran Playwright code\n```js\nawait page.getByRole('button', { name: 'Show' }).click();\n```\n"),
+            ("mcp__flow__scenario_result", {"id": "T1", "result": "pass", "summary": "ok"}, "Noted."))):
+        lines += [{"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "u%d" % n, "name": tool, "input": inp}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "u%d" % n, "content": [{"type": "text", "text": text}]}]}}]
+    stream = os.path.join(e.count, "page.jsonl")
+    open(stream, "w").write("\n".join(json.dumps(x) for x in lines) + "\n")
+    cache, stand, terms = os.path.join(e.count, "cache"), ReplayStandIn(), []
+    browser = os.path.join(cache, "agent-browser")
+    os.makedirs(os.path.join(browser, "users"))
+    e.env.update(FAKE_PR_BRANCH="feature", SHELL="/bin/sh", FLOW_CACHE_DIR=cache, FLOW_CDP_ENDPOINT=stand.url,
+                 FLOW_REPLAY_PACE="0", FLOW_REPLAY_PLAYER=json.dumps(
+                     ["/usr/bin/python3", os.path.join(HERE, "fake_agent.py"), "player"]))
+    e.flow("test", env={"FAKE_TEST_STREAM": stream, "FAKE_REC": "python3 tools/average.py", "FAKE_SUITE_PAGE_T1": "1"})
+    task = "review-feature"
+    folder = os.path.join(e.work, task)
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test", env=e.env, browser_dir=browser)
+    state = lambda sid: flowplay.load_state(folder, sid) or {}  # noqa: E731
+    view = lambda: api.route("GET", "/api/tasks/%s/replay" % task, {"terminal": ["1"]}, None)[1]  # noqa: E731
+
+    def page(**env):
+        """The page test's replay as the service starts it, playing until it is stopped."""
+        return subprocess.Popen([FLOW, "replay", task, "T1"], cwd=e.repo, env=dict(e.env, **env), start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def terminal():
+        """The command test's, as the app opens it."""
+        how = api.route("POST", "/api/tasks/%s/replay/terminal" % task, {}, {"scenario": "T2"})[1]
+        term = Term(how["argv"], how["cwd"], dict(e.env))
+        terms.append(term)
+        return term
+
+    def take(sid):
+        return api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {"take_over": True, "scenario": sid})[1]
+    try:
+        tests = view()["tests"]
+        record = json.loads(e.flow("record", "--page", "--json"))
+        obs = record.get("observations") or {}
+        rows = {obs[o]["scenario"] for r in record["working"] + record["broken"] for o in r["obs"]}
+        check({"T1", "T2"} <= rows and tests["T1"]["replayable"] and "commands" not in tests["T1"]
+              and tests["T2"]["replayable"] and tests["T2"]["commands"][0] == "python3 tools/average.py",
+              "both tests have a row on the page, and both can be replayed (%s, %s)" % (sorted(rows), tests))
+        e.flow("replay", task, "T1")
+        check(state("T1")["state"] == "done" and state("T1")["of"] == len(tests["T1"]["steps"]) > 0, "the page plays (%s)" % state("T1"))
+        term = terminal()
+        check(term.until(lambda: state("T2").get("state") == "done", 60) and "$ python3 tools/average.py" in term.text()
+              and "the average is 3" in term.text(), "the command plays, in a terminal (%r)" % term.text()[-200:])
+        check(take("T2") == {"result": "taken_over"} and (term.type("pwd\n") or term.until("suite-env/src", 10)),
+              "the terminal taken over is the person's shell, in the test's own copy (%r)" % term.text()[-160:])
+        shell = state("T2")["pid"]
+        p = page(FAKE_PLAYER="hang:1")
+        check(wait_for(lambda: state("T1").get("step") == 1 and state("T1")["state"] == "playing", 60)
+              and take("T1") == {"result": "taken_over"} and p.wait(30) is not None
+              and state("T1")["state"] == "taken_over", "the page can be taken over while it plays (%s)" % state("T1"))
+        check((flowplay.current(browser) or {}).get("state") == "yours" and not flowres.holders(folder)
+              and flowapi.flowpid.alive(shell), "both are theirs, and nothing of Flow's is held")
+        # The card ends while a replay plays: the one playing stops, and the shell they have goes with it.
+        p = page(FAKE_PLAYER="hang:1")
+        wait_for(lambda: state("T1")["state"] == "playing" and state("T1").get("step") == 1, 60)
+        began = time.time()
+        with flowdone.card_ended(folder, None):
+            check(p.poll() is not None and not flowapi.flowpid.alive(shell) and time.time() - began < 10,
+                  "a card that ends stops the page playing and the terminal they took over (%.1f s, %s, %s)"
+                  % (time.time() - began, p.poll(), flowapi.flowpid.alive(shell)))
+        check(state("T1")["state"] == "stopped", "and the replay says it was stopped (%s)" % state("T1"))
+        # And one whose commands still play, with the page of another taken over, as Mark done does it.
+        open(e.repo + "/tools/average.py", "a").write("import time\ntime.sleep(300)\n")
+        p = page(FAKE_PLAYER="hang:1")
+        wait_for(lambda: state("T1")["state"] == "playing" and state("T1").get("step") == 1, 60)
+        take("T1")
+        p.wait(30)
+        term = terminal()
+        check(term.until("the average is 3", 60) and state("T2")["state"] == "playing"
+              and (flowplay.current(browser) or {}).get("task") == task, "(a command plays, and a page is theirs)")
+        began = time.time()
+        e.flow("done", task)
+        check(not flowapi.flowpid.alive(state("T2").get("pid") or term.pid) and term.close() and state("T2")["state"] == "stopped"
+              and flowplay.current(browser) is None,
+              "Mark done stops the command, and Flow's browser is free of the page (%.1f s, %s, %s)"
+              % (time.time() - began, state("T2"), flowplay.current(browser)))
+    finally:
+        stand.close()
+        for term in terms:
+            try:
+                term.close()
+            except ChildProcessError:
+                pass
 
 
 def replay_broke_test():
@@ -19522,9 +19929,9 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

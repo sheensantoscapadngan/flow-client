@@ -213,7 +213,7 @@ def patterns_test():
 # agent wrote for a page, the logs a support export reads, and the plan, walkthrough and report a record is built from.
 MODULES = ("flowcast", "flowscenarios", "flowactivity", "flowfailure", "flowgithub", "flowprogress", "flowhttp",
            "flowinbox", "flowmeaning", "flowexplain", "flowdraft", "flowpty", "flowreplay", "flowwriting",
-           "flowsupport", "flowrecord", "flowpage", "flowdecidemcp")
+           "flowsupport", "flowrecord", "flowpage", "flowdecidemcp", "flowcommands")
 
 
 def as_file(text, name="text.md"):
@@ -240,6 +240,20 @@ def cast_file(m, s):
     path = TMP / "x.cast"
     m.write(path, {"version": 2}, [[0.0, s]])
     return m.plain(m.read(path))
+
+
+def commands_again(s):
+    """A recorded command to run again: as `flow rec` keeps it now, and as it kept it before."""
+    kept = {"argv": [s, "{{login_email}}", s], "in": {"of": "card", "path": ""}, "env": {"SHOP": s}, "input": s, "path": [s]}
+    step = {"name": s, "command": s, "exit": 0, "seconds": 0.1, "cut": None, "at": 0}
+    return [dict(step, run=kept), dict(step, run=None)]
+
+
+def command_ready(m, s):
+    login = {"email": "tester@example.com", "password": "x"}
+    # One whose words can't be read back is never made ready (flowcommands.problem says so first).
+    return [m.ready(dict(x, command="shop " + "".join(c for c in s if c not in "'\"\\")), TMP, TMP, {"PATH": s}, login=login)
+            for x in commands_again(s)]
 
 
 def transcript(m, s):
@@ -284,6 +298,8 @@ def capture(m, s):
             ("mcp__playwright__browser_click", {"element": s, "ref": s}, "### Ran Playwright code\n%s\n### Page\n- Page URL: %s" % (s, s)),
             ("mcp__playwright__browser_type", {"element": "Password " + s, "text": s}, "### Result\n" + s),
             ("mcp__playwright__browser_fill_form", {"fields": [{"name": s, "value": s}]}, s),
+            ("mcp__playwright__browser_press_key", {"key": s}, "### Ran Playwright code\nawait page.keyboard.press(%s);\n"
+             "### Snapshot\n%s" % (json.dumps(s), s)),
             ("mcp__playwright__browser_stop_video", {}, "### Result\n[video](%s.webm)" % s),
             ("mcp__playwright__browser_video_chapter", {"title": s}, "### Result\nok"),
             ("mcp__flow__scenario_started", {"id": "T1", "name": s}, "ok"),
@@ -306,6 +322,34 @@ def captured(s):
             {"k": "browser", "tool": "browser_evaluate", "error": False, "why": s, "detail": s},
             {"k": "browser", "tool": "browser_stop_video", "error": False, "videos": [s[:200]]},
             {"k": "flow", "tool": "scenario_result", "id": "T1"}]
+
+
+def filmless(s):
+    """The same pass with no video: its test is bounded by its own start and result, and only looked."""
+    kept = [r for r in captured(s) if not r.get("videos") and "video" not in r.get("tool", "")]
+    look = [{"k": "browser", "tool": "browser_take_screenshot", "error": False, "url": s,
+             "look": [{"by": "text", "text": s}]}]
+    return [kept, kept[:3] + look + kept[-1:], kept[:1] + kept[2:3] + kept[1:2] + look + kept[-1:]]
+
+
+def older_capture(m, s):
+    """What an earlier Flow's capture says of the page of a test that only looked, with text typed by key before it."""
+    typed = {"k": "browser", "tool": "browser_press_key", "error": False, "actions": [{"do": "press", "key": s}]}
+    out = []
+    for i, recs in enumerate(filmless(s)):
+        path = TMP / ("older-%d.jsonl" % i)
+        path.write_text("\n".join(json.dumps(dict(x, **{"pass": "p"})) for x in recs[:1] + [typed] + recs[1:]))
+        out.append(m._captured_page(str(path), time.time(), "T1"))
+    return out
+
+
+def looks(m, s):
+    """A picture of one element and a page script, as the browser's tools print them, with the hostile text inside."""
+    word = json.dumps(s)
+    return [m.looked_at(code) for code in (
+        s, "await page.getByText(%s).screenshot({ path: %s });" % (word, word),
+        "await page.locator(%s).evaluate(%s);" % (word, word),
+        "await page.evaluate(%s);" % json.dumps("(el) => el.scrollIntoView(" + s + ")"))]
 
 
 def test_report(s):
@@ -456,15 +500,24 @@ READERS = {
     "flowreplay.tokens": lambda m, s: m.tokens(s),
     "flowreplay._Reader": js_reader,
     "flowreplay._statement": js_reader,
+    "flowreplay._chain": js_reader,
+    "flowreplay.looked_at": looks,
     "flowreplay._css": lambda m, s: m._css(s),
     "flowreplay.parse_code": lambda m, s: [m.parse_code(code) for code in (s, "await page.goto('%s');" % s[:LONG].replace("'", ""))],
     "flowreplay._why_of": lambda m, s: (m._why_of(None, s), m._why_of(js_tokens(m, s))),
     "flowreplay._arrow_params": lambda m, s: m._arrow_params(js_tokens(m, s)),
     "flowreplay.sections": lambda m, s: m.sections("### Ran Playwright code\n" + s),
     "flowreplay.Capture": capture,
+    "flowreplay._captured_page": older_capture,
+    "flowreplay.page_fields": lambda m, s: [m.page_fields(shot) for shot in (
+        s, "- textbox " + s, '- textbox "%s" [active] [ref=e1]: x' % s, "- iframe [ref=e1]" + s)],
+    "flowreplay._secret_name": lambda m, s: m._secret_name(s),
+    "flowreplay._field_name": lambda m, s: m._field_name([{"by": "label", "text": s}, {"by": "first"}]),
     "flowreplay._password_fill": lambda m, s: m._password_fill({"do": "fill", "target": [{"name": s, "text": s}], "text": s}),
     "flowreplay.segment": lambda m, s: m.segment(captured(s)),
-    "flowreplay.build": lambda m, s: m.build(captured(s), test_report(s), {"login": s}, slot={"url": s, "api": "http://" + s}),
+    "flowreplay._own_test": lambda m, s: [m.segment(recs) for recs in filmless(s)],
+    "flowreplay.build": lambda m, s: [m.build(recs, test_report(s), {"login": s}, slot={"url": s, "api": "http://" + s})
+                                      for recs in [captured(s)] + filmless(s)],
     "flowreplay.clean_setup": lambda m, s: m.clean_setup(test_report(s)["scenarios"][0]["setup"]),
     "flowreplay._valid_matcher": lambda m, s: m._valid_matcher({"regex": s, "flags": s}),
     "flowreplay.valid_action": lambda m, s: [m.valid_action(a) for a in (
@@ -560,7 +613,17 @@ READERS = {
     "flowcast.Hider": hider,
     "flowcast.may_hold_secret": lambda m, s: m.may_hold_secret(s),
     "flowcast.forced_cut": lambda m, s: m.forced_cut(s),
+    "flowcast.shown_command": lambda m, s: m.shown_command(["python3", "-c", s]),
+    "flowcast.hides": lambda m, s: m.hides(s),
+    "flowcast.env_marks": lambda m, s: m.env_marks({"NOTE": s, s[:60]: s}),
+    "flowcast.changed_env": lambda m, s: [m.changed_env({"PATH": s, "VIRTUAL_ENV": s, "NOTE": s}, marks)
+                                          for marks in ("", "NOTE=abc123;" + s)],
     "flowcast.traced": lambda m, s: m.traced(["bash", "-c", s]),
+    "flowcommands._words": lambda m, s: m._words(s),
+    "flowcommands.problem": lambda m, s: [m.problem(x, TMP, TMP) for x in commands_again(s)],
+    "flowcommands.ready": command_ready,
+    "flowscenarios.asks": lambda m, s: m.asks({"asks": {"service": s, "sign_in": s, "secret": s, "details": [
+        {"id": s, "label": s}, {"id": "d1", "label": s}]}}),
     "flowscenarios.person_skipped": lambda m, s: m.person_skipped({"result": "needs-you", "note": s, "by": s}),
     "flowscenarios.hide_secrets": lambda m, s: m.hide_secrets(s),
     "flowscenarios.cases": lambda m, s: m.cases({"id": "T1", "name": s, "did": s, "saw": s, "result": "pass", "checks": [
@@ -637,6 +700,9 @@ EXEMPT = {
     "flowcast.end_group": NO_TEXT + "it waits for a process group to go, at most a set time",
     "flowcast.base_checkout": NO_TEXT + "its names are Flow's own (a commit, a repository's folder)",
     "flowcast.next_name": NO_TEXT + "it counts up to the first free name in the card's folder",
+    "flowcommands.Session._wait": "waits on the command it runs, until that ends or the person stops it",
+    "flowcommands.Session.linger": "holds the terminal open until the person takes it over or closes it",
+    "flowcommands.plan_main": "the demo's and the tests' plan: it waits for a file they name",
     "flowscenarios._before_of": NO_TEXT + "it matches an id Flow gave (B1) in full",
     "flowscenarios.draft_input": "builds the draft pass's input from the card's own lists; the person's words are cut to length first",
     "flowscenarios.store_draft": NO_TEXT + "it numbers a case the draft pass returned, already parsed",

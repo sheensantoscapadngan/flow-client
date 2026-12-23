@@ -1,5 +1,5 @@
 // A Behaviour page with many command runs and API calls opens at once: at rest each is plain text. A run is its prompt
-// lines and Play, with no terminal, no recording read and no font waited on until it is played; a call is its one line,
+// lines and Watch, with no terminal, no recording read and no font waited on until it is played; a call is its one line,
 // its bodies formatted only once it is opened. Rendered at rest, neither draws its terminal or its bodies, and the
 // terminal library is never even constructed.
 import { createElement } from 'react'
@@ -24,7 +24,7 @@ const words = (html: string) => html.replace(/<[^>]+>/g, '\n').split('\n').map((
 
 const cmd = (command: string, exit: number) => ({ command, cast: { src: `test-casts/${exit}.cast`, exit, duration: 0.5, cut: null }, text: null, exit, duration: 0.5, cut: null })
 const run: TerminalRun = {
-  key: 'k', beforeLabel: 'Before', captions: [],
+  key: 'k', beforeLabel: 'Before', captions: [], scenario: null,
   after: [cmd('./bin/shop orders export --format json', 0), cmd('./bin/shop orders count', 0)],
   before: [cmd('./bin/shop orders export --format json', 2), cmd('./bin/shop orders count', 0)]
 }
@@ -35,10 +35,10 @@ const call = {
 }
 
 describe('a command run at rest', () => {
-  it('is its prompt lines, Play and the facts, as plain text: no terminal is drawn', () => {
+  it('is its prompt lines, Watch and the facts, as plain text: no terminal is drawn', () => {
     const html = renderToStaticMarkup(createElement(TerminalRunView, { task: 'shop-cli', run, size: 'full' }))
-    expect(words(html)).toEqual(['Before', 'After', 'Play', '$', './bin/shop orders export --format json', '$', './bin/shop orders count', '2 commands · each exited 0 · 1.0 s'])
-    expect(html).toContain('aria-label="Play the commands"')
+    expect(words(html)).toEqual(['Before', 'After', 'Watch', '$', './bin/shop orders export --format json', '$', './bin/shop orders count', '2 commands · each exited 0 · 1.0 s'])
+    expect(html).toContain('aria-label="Watch the recording of the commands"')
     expect(html).toContain('data-state="rest"')
     expect(html).not.toContain('terminal-screen')
     expect(made.terms).toBe(0)

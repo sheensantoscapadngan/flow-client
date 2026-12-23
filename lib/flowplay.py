@@ -1,10 +1,13 @@
-"""Replaying a browser test in Flow's browser (app/docs/design.md section 41; shapes: app/docs/shapes-replay.md).
+"""Replaying a test (app/docs/design.md section 41; shapes: app/docs/shapes-replay.md).
 
-A test pass records each browser test as steps (lib/flowreplay.py, test-replays/<ID>.json). A replay plays one again in
-Flow's own browser, live, so the person can watch it and take over where it is. The browser part is lib/flowplay.js, a
-small Node script that drives the browser over CDP with the Playwright the pinned Playwright MCP brings, and only ever
-takes the recording's validated actions, never code. This module holds the rest, with no process of its own:
+A test pass records what a browser test did as steps (lib/flowreplay.py, test-replays/<ID>.json) and each command a test
+ran (lib/flowcast.py, test-casts/). A replay plays a test again, live, so the person can watch it and take over where it
+is: its page steps in Flow's own browser, its commands in a real terminal (lib/flowcommands.py), in the order they ran.
+The browser part is lib/flowplay.js, a small Node script that drives the browser over CDP with the Playwright the pinned
+Playwright MCP brings, and only ever takes the recording's validated actions, never code. This module holds the rest,
+with no process of its own:
 
+- what a test's replay plays, from everything recorded of it, or why it can't be (recording);
 - the values made new for each replay (`fresh`) and put everywhere the recorded ones were, and the recorded addresses
   moved to where the app runs now (prepare);
 - the recorded setup requests, sent again (run_setup);
@@ -26,7 +29,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import flowcommands
 import flowpid
+from flowcommands import NO_COMMANDS
 
 VERSION = 1
 # The outcome of each test's last replay, in the task folder: replays/<ID>.json.
@@ -288,7 +293,8 @@ def origin(url):
 def prepare(recording, app=None, api=None, rng=random):
     """(recording, {label: new value}): the recording as this replay plays it. Each fresh value is made new and put
     everywhere the recorded one is (start, lead-in, steps, setup), and the addresses the recording ran on (its `app`
-    and `api`) are moved to where the app runs now."""
+    and `api`) are moved to where the app runs now. A step that is a command keeps it as it was recorded, with `swap`,
+    what changes in it: its own recording says where the app ran."""
     values, made = {}, {}
     for v in recording.get("fresh") or []:
         new = fresh_value(v["value"], rng)
@@ -299,7 +305,16 @@ def prepare(recording, app=None, api=None, rng=random):
         old, new = origin(recording.get(key)), origin(now)
         return dict(values, **({old: new} if old and new and old != new else {}))
     # The browser's addresses are the app's; the setup's, the API's (the two can share one address).
-    played = substitute({k: recording[k] for k in ("start", "lead_in", "steps") if k in recording}, moved("app", app))
+    played = substitute({k: recording[k] for k in ("start", "lead_in", "steps", "place") if k in recording},
+                        moved("app", app))
+
+    def command(step):
+        run = step["command"].get("run") or {}
+        now = ((origin(run.get(k)), origin(v)) for k, v in (("app", app), ("api", api)))
+        return dict(step, swap=dict(values, **{old: new for old, new in now if old and new and old != new}))
+    if "steps" in played:
+        played["steps"] = [command(was) if "command" in was else step
+                           for step, was in zip(played["steps"], recording["steps"])]
     if "setup" in recording:
         played["setup"] = substitute(recording["setup"], moved("api", api))
     return dict(recording, **played), made
@@ -396,12 +411,17 @@ def run_setup(requests, api, login=None, timeout=REQUEST_TIMEOUT_S, opener=None)
 
 # ------------------------------------------------------------------------------------------------ the player
 
-def player_plan(recording, endpoint, task_dir, secrets, pace=PACE_S):
+def player_plan(recording, endpoint, task_dir, secrets, pace=PACE_S, first=1, of=None, tab=None):
     """What lib/flowplay.js plays: the browser's debugging address, the start page, the lead-in and the steps (the
     recording's validated actions), the folder an upload's files are in, the secrets an action names (`secret`) and
-    the pace. Written to a file only this user can read, which the player reads once and Flow then removes."""
-    return {"endpoint": endpoint, "start": recording.get("start"), "lead_in": recording.get("lead_in") or [],
-            "steps": recording.get("steps") or [], "files": str(task_dir),
+    the pace. Its steps are the test's `first` and on, `of` them in all. `tab`: it goes on in the tab the test's earlier
+    steps left, with no start or lead-in of its own. Written to a file only this user can read, which the player reads
+    once and Flow then removes."""
+    steps = recording.get("steps") or []
+    return {"endpoint": endpoint, "start": None if tab else recording.get("start"),
+            "lead_in": [] if tab else recording.get("lead_in") or [], "tab": tab, "first": first,
+            "of": len(steps) if of is None else of, "steps": steps,
+            "place": None if tab or steps else recording.get("place"), "files": str(task_dir),
             "secrets": {k: v for k, v in (secrets or {}).items() if v}, "pace_ms": int(round(pace * 1000)),
             "action_timeout_ms": ACTION_TIMEOUT_S * 1000, "navigation_timeout_ms": NAVIGATION_TIMEOUT_S * 1000,
             "settle_ms": SETTLE_MS}
@@ -450,12 +470,14 @@ def state_path(task_dir, sid):
 
 def save_state(task_dir, sid, data, ran=None):
     """Keeps a test's replay state (replays/<ID>.json): what it is doing now, or how it ended. A replay that couldn't
-    do a step also leaves its call-out (broke-<ID>.json, see callout), which a later replay that stops or is taken
-    over leaves as it is; one that plays every step takes it away (the recording matches the app again). `ran`: when
+    do a step in the page also leaves its call-out (broke-<ID>.json, see callout), which a later replay that stops or is
+    taken over leaves as it is; one that plays every step takes it away (the recording matches the app again). A command
+    that ended differently (`at` "command") leaves none: how a command ends hangs on what the earlier runs of it left
+    behind as much as on the change, so it is said on the replay and nowhere else. `ran`: when
     the test's last result came as the replay broke (bin/flow `scenario_ran`), so a later one is told from it
     exactly."""
     _write(state_path(task_dir, sid), dict(data, replay=VERSION, id=sid))
-    if data.get("state") == "broke":
+    if data.get("state") == "broke" and data.get("at") != "command":
         _write(callout_path(task_dir, sid), {
             "replay": VERSION, "id": sid, "recording": data.get("recording"), "run": data.get("run"),
             "at": data.get("ended") or data.get("started"), "step": data.get("step") or 0, "of": data.get("of") or 0,
@@ -531,7 +553,7 @@ def valid_state(data):
     for k in ("step", "of"):
         if k in data and not (isinstance(data[k], int) and not isinstance(data[k], bool) and data[k] >= 0):
             return False
-    for k in ("ended", "name", "reason", "code", "message", "set_up", "setting_up", "tab", "run"):
+    for k in ("ended", "name", "reason", "code", "message", "set_up", "setting_up", "tab", "run", "at", "differs", "after"):
         if k in data and data[k] is not None and not isinstance(data[k], str):
             return False
     return True
@@ -560,6 +582,41 @@ def load_states(task_dir):
     return out
 
 
+def in_terminal(task_dir):
+    """(scenario id, state) of the card's replay in a terminal whose process runs now: it plays (`playing`), it ended and
+    the terminal is still open, or the person took it over (`taken_over`: the process is their shell). None when there
+    is none; the newest when a window left more than one."""
+    live = [(s["started"], k, s) for k, s in load_states(task_dir).items()
+            if s.get("terminal") and _alive(s.get("pid")) and _locked(terminal_lock(task_dir, k))]
+    return max(live, key=lambda x: x[:2])[1:] if live else None
+
+
+def terminal_lock(task_dir, sid):
+    return Path(task_dir) / FOLDER / ("terminal-%s.lock" % sid)
+
+
+def lock_terminal(task_dir, sid):
+    """Holds the lock a replay in a terminal keeps for as long as its process lives, as itself or as the person's shell
+    (Session.shell passes it on): a process id alone may since be another program's, which must never be signalled.
+    Returns the open file."""
+    path = terminal_lock(task_dir, sid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(str(path), "w")
+    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return f
+
+
+def _locked(path):
+    try:
+        with open(str(path)) as f:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def last_ended(task_dir, sid=None):
     """(scenario id, state) of the card's replay that ended last (test `sid`'s, when given) and left its page in a tab
     of Flow's browser (`tab`): what the person takes over once a replay has ended. None when there is none."""
@@ -573,19 +630,23 @@ def last_ended(task_dir, sid=None):
     return k, s
 
 
-# Why a test has no recording to replay (lib/flowreasons.json): Flow didn't keep the steps of a browser test, or it
-# isn't one.
+# Why a test has no recording to replay (lib/flowreasons.json): Flow didn't keep the steps of a browser test, or the
+# commands of one that ran some (lib/flowcommands.py NO_COMMANDS), the test only sends requests, or Flow hasn't run it.
 NOT_KEPT = "cant_replay.not_kept"
+REQUESTS = "cant_replay.requests"
+NOT_RUN = "cant_replay.not_run"
+# One whose commands can be replayed, asked for where there is no terminal to run them in.
 NOT_BROWSER = "cant_replay.not_browser"
 
 
 def no_recording(task_dir, sc, reg=None):
-    """Why test `sc` (its entry in the card's record, or its id) has no recording to replay, as a cant_replay code. A
-    browser test, one whose last result has a video (lib/flowscenarios.py video, with the card's registry `reg`) or
-    that ran through the app's pages (`via` "ui"), is one whose steps Flow didn't keep (NOT_KEPT): tested by a Flow
-    from before recordings, or last by a pass that keeps none (in a terminal, the hand-off of a step, verify mode),
-    whose result took the recordings of earlier passes with it (bin/flow land_test_media). Any other isn't a browser
-    test (NOT_BROWSER)."""
+    """Why test `sc` (its entry in the card's record, or its id) has no recording to replay, as a cant_replay code:
+    every test has one, so none is ever left without a word. A browser test, one whose last result has a video
+    (lib/flowscenarios.py video, with the card's registry `reg`) or that ran through the app's pages (`via` "ui"), is
+    one whose steps Flow didn't keep (NOT_KEPT): tested by a Flow from before recordings, or last by a pass that keeps
+    none (in a terminal, the hand-off of a step, verify mode), whose result took the recordings of earlier passes with
+    it (bin/flow land_test_media). One Flow has not run (no result yet, or it waits on something) is NOT_RUN; one that
+    sent requests, REQUESTS; one that ran commands, NO_COMMANDS; any other is NOT_KEPT too: Flow has nothing of how it ran."""
     import flowproof
     import flowscenarios
 
@@ -594,66 +655,163 @@ def no_recording(task_dir, sc, reg=None):
     sid = str(sc.get("id"))
     if flowscenarios.video(task_dir, sid, reg if reg is not None else flowscenarios.registry(task_dir)):
         return NOT_KEPT
-    return NOT_KEPT if sc.get("via") == "ui" and sc.get("result") in ("pass", "fail") else NOT_BROWSER
+    if sc.get("result") not in ("pass", "fail"):
+        return NOT_RUN
+    if sc.get("via") == "ui":
+        return NOT_KEPT
+    kinds = {x.get("kind") or ("cli" if "cast" in x else "http") for x in sc.get("exchanges") or []
+             if isinstance(x, dict)}
+    if "cli" in kinds or sc.get("via") in ("cli", "suite"):
+        return NO_COMMANDS
+    return REQUESTS if "http" in kinds or sc.get("via") == "api" else NOT_KEPT
 
 
-def view(task_dir, recordings, folder, task, offered=True, why_not=None):
+def scenario_of(record, sid):
+    return next((x for x in record.get("scenarios") or [] if str(x.get("id")) == sid), None)
+
+
+def recording(task_dir, sid, recordings, record, worktree, terminal=True, page=True, reg=None):
+    """What a replay of test `sid` plays, from everything recorded of it, or a cant_replay code (a string) of why it
+    can't be replayed. A recording is lib/flowreplay.py's (`recordings`), with the test's commands among its steps, each
+    {name, command: lib/flowcommands.py steps()'s} where a page step is {name, actions}, in the order they ran: `times`
+    (when each page step began) against when each command did; without it, the page's steps first. `record` is the card's
+    (lib/flowproof.py read). `terminal` False: there is no terminal to run commands in (an app from before them, a
+    replay started without one), so only the page is played; `page` False: no browser. Where one part of a test can't be
+    replayed and the other can, the other is, with `left_out`: {part: page | commands, reason}."""
+    sc = scenario_of(record, sid)
+    rec = recordings.load(Path(task_dir) / recordings.FOLDER / ("%s.json" % sid))
+    commands = flowcommands.steps(task_dir, sc) if sc else []
+    why = {"page": None if rec is None or rec["replayable"] else rec["reason"],
+           "commands": flowcommands.why_not(commands, task_dir, worktree) if commands else None}
+    if commands and why["page"] == recordings.WHY_NO_STEPS:
+        why["page"] = rec = None  # it only looked at a page: there is nothing to leave out
+    if rec is not None and rec["replayable"] and commands and not page:
+        why["page"] = "cant_replay.no_browser"
+    play_page = rec is not None and why["page"] is None
+    play_commands = bool(commands) and why["commands"] is None and terminal
+    if not play_page and not play_commands:
+        if why["page"] or (terminal and why["commands"]):
+            return why["page"] or why["commands"]
+        return NOT_BROWSER if commands else no_recording(task_dir, sc or sid, reg)
+    if not play_commands:
+        return dict(rec, **({"left_out": {"part": "commands", "reason": why["commands"]}} if terminal and
+                            why["commands"] else {}))
+    if play_page:
+        times = rec.get("times")
+        timed = isinstance(times, list) and len(times) == len(rec["steps"]) \
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in times)
+        steps = [(times[i] if timed else 0, s) for i, s in enumerate(rec["steps"])]
+        out = dict(rec)
+    else:
+        steps = []
+        out = {"replay": VERSION, "id": sid, "name": " ".join(str(sc.get("name") or "").split()) or "This test",
+               "recorded": flowcommands.key(commands), "replayable": True, "start": None, "lead_in": []}
+        for k, v in (("setup", recordings.clean_setup(sc.get("setup"))), ("needs", recordings.clean_needs(sc.get("needs")))):
+            if v:
+                out[k] = v
+        if why["page"]:
+            out["left_out"] = {"part": "page", "reason": why["page"]}
+    steps += [(c["at"], {"name": c["name"], "command": c}) for c in commands]
+    out["steps"] = [s for _, s in sorted(steps, key=lambda x: x[0])]
+    out["fresh"] = fresh_of(record, out)
+    return out
+
+
+def fresh_of(record, rec):
+    """The card's values made new for each replay (`fresh` in the report's `values`) that this recording uses anywhere."""
+    used = json.dumps([rec.get(k) for k in ("start", "lead_in", "steps", "setup", "needs")], ensure_ascii=False)
+    found = {v["value"]: v for v in rec.get("fresh") or []}
+    for v in record.get("values") or []:
+        if isinstance(v, dict) and v.get("fresh") is True and isinstance(v.get("label"), str) \
+                and isinstance(v.get("value"), str) and v["value"].strip() and json.dumps(v["value"])[1:-1] in used:
+            found.setdefault(v["value"], {"label": v["label"], "value": v["value"]})
+    return list(found.values())
+
+
+def parts(rec):
+    """A recording's steps in the stretches it plays them in: [{kind: page | commands, first (its first step's number),
+    steps}]. A page it only looks at (a start, no page steps) is a stretch of its own, first."""
+    out = []
+    if rec.get("start") and not any("actions" in s for s in rec["steps"]):
+        out.append({"kind": "page", "first": 1, "steps": []})
+    for n, s in enumerate(rec["steps"], 1):
+        kind = "commands" if "command" in s else "page"
+        if not out or out[-1]["kind"] != kind:
+            out.append({"kind": kind, "first": n, "steps": []})
+        out[-1]["steps"].append(s)
+    return out
+
+
+def view(task_dir, recordings, folder, task, offered=True, why_not=None, terminal=False):
     """What the app shows of a card's replays (GET /api/tasks/<t>/replay, `flow replay --status --json`):
-    {offered, why_not, reason, now, tests}. `tests`: each browser test of the card, {name, replayable, steps?, reason?,
-    why?, last?}: one Flow can replay with its `steps`, one it can't with its `reason` ({code, fields}, a cant_replay
-    code of lib/flowreasons.json) and `why`, those words (what an app from before the codes shows); `last`, its last
-    replay's state (its `code`, why it ended where that has words of its own, as {code, fields}). A browser test
-    with no recording Flow can read is one whose steps Flow didn't keep (no_recording). `now`: the replay in Flow's
-    browser when it is this card's ({state: playing | yours, scenario, name, step?, of?, setting_up?, tab?}; `tab`,
-    the browser tab it plays in, once it has one, so the app shows that tab), else null. Where this machine's Flow
-    can't replay at all (`offered` false), `why_not` is the code of why, and the answer's `reason` that code,
-    `why_not` its words. `recordings` is lib/flowreplay.py."""
+    {offered, why_not, reason, every, now, tests}. `tests`: every test of the card (`every` true says so: an engine
+    without it lists browser tests only), {name, replayable, steps?, commands?, left_out?, reason?, why?, last?}: one
+    Flow can replay with its `steps`, and where some of them are commands `commands`, for each step its command or null;
+    one it can't with its `reason` ({code, fields}, a cant_replay code of lib/flowreasons.json) and `why`, those words
+    (what an app from before the codes shows); `left_out`, {part: page | commands, reason} for the part of the test that
+    isn't played; `last`, its last replay's state (its `code`, why it ended where that has words of its own, as {code,
+    fields}). A test with no recording says why (no_recording). `terminal`: the asker can open a terminal for a test that
+    runs commands (an older app can't, and is told such a test can't be replayed). `now`: the replay that goes on when it
+    is this card's, in Flow's browser or a terminal ({state: playing | yours, scenario, name, step?, of?, setting_up?,
+    waits?, tab?}; `tab`, the browser tab it plays in, once it has one, so the app shows that tab), else null. Where this
+    machine's Flow has no browser to replay in (`offered` false), `why_not` is the code of why, and the answer's
+    `reason` that code, `why_not` its words. `recordings` is lib/flowreplay.py."""
     import flowproof
     import flowreasons
     import flowscenarios
 
-    def cant(name, code):
-        return {"name": name, "replayable": False, "reason": flowreasons.public(code),
-                "why": flowreasons.words(code)}
-
+    record, reg = flowproof.read(task_dir), flowscenarios.registry(task_dir)
+    worktree = (_read(Path(task_dir) / "state.json") or {}).get("worktree") or ""
+    names = {f.stem: rec["name"] for f in sorted((Path(task_dir) / recordings.FOLDER).glob("*.json"))
+             for rec in [recordings.load(f)] if rec}
+    for sc in record.get("scenarios") or []:
+        name = " ".join(str(sc.get("name") or "").split())
+        if name and SCENARIO_ID.match(str(sc["id"])):
+            names.setdefault(str(sc["id"]), name)
     tests = {}
-    for f in sorted((Path(task_dir) / recordings.FOLDER).glob("*.json")):
-        rec = recordings.load(f)
-        if not rec:
-            continue
-        one = {"name": rec["name"], "replayable": True, "steps": [s["name"] for s in rec["steps"]]} \
-            if rec["replayable"] else cant(rec["name"], rec["reason"])
-        last = load_state(task_dir, rec["id"])
+    for sid, name in names.items():
+        rec = recording(task_dir, sid, recordings, record, worktree, terminal=terminal, page=offered, reg=reg)
+        if isinstance(rec, str):
+            one = {"name": name, "replayable": False, "reason": flowreasons.public(rec), "why": flowreasons.words(rec)}
+        else:
+            one = {"name": name, "replayable": True, "steps": [s["name"] for s in rec["steps"]]}
+            if any("command" in s for s in rec["steps"]):
+                one["commands"] = [s["command"]["command"] if "command" in s else None for s in rec["steps"]]
+                one["page"] = any(p["kind"] == "page" for p in parts(rec))
+            if rec.get("left_out"):
+                one["left_out"] = dict(rec["left_out"], reason=flowreasons.public(rec["left_out"]["reason"]))
+        last = load_state(task_dir, sid)
         if last:
             one["last"] = {k: v for k, v in last.items() if k not in ("replay", "pid", "code")}
             # Why it ended, as a code the app has words for (cant_replay.app_not_started), sent as reasons are.
             if flowreasons.is_known(last.get("code")):
                 one["last"]["code"] = flowreasons.public(last["code"])
             # A replay of an earlier recording of the test (the test ran again since) is not this one's.
-            one["last"]["current"] = last.get("recording") == rec["recorded"]
-        tests[rec["id"]] = one
-    reg = flowscenarios.registry(task_dir)
-    for sc in flowproof.scenarios(task_dir):
-        sid, name = str(sc["id"]), " ".join(str(sc.get("name") or "").split())
-        if sid not in tests and name and SCENARIO_ID.match(sid) and no_recording(task_dir, sc, reg) == NOT_KEPT:
-            tests[sid] = cant(name, NOT_KEPT)
+            one["last"]["current"] = isinstance(rec, dict) and last.get("recording") == rec["recorded"]
+        tests[sid] = one
     now = held(folder) if folder else None
     if now and now.get("task") == task:
         state = load_state(task_dir, now["scenario"]) or {}
-        playing = now["state"] == "playing"
         now = {"state": now["state"], "scenario": now["scenario"], "name": now.get("name"),
-               **{k: state[k] for k in ("step", "of", "setting_up") if k in state and playing},
                **({"tab": now["tab"]} if now.get("tab") else {})}
     else:
-        now = None
+        sid, state = in_terminal(task_dir) or (None, {})
+        now = {"state": "playing" if state["state"] == "playing" else "yours", "scenario": sid,
+               "name": (tests.get(sid) or {}).get("name")} if state.get("state") in ("playing", "taken_over") else None
+    if now and now["state"] == "playing":
+        now.update({k: state[k] for k in ("step", "of", "setting_up", "waits") if state.get(k) is not None})
     return {"offered": bool(offered), "why_not": None if offered else flowreasons.terminal(why_not),
-            "reason": None if offered else flowreasons.public(why_not), "now": now, "tests": tests}
+            "reason": None if offered else flowreasons.public(why_not), "every": True, "now": now, "tests": tests}
 
 
-def ended_message(why, name=None, step=None, of=None, reason=None):
-    """How a replay ended, in one plain sentence (the event's `message`, the state's)."""
+def ended_message(why, name=None, step=None, of=None, reason=None, differs=None, after=None):
+    """How a replay ended, in one plain sentence (the event's `message`, the state's), and what went otherwise than when
+    the test ran (`differs`). `after`: how it had ended when the person took it over, None while it played."""
     if why == "done":
-        return "The replay played every step."
+        return "%s%s" % ("The replay played every step." if of != 0 else "The replay opened the page this test looked at.",
+                         " " + differs if differs else "")
+    if why == "taken_over" and (of == 0 or after):
+        return "You took over."
     if why == "taken_over":
         return "You took over at step %d of %d." % (step, of) if step and of else "You took over before the first step."
     if why == "stopped":

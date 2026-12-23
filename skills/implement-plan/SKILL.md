@@ -264,8 +264,11 @@ the browser URL and the API URL. The slot is the one the user runs this worktree
 testing in it by hand at the same time, so flow does not reset it, and you reset it only when a scenario
 needs a fresh one (see `needs-you` below). When there is no
 stack, no app runs: the pass runs the project's own tests instead ("No stack: the project's own tests" under
-Mode: test), and the slot, browser, screenshot and video rules below do not apply.
+Mode: test), and what the rules below say of the slot does not apply.
 
+- **Check what a person could repeat**: a command as they would type it, a request, or a page opened with the
+  browser's own tools, one at a time, as the rules below say. Never a script of your own with the checking inside: it
+  leaves nothing to watch or step through. A script may set things up, make data, or be a client nothing else can be.
 - Create the data each scenario needs through the API instead of relying on what earlier runs or the
   user left behind. Give what you create names that mark it as yours (for example a `flow-test-`
   prefix), and leave everything else alone.
@@ -347,16 +350,19 @@ Mode: test), and the slot, browser, screenshot and video rules below do not appl
   (`./bin/shop`, `node bin/shop.js`, `python -m shop`), never one installed on the PATH, which is the same program
   both times. When it must be built first, build it in `flow rec --base-dir` the way the project builds it. When the
   base branch can't run it, say why in the scenario's `note`.
-- **Replayable steps** (test mode). Flow records each UI scenario's browser actions from your tool calls, so
-  the person can replay the test later in Flow's browser and take over from any point: the actions between
-  `browser_start_video` and `browser_stop_video` are its steps, and the browser actions before it (since
-  the last video) its lead-in, such as the sign-in. Right before each step you will list in the scenario's
-  `steps`, call Flow's `step_started` with the scenario's id and the step's name as you will write it there.
-  Drive the page with the browser's own actions (open an address, click, type, choose, press a key, upload
-  a file from the task folder, wait for text); a page script during the video that does more than read the
-  timings below, a dialog you answer, going back, or switching tabs makes the test one Flow can't replay
-  (it still counts as tested). Type only the passwords of the accounts you list in `logins` or of the login
-  file; Flow never keeps the login file's password in a recording.
+- **Replayable steps** (test mode). Flow records each UI scenario's browser actions from your tool calls,
+  so the person can replay the test later in Flow's browser and take over from any point: the actions
+  between `browser_start_video` and `browser_stop_video` (with no video, between `scenario_started` and
+  `scenario_result`) are its steps, and the browser actions before it (since the last scenario's) its
+  lead-in, such as the sign-in. Right before each step you will list in the scenario's `steps`, call
+  Flow's `step_started` with the scenario's id and the step's name as you will write it there. Drive the
+  page with the browser's own actions (open an address, click, type, choose, press a key, upload a file
+  from the task folder, wait for text); a page script during the scenario that does more than read the
+  timings below or scroll to what you check, a dialog you answer, going back, or switching tabs makes the
+  test one Flow can't replay (it still counts as tested). Type only the passwords of the accounts you list
+  in `logins` or of the login file; Flow never keeps the login file's password in a recording. Type text into
+  its field (`browser_type`), not key by key; when moving by key is what you test, take a `browser_snapshot`
+  after Tab and before typing, so Flow can tell the field isn't a secret one and keeps the text.
 - **Timings and states** (test mode). The Behaviour page shows the reviewer how long each step took and the
   states the test met from what you record here, so for each scenario record:
   - `steps`: each step a user or client waits on, in order, as `{"name", "ms"}`: the name the way a
@@ -817,7 +823,8 @@ The person's own `flow test` and **Test everything again** always run every scen
 
 When your prompt says there is no stack (`- No stack: ...`), no app runs for this change, and the project's own
 tests are the evidence. This holds for a PR under review too: with no running app, step 3's rule against suites
-gives way. There is no browser, and no screenshots or videos.
+gives way. The browser is for a scenario about a page: one the project serves itself (its docs, a static site, its
+dev server) or a public one the change is about. A pass without one never opens it.
 
 1. **Find how the project runs its tests.** Your prompt lists the commands flow found in its manifests. Check
    them against the CI workflows, the README or CONTRIBUTING, and `tox.ini`, `noxfile.py` or the Makefile: the
@@ -834,20 +841,24 @@ gives way. There is no browser, and no screenshots or videos.
 4. **Failures that are not the change's.** Run each failing test again on the base commit, in its own copy
    (`git -C <worktree> archive <base commit> | tar -x -C <tools>/base`, installed the same way). A test that fails
    the same way there predates the change: name it, and do not count it against the change.
-5. **Map the results to the scenarios** you built in step 1. For each, find the tests that exercise it: the tests
-   the change adds or edits first, then those that call the changed code on the scenario's path. A covered
-   scenario is `via: suite`, with `did` naming the tests, `actual` what they showed (`4 passed`, or the failing
-   assertion), `seen` what that means for the scenario in plain words ("An order that missed its check is tried
-   again within 10 seconds, in each of the four cases"), never only a count, and their result. When no test covers a scenario but a short one could (a call through the public
-   API with the scenario's input), write it in the copy, run it, and report what it showed. Otherwise the scenario
-   is `needs-you`: its note says no test covers it and there is no app here to run, then gives the person the step
-   to see it themselves (the command or call to make, or where to try it, and what to check). The whole suite
-   passing never passes a scenario on its own.
+5. **Show each scenario** you built in step 1. One about a command or a page is checked as itself, never through a
+   test: run the command in the copy (`via: cli`), open the page (`via: ui`). Serve a page of the project's from the
+   copy, on `127.0.0.1` and a free port; stop it when you are done, and say in the scenario's `needs` how to start it
+   again, port and all, so a replay can. For any other, find the tests that exercise it: the tests the change adds or
+   edits first, then those that call the changed code on the scenario's path; run those through `flow rec` and name
+   the recording in `exchanges`. A covered scenario is `via: suite`, with `did` naming the tests, `actual` what they
+   showed (`4 passed`, or the failing assertion), `seen` what that means for the scenario in plain words ("An order
+   that missed its check is tried again within 10 seconds, in each of the four cases"), never only a count, and their
+   result. When no test covers a scenario but a short one could (a call through the public API with the scenario's
+   input), add it to the project's tests in the copy, run it the same way, and report what it showed. Otherwise the
+   scenario is `needs-you`: its note says no test covers it and there is no app here to run, then gives the person
+   the step to see it themselves (the command or call to make, or where to try it, and what to check). The whole
+   suite passing never passes a scenario on its own.
 6. **Record the run itself** as one more scenario, the next X id, named "the project's tests": `did` is the
    command, `actual` the counts (passed, failed, skipped), and it fails only for a failure that is the change's.
    Its note names the change's failures and those that predate it. When no scenario maps to a test, this one is
    the pass's evidence.
-7. Give `has_app` in the report (see test-report.md). `steps` and `states_seen` are empty lists.
+7. Give `has_app` in the report (see test-report.md).
 
 ## Mode: before
 
