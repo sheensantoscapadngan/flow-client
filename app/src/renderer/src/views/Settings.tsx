@@ -1,4 +1,4 @@
-// Settings (design.md section 34): one setup for every machine. Models (which AI runs each step) and Review lanes
+// Settings (design.md section 34): one setup for every machine. Models (which AI does what) and Review lanes
 // (which reviews run on a change, for every repository or one, and lanes of one's own); Testing (whether Flow sets up a
 // blocked test by itself, design.md section 19); then Notifications (this computer's own,
 // components/Notifications.tsx); then Troubleshooting (Flow's own
@@ -312,7 +312,7 @@ function useSetUpHere(): (() => void) | undefined {
   return can && open ? () => void flow().setup.state(true).catch(() => null).then(() => open(THIS_MAC)) : undefined
 }
 
-/** The Second look on This Mac (shared/models.ts secondLook), for the lanes that run on it, and its Set up: the tool
+/** The second look on This Mac (shared/models.ts secondLook), for the lanes that run on it, and its Set up: the tool
  * it needs joins the ones used here, then This Mac's setup opens. Said at once; what failed says why. */
 function useSecondLook() {
   const view = useResource(models, THIS_MAC, { every: null, arg: undefined }).value
@@ -333,10 +333,16 @@ function useSecondLook() {
   return { ...look, title: AI_TOOLS.find((t) => t.id === tool)?.title ?? null, setUp, ...state }
 }
 
-/** Where a lane runs that runs on the Second look, in words: the tool, or that it needs a second one. Its Set up is the
- * one under the presets (SkippedHere), never one per lane. */
-function SecondLookLine({ says }: { says: string }) {
+/** Where a lane runs that runs on the second look, in words: the model, that it needs a second tool, or that it is
+ * turned off under Models (a lane of one's own then runs on the main reviewer). Its Set up is the one under the
+ * presets (SkippedHere), never one per lane. */
+function SecondLookLine({ says, own }: { says: string; own: boolean }) {
   const look = useSecondLook()
+  if (look.off) return (
+    <span className="text-[12px] text-muted" data-testid="lane-runs-on">
+      {own ? `The second look is off, under Models: runs on ${look.main ?? 'the main reviewer'}` : 'Turned off, under Models'}
+    </span>
+  )
   if (look.ready) return <span className="text-[12px] text-muted" data-testid="lane-runs-on">{says}{look.on ? `: ${look.on}` : ''}</span>
   return <span className="text-[12px] text-needs" data-testid="lane-needs-second">Needs a second AI tool: a review skips it until one is set up</span>
 }
@@ -384,7 +390,7 @@ function LaneItem({ lane, on, last, busy, onToggle, onEdit, onRemove }: {
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className={cn('font-medium', !on && 'text-muted')}>{lane.name}{lane.custom && <span className="ml-1.5 text-[12px] font-normal text-muted">Yours</span>}</span>
           <span className="line-clamp-2 text-[12px] text-muted">{lane.says}</span>
-          {lane.runs_on === 'second' && <SecondLookLine says="Runs on the Second look" />}
+          {lane.runs_on === 'second' && <SecondLookLine says="Runs on the second look" own={Boolean(lane.custom)} />}
         </span>
       </label>
       {onEdit && onRemove && (removing ? (
@@ -424,7 +430,7 @@ function LaneForm({ action, name: name0 = '', lookFor: look0 = '', runsOn: on0 =
       <textarea className={cn(FIELD, 'resize-y')} rows={3} value={look} maxLength={1000} aria-label="What it looks for"
         placeholder="What it should look for, e.g. Every new public endpoint has a rate limit, and a test that hits it."
         onChange={(e) => setLook(e.target.value)} data-testid="lane-look-for" />
-      {/* Where it runs: the main reviewer, with Flow's own lanes, or the Second look's other model. */}
+      {/* Where it runs: the main reviewer, with Flow's own lanes, or the second look's other model. */}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px]">
         <span className="text-muted">Runs on</span>
         <div className="segmented" role="radiogroup" aria-label="Runs on">
@@ -435,7 +441,7 @@ function LaneForm({ action, name: name0 = '', lookFor: look0 = '', runsOn: on0 =
         </div>
         {runsOn === 'main'
           ? <span className="min-w-0 text-muted" data-testid="lane-runs-on">{main ? `On ${main}, with Flow's own lanes` : "With Flow's own lanes"}</span>
-          : <SecondLookLine says="Another model than the main reviewer's" />}
+          : <SecondLookLine says="Another model than the main reviewer's" own />}
       </div>
       <div className="flex items-center gap-2">
         <Button variant="default" size="sm" loading={busy} disabled={!ready} onClick={keep} kbd="⌘↵" data-testid="lane-keep">{action}</Button>

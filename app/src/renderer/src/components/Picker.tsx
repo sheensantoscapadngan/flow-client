@@ -29,6 +29,7 @@ const LIST = 300
 const ROWS = 200
 
 export interface PickerSection {
+  /** Its heading; '' for none. */
   title: string
   items: PickerItem[]
   /** A line under the section's rows: why a list is short, an action to take. */
@@ -109,10 +110,13 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
     if (chosen !== null) list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [chosen])
 
+  // The search box has the keys from the frame it shows in, so the first letter or Esc is never lost.
+  useLayoutEffect(() => {
+    if (open) input.current?.focus()
+  }, [open])
   const show = () => {
     if (disabled) return
     setOpen(true)
-    requestAnimationFrame(() => input.current?.focus())
   }
   const pick = (key: string) => {
     onPick(key)
@@ -171,7 +175,7 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
           data-testid={`${testid}-list`}>
           {shown.map((s) => (s.rows.length || s.note ? (
             <div key={s.title} className="py-0.5" data-testid={`${testid}-section`} data-title={s.title}>
-              <div className="px-2 pt-1.5 pb-1 text-[11px] font-medium text-muted">{s.title}</div>
+              {s.title && <div className="px-2 pt-1.5 pb-1 text-[11px] font-medium text-muted">{s.title}</div>}
               {s.rows.map((it) => {
                 if (it.gone) return (
                   <div key={it.key} role="option" aria-disabled aria-selected={false} onMouseDown={(e) => e.preventDefault()}

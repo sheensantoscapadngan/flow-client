@@ -1,45 +1,54 @@
-// Which AI runs what on a machine (design.md section 33): the Models section of a machine's page, from
-// `flow models --json` there (GET /api/machine/models). The roles, their words and what "Use recommended" picks all
-// come from the engine's one table (lib/flowrunners.py ROLES); this file only turns them into what each row shows and
-// what a change sends back. The models to choose from come from each tool, asked by the engine (lib/flowmodels.py):
-// Flow keeps no list of its own, here or there. Pure, for the tests.
+// Which AI runs what on a machine (design.md section 33): the Models section of Settings, from `flow models --json`
+// there (GET /api/machine/models). Three groups (Does the work, Checks the work, Small jobs), each with its steps; the
+// groups, their words and what Flow picks all come from the engine's one table (lib/flowrunners.py ROLES); this file
+// only turns them into what each row shows and what a change sends back. The models to choose from come from each tool,
+// asked by the engine (lib/flowmodels.py): Flow keeps no list of its own, here or there. Pure, for the tests.
 
 export type ToolId = 'claude' | 'codex' | 'gemini'
 
-/** A role's setting: the tool, and its model and effort (null: the tool's own default). */
+/** A group's or a step's setting: the tool, and its model and effort (null: the tool's own default). */
 export interface ModelSpec {
   runner: ToolId
   model?: string | null
   effort?: string | null
 }
 
+/** The second look turned off, as the engine keeps it. */
+export const OFF = { runner: 'off' } as const
+
+/** What a change sets one to: a setting, null for back to what it follows, or off (the second look alone). */
+export type ModelChoice = ModelSpec | null | typeof OFF
+
+/** One group or one of its steps, as the engine gives it. */
 export interface ModelsRole {
   id: string
+  /** The group a step is in; null on a group's own row. Absent from an older engine, whose seven roles have none. */
+  group?: string | null
   label: string
   hint: string
-  tip: string
-  /** What this machine's settings say, or null for Flow's own choice. */
+  /** What this machine's settings say, or null: a step follows its group, a group is Flow's pick. */
   set: ModelSpec | null
-  /** What Flow runs today: `source` stage | role | follows | default | flow. Null only for the Second look where no
-   * tool other than Code review's is set up: its lane can't run there. */
+  /** What runs today: `source` stage | role (the step is set) | group (its group is) | flow. Null for the second look
+   * where it is off, or where no other model than the checker's is set up. */
   effective: (ModelSpec & { source: string }) | null
-  /** The Second look: another tool than Code review's, for Bugs, second look and lanes of one's own set to run there.
-   * Absent from an older engine, which has no such role. */
+  /** What it would run on with nothing set on it. Absent from an older engine. */
+  pick?: (ModelSpec & { source: string }) | null
+  /** The second look: one more look at bugs, by another model than the one that checks. `off`: turned off. */
   second?: boolean
-  /** What "Use recommended" sets, from the tools set up here; null when none is. */
-  recommended: ModelSpec | null
-  /** Per tool: what it can't do for this role's steps, in plain lines. */
+  off?: boolean
+  /** Per tool: what it can't do for these steps, in plain lines. */
   warnings: Partial<Record<ToolId, string[]>>
-  /** The role's last run, while it is still set as it was then: the exact model the tool reported (null when the
-   * tool reports none). Absent from an older engine. */
+  /** The last run, while it is still set as it was then: the exact model the tool reported (null when the tool
+   * reports none). */
   ran?: { runner: ToolId; asked?: string | null; model?: string | null } | null
   /** The person chose an exact model, and the tool now has another for that family: what to move to (`model`: the
    * family's moving name, or the model the tool says replaces it) and its name. */
   newer?: { model: string; name: string; resolves?: string | null } | null
 }
 
-/** On a card's stop (bin/flow model_stop_view): the run's tool refused the model a role is set to. `switch`: the
- * role's setting on its family's current model (the tool's moving name, or its own default), in `to`'s words. */
+/** On a card's stop (bin/flow model_stop_view): the run's tool refused the model set for a step or its group (`role`,
+ * `label`). `switch`: that one's setting on its family's current model (the tool's moving name, or its own default), in
+ * `to`'s words. */
 export interface RefusedModel {
   role: string
   label: string
@@ -92,131 +101,224 @@ export interface ModelsView {
   used_set?: boolean
 }
 
-/** The roles a Flow before this API level (lib/flowops.py API_LEVEL) doesn't have: it refuses a setting naming one. */
-export const ROLE_SINCE: Record<string, number> = { testing: 26, second_look: 28 }
+/** The seven roles a Flow before the groups (lib/flowops.py API_LEVEL 33) has, and since when: it refuses a setting
+ * naming anything else. */
+const GROUPS_SINCE = 33
+const OLD_ROLES: Record<string, number> = { default: 0, build: 0, testing: 26, plan_review: 0, code_review: 0, second_look: 28, writeups: 0 }
 
-/** The whole setting as this view has it, for another machine to take as it is: every role (null where Flow
- * chooses) and, when chosen here, the tools used. `api`: that machine's level, when known; the roles it doesn't have
- * yet are left out (its own steps for them keep running as they did there). */
+/** The whole setting as this view has it, for another machine to take as it is: every group and step (null where
+ * nothing is set) and, when chosen here, the tools used. `api`: that machine's level, when known. One from before the
+ * groups gets the same choice in the roles it has: there an unset plan review and unset write-ups follow the work, so
+ * they are given what they run on here. */
 export function wholeModels(view: ModelsView, api?: number | null): ModelsPatch {
-  const knows = (id: string) => typeof api !== 'number' || api >= (ROLE_SINCE[id] ?? 0)
+  const tools = view.used_set ? { tools: view.used } : {}
+  if (typeof api !== 'number' || api >= GROUPS_SINCE)
+    return { roles: Object.fromEntries(view.roles.map((r) => [r.id, r.off ? OFF : r.set])), ...tools }
+  const row = (id: string) => view.roles.find((r) => r.id === id)
+  const plain = (e: ModelSpec | null | undefined): ModelSpec | null => (e ? { runner: e.runner, model: e.model ?? null, effort: e.effort ?? null } : null)
+  const small = row('writeups')
+  const given: Record<string, ModelSpec | null> = {
+    code_review: row('review_lanes')?.set ?? row('code_review')?.set ?? null,
+    plan_review: row('plan_review')?.set ?? row('code_review')?.set ?? null,
+    writeups: small?.set ?? (row('default')?.set && small?.effective ? { ...plain(small.effective)!, effort: null } : null)
+  }
   return {
-    roles: Object.fromEntries(view.roles.filter((r) => knows(r.id)).map((r) => [r.id, r.set])),
-    ...(view.used_set ? { tools: view.used } : {})
+    roles: Object.fromEntries(Object.entries(OLD_ROLES).filter(([id, since]) => api >= since && row(id))
+      .map(([id]) => [id, id in given ? given[id] : row(id)!.set])),
+    ...tools
   }
 }
 
-/** A change from the page: roles to set (null puts one back to Flow's choice), and the tools used here. */
+/** A change from the page: groups and steps to set (null puts one back), and the tools used here. */
 export interface ModelsPatch {
-  roles?: Record<string, ModelSpec | null>
+  roles?: Record<string, ModelChoice>
   tools?: ToolId[]
 }
 
 export const ready = (t: ModelsTool | undefined) => Boolean(t?.installed && t?.signed_in)
 
-/** The tool picker's options: each tool, those not set up on the machine not choosable (said in the option). */
-export function toolOptions(view: ModelsView): { value: string; label: string; disabled: boolean }[] {
-  return view.tools.map((t) => ({ value: t.id, label: ready(t) ? t.title : `${t.title} (not set up)`, disabled: !ready(t) }))
-}
-
 const titleOf = (view: ModelsView, id: ToolId) => view.tools.find((t) => t.id === id)?.title ?? AI_TOOLS.find((t) => t.id === id)?.title ?? id
 
-/** Whether the Second look can run here (lib/flowrunners.py: a tool other than Code review's, installed and used),
- * the tool it runs on (`on`) and the main reviewer's (`main`, Code review's), in words; and when it can't, the tool
- * Set up offers: the first, in Flow's order, that isn't Code review's. Ready, with nothing to set up, where this Flow
- * has no Second look at all (an older one). Bugs, second look and lanes of one's own set to run there say
- * so in Settings' lane list. */
-export function secondLook(view: ModelsView | null | undefined): { ready: boolean; on: string | null; main: string | null; setUp: ToolId | null } {
+/** The second look here (lib/flowrunners.py: another model than the one that checks the code): whether it can run or was
+ * turned off (`off`), what it runs on (`on`) and the main reviewer (`main`), in words; and when it can't, the tool
+ * Set up offers: the first, in Flow's order, that isn't the main reviewer's. Ready, with nothing to set up, where this
+ * Flow has no second look at all (an older one). Bugs, second look and lanes of one's own set to run there say so in
+ * Settings' lane list. */
+export function secondLook(view: ModelsView | null | undefined): { ready: boolean; off: boolean; on: string | null; main: string | null; setUp: ToolId | null } {
   const row = view?.roles.find((r) => r.id === 'second_look')
-  const reviewer = view?.roles.find((r) => r.id === 'code_review')?.effective?.runner
-  const main = view && reviewer ? titleOf(view, reviewer) : null
-  if (!view || !row) return { ready: true, on: null, main, setUp: null }
-  if (row.effective) return { ready: true, on: titleOf(view, row.effective.runner), main, setUp: null }
-  return { ready: false, on: null, main, setUp: AI_TOOLS.map((t) => t.id).find((t) => t !== reviewer) ?? null }
+  const reviewer = (view?.roles.find((r) => r.id === 'review_lanes') ?? view?.roles.find((r) => r.id === 'code_review'))?.effective
+  const main = view && reviewer ? modelWords(reviewer, view) : null
+  if (!view || !row) return { ready: true, off: false, on: null, main, setUp: null }
+  if (row.off) return { ready: true, off: true, on: null, main, setUp: null }
+  if (row.effective) return { ready: true, off: false, on: modelWords(row.effective, view), main, setUp: null }
+  return { ready: false, off: false, on: null, main, setUp: AI_TOOLS.map((t) => t.id).find((t) => t !== reviewer?.runner) ?? null }
 }
 
-/** "Claude Code · claude-opus-5-5 · high"; a model left out is the tool's own. */
-export function specWords(spec: ModelSpec | null | undefined, view: ModelsView): string {
-  if (!spec) return ''
-  const tool = view.tools.find((t) => t.id === spec.runner)?.title ?? spec.runner
-  return [tool, spec.model || 'its default model', spec.effort].filter(Boolean).join(' · ')
+/** A model as a person says it: "Opus" for the name that follows the newest one, "Opus 5" for an exact one the tool
+ * names, else its id as typed. */
+export function modelName(id: string, tool: ModelsTool | undefined): string {
+  const offer = tool?.offers?.find((m) => m.id === id)
+  if (offer?.moving) return id[0].toUpperCase() + id.slice(1)
+  return offer?.name || id
 }
 
-const same = (a: ModelSpec | null | undefined, b: ModelSpec | null | undefined) =>
-  Boolean(a && b) && a!.runner === b!.runner && (a!.model || null) === (b!.model || null) && (a!.effort || null) === (b!.effort || null)
+/** "Claude Code · Opus"; the tool alone where the model is its own choice. */
+export function modelWords(spec: ModelSpec, view: ModelsView): string {
+  const tool = view.tools.find((t) => t.id === spec.runner)
+  return [titleOf(view, spec.runner), spec.model && modelName(spec.model, tool)].filter(Boolean).join(' · ')
+}
 
-export interface RoleRow {
+const sameModel = (a: ModelSpec | null | undefined, b: ModelSpec | null | undefined) =>
+  Boolean(a && b) && a!.runner === b!.runner && (a!.model || null) === (b!.model || null)
+
+/** What one group or step shows (design.md section 33): what runs, set or not. */
+export interface ModelRow {
   id: string
   label: string
   hint: string
-  /** What runs, as the three fields show it: the tool, its model and effort ('' where the tool's own default runs).
-   * Set or not, the fields always say what runs. */
-  tool: ToolId
-  model: string
-  effort: string
-  /** The tool chosen for this row, or null while Flow chooses (Reset puts it back). */
-  chosen: ToolId | null
-  /** The Second look with no other tool than Code review's set up: nothing runs, so the Models page leaves the row
-   * out (Settings' lane list says so, with Set up). A machine's page still lists it when set to a tool not set up. */
-  hidden: boolean
-  /** The Second look set to a tool it can't run on now, so it runs on another: why, in words. */
-  instead: string | null
-  /** The efforts the chosen tool takes (none: no effort picker). */
+  /** The label of the step's group; null on a group's own row. */
+  group: string | null
+  /** What runs, in words, or that nothing does. */
+  words: string
+  /** What runs: the tool and model; null where nothing does. */
+  runs: ModelSpec | null
+  /** Set here, rather than Flow's pick or its group's. */
+  chosen: boolean
+  /** The first choice in its list, back to what it follows: "Same as Checks the work", or "Flow's pick" (a group, or a
+   * step for which Flow picks another model than its group's), and what that is. */
+  back: { label: string; words: string }
+  second: boolean
+  /** The efforts the tool takes, and the one set ('' for auto; `auto`: what that is today, when Flow says). */
   efforts: string[]
-  /** The models the chosen tool offers, as ids. */
-  suggestions: string[]
-  /** Beside a suggestion: what a moving name stands for today, else the tool's own name for it. */
-  notes: Record<string, string>
-  /** "Last ran on claude-opus-5-5": the exact model the tool reported, when the field doesn't already say it. */
+  effort: string
+  auto: string | null
+  /** "Last ran on claude-opus-5-5": the exact model the tool reported, when it isn't the one set. */
   ran: string | null
   /** The tool has another model for the family of the one chosen: the line, and what Switch sets. */
   newer: { says: string; spec: ModelSpec } | null
-  /** The recommendation, when it differs from what is set. */
-  recommend: { words: string; tip: string; spec: ModelSpec } | null
-  /** What the chosen tool can't do for these steps. */
+  /** What the tool set here can't do for these steps. */
   warnings: string[]
-  /** The tool it runs on is not installed or signed in on this machine. */
+  /** The tool set here (or, on a group, the one it runs on) is not installed or signed in on this machine. */
   notSetUp: ToolId | null
 }
 
-/** One role's row: what it is set to, what runs today, the recommendation and what to warn about. */
-export function roleRow(r: ModelsRole, view: ModelsView): RoleRow {
-  const eff = r.effective
-  // The Second look runs elsewhere than set when its tool is Code review's or isn't installed here (the engine's
-  // rule): the fields say what runs, and a line says why.
-  const moved = Boolean(r.second && r.set && eff && eff.runner !== r.set.runner)
-  // What runs: what is set, else what Flow runs today (from Default, or the settings Flow had before roles).
-  const shown: ModelSpec = (moved ? eff : r.set ?? eff) ?? { runner: view.used[0] ?? 'claude' }
-  const runs = shown.runner
-  const tool = view.tools.find((t) => t.id === runs)
-  const reviewer = view.roles.find((x) => x.id === 'code_review')?.effective?.runner
+export function modelRow(r: ModelsRole, view: ModelsView): ModelRow {
+  const group = r.group ? view.roles.find((x) => x.id === r.group) ?? null : null
+  // Set to a model that can't run (the second look on what already checks), Flow's pick runs: the row says what runs.
+  const runs = r.off ? null : r.effective ?? r.set
+  const tool = view.tools.find((t) => t.id === runs?.runner)
+  const pick = r.pick ?? null
+  const chosen = Boolean(r.off || r.set)
+  const kept = Boolean(r.set) && sameModel(r.set, runs)
   return {
     id: r.id,
     label: r.label,
     hint: r.hint,
-    tool: runs,
-    model: shown.model ?? '',
-    effort: shown.effort ?? '',
-    chosen: r.set?.runner ?? null,
-    hidden: Boolean(r.second && !eff),
-    instead: moved ? `Set to ${titleOf(view, r.set!.runner)}, which ${r.set!.runner === reviewer ? 'Code review runs on' : 'isn\'t installed here'}, so it runs on ${titleOf(view, runs)}.` : null,
-    efforts: tool?.efforts ?? [],
-    suggestions: tool?.models ?? [],
-    notes: Object.fromEntries((tool?.offers ?? []).map((m) => [m.id, offerNote(m)]).filter(([, note]) => note)),
-    ran: r.ran?.model && r.ran.model !== shown.model ? `Last ran on ${r.ran.model}` : null,
-    newer: r.set && r.newer && !moved ? { says: `${tool?.title ?? r.set.runner} now offers ${r.newer.name}.`, spec: { ...r.set, model: r.newer.model } } : null,
-    // Nothing to recommend when it is already that: set so, or unset and running so today.
-    recommend: r.recommended && !same(r.recommended, r.set ?? eff)
-      ? { words: specWords(r.recommended, view), tip: r.tip, spec: r.recommended } : null,
-    warnings: r.warnings[runs] ?? [],
-    notSetUp: (eff || r.set) && !ready(tool) ? runs : null
+    group: group?.label ?? null,
+    words: r.off ? 'Off' : runs ? modelWords(runs, view) : 'Needs a second AI tool',
+    runs: runs ? { runner: runs.runner, model: runs.model ?? null, effort: runs.effort ?? null } : null,
+    chosen,
+    back: { label: group && !r.second && (!pick || sameModel(pick, group.effective)) ? `Same as ${group.label}` : "Flow's pick",
+      words: pick ? modelWords(pick, view) : '' },
+    second: Boolean(r.second),
+    efforts: runs ? tool?.efforts ?? [] : [],
+    effort: kept ? r.set?.effort ?? '' : '',
+    auto: kept && r.set?.effort ? null : runs?.effort ?? null,
+    ran: r.ran?.model && r.ran.model !== runs?.model ? `Last ran on ${r.ran.model}` : null,
+    newer: r.set && r.newer && kept ? { says: `${tool?.title ?? r.set.runner} now offers ${r.newer.name}.`, spec: { ...r.set, model: r.newer.model } } : null,
+    warnings: kept && runs ? r.warnings[runs.runner] ?? [] : [],
+    notSetUp: runs && (r.set || !group) && !ready(tool) ? runs.runner : null
   }
 }
 
-/** Beside a model in the list: "follows the newest · now claude-opus-5-5" for a moving name, else the tool's name. */
+/** The section's rows: each group, with its steps under it. An older engine's seven roles are seven groups. */
+export function modelGroups(view: ModelsView): { row: ModelRow; steps: ModelRow[] }[] {
+  return view.roles.filter((r) => !r.group).map((g) => ({ row: modelRow(g, view), steps: view.roles.filter((r) => r.group === g.id).map((r) => modelRow(r, view)) }))
+}
+
+/** What the closed "Change a single step" says: how many are set on their own. */
+export function setOnTheirOwn(groups: { steps: ModelRow[] }[]): string {
+  const n = groups.flatMap((g) => g.steps).filter((s) => s.chosen).length
+  return n ? `${n} set on ${n === 1 ? 'its' : 'their'} own` : ''
+}
+
+/** One choice in a row's list. `key` is what onPick gets (chosenBy turns it into a setting). */
+export interface ModelOption {
+  key: string
+  label: string
+  detail?: string
+  current?: boolean
+}
+
+/** A row's list: back to what it follows first, untitled (and Off, for the second look), then each tool's models as the tool
+ * offers them, narrowed by what is typed; last, a name no tool offers can be tried on each. A tool that isn't set up on the
+ * machine offers nothing (`setUp`). */
+export function modelOptions(row: ModelRow, view: ModelsView, query = ''): { title: string; options: ModelOption[]; setUp: ToolId | null }[] {
+  const q = query.trim().toLowerCase()
+  const hit = (...words: (string | null | undefined)[]) => !q || words.some((w) => w?.toLowerCase().includes(q))
+  const set = row.chosen ? row.runs : null
+  const first: ModelOption[] = [
+    { key: 'back', label: row.back.label, ...(row.back.words ? { detail: row.back.words } : {}), current: !row.chosen },
+    ...(row.second ? [{ key: 'off', label: 'Off', detail: 'Bugs get one look', current: row.chosen && !row.runs }] : [])
+  ].filter((o) => hit(o.label))
+  const known = view.tools.some((t) => ready(t) && (t.offers ?? []).some((m) => m.id.toLowerCase() === q || m.name?.toLowerCase() === q))
+  return [
+    { title: '', options: first, setUp: null },
+    ...view.tools.map((t) => {
+      if (!ready(t)) return { title: t.title, options: [], setUp: q ? null : t.id }
+      const offers = t.offers ?? t.models.map((id): ModelOffer => ({ id }))
+      const here = set?.runner === t.id
+      const own = here && set?.model && !offers.some((m) => m.id === set.model) ? [{ id: set.model } as ModelOffer] : []
+      const options = [
+        ...(hit(t.title, 'default') ? [{ key: t.id, label: t.title, detail: 'Its own default model', current: here && !set?.model }] : []),
+        ...[...offers, ...own].filter((m) => hit(t.title, m.id, m.name, m.resolves)).map((m) => ({ key: `${t.id}:${m.id}`, label: modelName(m.id, t),
+          ...(offerNote(m) ? { detail: offerNote(m) } : {}), current: here && set?.model === m.id }))
+      ]
+      return { title: t.title, options, setUp: null }
+    }),
+    { title: 'Not in the list', setUp: null, options: q && !known ? view.tools.filter(ready).map((t) => (
+      { key: `try:${t.id}:${query.trim()}`, label: `Try ${query.trim()} on ${t.title}`, detail: `Checked with ${t.title} first` })) : [] }
+  ].filter((s) => s.options.length || s.setUp)
+}
+
+/** What picking an option sets: `check` where the tool is asked about a typed model first. The effort set stays where
+ * the tool does, and never moves to another. */
+export function chosenBy(key: string, r: ModelsRole): { choice: ModelChoice; check: boolean } {
+  if (key === 'back') return { choice: null, check: false }
+  if (key === 'off') return { choice: OFF, check: false }
+  const [, tried, runner, model] = /^(try:)?(claude|codex|gemini)(?::(.*))?$/.exec(key)!
+  return { choice: { runner: runner as ToolId, model: model || null, effort: r.set?.runner === runner ? r.set.effort ?? null : null }, check: Boolean(tried) }
+}
+
+/** A row's setting with another effort ('' for auto), on what it runs on now. */
+export function withEffort(row: ModelRow, effort: string): ModelSpec | null {
+  return row.runs ? { runner: row.runs.runner, model: row.runs.model ?? null, effort: row.efforts.includes(effort) ? effort : null } : null
+}
+
+/** The view with a change laid over it, shown at once while it is saved: the row set, and the steps that follow it.
+ * What Flow then picks for the rest comes with the engine's answer. */
+export function withChoices(view: ModelsView, roles: Record<string, ModelChoice>): ModelsView {
+  const next = structuredClone(view)
+  for (const [id, choice] of Object.entries(roles)) {
+    const r = next.roles.find((x) => x.id === id)
+    if (!r) continue
+    r.set = choice && choice.runner !== 'off' ? choice : null
+    if (r.second) r.off = choice?.runner === 'off'
+    r.ran = r.newer = null
+    r.effective = r.off ? null : r.set ? { ...r.set, source: r.group ? 'role' : 'group' } : r.pick ?? r.effective
+    for (const step of next.roles.filter((x) => x.group === id && !x.second && r.set)) {
+      step.pick = { ...r.set!, source: 'group' }
+      if (!step.set) Object.assign(step, { effective: step.pick, ran: null })
+    }
+  }
+  return next
+}
+
+/** Beside a model in the list: "Follows the newest, now Opus 5.5" for a moving name, else its id where the tool also
+ * gives it a name. */
 export function offerNote(m: ModelOffer): string {
-  if (m.moving) return m.resolves ? `follows the newest · now ${m.resolves}` : 'follows the newest'
-  return m.name && m.name !== m.id ? m.name : ''
+  if (m.moving) return m.name || m.resolves ? `Follows the newest, now ${m.name || m.resolves}` : 'Follows the newest'
+  return m.name && m.name !== m.id ? m.id : ''
 }
 
 /** What a typed model's check shows under its row. Only an accepted model is saved; the rest say so. */
@@ -225,26 +327,12 @@ export function checkLine(c: ModelCheck): { text: string; tone: 'muted' | 'needs
   return { text: saved ? c.says : `${c.says} Not saved.`, tone: saved ? 'muted' : 'needs', saved, again: c.outcome === 'unchecked' }
 }
 
-/** What a change to one row sends: the role's new setting (null when back to Flow's choice), and, when it names a
- * tool this machine doesn't use yet, that tool added to the ones it uses (so its checks ask for it). */
-export function patchFor(view: ModelsView, role: string, spec: ModelSpec | null): ModelsPatch {
-  const clean = spec ? { runner: spec.runner, model: spec.model?.trim() || null, effort: spec.effort || null } : null
-  const patch: ModelsPatch = { roles: { [role]: clean } }
-  if (clean && !view.used.includes(clean.runner)) patch.tools = [...view.used, clean.runner]
-  return patch
-}
-
-/** A row's new setting after one of its fields changed, from what its fields show: a row Flow chose becomes chosen
- * as it runs, with the one change. Another tool keeps no model or effort of the old one's. */
-export function changed(row: RoleRow, field: 'tool' | 'model' | 'effort', value: string, view: ModelsView): ModelSpec | null {
-  if (field === 'tool') return value ? { runner: value as ToolId, model: null, effort: null } : null
-  const tool = view.tools.find((t) => t.id === row.tool)
-  const effort = field === 'effort' ? value : row.effort
-  return {
-    runner: row.tool,
-    model: field === 'model' ? value.trim() || null : row.model || null,
-    effort: effort && tool?.efforts.includes(effort) ? effort : null
-  }
+/** What a change to one row sends: its new setting (null: back to what it follows), and, when it names a tool this
+ * machine doesn't use yet, that tool added to the ones it uses (so its checks ask for it). */
+export function patchFor(view: ModelsView, id: string, choice: ModelChoice): ModelsPatch {
+  if (!choice || choice.runner === 'off') return { roles: { [id]: choice } }
+  const clean = { runner: choice.runner, model: choice.model?.trim() || null, effort: choice.effort || null }
+  return { roles: { [id]: clean }, ...(view.used.includes(clean.runner) ? {} : { tools: [...view.used, clean.runner] }) }
 }
 
 /** The tools line on a machine's page: each tool, and whether it is used, set up, or neither. */
@@ -262,21 +350,21 @@ export function preChecked(tools: Partial<Record<ToolId, { installed?: boolean; 
   return have.length ? have : ['claude', 'codex']
 }
 
-/** A stop on a refused model, as the card's panel says it: the reason naming the tool, the model and the role, and the
- * one click that switches the role and starts the same step again (`action`, when the step can be started again). */
+/** A stop on a refused model, as the card's panel says it: the reason naming the tool, the model and what it is set for,
+ * and the one click that switches it and starts the same step again (`action`, when the step can be started again). */
 export function refusedModelStop(m: RefusedModel, what: string, action: string | null): { says: string; act: SwitchModelAct } {
   const tool = AI_TOOLS.find((t) => t.id === m.tool)?.title ?? m.tool
-  return { says: `${what} stopped: ${tool} no longer accepts ${m.model}, the model ${m.label} is set to.`, act: switchModelAct(m, action) }
+  return { says: `${what} stopped: ${tool} no longer accepts ${m.model}, the model set for “${m.label}”.`, act: switchModelAct(m, action) }
 }
 
-/** The one click for a refused model, wherever it is said (a card's stop, a review that did not finish): the role set
- * to its family's current model, then `action` started again when there is one. */
+/** The one click for a refused model, wherever it is said (a card's stop, a review that did not finish): what it was
+ * set for moved to its family's current model, then `action` started again when there is one. */
 export function switchModelAct(m: RefusedModel, action: string | null): SwitchModelAct {
-  return { kind: 'model', label: `Switch ${m.label} to ${m.to}${action ? ' and try again' : ''}`, doing: `Switching ${m.label} to ${m.to}…`,
+  return { kind: 'model', label: `Switch to ${m.to}${action ? ' and try again' : ''}`, doing: `Switching to ${m.to}…`,
     role: m.role, spec: m.switch, then: action }
 }
 
-/** The panel's button for a refused model: set the role to `spec`, then start the step again. */
+/** The panel's button for a refused model: set the group or step (`role`) to `spec`, then start the step again. */
 export interface SwitchModelAct {
   kind: 'model'
   label: string
@@ -284,7 +372,7 @@ export interface SwitchModelAct {
   doing: string
   role: string
   spec: ModelSpec
-  /** The step to start again once the role is switched; null when it can't be started from here. */
+  /** The step to start again once the model is switched; null when it can't be started from here. */
   then: string | null
 }
 
@@ -298,36 +386,36 @@ export const AI_TOOLS: { id: ToolId; title: string; account: string }[] = [
 /** "a", "a and b", "a, b and c". */
 const listed = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`)
 
-/** What a role does, in setup's words: the three a person picks tools for first, then the rest. */
+/** What a group or step is, in setup's words: the ones a person picks tools for first, then the rest, said only of a
+ * tool that does none of those. */
 const PART: [string, string[]][] = [
   ['build', ['plans', 'builds']],
   ['code_review', ['reviews every change']],
   ['second_look', ['gives every change a second look at bugs']]
 ]
 const OTHER_PART: [string, string][] = [
-  ['default', 'answers your chats'], ['testing', 'tests your changes'], ['plan_review', 'reviews your plans'],
-  ['writeups', 'writes up your changes']
+  ['default', 'answers your chats'], ['chat', 'answers your chats'], ['testing', 'tests your changes'], ['setup', 'gets your app running'],
+  ['plan_review', 'reviews your plans'], ['review_lanes', 'reviews every change'], ['walkthrough_check', 'checks the write-ups'],
+  ['writeups', 'writes up your changes'], ['walkthrough', 'writes up your changes'], ['drafts', 'drafts your comments'], ['small_checks', 'does the small checks']
 ]
 
 /**
- * What one AI tool does for the person, said on setup's sign-in step: from the roles each tool runs (doctor's
- * agents.chosen `roles`, by lib/flowrunners.py's rule, the one the Models page shows), so it follows their settings
- * and never assumes a mix they didn't choose. "Codex reviews every change, as the main reviewer, with your OpenAI
- * account." An older Flow that doesn't say: only the account.
+ * What one AI tool does for the person, said on setup's sign-in step: from the groups and steps each tool runs (doctor's
+ * agents.chosen `roles`, by lib/flowrunners.py's rule, the one the Models section shows), so it follows their settings
+ * and never assumes a mix they didn't choose. "Codex checks every plan and change, with your OpenAI account." An older
+ * Flow that doesn't say: only the account.
  */
 export function toolPart(id: ToolId, roles: Partial<Record<ToolId, string[]>> | null | undefined): string {
   const t = AI_TOOLS.find((x) => x.id === id) ?? { title: id, account: 'account' }
   const mine = roles?.[id]
   if (!roles || !mine) return `${t.title} works with your ${t.account}.`
-  // "As the main reviewer" only where another tool takes the second look; with one tool, it simply reviews.
-  const main = mine.includes('code_review') && Object.values(roles).some((r) => r?.includes('second_look'))
-  const parts = PART.filter(([r]) => mine.includes(r)).flatMap(([, words]) => words)
-  const rest = OTHER_PART.filter(([r]) => mine.includes(r)).map(([, words]) => words)
-  const said = parts.length ? listed(parts) + (main ? ', as the main reviewer' : '') : listed(rest)
+  const parts = PART.filter(([r]) => mine.includes(r)).flatMap(([r, words]) => (r === 'code_review' && mine.includes('plan_review') ? ['checks every plan and change'] : words))
+  const rest = [...new Set(OTHER_PART.filter(([r]) => mine.includes(r)).map(([, words]) => words))]
+  const said = listed(parts.length ? parts : rest)
   return said ? `${t.title} ${said}, with your ${t.account}.`
-    : `Nothing runs on ${t.title} until you pick it for a role in Settings. It signs in with your ${t.account}.`
+    : `Nothing runs on ${t.title} until you pick it in Settings, under Models. It signs in with your ${t.account}.`
 }
 
 /** Setup's AI tools question, in words true whichever tools are chosen (lib/flowrunners.py's rule). */
 export const AI_TOOLS_WHY = 'Which AI tools do you use? Flow sets up only those, and runs everything on them. ' +
-  'With two or more, every change also gets a second look at its bugs from another one.'
+  'With two or more, one checks what another built.'

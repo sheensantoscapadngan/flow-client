@@ -90,7 +90,7 @@ ROLES = [
      "hint": "Plans with you, writes the code, fixes what reviews find.",
      "stages": ["plan", "implement", "autofix", "finish"], "needs": ["terminal", "browser"]},
     {"id": "testing", "group": "default", "label": "Testing",
-     "hint": "Runs your app and checks each behavior, at medium effort unless you set it.",
+     "hint": "Runs your app and checks each behavior.",
      "stages": ["test", "before-", "replay-setup"], "effort": "medium", "needs": ["terminal", "browser"]},
     {"id": "chat", "group": "default", "label": "Chats", "hint": "Chats, Ask and Change.",
      "stages": ["chat", "main-chat", "discuss", "thread"]},
@@ -112,11 +112,11 @@ ROLES = [
     {"id": "writeups", "label": "Small jobs", "hint": "Write-ups, summaries and wording.", "stages": [], "pick": "doc-"},
     {"id": "walkthrough", "group": "writeups", "label": "Walkthrough", "hint": "Explains the change, for you to read.",
      "stages": ["doc-", "followup-"]},
-    {"id": "drafts", "group": "writeups", "label": "Drafts",
-     "hint": "Review comments, pull request descriptions, tests you describe.",
-     "stages": ["writing-", "comment-", "check-decision-draft", "check-decision-scenario"]},
-    {"id": "small_checks", "group": "writeups", "label": "Small checks",
-     "hint": "Previews, captions, and whether two findings are the same.", "stages": ["check-decision", "glance-pr"]},
+    {"id": "drafts", "group": "writeups", "label": "Comment drafts", "hint": "Review comments, for you to edit and post.",
+     "stages": ["comment-"]},
+    {"id": "small_checks", "group": "writeups", "label": "Wording and small checks",
+     "hint": "Pull request text, previews, captions, and the like.",
+     "stages": ["check-decision", "glance-pr", "writing-"]},
 ]
 ROLE_IDS = [r["id"] for r in ROLES]
 # The order a tool is preferred in as the primary one (and as the second look), and as the reviewer of what another
@@ -963,9 +963,9 @@ def warnings(rid, name):
         if not tool.can(cap):
             out.append("%s can't %s yet; those steps run on Claude." % (tool.title, CAP_WORDS.get(cap, cap)))
     if not tool.can("guard") and group_of(rid) != "code_review":
-        out.append("Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; %s"
-                   % ("its sandbox keeps its edits inside the change's folders." if tool.can("sandbox")
-                      else "it runs without a sandbox on this machine."))
+        out.append("%s runs without Flow's command checks (no pushing, no posting, no sign-ins); %s"
+                   % (tool.title, "its sandbox keeps its edits inside the change's folders." if tool.can("sandbox")
+                      else "it has no sandbox on this machine either."))
     return out
 
 

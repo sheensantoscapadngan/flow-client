@@ -1,8 +1,8 @@
 // The demo's Models section (design.md section 33): each demo machine's `flow models --json`, from the engine's own
 // answer for a Mac with Claude Code and Codex (fixtures/models.json, written by lib/flowmodels.py's view(), with what
-// the demo's tools offer and what two roles last ran on). A change is kept for the session; what a role then runs is
-// what it was set to, and the two review roles follow the engine's rule for them (reviews below). A typed model is checked as the engine would: one the tool offers is accepted, as is any other
-// but a name with "typo" in it (the tool doesn't offer it) or ending "-lab" (not on the plan).
+// the demo's tools offer and what two steps last ran on). A change is kept for the session, and what then runs follows
+// the engine's rule (settle below). A typed model is checked as the engine would: one the tool offers is accepted, as
+// is any other but a name with "typo" in it (the tool doesn't offer it) or ending "-lab" (not on the plan).
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ModelCheck, ModelSpec, ModelsPatch, ModelsRole, ModelsView, ToolId } from '../shared/models'
@@ -18,44 +18,38 @@ const MACHINE_TOOLS: Record<string, Partial<Record<ToolId, { installed: boolean;
   'inference-2': { codex: { installed: true, signed_in: true } }
 }
 
-/** The engine's `follows` (lib/flowrunners.py ROLES): Testing, while unset, runs as Building is set (its row shows
- * the test pass). */
-const FOLLOWS: Record<string, string> = { testing: 'build' }
-
-/** An unset role that follows another shows what that one is set to, as the engine resolves it. */
-function follow(view: ModelsView, base: ModelsView) {
-  for (const [id, leader] of Object.entries(FOLLOWS)) {
-    const r = view.roles.find((x) => x.id === id)
-    const l = view.roles.find((x) => x.id === leader)
-    if (!r || !l || r.set) continue
-    r.effective = l.set ? { ...l.set, source: 'follows' } : base.roles.find((x) => x.id === id)!.effective
-  }
-}
-
-/** The engine's one rule for the two review roles (lib/flowrunners.py role_spec): Code review, unset, reviews on a
- * tool other than Building's, and the Second look runs on a tool other than Code review's that is installed there,
- * or nowhere (no effective, no recommendation). */
-function reviews(view: ModelsView) {
+/** The engine's one rule (lib/flowrunners.py resolve): a step's own setting, else its group's, else Flow's pick, which
+ * for the work is the main tool, for the checks another tool than the one that builds, for the small jobs the light
+ * model of the work's tool, and for the second look another tool than the one that reviews the code, or none. */
+function settle(view: ModelsView) {
   const role = (id: string) => view.roles.find((r) => r.id === id)!
-  const here = TOOLS.filter((t) => view.tools.find((x) => x.id === t)?.installed)
-  const usable = here.filter((t) => view.tools.find((x) => x.id === t)?.signed_in)
-  const build = role('build').effective?.runner ?? view.used[0]
-  const reviewer = (tools: ToolId[]) => SECOND.find((t) => tools.includes(t) && t !== build) ?? (tools.includes(build) ? build : tools[0])
-  const opus = (t: ToolId | undefined): ModelSpec | null => (t ? { runner: t, model: t === 'claude' ? 'opus' : null, effort: null } : null)
-  const code = role('code_review')
-  const dflt = role('default').set
-  const name = reviewer(TOOLS.filter((t) => view.used.includes(t)))
-  if (!code.set) code.effective = dflt?.runner === name ? { ...dflt, source: 'default' } : { runner: name, model: null, effort: null, source: 'flow' }
-  code.recommended = usable.length ? opus(reviewer(usable)) : null
+  const here = TOOLS.filter((t) => view.used.includes(t) && view.tools.find((x) => x.id === t)?.installed)
+  const from = (spec: ModelSpec, source: string) => ({ runner: spec.runner, model: spec.model ?? null, effort: spec.effort ?? null, source })
+  const work = role('default').set ?? { runner: here[0] ?? 'claude' }
+  const light = (id: string, runner: ToolId) => from({ runner, ...(runner === 'claude' ? { model: 'sonnet', effort: id === 'small_checks' ? 'low' : 'xhigh' } : {}) }, 'flow')
+  const checker = SECOND.find((t) => here.includes(t) && t !== (role('build').set ?? work).runner) ?? work.runner
+  const flow = (id: string) => id === 'default' ? from({ runner: work.runner }, 'flow')
+    : id === 'code_review' ? from(checker === work.runner ? work : { runner: checker }, 'flow') : light('walkthrough', work.runner)
+  for (const g of view.roles.filter((r) => !r.group)) {
+    g.pick = flow(g.id)
+    g.effective = g.set ? from(g.set, 'group') : g.pick
+    for (const r of view.roles.filter((x) => x.group === g.id && !x.second)) {
+      const own = g.id === 'writeups' && !g.set ? light(r.id, work.runner) : g.effective
+      const lower = r.id === 'testing' && own.effort !== 'low' && view.tools.find((t) => t.id === own.runner)?.efforts.includes('medium')
+      r.pick = lower ? { ...own, effort: 'medium' } : own
+      r.effective = r.set ? from(r.set, 'role') : r.pick
+    }
+  }
   const second = role('second_look')
-  const main = code.effective!.runner
-  const others = here.filter((t) => view.used.includes(t) && t !== main)
-  second.effective = second.set && others.includes(second.set.runner) ? { ...second.set, source: 'role' }
-    : others.length ? { runner: others[0], model: null, effort: null, source: 'flow' } : null
-  second.recommended = opus(usable.find((t) => t !== main))
+  const reviewer = role('review_lanes').effective!
+  const other = here.find((t) => t !== reviewer.runner)
+  const again = reviewer.model === 'fable' ? 'opus' : 'fable'
+  second.pick = other ? from({ runner: other }, 'flow') : reviewer.runner === 'claude' && here.length ? from({ runner: 'claude', model: again }, 'flow') : null
+  const looks = second.set && here.includes(second.set.runner) && (second.set.runner !== reviewer.runner || (second.set.model && second.set.model !== reviewer.model))
+  second.effective = second.off ? null : looks ? from(second.set!, 'role') : second.pick
 }
 
-/** The engine's `newer` (lib/flowmodels.py current): a role set to an exact model whose family's moving name stands for
+/** The engine's `newer` (lib/flowmodels.py current): one set to an exact model whose family's moving name stands for
  * another model today. */
 function newer(view: ModelsView, spec: ModelSpec | null): ModelsRole['newer'] {
   const offers = view.tools.find((t) => t.id === spec?.runner)?.offers ?? []
@@ -75,21 +69,11 @@ export class DemoModels {
     const used = TOOLS.filter((t) => tools[t]?.installed)
     view.used = machine === 'mini' ? ['claude', 'gemini'] : used
     view.tools = view.tools.map((t) => ({ ...t, installed: false, signed_in: false, ...tools[t.id], used: view.used.includes(t.id) }))
-    if (!view.used.includes('claude')) {
-      // Codex alone: every role runs on it.
-      for (const r of view.roles) {
-        r.effective = { runner: view.used[0], model: null, effort: null, source: 'flow' }
-        r.recommended = { runner: view.used[0], model: null, effort: null }
-      }
-    }
     if (machine === 'mini') {
-      // Building was set to Codex, whose sign-in there has since gone: the row says so, with Set up.
-      const build = view.roles.find((r) => r.id === 'build')!
-      build.set = { runner: 'codex', model: null, effort: 'high' }
-      build.effective = { ...build.set, source: 'role' }
-      follow(view, view)
+      // The work was set to Codex, whose sign-in there has since gone: the page says so, with Set up.
+      view.roles.find((r) => r.id === 'build')!.set = { runner: 'codex', model: null, effort: 'high' }
     }
-    reviews(view)
+    settle(view)
     return view
   }
 
@@ -101,24 +85,25 @@ export class DemoModels {
 
   set(machine: string | null, patch: ModelsPatch): ModelsView {
     const view = this.get(machine)
-    for (const [id, spec] of Object.entries(patch.roles ?? {})) {
+    const base = this.base(machine ?? 'local')
+    for (const [id, choice] of Object.entries(patch.roles ?? {})) {
       const r = view.roles.find((x) => x.id === id)
-      if (!r) throw new Error(`No role ${id}.`)
-      const original = this.base(machine ?? 'local').roles.find((x) => x.id === id)!
-      r.set = spec ? { runner: spec.runner, model: spec.model ?? null, effort: spec.effort ?? null } : null
-      const natural = { runner: view.used.includes('claude') ? 'claude' as const : view.used[0], model: null, effort: null, source: 'flow' }
-      r.effective = spec ? { ...r.set!, source: 'role' } : original.set ? natural : original.effective
+      if (!r) throw new Error(`No step ${id}.`)
+      r.set = choice && choice.runner !== 'off' ? { runner: choice.runner, model: choice.model ?? null, effort: choice.effort ?? null } : null
+      if (r.second) r.off = choice?.runner === 'off'
       r.newer = newer(view, r.set)
-      // What it last ran on is said only while the role is set as it was then.
-      r.ran = !spec && !original.set ? original.ran : null
     }
-    follow(view, this.base(machine ?? 'local'))
     if (patch.tools) {
       if (!patch.tools.length) throw new Error('Choose at least one AI tool.')
       view.used = patch.tools
       view.tools = view.tools.map((t) => ({ ...t, used: patch.tools!.includes(t.id) }))
     }
-    reviews(view)
+    settle(view)
+    // What one last ran on is said only while it is still set to run on that.
+    for (const r of view.roles) {
+      const ran = base.roles.find((x) => x.id === r.id)!.ran
+      r.ran = ran && ran.runner === r.effective?.runner && ran.asked === r.effective.model ? ran : null
+    }
     this.views.set(machine ?? 'local', view)
     return structuredClone(view)
   }

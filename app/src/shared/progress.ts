@@ -117,7 +117,7 @@ export interface DetailItem {
   late?: boolean
   /** This review's or scenario's own latest action (since 0.4.1). */
   activity?: Activity | null
-  /** A finished review's tool (lib/flowprogress.py review_detail `runner`): Code review's, or the Second look's. */
+  /** A finished review's tool (lib/flowprogress.py review_detail `runner`): the main reviewer's, or the second look's. */
   runner?: string | null
   /** A review that is needed but could not run here (state `skipped`): why, in words ("it needs a second AI tool,
    * and none is set up here"). */
@@ -554,7 +554,7 @@ export function insideWords(w: Working, now = Date.now()): string | null {
     return [retestWords(d), now].filter(Boolean).join(' · ')
   }
   if (d.unit === 'reviews') {
-    // A lane that could not run here (the Second look with no second AI tool) is no review to wait for: said apart.
+    // A lane that could not run here (the second look with no second AI tool) is no review to wait for: said apart.
     const ran = d.items.filter((i) => i.state !== 'skipped')
     const notRun = d.items.filter((i) => i.state === 'skipped').map((i) => itemName(i, 'reviews'))
     const skipped = notRun.length ? `${names(notRun)} not run` : ''
@@ -611,7 +611,7 @@ export function progressLine(w: Working, now = Date.now(), named = true): string
 /** The reviews or scenarios inside the current step, each with how it stands in words: "done in 4 min", "running,
  * 2 min so far" (far past the step's usual time: "running, 4 h 35 min so far · usually about 5 min"), "waiting",
  * "not run" with why; "passed", "trying now". A review that ran on another tool than most of them did says which
- * ("done in 3 min on Claude Code": the Second look's). */
+ * ("done in 3 min on Claude Code": the second look's). */
 export function insideList(w: Working, now = Date.now()): { id: string; name: string; state: string; words: string; doing: string | null; doingAt: string | null; why: string | null }[] {
   const d = w.detail
   if (!d) return []

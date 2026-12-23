@@ -5,7 +5,7 @@ Flow keeps no list of models of its own to choose from. Each tool is asked (its 
 lib/flowrunners.py): Claude Code answers with the models the signed-in account can use and what each moving name
 ("opus", "sonnet") stands for today; Codex with its catalog and what each retiring model is replaced by. The answer is
 kept in this machine's state folder (models.json) and asked again in the background once it is OFFER_TTL_S old, so the
-Models page never waits for a tool. A tool that can't be asked (Gemini CLI has no way to list; a CLI too old to
+Models section never waits for a tool. A tool that can't be asked (Gemini CLI has no way to list; a CLI too old to
 answer; one not signed in) falls back to its adapter's `fallback_models`, plus every model Flow has seen it accept.
 
 A model is one entry: {"id": what `--model` takes, "name": the tool's own words for it or None, "resolves": the exact
@@ -29,7 +29,7 @@ import flowfailure
 import flowrunners
 
 FILE = "models.json"
-# How old a tool's answer may be before the Models page asks again, behind what it shows.
+# How old a tool's answer may be before the Models section asks again, behind what it shows.
 OFFER_TTL_S = 6 * 3600
 ASK_TIMEOUT_S = 30
 PROBE_TIMEOUT_S = 90
@@ -152,7 +152,7 @@ def family(models, model):
 def current(models, model, certain=False):
     """The model a role on `model` moves to: what the tool says replaces it (`next`), else its family's moving
     name. None when there is neither. `certain`: only when the tool itself says there is another one (a replacement,
-    or a moving name that stands for another model today): the Models page's quiet line. Returns its entry."""
+    or a moving name that stands for another model today): the Models section's quiet line. Returns its entry."""
     if not model:
         return None
     own = next((m for m in models if m["id"] == model), None)
@@ -308,9 +308,9 @@ def switch(state_dir, tool, model, effort=None):
 # ------------------------------------------------------------------------------------------------ the Models page
 
 def view(settings, tools_status, state_dir):
-    """The Models page (lib/flowrunners.py view) with what the tools offer and what ran: each tool's `offers` (its
+    """The Models section (lib/flowrunners.py view) with what the tools offer and what ran: each tool's `offers` (its
     entries; `models` their ids, which an older app reads) and `models_from` ("tool": asked of it; "fallback": it
-    couldn't be); each role's `ran` (its last run, while the role is still set as it was then) and `newer` (the person
+    couldn't be); each one's `ran` (its last run, while it is still set as it was then) and `newer` (the person
     chose an exact model and the tool now has another for that family: {model, name, resolves}). Reads what is kept;
     never asks a tool."""
     data = load(state_dir)

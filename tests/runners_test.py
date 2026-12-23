@@ -64,8 +64,8 @@ def roles_test():
               "followup-check": "review_lanes", "triage-brief-3": "review_lanes", "doc-check-raise": "walkthrough_check",
               "review-bugs-codex": "second_look", "review-bugs-codex@sdk": "second_look",
               "doc-anchor": "walkthrough", "doc-testing": "walkthrough", "followup-assess": "walkthrough",
-              "writing-pr": "drafts", "comment-drafts": "drafts", "check-decision-draft": "drafts",
-              "check-decision-scenario-show": "drafts", "check-decision": "small_checks", "glance-pr": "small_checks",
+              "comment-drafts": "drafts", "writing-pr": "small_checks", "check-decision-draft": "small_checks",
+              "check-decision-scenario-show": "small_checks", "check-decision": "small_checks", "glance-pr": "small_checks",
               "walk-chapter-2": "default"}
     got = {k: fr.role_of(k) for k in expect}
     check(got == expect, "each step's label is in its step, the longest prefix winning (%s)"
