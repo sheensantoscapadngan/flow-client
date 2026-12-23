@@ -599,6 +599,11 @@ READERS = {
     "flowcast.Hider": hider,
     "flowcast.may_hold_secret": lambda m, s: m.may_hold_secret(s),
     "flowcast.forced_cut": lambda m, s: m.forced_cut(s),
+    "flowcast.shown_command": lambda m, s: m.shown_command(["python3", "-c", s]),
+    "flowcast.hides": lambda m, s: m.hides(s),
+    "flowcast.env_marks": lambda m, s: m.env_marks({"NOTE": s, s[:60]: s}),
+    "flowcast.changed_env": lambda m, s: [m.changed_env({"PATH": s, "VIRTUAL_ENV": s, "NOTE": s}, marks)
+                                          for marks in ("", "NOTE=abc123;" + s)],
     "flowcast.traced": lambda m, s: m.traced(["bash", "-c", s]),
     "flowscenarios.asks": lambda m, s: m.asks({"asks": {"service": s, "sign_in": s, "secret": s, "details": [
         {"id": s, "label": s}, {"id": "d1", "label": s}]}}),
