@@ -1413,18 +1413,18 @@ class Api:
         # Try again after signing in, or once back online, asks again.
         return got if got["pr"] else self.cached(key, None, look, CHAT_PULL_RETRY_AGE)
 
-    def chat_branches(self, repo, query=None):
+    def chat_branches(self, repo, query=None, asked=None):
         """GET /api/chats/branches?repo=&q=: the branches a repository chat can read of a repository (a checkout's
         path, owner/name or a GitHub URL), lib/flowbranches.py listing: {repo, default_branch, branches: [{name,
-        committed_at, default, local, remote}], via, error}. A checkout here lists its own and origin's (fetched first
-        when its last fetch is old); one not here, GitHub's. An engine without it answers 404, and the app then offers
-        no branch."""
+        committed_at, default, local, remote}], via, at, refreshing, rev, error}. A checkout here lists its own and
+        origin's; one not here, GitHub's, from the list kept (looking). An engine without it answers 404, and the app
+        then offers no branch."""
         import flowbranches
         if not isinstance(repo, str) or not repo.strip():
             raise ApiError(400, "give the repository as ?repo=<owner/name, GitHub URL or checkout path>", "bad_repo")
         try:
             return flowbranches.listing(repo.strip(), query, work_dir=self.work, config=self.settings(),
-                                        config_dir=self.config_dir)
+                                        config_dir=self.config_dir, **self.looking(asked or {}))
         except flowbranches.BranchError as e:
             raise ApiError(REPO_STATUS.get(e.reason, 502), str(e), e.reason)
 
@@ -4009,12 +4009,27 @@ class Api:
 
     # ---------------------------------------------------------------------------------------- repositories
 
-    def repos(self, query=None, extra=(), refresh=False):
+    @staticmethod
+    def looking(asked):
+        """How long a picker's list waits for GitHub (lib/flowkept.py), from the request's query: `now=1` never, the
+        list saying whether GitHub is being asked (`refreshing`) and which answer it is (`rev`); `after=<rev>` until
+        there is something newer than that one, or nothing more to come; neither (an app that asks once): what is kept,
+        waiting only where nothing is. An app that asks `now` takes every branch, to search them itself."""
+        after = (asked.get("after") or [""])[0]
+        now = (asked.get("now") or ["0"])[0] in ("1", "true")
+        after = int(after) if after.isdigit() else None
+        return dict({"mode": "now" if now or after is not None else "first", "after": after},
+                    **({"limit": None} if now or after is not None else {}))
+
+    def repos(self, query=None, extra=(), refresh=False, asked=None):
         """New card's repository picker (lib/flowrepos.py search()): {query, clones_dir, recent, local, remote,
-        sso_required, error, resolved, resolve_error}. `extra` are checkouts the app knows of that flow may not."""
+        sso_required, error, resolved, resolve_error, at, refreshing, rev}, from what is kept (looking). `extra` are
+        checkouts the app knows of that flow may not."""
         import flowrepos
+        look = self.looking(asked or {})
+        look.pop("limit", None)
         try:
-            found = flowrepos.search(query, self.work, self.settings(), self.config_dir, refresh=refresh)
+            found = flowrepos.search(query, self.work, self.settings(), self.config_dir, refresh=refresh, **look)
         except flowrepos.RepoError as e:
             raise repo_error(e)
         have = {e["path"] for e in found["local"]}
@@ -4028,15 +4043,15 @@ class Api:
                     found["local"].append(entry)
         return found
 
-    def branches(self, repo, query=None):
-        """{repo, default_branch, branches: [{name, committed_at, default}], via} for owner/name, a GitHub URL or a
-        checkout's path."""
+    def branches(self, repo, query=None, asked=None):
+        """{repo, default_branch, branches: [{name, committed_at, default}], total, via, at, refreshing, rev, error}
+        for owner/name, a GitHub URL or a checkout's path, from what is kept (looking)."""
         import flowrepos
         if not isinstance(repo, str) or not repo.strip():
             raise ApiError(400, "give the repository as ?repo=<owner/name, GitHub URL or checkout path>", "bad_repo")
         try:
             return flowrepos.branches(repo.strip(), query, work_dir=self.work, config=self.settings(),
-                                      config_dir=self.config_dir)
+                                      config_dir=self.config_dir, **self.looking(asked or {}))
         except flowrepos.RepoError as e:
             raise repo_error(e)
 
@@ -4170,7 +4185,8 @@ class Api:
 
     def card_base(self, main, base):
         """The ref a card branches from: `base` (else the remote's default branch) as origin has it, fetched first
-        when the checkout has an origin; else the local branch. None when the checkout has no such branch."""
+        when the checkout has an origin; else the local branch. None when there is no such branch: one deleted on
+        GitHub is not there, whatever the checkout fetched of it before."""
         has_origin = self.git(["remote", "get-url", "origin"], main).returncode == 0
         if not base:
             ref = self.base_ref(main)
@@ -4178,8 +4194,11 @@ class Api:
                 self.git(["fetch", "--quiet", "origin", ref[len("origin/"):]], main, timeout=120)
             return ref
         if has_origin:
-            self.git(["fetch", "--quiet", "origin", base], main, timeout=120)
-            if self.git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/%s" % base], main).returncode == 0:
+            import flowbranches
+            got = flowbranches.remote_git(["fetch", "--quiet", "origin", base], main, timeout=120)
+            gone = got.returncode != 0 and "find remote ref" in got.stderr
+            if not gone and self.git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/%s" % base],
+                                     main).returncode == 0:
                 return "origin/%s" % base
         if self.git(["rev-parse", "--verify", "--quiet", "refs/heads/%s^{commit}" % base], main).returncode == 0:
             return base
@@ -4304,7 +4323,7 @@ class Api:
             start = self.card_base(here, base)
             if not start:
                 put({"type": "flow", "event": "exit", "code": 1, "reason": "no_base",
-                     "error": "%s has no branch %s" % (here, base)})
+                     "error": flowmulti.no_base(here, base)})
                 return
             made = group.make(name, put) if group else []
             if made is None:
@@ -5664,7 +5683,7 @@ class Api:
         if method == "GET" and parts == ["chats", "pull"]:
             return 200, self.chat_pull(query.get("pr", [None])[0])
         if method == "GET" and parts == ["chats", "branches"]:
-            return 200, self.chat_branches(query.get("repo", [None])[0], query.get("q", [None])[0])
+            return 200, self.chat_branches(query.get("repo", [None])[0], query.get("q", [None])[0], query)
         if parts[:1] == ["chats"]:
             return self.repo_chats_route(method, [unquote(p) for p in parts[1:]], body)
         if parts == ["machine", "lanes"] and method in ("GET", "POST"):
@@ -5728,9 +5747,9 @@ class Api:
             return 201, self.attach(None, body)
         if method == "GET" and parts == ["repos"]:
             return 200, self.repos(query.get("q", [""])[0], query.get("repo") or [],
-                                   query.get("refresh", ["0"])[0] in ("1", "true"))
+                                   query.get("refresh", ["0"])[0] in ("1", "true"), query)
         if method == "GET" and parts == ["repos", "branches"]:
-            return 200, self.branches(query.get("repo", [None])[0], query.get("q", [None])[0])
+            return 200, self.branches(query.get("repo", [None])[0], query.get("q", [None])[0], query)
         if method == "POST" and parts == ["repos", "clone"]:
             return 200, self.clone(body)
         if method == "GET" and parts == ["pr"]:

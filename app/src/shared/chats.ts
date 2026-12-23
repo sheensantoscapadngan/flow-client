@@ -9,6 +9,7 @@
 import type { ChatTurn } from './chat'
 import { parsePr } from './multi'
 import { reasonLine } from './reasons'
+import { toListing, type Listing } from './repos'
 import type { PrState, StreamLine } from './types'
 
 /** One of a card's chats, as GET /api/tasks/<t>/chats and the status's `chats` list it: a chat of the person's own, or
@@ -343,7 +344,7 @@ export interface ChatBranch {
 }
 
 /** The branches a repo chat can read of a repository, the default first, then the most recently committed. */
-export interface ChatBranches {
+export interface ChatBranches extends Listing {
   default: string | null
   /** The branch the checkout on this Mac is on now, which a chat reads when no branch is picked; null: none here
    * (a repository Flow clones gets its default branch) or a detached checkout. */
@@ -360,6 +361,7 @@ export function toChatBranches(v: unknown): ChatBranches {
     .map((b) => ({ name: String(b.name), at: str(b.committed_at), local: b.local === true, remote: b.remote !== false }))
   const def = str(o.default_branch)
   return {
+    ...toListing(o),
     default: def,
     current: str(o.checked_out),
     branches: def ? [...branches.filter((b) => b.name === def), ...branches.filter((b) => b.name !== def)] : branches,

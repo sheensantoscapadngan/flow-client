@@ -19,7 +19,18 @@ export interface Repo {
   private: boolean
 }
 
-export interface RepoSearch {
+/** How much of a list is known (lib/flowkept.py): the engine answers at once with what it kept and asks GitHub behind.
+ * An older engine says none of this: its answer is GitHub's, whole. */
+export interface Listing {
+  /** GitHub is being asked for this list now. */
+  refreshing?: boolean
+  /** Which answer this is; asking `after` it waits for a newer one. */
+  rev?: number
+  /** GitHub never gave this list whole: it holds only what this machine knows without it, or its first part. */
+  partial?: boolean
+}
+
+export interface RepoSearch extends Listing {
   /** Checkouts earlier cards used, newest first. */
   recent: Repo[]
   local: Repo[]
@@ -34,9 +45,11 @@ export interface RepoSearch {
   resolveError: string | null
 }
 
-export interface Branches {
+export interface Branches extends Listing {
   default: string | null
   branches: string[]
+  /** Why GitHub could not be asked; the branches listed are the last ones known. */
+  error?: string | null
 }
 
 export interface MyTickets {
@@ -80,6 +93,12 @@ export function toRepo(r: Raw): Repo | null {
   }
 }
 
+/** A list's Listing, as the engine says it: nothing from one older than kept lists. */
+export function toListing(d: Raw): Listing {
+  if (typeof d.refreshing !== 'boolean') return {}
+  return { refreshing: d.refreshing, ...(typeof d.rev === 'number' ? { rev: d.rev } : {}), ...(d.at == null ? { partial: true } : {}) }
+}
+
 /** `GET /api/repos?q=` (lib/flowrepos.py search()): `{recent, local, remote, sso_required, error, resolved, resolve_error}`. */
 export function toRepoSearch(data: unknown): RepoSearch {
   const d: Raw = data && typeof data === 'object' ? (data as Raw) : {}
@@ -88,6 +107,7 @@ export function toRepoSearch(data: unknown): RepoSearch {
   const onMac = new Set(local.map((r) => r.github).filter(Boolean))
   const resolveError = d.resolve_error && typeof d.resolve_error === 'object' ? str((d.resolve_error as Raw).message) : str(d.resolve_error)
   return {
+    ...toListing(d),
     recent: repos(d.recent),
     local,
     // A GitHub repository with a checkout here shows once, as on this Mac.
@@ -104,7 +124,7 @@ export function toBranches(data: unknown): Branches {
   const d: Raw = data && typeof data === 'object' && !Array.isArray(data) ? (data as Raw) : { branches: data }
   const names = (Array.isArray(d.branches) ? d.branches : []).map((b) => (typeof b === 'string' ? b : str((b as Raw)?.name))).filter((b): b is string => Boolean(b))
   const def = str(d.default) ?? str(d.default_branch) ?? names[0] ?? null
-  return { default: def, branches: def ? [def, ...names.filter((b) => b !== def)] : names }
+  return { ...toListing(d), ...(str(d.error) ? { error: str(d.error) } : {}), default: def, branches: def ? [def, ...names.filter((b) => b !== def)] : names }
 }
 
 /** `GET /api/tickets/mine`: `{tickets, connected, errors}` (lib/flowtickets.py mine()); `connected` names only, so the

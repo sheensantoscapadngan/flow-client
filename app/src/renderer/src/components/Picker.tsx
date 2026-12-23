@@ -1,8 +1,11 @@
 // A searchable picker in the command-menu manner: a field that shows what is chosen, and on click (or typing) becomes
 // a search box with a grouped list under it. Arrow keys move, Enter picks, Esc closes the list (not the dialog).
 // The parent owns the query and the sections, so a list can come from the engine, filtered as the person types.
+// A list that changes while it is open (GitHub answered) holds still under the person: rows keep their place, new ones
+// go to the end, one that left says so where it was, and the highlight stays on its row (shared/picks.ts steadyRows).
 import { ChevronsUpDown, LoaderCircle, Search } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { steadyRows } from '../../../shared/picks'
 import { cn } from '../ui/cn'
 import { mod } from '../os'
 
@@ -14,13 +17,25 @@ export interface PickerItem {
   icon?: ReactNode
   /** Right-aligned (a ticket's key, "default"). */
   trail?: ReactNode
+  /** It left the list while the list was open (steadyRows): in its place, not to pick. */
+  gone?: boolean
 }
+
+/** The most rows a section shows; typing finds the rest, however many there are. */
+const ROWS = 200
 
 export interface PickerSection {
   title: string
   items: PickerItem[]
   /** A line under the section's rows: why a list is short, an action to take. */
   note?: ReactNode
+  /** Rows shown, when fewer than ROWS, and what follows them when there are more (`all`: how many in all). */
+  max?: number
+  more?: (all: number) => ReactNode
+  /** What a row that leaves the list while it is open says, in its place; `keep`: such a row stays as it was; with
+   * neither, it goes. */
+  gone?: string
+  keep?: boolean
 }
 
 export function Picker({ label, value, placeholder, query, onQuery, sections, onPick, loading, empty, footer, disabled, testid, className, listClassName }: {
@@ -43,25 +58,51 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
   listClassName?: string
 }) {
   const [open, setOpen] = useState(false)
-  const [chosenIndex, setActive] = useState(0)
-  // A list that shrank under a resting mouse can leave the highlight past its end.
+  // The highlighted row, by its key: rows that come in around it leave it where it is. Null: the first one.
+  const [chosen, setChosen] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const id = useId()
-  const items = sections.flatMap((s) => s.items)
-  const active = Math.max(0, Math.min(chosenIndex, items.length - 1))
+  // What each section showed since the list opened, or since what is typed changed.
+  const held = useRef<{ of: string | null; rows: Map<string, PickerItem[]> }>({ of: null, rows: new Map() })
+  const of = open ? query : null
+  if (held.current.of !== of) held.current = { of, rows: new Map() }
+  const listed = open ? new Set(sections.flatMap((s) => s.items.map((r) => r.key))) : null
+  const shown = sections.map((s) => {
+    if (!listed) return { ...s, rows: [] }
+    const here = new Set(s.items.map((r) => r.key))
+    const rows = steadyRows(held.current.rows.get(s.title) ?? null, s.items, s.max ?? ROWS, s.gone ? 'mark' : s.keep ? 'keep' : 'go')
+      // One that moved to another section (cloned meanwhile) shows there.
+      .filter((r) => here.has(r.key) || !listed.has(r.key))
+    if (rows.length) held.current.rows.set(s.title, rows)
+    return { ...s, rows }
+  })
+  const items = shown.flatMap((s) => s.rows.filter((r) => !r.gone))
+  const active = Math.max(0, items.findIndex((r) => r.key === chosen))
+  const move = (by: number) => setChosen(items[Math.max(0, Math.min(items.length - 1, active + by))]?.key ?? null)
 
-  useEffect(() => setActive(0), [query, sections.length])
+  useEffect(() => setChosen(null), [query, open])
   useEffect(() => {
     if (!open) return
     const away = (e: MouseEvent) => !root.current?.contains(e.target as Node) && setOpen(false)
     document.addEventListener('mousedown', away)
     return () => document.removeEventListener('mousedown', away)
   }, [open])
+  // Rows that came in above the highlighted one: the list scrolls by as much, so it stays under the pointer.
+  const place = useRef<{ key: string; of: string | null; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const box = list.current
+    const row = box?.querySelector<HTMLElement>(`[data-index="${active}"]`)
+    const was = place.current
+    if (!box || !row) return void (place.current = null)
+    const key = items[active].key
+    if (chosen !== null && was?.key === key && was.of === of && was.top !== row.offsetTop) box.scrollTop += row.offsetTop - was.top
+    place.current = { key, of, top: row.offsetTop }
+  })
   useEffect(() => {
-    list.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' })
-  }, [active])
+    if (chosen !== null) list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [chosen])
 
   const show = () => {
     if (disabled) return
@@ -76,10 +117,10 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
   const keyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setActive((a) => Math.min(items.length - 1, a + 1))
+      move(1)
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setActive((a) => Math.max(0, a - 1))
+      move(-1)
     } else if (e.key === 'Enter' && !mod(e) && items[active]) {
       e.preventDefault()
       pick(items[active].key)
@@ -102,7 +143,7 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
             onChange={(e) => onQuery(e.target.value)} onKeyDown={keyDown} spellCheck={false} autoComplete="off"
             className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-[13px] text-text shadow-none outline-none placeholder:text-faint focus:border-0 focus:shadow-none"
             data-testid={`${testid}-search`} />
-          {loading && <LoaderCircle className="size-3.5 flex-none animate-spin text-faint" aria-label="Loading" />}
+          {loading && <LoaderCircle className="size-3.5 flex-none animate-spin text-faint" aria-label="Checking for more" data-testid={`${testid}-reading`} />}
         </div>
       ) : (
         <button type="button" disabled={disabled} onClick={show} aria-label={label}
@@ -123,14 +164,25 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
         <div id={id} ref={list} role="listbox" aria-label={label}
           className={cn('absolute top-[calc(100%+4px)] right-0 left-0 z-30 max-h-[300px] overflow-y-auto rounded-lg border border-border-strong bg-surface p-1 shadow-xl', listClassName)}
           data-testid={`${testid}-list`}>
-          {sections.map((s) => (s.items.length || s.note ? (
+          {shown.map((s) => (s.rows.length || s.note ? (
             <div key={s.title} className="py-0.5" data-testid={`${testid}-section`} data-title={s.title}>
               <div className="px-2 pt-1.5 pb-1 text-[11px] font-medium text-muted">{s.title}</div>
-              {s.items.map((it) => {
+              {s.rows.map((it) => {
+                if (it.gone) return (
+                  <div key={it.key} role="option" aria-disabled aria-selected={false} onMouseDown={(e) => e.preventDefault()}
+                    className="flex min-h-8 items-center gap-2 rounded-md px-2 py-1 text-[13px] text-faint" data-testid={`${testid}-gone`}>
+                    {it.icon && <span className="flex flex-none [&_svg]:size-3.5">{it.icon}</span>}
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate line-through">{it.label}</span>
+                      {it.detail && <span className="truncate text-[12px]">{it.detail}</span>}
+                    </span>
+                    <span className="flex-none text-[11px]">{s.gone}</span>
+                  </div>
+                )
                 const i = ++index
                 return (
                   <div key={it.key} role="option" aria-selected={i === active} data-index={i} data-key={it.key}
-                    onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(it.key)}
+                    onMouseEnter={() => setChosen(it.key)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(it.key)}
                     className={cn('flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-[13px]', i === active && 'bg-hover')}
                     data-testid={`${testid}-option`}>
                     {it.icon && <span className="flex flex-none text-muted [&_svg]:size-3.5">{it.icon}</span>}
@@ -142,10 +194,11 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
                   </div>
                 )
               })}
-              {s.note && <div className="px-2 py-1.5 text-[12px] text-muted">{s.note}</div>}
+              {s.items.length > s.rows.length && <div className="px-2 py-1.5 text-[12px] text-muted" data-testid={`${testid}-more`}>{s.more ? s.more(s.items.length) : `${s.items.length - s.rows.length} more. Type to find one.`}</div>}
+              {s.note && <div className="px-2 py-1.5 text-[12px] text-muted" data-testid={`${testid}-note`}>{s.note}</div>}
             </div>
           ) : null))}
-          {!items.length && !sections.some((s) => s.note) && (
+          {!shown.some((s) => s.rows.length || s.note) && (
             loading ? (
               <div className="flex flex-col gap-1 p-1" aria-label="Loading">
                 {[0, 1, 2].map((n) => <div key={n} className="h-8 animate-pulse rounded-md bg-surface-2" />)}

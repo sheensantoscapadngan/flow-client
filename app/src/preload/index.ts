@@ -114,7 +114,7 @@ const api = {
     addRepos: (id: string, repos: ChatRepoRequest[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-repos', id, repos),
     /** The branches a chat can read of a repository (its GitHub owner/name or checkout path); value null where this
      * Flow cannot read a chosen branch, and the picker is not shown. */
-    branches: (repo: string): Promise<Result & { value?: ChatBranches | null }> => ipcRenderer.invoke('repo-chat-branches', repo),
+    branches: (repo: string, after?: number): Promise<Result & { value?: ChatBranches | null }> => ipcRenderer.invoke('repo-chat-branches', repo, after),
     /** Which branch the chat reads of one of its repositories from its next turn on; no `branch`: its checkout. */
     setBranch: (id: string, repo: ChatRepoRequest): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-branch', id, repo),
     /** What GitHub says of a pull request (its link, or owner/name#42); value null where this Flow cannot read one. */
@@ -234,8 +234,9 @@ const api = {
   disconnectSource: (source: string): Promise<Result> => ipcRenderer.invoke('connection-disconnect', source),
   ticket: (ref: string, repo?: string): Promise<TicketLookup> => ipcRenderer.invoke('ticket', ref, repo),
   /** New card's repository picker: checkouts here and what GitHub has for `q` (`home` shortens paths to ~). */
-  repos: (q: string): Promise<Result & { value?: RepoSearch & { home: string } }> => ipcRenderer.invoke('repos', q),
-  branches: (repo: string): Promise<Result & { value?: Branches }> => ipcRenderer.invoke('branches', repo),
+  /** `after`: the `rev` of the answer held; the engine then answers once it has something newer (shared/picks.ts). */
+  repos: (q: string, after?: number): Promise<Result & { value?: RepoSearch & { home: string } }> => ipcRenderer.invoke('repos', q, after),
+  branches: (repo: string, after?: number): Promise<Result & { value?: Branches }> => ipcRenderer.invoke('branches', repo, after),
   myTickets: (): Promise<Result & { value?: MyTickets }> => ipcRenderer.invoke('my-tickets'),
   /** Makes the card and runs its first planning turn; `onLine` receives that turn as it streams. */
   createCard: (req: CardRequest, onLine: (l: StreamLine) => void): Promise<Result & { task?: string }> =>
@@ -314,7 +315,7 @@ const api = {
   /** Posts these drafted comments at once, as one review; `value` null: this Flow posts every draft together only. */
   postComments: (name: string, drafts: string[][]): Promise<Result & { value?: CommentsPosted | null }> => ipcRenderer.invoke('post-comments', name, drafts),
   raiseFinding: (name: string, id: string): Promise<Result> => ipcRenderer.invoke('raise-finding', name, id),
-  settings: (): Promise<{ repos?: string[]; newCard?: { repo?: string; base?: string } }> => ipcRenderer.invoke('settings'),
+  settings: (): Promise<{ repos?: string[]; newCard?: { repo?: string; base?: string }; bases?: Record<string, string> }> => ipcRenderer.invoke('settings'),
   setSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke('set-settings', patch),
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke('pick-folder'),
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
