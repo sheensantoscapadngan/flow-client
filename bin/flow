@@ -22289,13 +22289,17 @@ def replay_in_terminal(t, sid, rec, endpoint, state, folder, tab, session, wants
     session.on_taken = taken
     session.folder, session.env = replay_place(t, rec)
     session.listen()
-    ending = None
+    ending = beside = None
     try:
         try:
             earlier = fp.in_terminal(t.dir)
             if earlier:
                 replay_stop_terminal(t, earlier, False)
-            session.lock = fp.lock_terminal(t.dir, sid)
+            # For as long as this process lives, as itself or as the person's shell: ending the card ends it too, though
+            # it holds nothing (lib/flowres.py ended).
+            lock = fp.lock_terminal(t.dir, sid)
+            beside = res_lib().beside(t.dir, os.getpid(), terminal=True)
+            session.locks = [lock.fileno(), beside.fd]
             kept()
             emit(t, "replay", scenario=sid, name=name, state="started", of=of, steps=[s["name"] for s in rec["steps"]])
 
@@ -22328,7 +22332,18 @@ def replay_in_terminal(t, sid, rec, endpoint, state, folder, tab, session, wants
             replay_ended(t, sid, name, state, {"why": "stopped"}, folder, endpoint, tab.get("target"), session=session)
         else:
             kept(pid=None)
+    if beside:
+        beside.release()
     return 0 if ending and ending["why"] == "done" else 1
+
+
+def replay_let_go(name):
+    """The page a person took over from one of card `name`'s replays, given back: the card has ended (done, merged,
+    deleted), and a page has no process of its own for that to stop (lib/flowres.py ended). Flow's browser is free."""
+    fp = play_lib()
+    if (fp.current(agent_browser_dir()) or {}).get("task") == name:
+        with fp.locked(agent_browser_dir()):
+            fp.clear_current(agent_browser_dir(), task=name)
 
 
 def replay_place(t, rec):
@@ -34853,6 +34868,7 @@ def cmd_done(argv):
         out = lib.Cleanup(d, FLOW_CMD, stack_cmd, put).run(force=args.force)
     except lib.DoneError as e:
         raise FlowError(str(e))
+    replay_let_go(d.name)
     if args.json:
         json_line({"type": "flow", "event": "done", "done": out})
     else:
@@ -35010,6 +35026,7 @@ def cmd_delete(argv):
         if args.json and e.reason == "unpushed":
             json_line({"type": "flow", "event": "unpushed", "pending": lib.delete_check(d)["pending"]})
         raise FlowError(str(e))
+    replay_let_go(d.name)
     if args.json:
         json_line({"type": "flow", "event": "deleted", "deleted": out})
     else:

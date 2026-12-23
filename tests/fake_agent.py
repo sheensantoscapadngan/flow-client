@@ -1196,15 +1196,15 @@ def added_scenarios():
     return out
 
 
-def record_cli(scenarios):
-    """FAKE_REC: T2 runs a command through `flow rec` (and on the base branch, with FAKE_REC_BASE), as the skill asks,
-    and names the recording in its exchange; the typed text beside it is a reenactment Flow ignores."""
+def record_cli(scenarios, cwd=None):
+    """FAKE_REC: T2 runs a command through `flow rec` (and on the base branch, with FAKE_REC_BASE), as the skill asks, in
+    `cwd` (a pass with no stack: the copy of the code Flow made for it), and names the recording in its exchange; the typed text beside it is a reenactment Flow ignores."""
     import shlex
     flow = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "flow")
     command = shlex.split(os.environ["FAKE_REC"])
     runs = [["--as", "T2-run"]] + ([["--base", "--as", "T2-run"]] if os.environ.get("FAKE_REC_BASE") else [])
     for extra in runs:
-        r = subprocess.run([flow, "rec"] + extra + ["--"] + command, capture_output=True, text=True,
+        r = subprocess.run([flow, "rec"] + extra + ["--"] + command, capture_output=True, text=True, cwd=cwd,
                            stdin=subprocess.DEVNULL)
         with open(os.path.join(C, "rec-runs"), "a") as f:
             f.write(json.dumps({"args": extra, "code": r.returncode, "out": r.stdout, "err": r.stderr}) + "\n")
@@ -1744,7 +1744,12 @@ def fake_claude():
             if os.environ.get("FAKE_TEST_STREAM"):
                 browser_stream()
             if os.environ.get("FAKE_REC"):
-                record_cli(scenarios)
+                record_cli(scenarios, src)
+            if os.environ.get("FAKE_SUITE_PAGE_T1"):
+                # T1 is about a page: seen in the browser, with nothing to start first.
+                scenarios[0].update({"via": "ui", "actual": "the page shows the average", "did": "opened the page"})
+                scenarios[0]["checks"] = [{"id": "c1", "what": "the page shows the average", "result": "pass",
+                                           "seen": "The page showed the average of the numbers"}]
             if os.environ.get("FAKE_SUITE_PAGE"):
                 # T2 is about a page the project serves itself: seen in the browser, with how to start its server.
                 scenarios[1].update({"via": "ui", "result": "pass", "actual": "the page says so",

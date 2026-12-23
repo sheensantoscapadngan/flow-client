@@ -189,6 +189,31 @@ def stop_test():
         check(gone(p.pid), "and it has gone when the cleanup starts")
     check(said == ["Stopping everything Flow runs on it"], "said without naming it as work (%r)" % said)
 
+    print("== a terminal that is the person's shell by now (a replay's they took over) goes as if it was closed, at once")
+    d = card("their-shell")
+    # As an interactive shell does: Ctrl+C and SIGTERM change nothing, its terminal closing ends it.
+    p = subprocess.Popen([sys.executable, "-c", "import signal, time\nfor s in (signal.SIGINT, signal.SIGTERM):\n"
+                          "    signal.signal(s, signal.SIG_IGN)\nprint('ready', flush=True)\ntime.sleep(120)"],
+                         start_new_session=True, stdout=subprocess.PIPE)
+    p.stdout.readline()
+    threading.Thread(target=p.wait, daemon=True).start()
+    claim = flowres.beside(d, p.pid, terminal=True)
+    began = time.time()
+    with ended(d):
+        check(gone(p.pid) and time.time() - began < 0.9, "it has gone, with no signal waited out (%.1f s)"
+              % (time.time() - began))
+    claim.release()
+    # Something it left running still holds the claim's lock, and its number is another process's by now.
+    d = card("their-shell-gone")
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    claim = flowres.beside(d, p.pid, terminal=True)
+    claim.update(created=time.time_ns() - 3600 * 10 ** 9)
+    with ended(d):
+        check(p.poll() is None, "the process that has its number now is left alone")
+    claim.release()
+    p.kill()
+    p.wait()
+
 
 # ------------------------------------------------------------------------------------------------ real commands
 

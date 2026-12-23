@@ -220,7 +220,8 @@ class Session:
     def __init__(self, on_taken=lambda: None):
         self.on_taken = on_taken
         self.taken = self.told = False
-        self.lock = None  # an open file the shell keeps open too (lib/flowplay.py lock_terminal)
+        self.locks = []  # what the shell keeps open too: the files that say this process lives (lib/flowplay.py
+        # lock_terminal, lib/flowres.py beside), by their descriptors
         self.running = None  # the command in front (its process id; 0 while it starts)
         self.folder, self.env = os.getcwd(), dict(os.environ)
         self.tty = os.isatty(0)
@@ -378,8 +379,8 @@ class Session:
             os.chdir(self.folder)
         except OSError:
             pass
-        if self.lock is not None:
-            os.set_inheritable(self.lock.fileno(), True)
+        for fd in self.locks:
+            os.set_inheritable(fd, True)
         shell = person_shell(self.env)
         self.write("\r\n")
         os.execve(shell, [os.path.basename(shell)], self.env)
