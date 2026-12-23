@@ -245,9 +245,10 @@ export interface DataSource {
   /** What a pasted ref is: a ticket from a connected source, a source not connected, or nothing (a description). */
   ticket(ref: string, repo?: string): Promise<TicketLookup>
   /** New card's repositories: checkouts on this Mac (with `known`, the app's own), and GitHub's matching `q`. */
-  repos(q: string, known: string[]): Promise<RepoSearch>
-  /** A repository's branches (its `owner/name` or checkout path), the default first. */
-  branches(repo: string): Promise<Branches>
+  repos(q: string, known: string[], after?: number): Promise<RepoSearch>
+  /** A repository's branches (its `owner/name` or checkout path), the default first. Like `repos`, what Flow knows now;
+   * with `after` (the `rev` of the answer held), once there is something newer. */
+  branches(repo: string, after?: number): Promise<Branches>
   /** Open tickets assigned to the person, from every connected source. */
   myTickets(): Promise<MyTickets>
   /** The task's app for the browser pane (GET /api/tasks/<id>/app); absent where the engine has no such route. */
@@ -393,7 +394,7 @@ export interface DataSource {
    * The branches a chat can read of a repository (GET /api/chats/branches; design.md section 38, "Reading a
    * branch"): null where flow cannot read a chosen branch yet, and the app then offers none.
    */
-  repoChatBranches?(repo: string): Promise<ChatBranches | null>
+  repoChatBranches?(repo: string, after?: number): Promise<ChatBranches | null>
   /** Which branch or pull request the chat reads of one of its repositories from its next turn on (neither: its
    * checkout). */
   repoChatSetBranch?(id: string, repo: ChatRepoRequest): Promise<RepoChat>

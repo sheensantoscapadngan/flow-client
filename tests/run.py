@@ -11715,6 +11715,14 @@ def repos_api_test():
             check(code == 200 and out["default_branch"] == "main"
                   and [b["name"] for b in out["branches"]] == ["main", "feature-x"],
                   "GET /api/repos/branches lists the branches, the default first")
+            code, out = api_call(base, token, "/api/repos/branches?repo=acme/web&now=1")
+            while out.get("refreshing"):
+                code, out = api_call(base, token, "/api/repos/branches?repo=acme/web&after=%d" % out["rev"])
+            check(code == 200 and [b["name"] for b in out["branches"]] == ["main", "feature-x"] and out["at"],
+                  "asked for what is known now, and again for what comes after, it ends with the same list")
+            code, out = api_call(base, token, "/api/repos?q=&now=1")
+            check(code == 200 and isinstance(out["rev"], int) and "refreshing" in out and out["remote"],
+                  "GET /api/repos says whether GitHub is being asked and which answer this is")
             code, out = api_call(base, token, "/api/repos/branches")
             check(code == 400 and out["reason"] == "bad_repo", "branches needs a repository")
             code, out = api_call(base, token, "/api/repos/clone", "POST", {"repo": "not a repo"})
@@ -11762,6 +11770,18 @@ def repos_api_test():
             check(created and not created[0]["cloned"] and created[0]["branch"] == "add-a-footer-2"
                   and created[0]["base"] == "origin/main" and not flow_events(lines, "clone"),
                   "a second card in it uses the clone, from the default branch")
+            clone = os.path.join(clones, "web")
+            subprocess.run(["git", "push", "-q", os.path.join(github, "acme/web.git"), "main:refs/heads/short-lived"],
+                           cwd=clone, check=True, capture_output=True)
+            subprocess.run(["git", "fetch", "-q", "origin"], cwd=clone, check=True, env=dict(os.environ, **e.env))
+            subprocess.run(["git", "update-ref", "-d", "refs/heads/short-lived"], check=True,
+                           cwd=os.path.join(github, "acme/web.git"))
+            code, lines = api_stream(base, token, "/api/cards", {"github": "acme/web", "base": "short-lived", "notes": "Later"})
+            end = flow_events(lines, "exit")
+            check(end and end[-1]["reason"] == "no_base" and not flow_events(lines, "card_created")
+                  and end[-1]["error"] == "acme/web has no branch called short-lived, on GitHub or here; pick another base "
+                  "branch", "a base branch deleted on GitHub is said plainly as the work starts, though the clone here "
+                  "still has what it fetched of it: %s" % (end[-1:] or lines[-2:]))
             code, lines = api_stream(base, token, "/api/cards", {"github": "acme/missing", "notes": "x"})
             end = flow_events(lines, "exit")
             check(code == 200 and end and end[-1]["code"] == 1 and end[-1]["reason"] == "clone_failed"

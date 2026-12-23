@@ -54,14 +54,17 @@ export function PullIcon({ state, className }: { state: ChatPr['state']; classNa
   return <Icon className={cn('flex-none', state === 'merged' ? 'text-ready' : state === 'closed' ? 'text-failed' : 'text-muted', className)} aria-hidden />
 }
 
-/** The pull request a chat reads, in place of its repository and branch pickers; × takes it back. */
-export function PullField({ pull, onRemove, onFailed, testid, className }: { pull: PullRef; onRemove?: () => void; onFailed?: (failed: boolean) => void; testid: string; className?: string }) {
+/** The pull request a chat reads, in place of its repository and branch pickers; × takes it back. It has the room for
+ * whatever GitHub answers from the start (its name, then two lines), so nothing around it moves; `compact` is one line
+ * less, where it grows away from what is typed in (the message box). */
+export function PullField({ pull, onRemove, onFailed, testid, className, compact = false }: { pull: PullRef; onRemove?: () => void; onFailed?: (failed: boolean) => void; testid: string; className?: string; compact?: boolean }) {
   const { found, retry } = usePull(pull.url)
   const pr = found?.pr ?? null
   const error = found === null ? NO_PRS : found?.error ?? null
   const failed = useRef(onFailed)
   failed.current = onFailed
   useEffect(() => void failed.current?.(Boolean(error)), [error])
+  const title = pr?.title && <span className="min-w-0 truncate text-text" title={pr.title} data-testid={`${testid}-title`}>{pr.title}</span>
   return (
     <div className={cn('flex min-w-0 items-start gap-2 rounded-md border border-border-strong bg-surface py-2 pr-1.5 pl-2.5 text-[13px]', className)}
       data-testid={testid} data-pr={pull.number} data-state={error ? 'failed' : pr ? 'found' : 'looking'}>
@@ -69,17 +72,20 @@ export function PullField({ pull, onRemove, onFailed, testid, className }: { pul
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-baseline gap-2">
           <span className="flex-none font-medium text-text" data-testid={`${testid}-name`}>{pull.repo} #{pull.number}</span>
-          {pr?.title && <span className="min-w-0 truncate text-text" title={pr.title} data-testid={`${testid}-title`}>{pr.title}</span>}
+          {compact && title}
         </span>
-        {error ? (
-          <span className="text-[12px] text-failed" role="alert" data-testid={`${testid}-error`}>
-            {error}{found !== null && <>{' '}<button type="button" className="cursor-pointer text-text underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60" onClick={retry} data-testid={`${testid}-retry`}>Try again</button></>}
-          </span>
-        ) : pr ? (
-          <span className="truncate text-[12px] text-muted" title={prLine(pr)} data-testid={`${testid}-line`}>{prLine(pr)}</span>
-        ) : (
-          <span className="text-[12px] text-muted"><Shimmer>Looking it up on GitHub…</Shimmer></span>
-        )}
+        <div className={cn('flex min-w-0 flex-col text-[12px] leading-4', !compact && 'min-h-8')}>
+          {!compact && title}
+          {error ? (
+            <span className="text-failed" role="alert" data-testid={`${testid}-error`}>
+              {error}{found !== null && <>{' '}<button type="button" className="cursor-pointer text-text underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60" onClick={retry} data-testid={`${testid}-retry`}>Try again</button></>}
+            </span>
+          ) : pr ? (
+            <span className="truncate text-muted" title={prLine(pr)} data-testid={`${testid}-line`}>{prLine(pr)}</span>
+          ) : (
+            <span className="text-muted"><Shimmer>Looking it up on GitHub…</Shimmer></span>
+          )}
+        </div>
       </div>
       <Button variant="ghost" size="sm" className="size-6 flex-none p-0 text-muted hover:text-text" aria-label={`Open ${pull.repo} #${pull.number} on GitHub`} title="Open on GitHub"
         onClick={() => openGithub(pull.url)}><ArrowUpRight className="size-3.5" aria-hidden /></Button>
@@ -94,7 +100,7 @@ export function PullField({ pull, onRemove, onFailed, testid, className }: { pul
 /** A link pasted above the message box: what the next message adds to the chat. */
 export function LinkChip({ link, onRemove }: { link: ChatLink; onRemove: () => void }) {
   const pull = pullRef(link)
-  if (pull) return <PullField pull={pull} onRemove={onRemove} testid="chat-link" />
+  if (pull) return <PullField pull={pull} onRemove={onRemove} testid="chat-link" compact />
   return (
     <div className="flex min-w-0 items-center gap-2 rounded-md border border-border-strong bg-surface py-1.5 pr-1.5 pl-2.5 text-[13px]" data-testid="chat-link">
       <span className="min-w-0 flex-1 truncate" data-testid="chat-link-name"><span className="font-medium">{link.repo}</span> · {link.branch}</span>

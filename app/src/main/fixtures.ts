@@ -3,6 +3,7 @@
 // would, so the whole slice can be driven (and tested) without the engine's service. Review snapshots are shaped per
 // design.md section 6 until R1 lands (see fixtures/review/README.md).
 import type { MeaningAsk, ReadSeen } from '../shared/readmarks'
+import { fromGithub, githubAnswers, githubBranches } from './fixtures-github'
 import { DemoBusy } from './fixtures-busy'
 import type { IntentAnswer, IntentBody } from '../shared/intent'
 import { standInStatus } from './behaviour'
@@ -1971,7 +1972,7 @@ export class FixtureSource implements DataSource {
     return { kind: 'ticket' as const, ticket: toTicket(t)! }
   }
 
-  async repos(q: string, known: string[]) {
+  async repos(q: string, known: string[], after?: number) {
     // The checkouts here: the app's own repos; the fixture repo is acme/app's checkout.
     const local = known.map((path) => ({ path, github: path === '/fixture/repo' ? 'acme/app' : null, default_branch: 'main' }))
     const words = q.toLowerCase().split(/\s+/).filter(Boolean)
@@ -1983,16 +1984,20 @@ export class FixtureSource implements DataSource {
       ? named.includes('missing') ? null
         : (GITHUB_REPOS.find((r) => r.full_name === named) ?? { full_name: named, default_branch: 'main', private: false })
       : null
-    return toRepoSearch({
+    return fromGithub(`repos:${q}`, after, () => toRepoSearch({
       recent: local.slice(0, 1), local, remote: named ? [] : remote, sso_required: SSO,
       resolved: resolved && { ...resolved, clone_to: `~/src/${resolved.full_name.split('/')[1]}` },
       resolve_error: named && !resolved ? { reason: 'not_found', message: `GitHub has no repository ${named} that ${thisMachine} can see` } : null
-    })
+    }), () => toRepoSearch({ recent: local.slice(0, 1), local, remote: [] }))
   }
 
-  async branches(repo: string) {
-    const list = BRANCHES[repo] ?? BRANCHES.default
-    return toBranches({ default: list[0], branches: list })
+  async branches(repo: string, after?: number) {
+    // Never listed here: the default branch, as the listing of repositories gave it.
+    const row = GITHUB_REPOS.find((r) => r.full_name === repo)
+    return fromGithub(`branches:${repo}`, after, () => {
+      const list = githubBranches(repo, BRANCHES[repo] ?? BRANCHES.default)
+      return toBranches({ default: list[0], branches: list })
+    }, () => toBranches({ default: row?.default_branch, branches: [] }))
   }
 
   async myTickets() {
@@ -2048,15 +2053,17 @@ export class FixtureSource implements DataSource {
   async repoChatAddRepos(id: string, repos: ChatRepoRequest[]) {
     return this.chatsDemo.repoAdd(id, repos.map(demoChatRepo))
   }
-  async repoChatBranches(repo: string) {
+  async repoChatBranches(repo: string, after?: number) {
     await sleep(150 / this.speed)
-    return demoChatBranches(repo)
+    const list = demoChatBranches(repo)
+    return list && fromGithub(`chat:${repo}`, after, () => list, () => ({ ...list, branches: list.branches.filter((b) => b.local) }))
   }
   async repoChatSetBranch(id: string, repo: ChatRepoRequest) {
     return this.chatsDemo.repoSetBranch(id, 'repo' in repo ? repo.repo : repo.github, repo.branch ?? null, repo.pr)
   }
   async repoChatPull(pr: string) {
     await sleep(1200 / this.speed)
+    await githubAnswers()
     return demoPull(pr)
   }
   async repoChatNewer(id: string) {

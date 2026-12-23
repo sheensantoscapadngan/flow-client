@@ -3,11 +3,12 @@
 // first. Start review runs flow review in a worktree for the PR. With other machines, Flow places it as it does a new
 // change (the machine with the most room, design.md section 13), and the quiet Runs on line says where.
 import { useEffect, useRef, useState } from 'react'
-import type { RepoSearch } from '../../../shared/repos'
+import { reposOf } from '../../../shared/picks'
 import type { WaitingPr } from '../../../shared/types'
 import { couldnt, plainError } from '../../../shared/errors'
 import { relatedProblems, relatedUrls } from '../../../shared/multi'
 import { flow, timeAgo } from '../api'
+import { useRepos } from '../picks'
 import { Button } from '../ui/button'
 import { Picker, type PickerItem, type PickerSection } from './Picker'
 import { RelatedPrList } from './RelatedPr'
@@ -40,15 +41,12 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
   const [waiting, setWaiting] = useState<WaitingPr[] | null>(null)
   const [waitError, setWaitError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [lookup, setLookup] = useState<(RepoSearch & { home: string }) | null>(null)
-  const [looking, setLooking] = useState(false)
   const [chosen, setChosen] = useState<Chosen | null>(null)
   // Other repositories' PRs that go with this one (design.md section 20), checked out and linked before the reading.
   const [related, setRelated] = useState<string[]>([])
   const relatedOk = relatedProblems(related, chosen?.repo ?? null).every((p) => !p)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [home, setHome] = useState('')
   const others = useHasOtherMachines()
   // Changed while the start is on its way, the start moves there (Inbox.tsx useStartMachine), as in the inbox preview.
   const [machine, pickMachine] = useStartMachine(chosen ? `${chosen.repo}#${chosen.number}` : null, Boolean(busy), 'auto', setError)
@@ -65,23 +63,8 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
 
   // A pasted PR link: ask where its repository is.
   const link = PR_URL.exec(query.trim())
-  useEffect(() => {
-    if (!link) return setLookup(null)
-    let live = true
-    setLooking(true)
-    flow().repos(`${link[1]}/${link[2]}`).then((r) => {
-      if (!live) return
-      setLooking(false)
-      if (r.ok && r.value) {
-        setLookup(r.value)
-        setHome(r.value.home)
-      }
-    })
-    return () => {
-      live = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [link?.[0]])
+  const { search: lookup, home, reading } = useRepos(link ? `${link[1]}/${link[2]}` : '', Boolean(link))
+  const looking = Boolean(link) && reading
 
   /** The PR a link names, placed in its repository (a checkout here, or a clone to make). */
   const fromLink = (): Chosen | null => {
@@ -152,6 +135,12 @@ export function NewReview({ onClose, onStarted, onPlaced, onSignIn, initial }: {
       return r.card ? onStarted(r.card) : onPlaced()
     }
     let path = chosen.path
+    // Picked before Flow had looked for its checkout here: it looks now, so nothing here is cloned again.
+    if (!path) {
+      setBusy('Starting…')
+      const here = await flow().repos(chosen.repo)
+      path = reposOf(here.value ?? null).find((r) => r.path && r.github?.toLowerCase() === chosen.repo.toLowerCase())?.path ?? null
+    }
     if (!path) {
       setBusy(`Cloning ${chosen.repo}…`)
       const c = await flow().clone(chosen.repo, (l) => {
