@@ -26646,13 +26646,12 @@ def waiting_step_lines(t, only):
 def unreplayable_lines(t, only):
     """The browser tests whose last recording Flow can't replay, each with why, for the pass that tests them again
     (every one, or `only`'s): it records them with steps a replay can repeat where the test allows. That is what
-    Test again offers the person for such a test (app/src/shared/replay.ts). A test that only looked at its page has
-    nothing to repeat, and is left out."""
+    Test again offers the person for such a test (app/src/shared/replay.ts)."""
     fr = replay_lib()
     found = []
     for f in sorted(t.p(fr.FOLDER).glob("*.json")) if t.p(fr.FOLDER).is_dir() else []:
         rec = fr.load(f)
-        if rec and not rec["replayable"] and rec["reason"] != fr.WHY_NO_STEPS and (not only or rec["id"] in only):
+        if rec and not rec["replayable"] and (not only or rec["id"] in only):
             found.append("%s (%s)" % (rec["id"], reasons_lib().words(rec["reason"])))
     if not found:
         return []

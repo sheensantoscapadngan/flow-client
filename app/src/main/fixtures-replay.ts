@@ -51,7 +51,8 @@ function notKept(t: DemoTest): CantReplayCode {
   if (t.result !== 'pass' && t.result !== 'fail') return 'cant_replay.not_run'
   if (t.via === 'ui') return 'cant_replay.not_kept'
   const kinds = new Set((t.exchanges ?? []).map((x) => x.kind))
-  return !kinds.has('cli') && (kinds.has('http') || t.via === 'api') ? 'cant_replay.requests' : 'cant_replay.not_browser'
+  if (kinds.has('cli') || t.via === 'cli' || t.via === 'suite') return 'cant_replay.no_commands'
+  return kinds.has('http') || t.via === 'api' ? 'cant_replay.requests' : 'cant_replay.not_kept'
 }
 
 type Ending = 'done' | 'taken_over' | 'stopped' | 'broke' | 'setup'
@@ -239,7 +240,7 @@ export class DemoReplay {
    * replaced). */
   start(name: string, scenario: string): ReplayStart {
     const no = (code: CantReplayCode, word: string): ReplayStart => ({ started: false, reason: word, code, message: said(code) })
-    if (name !== CARD || (scenario !== TEST && scenario !== REFUSED.id)) return no('cant_replay.not_browser', 'no_recording')
+    if (name !== CARD || (scenario !== TEST && scenario !== REFUSED.id)) return no('cant_replay.not_kept', 'no_recording')
     if (scenario === REFUSED.id) return no(REFUSED.reason, 'not_replayable')
     if (!this.offered) return no(NOT_OFFERED, 'no_browser')
     this.begin()

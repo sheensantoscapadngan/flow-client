@@ -17566,7 +17566,7 @@ def replay_terminal_test():
         term.close()
         # Not a terminal (an app from before these, a script): never run where nobody sees it.
         out = e.flow("replay", task, "T1", expect=1)
-        check("Can't replay this test: it isn't a browser test" in out, "with no terminal it doesn't run (%s)"
+        check("Can't replay this test here: it runs commands, which need a terminal" in out, "with no terminal it doesn't run (%s)"
               % out.strip()[-160:])
         try:
             api.replay_start(task, {"scenario": "T1"})

@@ -259,6 +259,9 @@ def view_test():
     check(listed["every"] is True and not silent and len(listed["tests"]) == len(kinds),
           "every test of a card is listed, with its steps or a reason (%d of %d without: %r)"
           % (len(silent), len(kinds), silent[:3]))
+    shown = fp.view(every, fr, None, "every", terminal=True)["tests"]
+    told = [k for n, k in enumerate(kinds, 1) if (shown["T%d" % n].get("reason") or {}).get("code") == fp.NOT_BROWSER]
+    check(not told, "an app that has a terminal for it is never told one is missing (%r)" % told[:3])
     check([fp.no_recording(task, sid) for sid in ("T2", "T4", "T3", "T5", "T9")]
           == [fp.NOT_KEPT, fp.NOT_KEPT, fp.REQUESTS, fp.NOT_RUN, fp.NOT_RUN],
           "a refused replay gives the same reason the view does, for a test the card has or not")

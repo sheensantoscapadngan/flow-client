@@ -5040,7 +5040,7 @@ class Api:
         <ID>`), started detached: its steps arrive as `replay` events. A replay playing in the browser, on this card or
         another, is stopped first. Beside a test pass or a chat turn using the browser it waits for that, said once
         (bin/flow replay_play). Refused with why as a reason code (cant_replay.*, the one the view gives the test): 404
-        when it has no recording (Flow didn't keep its steps, or it isn't a browser test), 409 when its recording
+        when it has no recording (Flow didn't keep its steps, or its commands need a terminal: replay_terminal), 409 when its recording
         can't be replayed or this Flow has no browser of its own."""
         import flowplay
         import flowreplay

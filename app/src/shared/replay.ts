@@ -103,7 +103,8 @@ export const CANT_REPLAY: Record<CantReplayCode, { say: string; then: string; fi
   'cant_replay.password': { say: 'Can’t replay this test: it types a password from outside the test’s accounts.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.secret': { say: 'Can’t replay this test: it would keep a password Flow keeps private.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.other': { say: 'Can’t replay this test: it does something Flow can’t repeat step by step.', then: TEST_AGAIN, fix: 'test-again' },
-  'cant_replay.no_steps': { say: 'Nothing to replay: this test only looked at the page.', then: 'Its recording shows all it did.', fix: null },
+  // A test that only looks at a page is replayed by opening it, so this is one whose page Flow doesn't know.
+  'cant_replay.no_steps': { say: 'Can’t replay this test: Flow didn’t keep which page it looked at.', then: 'Test again keeps it.', fix: 'test-again' },
   'cant_replay.not_kept': { say: 'Can’t replay this test: Flow didn’t keep its steps when it last tested it.', then: 'Test again keeps them.', fix: 'test-again' },
   // Only an engine asked by an app with no terminal for a replay sends it.
   'cant_replay.not_browser': { say: 'Can’t replay this test: it needs a terminal, and this replay has none.', then: 'Updating the app adds it.', fix: null },
