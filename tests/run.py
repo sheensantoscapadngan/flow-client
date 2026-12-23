@@ -3305,7 +3305,7 @@ def show_test():
     check(e.n("show-plan") == plans + 1 and "- Only these scenarios: H1." in open(e.count + "/test-last-prompt").read(),
           "showing it again reruns the test it now has, without writing another")
     r = e.flow("test", "--show", "Z9", expect=1)
-    check("--show takes the ids of the card's behaviours; not Z9" in r and e.n("test") == tests + 2,
+    check("--show takes the ids of the card's behaviors; not Z9" in r and e.n("test") == tests + 2,
           "an id that is not one of the card's behaviours is refused before anything runs")
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
     import flowapi
@@ -7740,7 +7740,10 @@ def signin_test():
     e.git("add", ".")
     e.commit("init")
     e.git("checkout", "-qb", "TEST-70")
+    # Claude reviews the plan here, so that a run of Claude's Flow keeps the output of says its warning.
+    e.flow("models", "set", json.dumps({"roles": {"plan_review": {"runner": "claude"}}}))
     e.flow("plan", "TEST-70", env={"FAKE_PLAN_ANSWER": "yes", "FAKE_AUTH": "claude-warn"})
+    e.flow("models", "set", json.dumps({"roles": {"plan_review": None}}))
 
     def doctor_item(tool, env=None):
         items = json.loads(e.flow("doctor", "--json", "--offline", env=env, expect=None))
