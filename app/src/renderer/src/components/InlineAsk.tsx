@@ -25,6 +25,7 @@ import { passageKey, passageOf, passagePreface, repliesLine } from '../../../sha
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
+import { Pill } from '../ui/pill'
 import { useCardChanges, useOffer } from '../changeThis'
 import { Chat, sendTurn, sessionLines } from './Chat'
 import { CommentSheet } from './behaviour/Side'
@@ -433,12 +434,11 @@ const ROW = '[data-ask-row], [data-testid="finding"], [data-testid="pick"]'
  */
 export function AskToolbar({ at, below, onAsk, onChange, onRaise }: { at: { x: number; y: number }; below?: boolean; onAsk: () => void; onChange?: () => void; onRaise?: () => void }) {
   return (
-    <div className={cn('absolute z-20 flex -translate-x-1/2 gap-1 rounded-[10px] border border-border bg-surface-raised p-1 shadow-[var(--shadow-raised)]', !below && '-translate-y-full')}
-      style={{ left: at.x, top: below ? at.y + 6 : at.y - 6 }} data-testid="selection-ask" onMouseDown={(e) => e.preventDefault()}>
+    <Pill at={at} below={below} testid="selection-ask">
       <Button variant="ghost" size="sm" onClick={onAsk} title="Ask about this (a)"><MessageSquare />Ask</Button>
       {onChange && <Button variant="ghost" size="sm" onClick={onChange} title="Change this" data-testid="change-selection"><PencilLine />Change</Button>}
       {onRaise && <Button variant="ghost" size="sm" onClick={onRaise} data-testid="raise-finding"><MessageSquarePlus />Raise as finding</Button>}
-    </div>
+    </Pill>
   )
 }
 

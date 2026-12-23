@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 let app: ElectronApplication
@@ -54,6 +55,7 @@ test('a built change: Plan, Changes, Change what’s built and Open the PR now a
   // ⋯: re-planning from scratch and deleting, nothing everyday.
   await page.getByTestId('more').click()
   await expect(page.getByRole('menuitem')).toHaveText(['Re-plan from scratch', 'Delete card…'])
+  await expectWhole(page.getByRole('menu'))
   await page.keyboard.press('Escape')
 
   // The plan, one click from the head row.

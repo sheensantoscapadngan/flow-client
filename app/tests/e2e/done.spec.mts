@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { expectLineWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -134,6 +135,7 @@ test('Merge shows when GitHub says it can, confirms once with the method, cleans
   await expect(dialog()).toHaveAttribute('data-mode', 'merge')
   await expect(dialog()).toContainText('Merges acme/app#42 with your GitHub account')
   await expect(dialog().getByTestId('merge-method')).toHaveValue('squash')
+  await expectLineWhole(dialog().getByTestId('merge-method'))
   await expect(dialog()).toContainText('The record stays')
   await shot('merge-confirm')
   // Opened again and clicked before GitHub answers, it merges once GitHub says it can.

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { screenshot } from '../helpers/screenshot.mts'
+import { expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -318,6 +319,7 @@ test('one row of chips: what does not fit waits under “+n more”, and reopens
     await expect(dock.getByTestId('ask-dock-more')).toHaveText('+1 more')
     expect((await dock.boundingBox())!.height).toBeLessThanOrEqual(45)
     await dock.getByTestId('ask-dock-more').click()
+    await expectWhole(dock.getByRole('menu'))
     const oldest = dock.getByRole('menu').getByTestId('ask-dock-chip')
     await expect(oldest).toHaveAttribute('data-thread', new RegExp(`/${await rows.nth(0).getAttribute('data-ask-row')}$`))
     await oldest.getByRole('menuitem').click()

@@ -226,14 +226,14 @@ function Chip({ id, label, active, running, onPick, onClose, onRename, renaming,
 /** "Closed (n)": the chats set aside, each opened again with a click, and the conversations kept to read (Plan once
  * approved, an old card's Earlier discussion). */
 function ClosedMenu({ closed, reopens, onOpen }: { closed: StripChat[]; reopens: (c: StripChat) => boolean; onOpen: (c: StripChat) => void }) {
-  const { open, setOpen, toggle, menu } = useMenu()
+  const { open, setOpen, toggle, menu, list } = useMenu({ width: 256, from: 'end' })
   return (
-    <div {...menu} className="relative">
+    <div {...menu}>
       <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-[12px] font-normal" aria-haspopup="menu" aria-expanded={open} onClick={toggle} data-testid="chat-closed-menu">
         Closed ({closed.length})<ChevronDown aria-hidden />
       </Button>
       {open && (
-        <div role="menu" className="absolute top-[calc(100%+4px)] right-0 z-30 w-64 max-w-[calc(100vw-32px)] rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
+        <div {...list} role="menu" className="rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
           {closed.map((c) => (
             <button key={c.id} role="menuitem" type="button" data-testid="chat-closed-item" data-id={c.id} onClick={() => (setOpen(false), onOpen(c))}
               className="flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover">

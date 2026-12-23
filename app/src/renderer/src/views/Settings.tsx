@@ -26,6 +26,7 @@ import { Button } from '../ui/button'
 import { Checkbox } from '../ui/checkbox'
 import { cn } from '../ui/cn'
 import { Page, PageHeader } from '../ui/page'
+import { Select } from '../ui/select'
 import { THIS_MACHINE } from '../os'
 
 const FIELD = 'rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60'
@@ -231,11 +232,10 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
       <ul className={PANEL}>
         <li className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 text-[13px]" data-testid="lanes-scope-row">
           <span className="flex-none text-muted">For</span>
-          <select className="h-7 max-w-[260px] min-w-0 rounded-md border border-border bg-surface px-2 text-[12px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            value={scope} onChange={(e) => (setScope(e.target.value), setRowError(null))} aria-label="Which repositories" data-testid="lanes-scope">
+          <Select className="max-w-[260px]" value={scope} onChange={(e) => (setScope(e.target.value), setRowError(null))} aria-label="Which repositories" data-testid="lanes-scope">
             <option value="default">Every repository</option>
             {repoChoices.map((r) => <option key={r.repo} value={r.repo}>{r.repo}{r.own ? ' · its own' : ''}</option>)}
-          </select>
+          </Select>
           <span className="min-w-0 flex-1 truncate text-[12px] text-muted" data-testid="lanes-choice">
             {scope === 'default'
               ? `${choiceLine(view, choice)}, unless a repository has its own`

@@ -13,6 +13,8 @@ import { useResource } from '../resource'
 import { models, settingKey } from '../settings-data'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
+import { useFloat } from '../ui/float'
+import { Select } from '../ui/select'
 import { PANEL, Section, StatusMark } from './MachinePage'
 
 /** A card's Switch for a refused model (shared/models.ts SwitchModelAct): the role set on the machine the card runs
@@ -192,18 +194,18 @@ function RoleItem({ row, view, where, busy, saving, error, onChange, onCheck, on
           <span className="text-[12px] text-muted">{row.hint}</span>
         </div>
         <div className="flex w-[33rem] max-w-full flex-none flex-wrap items-center gap-2">
-          <select className={cn(FIELD, 'w-44')} value={row.tool} disabled={busy} aria-label={`${row.label}: tool`}
+          <Select className="w-44" value={row.tool} disabled={busy} aria-label={`${row.label}: tool`}
             onChange={(e) => onChange(changed(row, 'tool', e.target.value, view))} data-testid="models-tool-select">
             {toolOptions(view).map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
-          </select>
+          </Select>
           <ModelField id={list} label={`${row.label}: model`} value={model} placeholder={decides} suggestions={row.suggestions} notes={row.notes} disabled={busy}
             onChange={(v) => (setModel(v), checked?.result && setChecked(null))} onCommit={commitModel} />
           {row.efforts.length > 0 && (
-            <select className={cn(FIELD, 'w-40')} value={row.effort} disabled={busy} aria-label={`${row.label}: effort`}
+            <Select className="w-40" value={row.effort} disabled={busy} aria-label={`${row.label}: effort`}
               onChange={(e) => onChange(changed(row, 'effort', e.target.value, view))} data-testid="models-effort">
               <option value="">{decides}</option>
               {row.efforts.map((x) => <option key={x} value={x}>{x}</option>)}
-            </select>
+            </Select>
           )}
         </div>
       </div>
@@ -261,6 +263,7 @@ function ModelField({ id, label, value, placeholder, suggestions, notes, disable
   const q = value.trim().toLowerCase()
   // Narrowed by what was typed; the whole list when the field holds a model already (to pick another).
   const shown = typed && q ? suggestions.filter((m) => m.toLowerCase().includes(q)) : suggestions
+  const float = useFloat(open && shown.length > 0, { want: 240, width: 'content' })
   const pick = (m: string) => {
     onChange(m)
     setOpen(false)
@@ -270,10 +273,12 @@ function ModelField({ id, label, value, placeholder, suggestions, notes, disable
   // A model's own id is what the person types and picks here, as the tool spells it: the one place it shows
   // (data-code: tests/e2e/engine-words.spec.mts leaves it out, as it does code).
   return (
-    <div className="relative" data-code>
+    <div {...float.field} className="relative" data-code>
       <input ref={input} className={cn(FIELD, 'w-44 pr-6')} value={value} placeholder={placeholder} disabled={disabled} spellCheck={false} autoComplete="off"
         role="combobox" aria-expanded={open && shown.length > 0} aria-controls={id} aria-autocomplete="list" aria-label={label}
         onFocus={() => (setOpen(true), setActive(-1))}
+        // Still in the field after a pick or Esc: a click opens it again.
+        onClick={() => !open && (setOpen(true), setActive(-1))}
         onChange={(e) => (onChange(e.target.value), setTyped(true), setOpen(true), setActive(-1))}
         onBlur={() => (setOpen(false), setTyped(false), onCommit())}
         onKeyDown={(e) => {
@@ -291,8 +296,8 @@ function ModelField({ id, label, value, placeholder, suggestions, notes, disable
         }} data-testid="models-model" />
       <ChevronDown className="pointer-events-none absolute top-1/2 right-2 size-3.5 -translate-y-1/2 text-faint" aria-hidden />
       {open && shown.length > 0 && (
-        <div id={id} role="listbox" aria-label={label}
-          className="absolute top-[calc(100%+4px)] left-0 z-30 max-h-[240px] min-w-full overflow-y-auto rounded-lg border border-border-strong bg-surface p-1 shadow-xl"
+        <div {...float.list} id={id} role="listbox" aria-label={label}
+          className="rounded-lg border border-border-strong bg-surface p-1 shadow-xl"
           data-testid="models-model-list">
           {shown.map((m, i) => (
             <div key={m} role="option" aria-selected={i === active || m === value} onMouseEnter={() => setActive(i)}

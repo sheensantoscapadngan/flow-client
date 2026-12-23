@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -180,6 +181,7 @@ test('a chat about several repositories offers them first, and says which isn’
   const menu = page.getByTestId('terminal-place-menu')
   await expect(menu.getByRole('menuitem')).toHaveText(['acme/app', 'Home folder', 'docs'])
   await expect(menu.getByTestId('terminal-place-away')).toHaveText('acme/api isn’t on this computer')
+  await expectWhole(menu)
   await shot('terminal-chat-menu', ['light'])
   await menu.getByRole('menuitem', { name: 'docs' }).click()
   await expect(tabs()).toHaveText(['Terminal', 'Terminal 2', 'Terminal 3'])
@@ -249,6 +251,7 @@ test('at the window’s smallest, with a conversation minimized on the dock, not
   await page.mouse.up()
   await stacked()
   await panel().getByTestId('terminal-place').click()
+  await expectWhole(page.getByTestId('terminal-place-menu'))
   const menu = await box(page.getByTestId('terminal-place-menu'))
   expect(menu.y).toBeGreaterThanOrEqual(40)
   expect(menu.y + menu.height).toBeLessThanOrEqual(640)

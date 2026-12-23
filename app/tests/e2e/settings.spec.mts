@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { THIS_MACHINE } from '../helpers/os.mts'
 import { screenshot } from '../helpers/screenshot.mts'
+import { expectLineWhole, expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -108,6 +109,23 @@ test("Settings' Models: seven roles as Flow runs them today, a tool per role, Us
     await expect(role('build').getByTestId('models-effort')).toHaveValue('high')
     // The model's suggestions are the app's own list, in its normal weight (the browser's datalist drew them bold),
     // and picking one saves it.
+    // Every row's list shows whole, the last row's too, at the bottom of its card and of the window; and every field's
+    // text has its whole line.
+    for (const id of ['default', 'build', 'testing', 'plan_review', 'code_review', 'writeups']) {
+      for (const at of ['end', 'start'] as const) {
+        await role(id).evaluate((el, block) => el.scrollIntoView({ block }), at)
+        await role(id).getByTestId('models-model').click()
+        await expectWhole(role(id).getByTestId('models-model-list'))
+        await page.keyboard.press('Escape')
+        await expect(role(id).getByTestId('models-model-list')).toHaveCount(0)
+      }
+      for (const field of ['models-tool-select', 'models-model', 'models-effort']) await expectLineWhole(role(id).getByTestId(field))
+    }
+    await expectLineWhole(page.getByTestId('lanes-scope'))
+    await role('writeups').evaluate((el) => el.scrollIntoView({ block: 'end' }))
+    await role('writeups').getByTestId('models-model').click()
+    await shot(app, page, 'model-list-last')
+    await page.keyboard.press('Escape')
     await role('build').getByTestId('models-model').click()
     const suggestions = role('build').getByTestId('models-model-option')
     await expect(suggestions.first()).toBeVisible()

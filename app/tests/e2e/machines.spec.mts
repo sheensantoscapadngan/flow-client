@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { fakeRemote, standins, SUDO_PASSWORD } from '../helpers/fake-remote.mts'
 import { THIS_MACHINE, thisMachine } from '../helpers/os.mts'
+import { expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -470,6 +471,7 @@ test.describe('machines', () => {
     const option = (id: string) => page.locator(`[data-testid="machine-filter-option"][data-machine="${id}"]`)
     await expect(page.getByTestId('machine-filter-option')).toHaveCount(5)
     await expect(option('inference-2')).toContainText('inference-2')
+    await expectWhole(page.getByTestId('machine-filter').getByRole('menu'))
     await shot(app, page, 'board-filter')
     await option('inference-2').click()
     await expect(page.getByTestId('machine-filter-button')).toHaveText('inference-2')

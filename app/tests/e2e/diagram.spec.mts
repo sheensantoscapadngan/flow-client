@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { screenshot } from '../helpers/screenshot.mts'
+import { expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -151,6 +152,7 @@ for (const theme of ['light', 'dark'] as const) {
     await message.click()
     const bar = full.getByTestId('selection-ask')
     await expect(bar.getByRole('button')).toHaveText(['Ask', 'Change'])
+    await expectWhole(bar)
     await bar.getByRole('button', { name: 'Ask', exact: true }).click()
     const thread = page.getByTestId('inline-ask')
     await expect(thread).toBeVisible()

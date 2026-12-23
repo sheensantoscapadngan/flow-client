@@ -65,7 +65,7 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
   // The highlighted row, by its key: rows that come in around it leave it where it is. Null: the first one.
   const [chosen, setChosen] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
-  const float = useFloat(open, { want: LIST, width: listWidth })
+  const float = useFloat(open, { want: LIST, width: listWidth ?? 'field', from: listWidth ? 'end' : 'start' })
   const root = float.field.ref
   const list = float.list.ref
   const id = useId()

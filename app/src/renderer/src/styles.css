@@ -203,7 +203,7 @@
 .thread .convo { height: 360px; min-height: 0; }
 .chip { border: 1px solid var(--border-strong); background: var(--surface); border-radius: 999px; padding: 3px 11px; font-size: 12px; cursor: pointer; color: var(--muted); transition: color 150ms ease-out, border-color 150ms ease-out; }
 .chip:hover { color: var(--text); border-color: var(--faint); }
-input:focus, select:focus, textarea:focus { outline: none; border-color: var(--ring); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 30%, transparent); }
+input:focus, textarea:focus { outline: none; border-color: var(--ring); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 30%, transparent); }
 .composer-input { field-sizing: content; }
 .composer-input:focus { border: 0; box-shadow: none; }
 .shimmer {
@@ -249,7 +249,7 @@ details.folded > summary { cursor: pointer; color: var(--muted); font-size: 12px
 /* ---------------------------------------------------------------- findings */
 /* A finding row (.finding, panels.tsx FindingRow) draws no box of its own: the list it is in draws the one border and
    the lines between its rows (panels.tsx Rows). A box here drew a second border inside the list's (0.5.10). */
-input[type='text'], textarea.field, select { border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 10px; font: inherit; background: var(--surface); color: var(--text); }
+input[type='text'], textarea.field { border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 10px; font: inherit; background: var(--surface); color: var(--text); }
 .thread .convo { height: 360px; min-height: 0; box-shadow: none; }
 
 /* ---------------------------------------------------------------- evidence */

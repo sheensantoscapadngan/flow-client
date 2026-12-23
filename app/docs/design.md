@@ -1526,9 +1526,13 @@ window's storage across restarts. `following` asks with `now`, then `after` whil
 the app starts it reads the repositories, and the branches of the repository used last. Typing narrows what is known at
 once; the engine's answer for the words joins it. No component asks for a list itself (`picks.test.ts` holds this).
 
-**An open list is always whole.** It floats over everything (`ui/float.ts`: the browser's top layer, anchored to its
-field), so a dialog that scrolls never cuts it off, and every dialog may scroll in a short window. It opens under its
-field, or above it when it doesn't fit there and there is more room above; the side is chosen once, for its full height.
+**Anything that opens is always whole.** Every menu, list and small panel that opens at a button or a field, and the
+buttons over a selected passage, float over everything (`ui/float.ts`: the browser's top layer, anchored to its field;
+menus through `useMenu`), so no card with its corners cut, scrolling column or dialog cuts one off, and every dialog may
+scroll in a short window. It opens under its field, or above it when it doesn't fit there and there is more room above,
+and from the edge with room to its side. A choice from a short fixed list is the one select box (`ui/select.tsx`), whose
+text has its whole line. `float.test.ts` fails on one placed by hand, and each spec that opens one checks it whole
+(`helpers/whole.mts`).
 
 **Nothing moves under the person.** While a picker is open its rows keep their places (`steadyRows`): a new one goes
 after them, and one GitHub no longer has stays where it was, greyed, "Not on GitHub now", and can't be picked. The

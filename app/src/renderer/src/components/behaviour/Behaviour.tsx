@@ -33,6 +33,7 @@ import { walkthrough } from '../../resources'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
+import { Pill } from '../../ui/pill'
 import { useCardChanges } from '../../changeThis'
 import { useCardEngine } from '../Machines'
 import { usePublished } from '../record/store'
@@ -230,11 +231,10 @@ function SelectionAsk({ root, kind, onAsk }: { root: React.RefObject<HTMLDivElem
   if (!at) return null
   const go = (k: AskKind) => (onAsk(at.q, k), window.getSelection()?.removeAllRanges(), setAt(null))
   return (
-    <div className="absolute z-20 flex -translate-x-1/2 -translate-y-full gap-1 rounded-[10px] border border-border bg-surface-raised p-1 shadow-[var(--shadow-raised)]"
-      style={{ left: Math.max(at.x, 80), top: at.y - 6 }} data-testid="selection-ask" onMouseDown={(e) => e.preventDefault()}>
+    <Pill at={at} testid="selection-ask">
       <Button variant="ghost" size="sm" onClick={() => go('ask')}><MessageSquare />Ask about this</Button>
       {kind === 'review' && <Button variant="ghost" size="sm" onClick={() => go('comment')} data-testid="raise-finding"><MessageSquarePlus />Raise as finding</Button>}
-    </div>
+    </Pill>
   )
 }
 
