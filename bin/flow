@@ -2103,7 +2103,7 @@ def review_allow(t, web=False, writes=()):
 
 def untrusted_code(t):
     """Whether this card holds a PR whose code Flow does not run (lib/flowtrust.py): Codex then loads no config.toml,
-    so the PR's own .codex/config.toml stays unloaded."""
+    so the PR's own .codex/config.toml stays unloaded, and Gemini starts outside the PR's folder, so its .gemini does."""
     return getattr(t, "kind", None) == "review" and not code_trust(t)["allowed"]
 
 
@@ -5357,8 +5357,8 @@ def note_browser_use(t, session_id, used, asked):
 
 
 def browser_tool(name):
-    """Whether a tool call (by its name in Claude's shape) drives the chat's browser: the Playwright MCP's tools, as
-    Claude and Codex name them (mcp__browser__browser_click) or as Gemini does (browser_click)."""
+    """Whether a tool call (by its name in Claude's shape) drives the chat's browser: the Playwright MCP's tools
+    (mcp__browser__browser_click, whichever tool runs it: lib/flowrunners.py gives Gemini's that name too)."""
     return bool(re.search(r"(^|__)browser_", str(name or "")))
 
 

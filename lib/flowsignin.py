@@ -3,8 +3,9 @@
 Two sources, neither secret:
 - what the CLIs say about themselves: `claude auth status` has `loginExpiresAt` (Claude Code 2.1 and later); Codex
   says only whether it is logged in, and its credentials file's modification time tells a new sign-in from the old
-  one (the file is never read); Gemini has no status command, so its sign-in is its credentials file being there (Google
-  sign-in) or an API key in its environment, and that file's time likewise tells a new sign-in from the old one;
+  one (the file is never read); Gemini has no status command, so its sign-in is the method it would use (its settings',
+  else its environment's) with that method's credential there (gemini_method), and the time of the file that holds it
+  tells a new sign-in from the old one;
 - what they print while an agent runs: Claude's own warning ("Warning: this sign-in ends between 2026-12-14 and
   2026-12-17 ...") and the errors either one ends on when a sign-in no longer works.
 
@@ -12,10 +13,24 @@ flow keeps the latest of what runs said in signins.json in its state folder, per
 `flow doctor` reads both and puts the result on its signin.claude, signin.codex and signin.gemini items, which the app
 turns into the boards' banner and the machine's rows. A command that ended because a sign-in no longer works is a
 card stop of its own (bin/flow stopped_view: why "signin_expired").
+
+Gemini CLI has no sign-in command either, so this file is one, for the app to run here and over SSH:
+
+    python3 lib/flowsignin.py gemini status   whether it is signed in, and how
+    python3 lib/flowsignin.py gemini key      keeps the API key given on stdin, once Google accepts it
+    python3 lib/flowsignin.py gemini google [project]
+                                              signs in with a company Google account, in this terminal, with the
+                                              company's Google Cloud project when it has one for this
 """
+import contextlib
 import json
 import os
 import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -56,10 +71,15 @@ AUTH_FAILURES = {
     "gemini": [re.compile(p) for p in (
         r"Please set an Auth method",
         r"GEMINI_API_KEY environment variable not found",
+        r"When using Gemini API, you must specify the GEMINI_API_KEY",
+        r"When using Vertex AI(?: with a Google Cloud project)?, you must (?:also )?specify",
+        r"Manual authorization is required but the current session is non-interactive",
+        r"This client is no longer supported for Gemini Code Assist for individuals",
+        r"This account requires setting the GOOGLE_CLOUD_PROJECT",
         r"(?:Failed to login|Login with Google failed)",
         r"invalid_grant",
         r"Token has been expired or revoked",
-        r"API key not valid\. Please pass a valid API key",
+        r"API [Kk]ey (?:not valid|not found|expired)\. Please (?:pass|renew)",
     )],
 }
 
@@ -169,28 +189,6 @@ def codex_mark():
         return None
 
 
-def gemini_home():
-    return Path(os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~")) / ".gemini"
-
-
-GEMINI_KEYS = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI")
-
-
-def gemini_signed_in():
-    """Whether Gemini CLI has a way in: its Google sign-in's credentials file, an API key in the environment, or its
-    own .env file. Only whether they exist is looked at, never what they hold."""
-    if any(os.environ.get(k) for k in GEMINI_KEYS):
-        return True
-    return (gemini_home() / "oauth_creds.json").exists() or (gemini_home() / ".env").exists()
-
-
-def gemini_mark():
-    try:
-        return int((gemini_home() / "oauth_creds.json").stat().st_mtime)
-    except OSError:
-        return None
-
-
 def mark_of(tool, claude_mark=None):
     return claude_mark if tool == "claude" else codex_mark() if tool == "codex" else gemini_mark()
 
@@ -225,6 +223,241 @@ def observe(state_dir, runs, claude_mark=None, now=None):
             data.pop(tool, None)
     save(state_dir, data)
     return failed
+
+
+# --------------------------------------------------------------------------------------------- Gemini's sign-in
+
+def gemini_home():
+    return Path(os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~")) / ".gemini"
+
+
+def gemini_settings_file():
+    return gemini_home() / "settings.json"
+
+
+def without_comments(text):
+    """settings.json's text with its comments blanked out, every other character where it was (Gemini CLI allows
+    comments there, JSON does not)."""
+    return re.sub(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*.*?\*/',
+                  lambda m: m.group(0) if m.group(0)[0] == '"' else re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+
+
+def gemini_settings():
+    """The person's Gemini settings, {} when there are none. Raises ValueError when the file can't be read as Gemini
+    reads it."""
+    try:
+        text = gemini_settings_file().read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise ValueError(str(e))
+    data = json.loads(without_comments(text)) if text.strip() else {}
+    if not isinstance(data, dict):
+        raise ValueError("not a settings file")
+    return data
+
+
+def with_setting(text, path, value):
+    """settings.json's text with the setting at `path` changed and everything else kept as written, comments too.
+    Raises ValueError when the text can't be changed safely."""
+    text = text if text.strip() else "{}\n"
+    plain = without_comments(text)
+    want = json.loads(plain)
+    decode = json.JSONDecoder().raw_decode
+    space = re.compile(r"[\s,:]*")
+    at = space.match(plain).end()
+    for depth, key in enumerate(path):
+        if plain[at] != "{":
+            raise ValueError("%s is not a group of settings" % ".".join(path[:depth]))
+        members, i = {}, space.match(plain, at + 1).end()
+        while plain[i] != "}":
+            name, i = decode(plain, i)
+            start = space.match(plain, i).end()
+            _, i = decode(plain, start)
+            members[name] = (start, i)
+            i = space.match(plain, i).end()
+        if key not in members:
+            new = value
+            for k in reversed(path[depth + 1:]):
+                new = {k: new}
+            out = "%s\n%s%s: %s%s%s" % (text[:at + 1], "  " * (depth + 1), json.dumps(key), json.dumps(new),
+                                       "\n" + "  " * depth if not members else "," if text[at + 1] in " \t\r\n"
+                                       else ", ", text[at + 1:])
+            break
+        at, end = members[key]
+    else:
+        out = text[:at] + json.dumps(value) + text[end:]
+    group = want
+    for key in path[:-1]:
+        group = group.setdefault(key, {})
+    group[path[-1]] = value
+    if json.loads(without_comments(out)) != want:
+        raise ValueError("the setting could not be changed on its own")
+    return out
+
+
+def write_private(path, text):
+    """Replaces a file only this person may read, in one step (a link keeps pointing at it)."""
+    path = Path(os.path.realpath(str(path)))
+    if not path.parent.is_dir():
+        path.parent.mkdir(parents=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".flow-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, str(path))
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+# What Gemini CLI takes from the environment to sign in.
+GEMINI_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID",
+                "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA", "GOOGLE_CLOUD_ACCESS_TOKEN",
+                "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GEMINI_BASE_URL", "GEMINI_CLI_USE_COMPUTE_ADC", "CLOUD_SHELL",
+                "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE")
+ENV_LINE = re.compile(r"^\s*(?:export\s+)?([\w.-]+)\s*=\s*(.*?)\s*$")
+
+
+def gemini_env_file():
+    """The .env file Gemini CLI reads for this person wherever it runs, or None. It reads one, never both."""
+    for path in (gemini_home() / ".env", gemini_home().parent / ".env"):
+        if path.is_file():
+            return path
+    return None
+
+
+def gemini_env():
+    """What that .env file sets of GEMINI_NAMES and the environment does not. Gemini CLI reads only the first .env file
+    it meets, a repository's own before the person's, so a run gets these in its environment. Never printed or kept."""
+    out, path = {}, gemini_env_file()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines() if path else []
+    except (OSError, ValueError):
+        lines = []
+    for line in lines:
+        m = ENV_LINE.match(line)
+        if not m or m.group(1) not in GEMINI_NAMES:
+            continue
+        value = m.group(2)
+        quoted = re.match(r"""(['"`])(.*?)\1""", value)
+        out[m.group(1)] = quoted.group(2) if quoted else value.split("#", 1)[0].strip()
+    return {k: v for k, v in out.items() if v and not os.environ.get(k)}
+
+
+def keychain_has(service, account):
+    """Whether the Mac's keychain holds this item. Only its existence is asked, never what it holds."""
+    if sys.platform != "darwin" or not shutil.which("security"):
+        return False
+    try:
+        return subprocess.run(["security", "find-generic-password", "-s", service, "-a", account], timeout=10,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+GEMINI_METHODS = {"oauth-personal": "google", "compute-default-credentials": "google", "cloud-shell": "google",
+                  "gemini-api-key": "api-key", "gateway": "api-key", "vertex-ai": "vertex"}
+
+
+def gemini_method():
+    """How Gemini CLI signs in here, by its own rule: the method its settings name, else the one its environment names,
+    then whether that method's credential is there. Returns (method, where): method "google", "api-key", "vertex" or
+    None when none is chosen; where its credential is: a Path, "environment", "keychain", or None when it is missing."""
+    try:
+        settings = gemini_settings()
+    except ValueError:
+        settings = {}
+    security = settings.get("security") if isinstance(settings.get("security"), dict) else {}
+    auth = security.get("auth") if isinstance(security.get("auth"), dict) else {}
+    kept = gemini_env()
+    env = dict(kept, **{k: os.environ[k] for k in GEMINI_NAMES if os.environ.get(k)})
+    on = lambda name: env.get(name) == "true"  # noqa: E731
+    where = lambda name: gemini_env_file() if name in kept else "environment" if env.get(name) else None  # noqa: E731
+    chosen = auth.get("selectedType") or (
+        "oauth-personal" if on("GOOGLE_GENAI_USE_GCA") else
+        "vertex-ai" if on("GOOGLE_GENAI_USE_VERTEXAI") else
+        "gateway" if env.get("GOOGLE_GEMINI_BASE_URL") else
+        "gemini-api-key" if env.get("GEMINI_API_KEY") else
+        "compute-default-credentials" if on("CLOUD_SHELL") or on("GEMINI_CLI_USE_COMPUTE_ADC") else None)
+    method = GEMINI_METHODS.get(chosen) if isinstance(chosen, str) else None
+    # Where Gemini keeps what it can't put in the keychain, encrypted.
+    stored = gemini_home() / "gemini-credentials.json"
+    found = None
+    if chosen == "oauth-personal":
+        file = gemini_home() / "oauth_creds.json"
+        found = file if file.is_file() else where("GOOGLE_APPLICATION_CREDENTIALS") or (
+            where("GOOGLE_CLOUD_ACCESS_TOKEN") if on("GOOGLE_GENAI_USE_GCA") else None)
+        if not found and on("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE"):
+            found = "keychain" if keychain_has("gemini-cli-oauth", "main-account") else stored if stored.is_file() else None
+    elif chosen == "gemini-api-key":
+        found = where("GEMINI_API_KEY") or ("keychain" if keychain_has("gemini-cli-api-key", "default-api-key") else
+                                            stored if stored.is_file() else None)
+    elif chosen == "vertex-ai":
+        project = where("GOOGLE_CLOUD_PROJECT") or where("GOOGLE_CLOUD_PROJECT_ID")
+        found = where("GOOGLE_API_KEY") or (project if where("GOOGLE_CLOUD_LOCATION") else None)
+    elif chosen == "gateway":
+        # Gemini CLI refuses a gateway unless its settings say the sign-in is handled elsewhere.
+        found = where("GOOGLE_GEMINI_BASE_URL") if auth.get("useExternal") else None
+    elif method:
+        found = "environment"
+    return method, found
+
+
+def gemini_signed_in():
+    """Whether Gemini CLI has a way in here. Only names and whether things exist are looked at, never a value."""
+    return gemini_method()[1] is not None
+
+
+def gemini_mark():
+    """When the file holding the sign-in in use last changed, or the settings that choose it when the sign-in itself is
+    where Flow can't see its time (the keychain, the environment). None when there is neither."""
+    where = gemini_method()[1]
+    try:
+        return int((where if isinstance(where, Path) else gemini_settings_file()).stat().st_mtime) if where else None
+    except OSError:
+        return None
+
+
+@contextlib.contextmanager
+def gemini_own_home(settings, only=None):
+    """A home for one Gemini run (GEMINI_CLI_HOME), with settings of its own: Gemini CLI takes a run's MCP servers and
+    tool limits from its settings file alone. Everything else in it is a link to the person's own .gemini, so their
+    sign-in and sessions are the ones in use; `only`: just these names. HOME stays as it is (the keychain needs it).
+    Gemini replaces some files instead of writing into them (a refreshed sign-in): a link that became a file goes back
+    to where it pointed, unless that one changed meanwhile."""
+    real = gemini_home()
+    for name in ("tmp", "history"):
+        if only is None or name in only:
+            # Where it keeps its sessions: made first, so a conversation started here can be continued.
+            (real / name).mkdir(mode=0o700, parents=True, exist_ok=True)
+    home = Path(tempfile.mkdtemp(prefix="flow-gemini-"))
+    own, was = home / ".gemini", {}
+    try:
+        own.mkdir(mode=0o700)
+        for name in sorted(os.listdir(str(real))) if real.is_dir() else []:
+            if name != "settings.json" and (only is None or name in only):
+                os.symlink(str(real / name), str(own / name))
+                was[name] = changed_at(real / name)
+        for name in (".env", ".agents"):
+            if (real.parent / name).exists() and (only is None or name in only):
+                os.symlink(str(real.parent / name), str(home / name))
+        write_private(own / "settings.json", json.dumps(settings, indent=2) + "\n")
+        yield home
+    finally:
+        for name, before in was.items():
+            mine = own / name
+            if mine.is_file() and not mine.is_symlink() and before is not None and changed_at(real / name) == before:
+                with contextlib.suppress(OSError, ValueError):
+                    write_private(real / name, mine.read_text(encoding="utf-8"))
+        shutil.rmtree(str(home), ignore_errors=True)
+
+
+def changed_at(path):
+    try:
+        return os.stat(str(path)).st_mtime_ns if os.path.isfile(str(path)) else None
+    except OSError:
+        return None
 
 
 # --------------------------------------------------------------------------------------------- what doctor says
@@ -284,3 +517,262 @@ def words(tool, v):
     if v.get("from") and v["from"] != v.get("ends"):
         return "%s is signed in, but the sign-in ends between %s and %s" % (tool, v["from"], v["ends"])
     return "%s is signed in, but the sign-in ends by %s" % (tool, v["ends"])
+
+
+# --------------------------------------------------------------------------------------------- signing Gemini in
+
+GEMINI_API = "https://generativelanguage.googleapis.com"
+SETTINGS_UNREADABLE = "Your Gemini settings file, %s, has a mistake in it, so Flow left it as it is. Fix it, then try again."
+# The settings of the person's that a run on someone else's code, or a sign-in, still needs. Left out: everything that
+# starts something of its own (MCP servers, hooks, tool commands) or lets tools run without asking.
+GEMINI_PLAIN_SETTINGS = ("security", "model", "modelConfigs", "general", "privacy", "telemetry", "advanced", "billing")
+# What Google says when it takes the sign-in but not the account, and what that means for the person.
+GEMINI_ACCOUNT_REFUSED = (
+    (re.compile(r"no longer supported for Gemini Code Assist for individuals"),
+     "Google no longer lets personal accounts use Gemini CLI. Use a Gemini API key, or a company account with Gemini "
+     "Code Assist."),
+    (re.compile(r"GOOGLE_CLOUD_PROJECT"),
+     "This account needs your company's Google Cloud project. Enter the project's ID, then sign in again."),
+)
+
+
+def shown(path):
+    """A path as a person writes it, from their home."""
+    home = os.path.expanduser("~")
+    return "~" + str(path)[len(home):] if str(path).startswith(home + os.sep) else str(path)
+
+
+def gemini_bin():
+    return os.environ.get("FLOW_GEMINI_BIN") or "gemini"
+
+
+def gemini_settings_with(method):
+    """(settings.json's text now, that text with `method` as the way to sign in). Raises ValueError with a sentence for
+    the person when the file can't be changed safely."""
+    path = gemini_settings_file()
+    try:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        return text, with_setting(text, ["security", "auth", "selectedType"], method)
+    except (OSError, ValueError):
+        raise ValueError(SETTINGS_UNREADABLE % shown(path))
+
+
+def refused_key(key):
+    """Asks Google whether this API key works, with the key in a header (never the address, which gets logged). Returns
+    None when it does, else a sentence for the person."""
+    import ssl
+    import urllib.error
+    import urllib.request
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        """Never sends the key on to another address."""
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    url = (os.environ.get("FLOW_GEMINI_API_URL") or GEMINI_API).rstrip("/") + "/v1beta/models?pageSize=1"
+    trust = ssl.create_default_context()
+    if not trust.get_ca_certs() and os.path.exists("/etc/ssl/cert.pem"):
+        # A Python that came without certificates of its own: the system's.
+        trust.load_verify_locations("/etc/ssl/cert.pem")
+    ask = urllib.request.build_opener(Stay, urllib.request.HTTPSHandler(context=trust))
+    try:
+        with ask.open(urllib.request.Request(url, headers={"x-goog-api-key": key}), timeout=20) as r:
+            json.loads(r.read().decode("utf-8"))
+        return None
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 401, 403):
+            return "Google didn't accept this key. Check that you copied all of it, and that it can use the Gemini API."
+        return "Google couldn't check the key just now (it answered %d). Try again in a minute." % e.code
+    except (OSError, ValueError):
+        # No answer, or something in between answered (a network's sign-in page).
+        return "Flow couldn't reach Google to check the key. Check the connection, then try again."
+
+
+def with_env_line(text, name, value):
+    """A .env file's text with `name` set once, every other line kept."""
+    out, done = [], False
+    for line in text.splitlines():
+        m = ENV_LINE.match(line)
+        if m and m.group(1) == name:
+            if not done:
+                out.append("%s=%s" % (name, value))
+            done = True
+        else:
+            out.append(line)
+    return "\n".join(out + ([] if done else ["%s=%s" % (name, value)])) + "\n"
+
+
+def keep_gemini_key(key):
+    """Keeps an API key where Gemini CLI reads it, once Google accepted it. Returns None, or why not, in a sentence."""
+    if not key:
+        return "Paste your Gemini API key first."
+    if not re.match(r"^[\w.~-]{8,512}$", key, re.A):
+        return "That doesn't look like a Gemini API key. Check that you copied only the key."
+    path = gemini_home() / ".env"
+    try:
+        _, settings = gemini_settings_with("gemini-api-key")
+        why = refused_key(key)
+        if why:
+            return why
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        gemini_home().mkdir(parents=True, exist_ok=True)
+        os.chmod(str(gemini_home()), 0o700)
+        write_private(path, with_env_line(text, "GEMINI_API_KEY", key))
+        write_private(gemini_settings_file(), settings)
+    except OSError as e:
+        return "The key wasn't saved: Flow can't write in %s (%s)." % (shown(gemini_home()), e.strerror or "an error")
+    except UnicodeDecodeError:
+        return "The key wasn't saved: %s isn't a text file Flow can read." % shown(path)
+    except ValueError as e:
+        return str(e)
+    if os.environ.get("GEMINI_API_KEY") not in (None, "", key):
+        return "The key is saved, but this machine also sets another one (GEMINI_API_KEY), which Gemini CLI uses first. " \
+               "Remove that one."
+    return None
+
+
+def end(proc):
+    """Stops a process Flow started and waits until it is gone."""
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+class OwnTerminal:
+    """The terminal as it was before a full-screen program that Flow stops midway."""
+
+    def __enter__(self):
+        self.was = None
+        try:
+            import termios
+            self.was = termios.tcgetattr(0)
+        except Exception:  # noqa: BLE001 - not a terminal
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        with contextlib.suppress(Exception):  # the terminal may be gone: that is one way this is stopped
+            if self.was is not None:
+                import termios
+                termios.tcsetattr(0, termios.TCSANOW, self.was)
+            if sys.stdout.isatty():
+                # Out of its own screen, the cursor back, its mouse, paste and key modes off.
+                sys.stdout.write("\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[<u\r\n")
+                sys.stdout.flush()
+
+
+def google_sign_in(project=None):
+    """Signs Gemini CLI in with a company Google account, in this terminal: Gemini shows Google's address and takes the
+    code. `project`: the company's Google Cloud project, kept in the .env file Gemini CLI reads it from. All of it happens in a home of its own, so nothing of the person's changes until the account has answered one
+    real request. Returns (exit code, the last line to print)."""
+    if not shutil.which(gemini_bin()):
+        return 1, "Gemini CLI isn't installed on this machine."
+    if project and not re.match(r"^[a-z0-9][a-z0-9.:-]{2,99}$", project):
+        return 1, "That doesn't look like a Google Cloud project's ID, like acme-tools-123."
+    try:
+        gemini_settings_with("oauth-personal")
+        plain = {k: v for k, v in gemini_settings().items() if k in GEMINI_PLAIN_SETTINGS}
+    except ValueError as e:
+        return 1, str(e)
+    settings = json.loads(with_setting(json.dumps(plain), ["security", "auth", "selectedType"], "oauth-personal"))
+    # Other ways in, and what makes a terminal look like a script's, are left out: this is about the account alone.
+    other = ("GOOGLE_GENAI_USE_GCA", "GOOGLE_CLOUD_ACCESS_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS",
+             "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE", "CI", "GITHUB_ACTIONS")
+    env = {k: v for k, v in dict(os.environ, **gemini_env()).items() if k not in other}
+    if project:
+        env["GOOGLE_CLOUD_PROJECT"] = project
+    with gemini_own_home(settings, only=()) as home:
+        empty = home / "empty"
+        empty.mkdir()
+        # One process, so stopping it stops all of it.
+        env.update(GEMINI_CLI_HOME=str(home), GEMINI_CLI_NO_RELAUNCH="true", **GEMINI_ALONE)
+        creds = home / ".gemini" / "oauth_creds.json"
+        with OwnTerminal():
+            proc = subprocess.Popen([gemini_bin()], cwd=str(empty), env=env)
+            try:
+                while proc.poll() is None and not signed(creds):
+                    time.sleep(0.1)
+            finally:
+                end(proc)
+        if not signed(creds):
+            return 1, "The Google sign-in didn't finish. Start it again, and paste the whole code Google shows."
+        print("Signed in with Google. Checking that the account can use Gemini...", flush=True)
+        proc = subprocess.Popen([gemini_bin(), "--output-format", "stream-json", "--approval-mode", "default",
+                                 "-p", "Reply with the word ok."], cwd=str(empty), env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            said = proc.communicate(timeout=180)[0].decode("utf-8", "replace")
+        except subprocess.TimeoutExpired:
+            return 1, "Google took the sign-in, but Gemini didn't answer. Try again in a few minutes."
+        finally:
+            end(proc)
+        if proc.returncode != 0:
+            for pattern, words in GEMINI_ACCOUNT_REFUSED:
+                if pattern.search(said):
+                    return 1, words
+            why = [m for m in re.findall(r'"message":\s*"([^"\\]{1,200})', said)
+                   + [line.strip()[:200] for line in said.splitlines() if re.match(r"\s*(?:\w*Error|Failed)\b", line)]]
+            return 1, "Google took the sign-in, but this account can't use Gemini CLI%s" % (
+                ": %s" % why[-1] if why else ". Ask your company whether it has Gemini Code Assist.")
+        try:
+            kept = {name: (home / ".gemini" / name).read_text(encoding="utf-8")
+                    for name in ("google_accounts.json", "oauth_creds.json") if (home / ".gemini" / name).is_file()}
+            _, text = gemini_settings_with("oauth-personal")
+            gemini_home().mkdir(mode=0o700, parents=True, exist_ok=True)
+            if project:
+                dotenv = gemini_home() / ".env"
+                old = dotenv.read_text(encoding="utf-8") if dotenv.exists() else ""
+                write_private(dotenv, with_env_line(old, "GOOGLE_CLOUD_PROJECT", project))
+            for name, value in kept.items():
+                write_private(gemini_home() / name, value)
+            write_private(gemini_settings_file(), text)
+        except (OSError, ValueError) as e:
+            return 1, "The sign-in worked, but Flow couldn't keep it: %s" % (getattr(e, "strerror", None) or e)
+    return 0, "Gemini CLI is signed in."
+
+
+def signed(creds):
+    """Whether Gemini has written a whole sign-in."""
+    try:
+        return bool(json.loads(creds.read_text(encoding="utf-8")).get("access_token"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+# For every run Flow starts. A sign-in Gemini would ask for is an error at once, never a question nobody answers
+# (NO_BROWSER); and the folder it starts in is trusted, without which it refuses to run unattended: Flow starts it in
+# the person's own code, or in an empty folder of Flow's (lib/flowrunners.py Gemini).
+GEMINI_ALONE = {"NO_BROWSER": "true", "GEMINI_CLI_TRUST_WORKSPACE": "true"}
+
+
+def main(args):
+    what = args[1] if args[:1] == ["gemini"] and len(args) in ((2, 3) if args[1:2] == ["google"] else (2,)) else None
+    if what == "status":
+        method, where = gemini_method()
+        print(json.dumps({"signed_in": where is not None, "method": method}))
+        return 0
+    if what == "key":
+        why = keep_gemini_key(sys.stdin.readline().strip())
+        print(json.dumps({"ok": why is None, "error": why}))
+        return 0 if why is None else 1
+    if what == "google":
+        def stop(sig, frame):
+            for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(s, signal.SIG_IGN)
+            raise SystemExit(128 + sig)
+
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, stop)
+        code, words = google_sign_in(args[2] if len(args) == 3 else None)
+        print(words, flush=True)
+        return code
+    sys.stderr.write("usage: flowsignin.py gemini status|key|google [project]\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

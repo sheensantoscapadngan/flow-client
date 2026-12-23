@@ -132,27 +132,43 @@ install_claude() {
   run_sh_mine "curl -fsSL https://claude.ai/install.sh | bash"
 }
 
+# An npm tool, for every shell here. On a Mac whose npm keeps its tools in a folder only an administrator can write
+# (Node from nodejs.org), into ~/.local instead, whose bin Flow looks in too: no password, and nothing to fix by hand.
+npm_tool() {
+  here="$(command -v npm || true)"
+  here="${here%/*}"
+  if [ "$(id -u)" = 0 ]; then run npm install -g "$1"
+  elif [ "$(uname -s)" != Darwin ]; then run $SUDO_CMD npm install -g "$1"
+  elif [ -z "$here" ] || takes_npm "${here%/*}" || takes_npm "$(npm prefix -g 2>/dev/null)"; then run npm install -g "$1"
+  else run npm install -g --prefix "$USER_HOME/.local" "$1"; fi
+}
+# Whether npm can put a tool under $1: its bin and its lib/node_modules, or the folders they would be made in.
+takes_npm() {
+  [ -d "$1" ] || return 1
+  for d in "$1/bin" "$1/lib/node_modules"; do
+    while [ ! -e "$d" ]; do d="${d%/*}"; done
+    [ -w "$d" ] || return 1
+  done
+}
+
 install_codex() {
   want codex || return 0
   if have codex; then ok codex "codex $(as_user codex --version 2>/dev/null | head -1)"; return; fi
   add codex "Codex CLI (npm package @openai/codex)"
-  if [ "$(uname -s)" = Darwin ] || [ "$(id -u)" = 0 ]; then
-    run npm install -g @openai/codex
-  else
-    run $SUDO_CMD npm install -g @openai/codex
-  fi
+  npm_tool @openai/codex
 }
 
 # Only when named: Flow's own setup never adds a third AI tool nobody chose.
 install_gemini() {
   named gemini || return 0
   if have gemini; then ok gemini "gemini $(as_user gemini --version 2>/dev/null | head -1)"; return; fi
-  add gemini "Gemini CLI (npm package @google/gemini-cli)"
-  if [ "$(uname -s)" = Darwin ] || [ "$(id -u)" = 0 ]; then
-    run npm install -g @google/gemini-cli
-  else
-    run $SUDO_CMD npm install -g @google/gemini-cli
+  if have node && ! [ "$(node_major)" -ge 20 ] 2>/dev/null; then
+    why="Gemini CLI needs Node 20 or newer, and this has $(node --version 2>/dev/null). Update Node, then try again."
+    if [ "$JSON" = 1 ]; then flush; emit gemini failed "$why"; FAILED=1; else say "$why"; fi
+    return
   fi
+  add gemini "Gemini CLI (npm package @google/gemini-cli)"
+  npm_tool @google/gemini-cli
 }
 
 # `flow machine add` copies this script to the new machine on its own, so it carries the Playwright MCP version

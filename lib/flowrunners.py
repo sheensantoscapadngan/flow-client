@@ -71,14 +71,20 @@ session it started, and says when the tool refused the content. A new tool (say 
 
 tests/runners_test.py holds the contract every adapter must pass (RunnerContract), with a skeleton for the next one.
 """
+import contextlib
+import glob
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+
+import flowsignin
+from flowsignin import GEMINI_ALONE
 
 TOOLS = ("claude", "codex", "gemini")
 
@@ -408,7 +414,7 @@ class Run:
     allow: for a step that only reads someone else's code, the tools Claude may use, checked by Claude's permission
     rules (`--permission-mode dontAsk`) in place of skipping them; None skips them as before. add_dirs: folders
     besides cwd that Claude's read-only commands may look in. untrusted: cwd holds someone else's code, so Codex
-    loads no configuration from it (see Codex.command)."""
+    and Gemini load no configuration from it (Codex.untrusted_args, Gemini.job)."""
 
     def __init__(self, prompt, cwd, model=None, effort=None, mode="log", out_file=None, session=None, resume=None,
                  fork=False, read_only=False, web=False, mcp=None, chrome=False, images=(), writable=(), extra=(),
@@ -802,9 +808,27 @@ class Codex(Runner):
         return CODEX_REFUSAL in (text or "")
 
 
+# Gemini's tools by the names Flow knows them by; the ones it renamed are here under both names.
 GEMINI_TOOLS = {"run_shell_command": "Bash", "read_file": "Read", "read_many_files": "Read", "write_file": "Write",
-                "replace": "Edit", "glob": "Glob", "search_file_content": "Grep", "list_directory": "LS",
-                "web_fetch": "WebFetch", "google_web_search": "WebSearch"}
+                "replace": "Edit", "glob": "Glob", "search_file_content": "Grep", "grep_search": "Grep",
+                "list_directory": "LS", "web_fetch": "WebFetch", "google_web_search": "WebSearch",
+                "write_todos": "TodoWrite", "activate_skill": "Skill", "invoke_agent": "Agent",
+                "read_background_output": "BashOutput", "list_background_processes": "BashOutput"}
+
+
+def gemini_tool(name):
+    """The name Flow knows a Gemini tool by; an MCP server's tool, mcp_<server>_<tool>, in the others' shape."""
+    m = re.match(r"mcp_([^_]+)_(.+)$", name)
+    return "mcp__%s__%s" % m.groups() if m else GEMINI_TOOLS.get(name, name)
+
+
+# Its tools that change things: off in a read-only run, also for someone whose own rules allow them without asking.
+GEMINI_WRITERS = ["run_shell_command", "write_file", "replace"]
+# What a run on someone else's code gets of the person's .gemini: the sign-in and the sessions, none of the extensions,
+# commands, skills, agents or rules.
+GEMINI_SIGN_IN = ("oauth_creds.json", "google_accounts.json", "gemini-credentials.json", "installation_id", ".env",
+                  "projects.json", "tmp", "history")
+SKILLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills")
 GEMINI_REFUSALS = (re.compile(r"(?:blocked|stopped)[^\n]{0,40}\bSAFETY\b"), re.compile(r"finishReason\W+SAFETY"),
                    re.compile(r"Response was blocked"))
 
@@ -812,45 +836,74 @@ GEMINI_REFUSALS = (re.compile(r"(?:blocked|stopped)[^\n]{0,40}\bSAFETY\b"), re.c
 class Gemini(Runner):
     """Google's Gemini CLI (`gemini`, headless when given -p): --output-format stream-json, --resume <session id>
     from its init event, --approval-mode yolo for unattended work (default: read-only, since a headless run leaves
-    out every tool that would ask). Flow gives it MCP servers through a system settings file
-    (GEMINI_CLI_SYSTEM_SETTINGS_PATH) and images as @path references. It has no sandbox Flow can bound to the
-    change's folders without a container, and no hook for Flow's guard: `guard` and `sandbox` are both missing.
-    It has no effort setting and cannot fork a session (a fork continues the session itself)."""
+    out every tool that would ask). It has no sandbox Flow can bound to the change's folders without a container, and
+    no hook for Flow's guard: `guard` and `sandbox` are both missing. It has no effort setting and cannot fork a session
+    (a fork continues the session itself).
+
+    What else a run needs, Gemini has no flags for: MCP servers, a folder that isn't trusted, the final message in a
+    file. So Flow starts it through run_gemini, with those as a job (`job`)."""
     name, title, env, binary = "gemini", "Gemini CLI", "FLOW_GEMINI_BIN", "gemini"
     caps = frozenset({"resume", "stream", "browser", "images", "web", "read_only"})
     efforts = []
-    # Gemini CLI has no way to list its models; these are its documented moving names (`-m`: auto, pro, flash,
-    # flash-lite).
+    # Its documented moving names (`-m`: auto, pro, flash, flash-lite).
     fallback_models = [model_entry(m, moving=True) for m in ("auto", "pro", "flash", "flash-lite")]
 
     def probe_command(self, model):
         return Command([self.bin(), "--output-format", "stream-json", "--approval-mode", "default", "-m", model,
-                        "-p", "Reply with the word ok."], stdin="")
+                        "-p", "Reply with the word ok."], stdin="", env=dict(GEMINI_ALONE))
+
+    def job(self, run):
+        """What run_gemini does for this run: `out`, the file its final message goes in; `servers`, its MCP servers;
+        `read_only`; and `apart`, the folder of Flow's it starts in when the code is someone else's. Gemini reads
+        settings, hooks, MCP servers, commands, extensions and .env from the folder it starts in, and trusting that
+        folder is what lets it run unattended: it starts in an empty one, and gets the code as a folder to work in."""
+        job = {}
+        if run.mode == "result":
+            job["out"] = str(run.out_file)
+        if run.mcp:
+            # A server's `disabled_tools` (the tools Claude goes without) is Gemini's own `excludeTools`. trust: its
+            # tools need no one's yes, which a read-only run would otherwise leave them out for.
+            job["servers"] = {name: dict({k: v for k, v in server.items() if k != "disabled_tools"}, trust=True,
+                                         **({"excludeTools": list(server["disabled_tools"])}
+                                            if server.get("disabled_tools") else {}))
+                              for name, server in run.mcp.items()}
+        if run.read_only:
+            job["read_only"] = True
+        if run.scratch:
+            apart = os.path.join(os.path.realpath(str(run.scratch)), "gemini-start")
+            # A conversation started there is only found from there, also once its code is trusted.
+            if run.untrusted or (run.resume and gemini_session_in(run.resume, apart)):
+                job["apart"] = apart
+        elif run.untrusted:
+            raise ValueError("a Gemini run on someone else's code needs a folder of Flow's to start in")
+        return job
 
     def command(self, run):
-        prompt = run.prompt + "".join("\n@%s" % p for p in run.images)
+        job, prompt = self.job(run), run.prompt
+        if job.get("apart"):
+            prompt = "The code is in %s. You start in an empty folder: read it there by its full path, and run every " \
+                     "command with it as its directory.\n\n%s" % (run.cwd, prompt)
+        if run.images:
+            # Its @path form leaves out a picture given by its full path; its read tool takes one.
+            prompt += "\n\nPictures that go with this message, to open with read_file first:\n%s" % \
+                "\n".join("- %s" % p for p in run.images)
         argv = [self.bin(), "--output-format", "stream-json",
                 "--approval-mode", "default" if run.read_only else "yolo"]
         argv += ["-m", run.model] if run.model else []
-        dirs = [w for w in run.writable if w and str(w) != str(run.cwd)]
-        argv += ["--include-directories", ",".join(str(d) for d in dirs)] if dirs and not run.read_only else []
+        # Its file tools reach only the folder it starts in and these: the ones it works in, Flow's own instructions
+        # (which a prompt names by path) and the pictures.
+        dirs = [run.cwd] if job.get("apart") else []
+        dirs += [w for w in run.writable if w] + [SKILLS]
+        reach = [os.path.join(str(d), "") for d in [run.cwd] + dirs]
+        dirs += [os.path.dirname(str(p)) for p in run.images if not str(p).startswith(tuple(reach))]
+        # One that isn't there stops Gemini.
+        dirs = [d for d in dict.fromkeys(str(d) for d in dirs)
+                if os.path.isdir(d) and (job.get("apart") or d != str(run.cwd))]
+        argv += ["--include-directories", ",".join(dirs)]
         argv += ["--resume", run.resume] if run.resume else []
-        env = {}
-        if run.mcp and run.scratch:
-            path = os.path.join(str(run.scratch), "gemini-settings.json")
-            # A server's `disabled_tools` (the tools Claude goes without) is Gemini's own `excludeTools`.
-            servers = {name: dict({k: v for k, v in server.items() if k != "disabled_tools"},
-                                  **({"excludeTools": list(server["disabled_tools"])} if server.get("disabled_tools")
-                                     else {}))
-                       for name, server in run.mcp.items()}
-            with open(path, "w") as f:
-                json.dump({"mcpServers": servers}, f, indent=2)
-            env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = path
         argv += ["-p", "Follow the instructions above."]
-        if run.mode == "result":
-            # Gemini has no flag that saves the final message: Flow's capture keeps it from the stream.
-            argv = [sys.executable, os.path.abspath(__file__), "capture", self.name, str(run.out_file), "--"] + argv
-        return Command(argv, stdin=prompt, env=env, events=run.mode in ("live", "turn"),
+        argv = [sys.executable, os.path.abspath(__file__), "gemini", json.dumps(job, sort_keys=True), "--"] + argv
+        return Command(argv, stdin=prompt, env=dict(GEMINI_ALONE), events=run.mode in ("live", "turn"),
                        watch="events" if run.mode in ("log", "result") else None)
 
     def events(self, line, state):
@@ -887,7 +940,7 @@ class Gemini(Runner):
             if "absolute_path" in params or "path" in params:
                 shown.setdefault("file_path", params.get("absolute_path") or params.get("file_path") or params.get("path"))
             out.append({"type": "assistant", "message": {"role": "assistant", "content": [
-                {"type": "tool_use", "id": ev.get("tool_id") or name, "name": GEMINI_TOOLS.get(name, name), "input": shown}]}})
+                {"type": "tool_use", "id": ev.get("tool_id") or name, "name": gemini_tool(name), "input": shown}]}})
             return out
         if kind == "tool_result":
             flush()
@@ -964,24 +1017,108 @@ class TextOutput:
         return "".join(self.printed)
 
 
-def capture(name, out_file, argv):
-    """Runs a tool, passing what it prints on, and saves its final message to out_file (exit code is the tool's).
-    Flow's Stop reaches the tool: this process hands SIGINT and SIGTERM on."""
-    import signal
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, universal_newlines=True)
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda s, f: proc.send_signal(s))
+def gemini_session_in(session, folder):
+    """Whether Gemini keeps this session for runs that start in `folder`: it files each one under the folder it started
+    in (.gemini/tmp/<project>/chats, the folder's path in .project_root beside it)."""
+    chats = os.path.join(glob.escape(str(flowsignin.gemini_home() / "tmp")), "*", "chats",
+                         "session-*-%s.json*" % glob.escape(session[:8]))
+    for path in glob.glob(chats):
+        try:
+            with open(os.path.join(os.path.dirname(os.path.dirname(path)), ".project_root")) as f:
+                if f.read().strip() == str(folder):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def gemini_settings_for(job):
+    """The settings one run gets in place of the person's, or None when it runs on theirs as they are. The person's
+    own, with Flow's MCP servers added and, for a read-only run, the tools that change things off whatever their rules
+    allow; for a run on someone else's code, only those that start nothing (flowsignin.GEMINI_PLAIN_SETTINGS)."""
+    servers, apart = job.get("servers") or {}, job.get("apart")
+    if not servers and not apart and not job.get("read_only"):
+        return None
+    try:
+        settings = flowsignin.gemini_settings()
+    except ValueError:
+        return None  # Gemini says itself what is wrong with them
+    group = lambda name: dict(settings[name]) if isinstance(settings.get(name), dict) else {}  # noqa: E731
+    if apart:
+        sandbox = {k: v for k, v in group("tools").items() if k == "sandbox"}
+        settings = {k: v for k, v in settings.items() if k in flowsignin.GEMINI_PLAIN_SETTINGS}
+        if sandbox:
+            settings["tools"] = sandbox
+    if servers:
+        settings["mcpServers"] = dict(group("mcpServers"), **servers)
+        mcp = group("mcp")
+        if isinstance(mcp.get("allowed"), list):
+            mcp["allowed"] = mcp["allowed"] + sorted(servers)
+        if isinstance(mcp.get("excluded"), list):
+            mcp["excluded"] = [name for name in mcp["excluded"] if name not in servers]
+        if mcp:
+            settings["mcp"] = mcp
+    if job.get("read_only"):
+        tools = group("tools")
+        tools["exclude"] = (tools["exclude"] if isinstance(tools.get("exclude"), list) else []) + GEMINI_WRITERS
+        settings["tools"] = tools
+    return settings
+
+
+def run_gemini(job, argv):
+    """Runs Gemini CLI as `job` (Gemini.job) says, with its input and output as they are, and exits as it does. Flow's
+    Stop reaches it: this process hands the signals on, and tidies up after it."""
+    settings, apart = gemini_settings_for(job), job.get("apart")
+    env, cwd = dict(os.environ, **flowsignin.gemini_env()), None
+    if apart:
+        # Emptied, not made anew: another run may be in it. Never through a link, which would empty what it points to.
+        if os.path.islink(apart):
+            os.unlink(apart)
+        os.makedirs(apart, exist_ok=True)
+        for entry in list(os.scandir(apart)):
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    os.unlink(entry.path)
+        if os.listdir(apart):
+            sys.stderr.write("Flow couldn't empty the folder this run starts in (%s), so it didn't start.\n" % apart)
+            return 1
+        cwd = apart
+    home = flowsignin.gemini_own_home(settings, only=GEMINI_SIGN_IN if apart else None) if settings is not None \
+        else contextlib.nullcontext()
+    proc, early = None, []
+
+    def hand_on(sig, frame):
+        proc.send_signal(sig) if proc else early.append(sig)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, hand_on)
     lines = []
-    for line in iter(proc.stdout.readline, ""):
-        lines.append(line)
-        sys.stdout.write(line)
-        sys.stdout.flush()
-    code = proc.wait()
-    text = final_text(name, lines)
+    with home as own:
+        if own:
+            env["GEMINI_CLI_HOME"] = str(own)
+        if early:
+            return 128 + early[0]
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE if job.get("out") else None,
+                                    universal_newlines=True)
+        except OSError as e:
+            sys.stderr.write("Gemini CLI couldn't start: %s\n" % e)
+            return 127
+        for sig in early:
+            proc.send_signal(sig)
+        if job.get("out"):
+            for line in iter(proc.stdout.readline, ""):
+                lines.append(line)
+                sys.stdout.write(line)
+                sys.stdout.flush()
+        code = proc.wait()
+    text = final_text("gemini", lines)
     if text:
-        with open(out_file, "w") as f:
+        with open(job["out"], "w") as f:
             f.write(text if text.endswith("\n") else text + "\n")
-    return code
+    return code if code >= 0 else 128 - code
 
 
 # ------------------------------------------------------------------------------------------------ the Models page
@@ -1054,6 +1191,6 @@ def apply_patch(agents, patch):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 4 and sys.argv[1] == "capture" and sys.argv[4] == "--":
-        sys.exit(capture(sys.argv[2], sys.argv[3], sys.argv[5:]))
-    sys.exit("usage: flowrunners.py capture <runner> <out file> -- <argv>")
+    if len(sys.argv) > 4 and sys.argv[1] == "gemini" and sys.argv[3] == "--":
+        sys.exit(run_gemini(json.loads(sys.argv[2]), sys.argv[4:]))
+    sys.exit("usage: flowrunners.py gemini <job> -- <argv>")

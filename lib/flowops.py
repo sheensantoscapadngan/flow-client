@@ -295,12 +295,13 @@ def check_tools(report, ctx):
                             "raise the memory in Docker Desktop's settings", id="docker.memory")
 
 def check_gemini_signin(report, ctx, used):
-    """Gemini has no sign-in status command: its credentials file or an API key (lib/flowsignin.py), and what its
-    runs said. Its sign-in happens in Gemini itself (`gemini`, then Sign in with Google), which the app explains."""
+    """Gemini has no sign-in status command: whether the way it would sign in has its credential here
+    (lib/flowsignin.py gemini_method), and what its runs said. The app signs it in, with an API key or a company
+    account (`flowsignin.py gemini key`, `google`)."""
     meta = {"id": "signin.gemini", "required": used,
             "action": {"kind": "signin", "step": "gemini", "argv": ["gemini"], "manual": True}}
     ends = flowsignin.view("gemini", None, ctx.get("state_dir") or STATE_DIR)
-    fix = "run `gemini` and sign in with Google, or set GEMINI_API_KEY"
+    fix = "it takes a Gemini API key, or a company Google account with Gemini Code Assist"
     if not flowsignin.gemini_signed_in():
         (report.fail if used else report.warn)("tools", "gemini is not signed in", fix, **meta)
     elif ends and ends["state"] == "expired":

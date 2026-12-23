@@ -2063,6 +2063,15 @@ def as_claude_exec(tmp):
     return text, code
 
 
+def gemini_servers():
+    """The MCP servers this Gemini run was given: the ones in its home's settings (lib/flowrunners.py run_gemini)."""
+    home = os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~")
+    try:
+        return json.load(open(os.path.join(home, ".gemini", "settings.json"))).get("mcpServers") or {}
+    except (OSError, ValueError):
+        return {}
+
+
 def foreign_agent(tool):
     """Codex (`codex exec --json`, `exec resume`/`fork`) or Gemini (`gemini --output-format stream-json`) running
     one of Flow's steps: the Claude stand-in does the work, and what it said comes out in that tool's own event
@@ -2087,8 +2096,8 @@ def foreign_agent(tool):
     json.dump(threads, open(path, "w"))
     n = bump("%s-agent" % tool)
     with open(os.path.join(C, "%s-agent-args" % tool), "a") as f:
-        f.write(json.dumps({"n": n, "args": args, "env": {k: os.environ.get(k) for k in (
-            "GEMINI_CLI_SYSTEM_SETTINGS_PATH",) if os.environ.get(k)}, "prompt": prompt[:400]}) + "\n")
+        f.write(json.dumps({"n": n, "args": args, "mcp": gemini_servers() if tool == "gemini" else None,
+                            "prompt": prompt[:400]}) + "\n")
     start = ["--resume", entry["sid"]] if native else ["--session-id", entry["sid"]]
     review = LENS_REVIEW.search(prompt)
     mode = re.search(r"- Mode: (\S+)", prompt)

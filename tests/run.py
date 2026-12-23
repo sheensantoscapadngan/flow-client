@@ -15670,13 +15670,11 @@ def chat_browser_need_test():
     with machine_settings({"agents": {"default": {"runner": "gemini"}}}):
         gemini = lambda: [json.loads(l) for l in open(e.count + "/gemini-agent-args")][-1]
         got = turn(None, "What does calc do with an empty list?")
-        check(got is False and "GEMINI_CLI_SYSTEM_SETTINGS_PATH" not in gemini()["env"],
+        check(got is False and not gemini()["mcp"],
               "on Gemini, a plain question starts with no MCP server")
         got = turn("c3", "Open the orders page in the browser")
-        settings = gemini()["env"].get("GEMINI_CLI_SYSTEM_SETTINGS_PATH")
-        check(got is True and settings and "browser" in json.load(open(settings))["mcpServers"],
-              "a turn that needs the browser gets it in its settings file")
-        browser_server = json.load(open(settings))["mcpServers"]["browser"] if settings else {}
+        browser_server = gemini()["mcp"].get("browser") or {}
+        check(got is True and browser_server, "a turn that needs the browser gets it in its settings")
         check(browser_server.get("excludeTools") == ["browser_run_code_unsafe"] and "disabled_tools" not in browser_server
               and browser_server.get("command"),
               "on Gemini too, the browser goes without the tool that runs code past its allowed origins (%s)"
@@ -15687,8 +15685,7 @@ def chat_browser_need_test():
         runs = [json.loads(l) for l in open(e.count + "/gemini-agent-args")][-2:]
         flows = [l.get("event") for l in ndjson(r.stdout) if l.get("type") == "flow"]
         check(r.returncode == 0 and flows.count("browser_continue") == 1
-              and "GEMINI_CLI_SYSTEM_SETTINGS_PATH" not in runs[0]["env"] and "--resume" in runs[1]["args"]
-              and "GEMINI_CLI_SYSTEM_SETTINGS_PATH" in runs[1]["env"],
+              and not runs[0]["mcp"] and "--resume" in runs[1]["args"] and "browser" in runs[1]["mcp"],
               "on Gemini too, in the same session with the browser in its settings (%s)" % flows)
 
     # The heuristic itself.

@@ -8,12 +8,15 @@ agents_test runs Flow's stages on the Codex and Gemini stand-ins end to end."""
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp(prefix="flow-runners-")
+os.environ["GEMINI_CLI_HOME"] = os.path.join(TMP, "person")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import flowrunners as fr  # noqa: E402
 
@@ -504,13 +507,174 @@ def adapters_test():
           and "-m" not in plain.argv and own.argv[own.argv.index("-m") + 1] == "m"
           and 'model_reasoning_effort="low"' in own.argv,
           "it keeps the person's own model and effort from that file, unless the step names its own (%r)" % cmd.argv)
-    gem = fr.runner("gemini")
-    cmd = gem.command(fr.Run("p", TMP, mode="result", out_file="/o.md", scratch=TMP, images=["/i.png"],
-                             mcp={"browser": {"command": "npx", "args": []}}))
-    settings = cmd.env.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH")
-    check(cmd.argv[2:4] == ["capture", "gemini"] and "@/i.png" in cmd.stdin and settings
-          and json.load(open(settings)) == {"mcpServers": {"browser": {"command": "npx", "args": []}}},
-          "Gemini's final message is captured from its stream; images go as @paths, MCP through its settings file")
+
+
+# Gemini CLI as Flow's process sees it: writes down where it runs and what it was given, then does as its prompt says.
+GEMINI_STAND_IN = '''#!%s
+import json, os, sys, time
+home = os.path.join(os.environ["GEMINI_CLI_HOME"], ".gemini")
+said = sys.stdin.read()
+creds = os.path.join(home, "oauth_creds.json")
+json.dump({"cwd": os.getcwd(), "here": sorted(os.listdir(".")), "args": sys.argv[1:], "home": home, "said": said,
+           "in_home": sorted(os.listdir(home)), "links": sorted(n for n in os.listdir(home) if os.path.islink(os.path.join(home, n))),
+           "settings": open(os.path.join(home, "settings.json")).read(), "key": bool(os.environ.get("GEMINI_API_KEY")),
+           "alone": [os.environ.get("NO_BROWSER"), os.environ.get("GEMINI_CLI_TRUST_WORKSPACE")]}, open(%r, "w"))
+if "refresh" in said:
+    open(creds + ".new", "w").write("renewed")
+    os.replace(creds + ".new", creds)
+if "someone signs in" in said:
+    open(os.path.join(%r, ".gemini", "oauth_creds.json"), "w").write("another account")
+print(json.dumps({"type": "init", "session_id": "S1", "model": "m"}), flush=True)
+if "wait" in said:
+    time.sleep(60)
+print(json.dumps({"type": "message", "role": "assistant", "content": "all "}))
+print(json.dumps({"type": "message", "role": "assistant", "content": "good", "delta": True}))
+print(json.dumps({"type": "result", "status": "success"}))
+sys.exit(7 if "fail" in said else 0)
+'''
+
+
+def gemini_test():
+    print("== Gemini: what a run is started with, and the home it gets")
+    gem, person = fr.runner("gemini"), os.path.join(TMP, "person")
+    mine, scratch, code = os.path.join(person, ".gemini"), os.path.join(TMP, "scratch"), os.path.join(TMP, "code")
+    seen, tool = os.path.join(TMP, "seen.json"), os.path.join(TMP, "gemini")
+    for d in (mine, scratch, os.path.join(code, ".gemini"), os.path.join(mine, "extensions"), os.path.join(TMP, "shots")):
+        os.makedirs(d)
+    with open(tool, "w") as f:
+        f.write(GEMINI_STAND_IN % (sys.executable, seen, person))
+    os.chmod(tool, 0o755)
+
+    def put(name, text):
+        with open(os.path.join(mine, name), "w") as f:
+            f.write(text)
+
+    def job(cmd):
+        return json.loads(cmd.argv[3])
+
+    def folders(cmd):
+        return cmd.argv[cmd.argv.index("--include-directories") + 1].split(",")
+
+    server = {"browser": {"command": "npx", "args": ["x"], "disabled_tools": ["browser_run_code_unsafe"]}}
+    cmd = gem.command(fr.Run("p", code, mode="result", out_file="/o.md", scratch=scratch, model="flash", resume="r1",
+                             images=[TMP + "/shots/i.png"], mcp=server, writable=[code, scratch, TMP + "/gone"]))
+    check(cmd.argv[:3] == [sys.executable, os.path.abspath(fr.__file__), "gemini"] and cmd.argv[4:9] == [
+        "--", "gemini", "--output-format", "stream-json", "--approval-mode"] and cmd.argv[9] == "yolo"
+          and cmd.argv[cmd.argv.index("--resume") + 1] == "r1" and cmd.stdin.startswith("p\n"),
+          "every Gemini run starts through Flow's own process, its prompt on stdin (%r)" % cmd.argv)
+    check(cmd.env == {"NO_BROWSER": "true", "GEMINI_CLI_TRUST_WORKSPACE": "true"}
+          and gem.probe_command("pro").env == cmd.env,
+          "in a folder it trusts, and with a sign-in it would ask for as an error, never a question")
+    check(job(cmd) == {"out": "/o.md", "servers": {"browser": {
+        "command": "npx", "args": ["x"], "excludeTools": ["browser_run_code_unsafe"], "trust": True}}},
+          "with its MCP servers, the tools they go without, and where its final message goes (%r)" % job(cmd))
+    check(TMP + "/shots/i.png" in cmd.stdin and "@" + TMP not in cmd.stdin
+          and folders(cmd) == [scratch, fr.SKILLS, TMP + "/shots"],
+          "it may read Flow's own instructions and the pictures, and a folder that isn't there is left out (%r)"
+          % folders(cmd))
+    cmd = gem.command(fr.Run("p", code, mode="turn", scratch=scratch, untrusted=True, read_only=True))
+    start = os.path.join(os.path.realpath(scratch), "gemini-start")
+    check(job(cmd) == {"read_only": True, "apart": start} and folders(cmd)[0] == code and code in cmd.stdin
+          and cmd.argv[cmd.argv.index("--approval-mode") + 1] == "default",
+          "someone else's code: it starts in a folder of Flow's, and is told where the code is")
+    try:
+        gem.command(fr.Run("p", code, untrusted=True))
+        check(False, "and never in the code itself, for want of such a folder")
+    except ValueError:
+        check(True, "and never in the code itself, for want of such a folder")
+    chats = os.path.join(mine, "tmp", "gemini-start", "chats")
+    os.makedirs(chats)
+    open(os.path.join(chats, "session-2026-01-01T00-00-abcdef12.jsonl"), "w").close()
+    with open(os.path.join(mine, "tmp", "gemini-start", ".project_root"), "w") as f:
+        f.write(start)
+    check(job(gem.command(fr.Run("p", code, scratch=scratch, resume="abcdef12-3456"))).get("apart") == start
+          and "apart" not in job(gem.command(fr.Run("p", code, scratch=scratch, resume="99999999-3456"))),
+          "a conversation that started there carries on there once the code is trusted; any other stays where it was")
+
+    def run(says, **kw):
+        kw.setdefault("mode", "log")
+        cmd = gem.command(fr.Run(says, code, scratch=scratch, **kw))
+        cmd.argv[cmd.argv.index("--") + 1] = tool
+        r = subprocess.run(cmd.argv, cwd=code, env=dict(os.environ, TMPDIR=TMP, **cmd.env), input=cmd.stdin,
+                           stdout=subprocess.PIPE, universal_newlines=True)
+        got = json.load(open(seen))
+        got.update(code=r.returncode, out=r.stdout, set=json.loads(fr.flowsignin.without_comments(got["settings"])),
+                   gone=not os.path.exists(got["home"]) or got["home"] == mine)
+        return got
+
+    own = """{
+  // mine
+  "security": {"auth": {"selectedType": "oauth-personal"}},
+  "mcpServers": {"notes": {"command": "notes"}}, "hooks": {"BeforeTool": []},
+  "mcp": {"allowed": ["notes"]}, "tools": {"allowed": ["write_file"], "exclude": ["glob"], "sandbox": true}
+}
+"""
+    put("settings.json", own)
+    put("oauth_creds.json", "sign-in")
+    put(".env", "# keys\nexport GEMINI_API_KEY='not-a-real-one'\nOTHER=1\n")
+    with open(os.path.join(code, ".env"), "w") as f:
+        f.write("ACME=1\n")
+    got = run("hello")
+    check(got["home"] == mine and os.path.realpath(got["cwd"]) == os.path.realpath(code) and got["key"]
+          and got["alone"] == ["true", "true"] and got["said"].startswith("hello"),
+          "the person's own code, nothing to add: their home as it is, and their key where the code's own .env hides it")
+    got = run("refresh", mcp=server)
+    check(got["home"] != mine and got["gone"] and got["set"]["mcpServers"]["notes"] == {"command": "notes"}
+          and got["set"]["mcpServers"]["browser"]["excludeTools"] == ["browser_run_code_unsafe"]
+          and got["set"]["mcp"]["allowed"] == ["notes", "browser"] and got["set"]["security"] and got["set"]["hooks"] == {
+              "BeforeTool": []} and "extensions" in got["links"] and "tmp" in got["links"],
+          "with MCP servers: a home of its own for the run, the person's in everything but the servers added (%r)" % got)
+    check(open(os.path.join(mine, "settings.json")).read() == own
+          and open(os.path.join(mine, "oauth_creds.json")).read() == "renewed"
+          and os.stat(os.path.join(mine, "oauth_creds.json")).st_mode & 0o777 == 0o600,
+          "their settings stay as they are, and a sign-in renewed meanwhile is kept")
+    put("oauth_creds.json", "sign-in")
+    os.utime(os.path.join(mine, "oauth_creds.json"), (1000, 1000))
+    run("refresh, and someone signs in", mcp=server)
+    check(open(os.path.join(mine, "oauth_creds.json")).read() == "another account",
+          "unless the person signed in again while it ran")
+    out = os.path.join(TMP, "final.md")
+    got = run("fail", mode="result", out_file=out, read_only=True)
+    check(got["code"] == 7 and open(out).read() == "all good\n" and '"type": "init"' in got["out"]
+          and got["set"]["tools"]["exclude"] == ["glob", "run_shell_command", "write_file", "replace"],
+          "read-only: no shell and no edits, whatever the person allows; the final message is saved, the exit code kept")
+    os.makedirs(os.path.join(start, ".gemini"))
+    open(os.path.join(start, ".env"), "w").close()
+    got = run("hello", untrusted=True, mcp=server)
+    check(os.path.realpath(got["cwd"]) == start and got["here"] == [] and set(got["set"]) == {"security", "tools", "mcpServers"}
+          and list(got["set"]["mcpServers"]) == ["browser"] and got["set"]["tools"] == {"sandbox": True}
+          and got["in_home"] == [".env", "history", "oauth_creds.json", "settings.json", "tmp"],
+          "someone else's code: an empty folder, only the sign-in and the sessions, Flow's servers and none of the "
+          "person's own")
+    shutil.rmtree(start)
+    os.symlink(code, start)
+    got = run("hello", untrusted=True)
+    check(got["here"] == [] and os.path.exists(os.path.join(code, ".env")) and not os.path.islink(start),
+          "a link put in that folder's place is removed, never emptied through")
+    put("settings.json", '{"security": {,}}')
+    cmd = gem.command(fr.Run("hello", code, scratch=scratch, mcp=server))
+    check(fr.gemini_settings_for(json.loads(cmd.argv[3])) is None,
+          "settings that can't be read are left for Gemini to say what is wrong with them")
+    put("settings.json", own)
+    cmd = gem.command(fr.Run("wait", code, mode="result", out_file=out, scratch=scratch, mcp=server))
+    cmd.argv[cmd.argv.index("--") + 1] = tool
+    for sig, code_ in ((signal.SIGTERM, 143), (signal.SIGINT, None), (signal.SIGHUP, 129)):
+        os.unlink(seen)
+        p = subprocess.Popen(cmd.argv, cwd=code, env=dict(os.environ, TMPDIR=TMP, **cmd.env), stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True)
+        p.stdin.write(cmd.stdin)
+        p.stdin.close()
+        p.stdout.readline()
+        p.send_signal(sig)
+        ended = p.wait(20)
+        p.stdout.close()
+        check(ended and (code_ is None or ended == code_) and not os.path.exists(json.load(open(seen))["home"]),
+              "stopped (%s): Gemini goes with it, and so does its home (%s)" % (sig, ended))
+    p = [gem.events(json.dumps({"type": "tool_use", "tool_name": n, "tool_id": "t", "parameters": {}}), {})[0]
+         ["message"]["content"][0]["name"] for n in ("grep_search", "search_file_content", "run_shell_command",
+                                                     "mcp_browser_browser_click", "invoke_agent", "a_new_one")]
+    check(p == ["Grep", "Grep", "Bash", "mcp__browser__browser_click", "Agent", "a_new_one"],
+          "its tools go by the names Flow knows, an MCP server's in the others' shape (%r)" % p)
 
 
 class NextRunner(fr.Runner):
@@ -561,7 +725,7 @@ def root_env_test():
 try:
     for suite in (roles_test, nothing_set_test, groups_test, steps_test, effort_test, at_test, tools_test, one_tool_test,
                   second_look_test, explicit_tools_test, view_test, patch_test, existing_machine_test, adapters_test,
-                  skeleton_test, root_env_test):
+                  gemini_test, skeleton_test, root_env_test):
         suite()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
