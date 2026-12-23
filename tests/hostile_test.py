@@ -619,10 +619,6 @@ READERS = {
     "flowcast.changed_env": lambda m, s: [m.changed_env({"PATH": s, "VIRTUAL_ENV": s, "NOTE": s}, marks)
                                           for marks in ("", "NOTE=abc123;" + s)],
     "flowcast.traced": lambda m, s: m.traced(["bash", "-c", s]),
-    "flowcast.shown_command": lambda m, s: m.shown_command(["shop", s, "{{login_password}}"]),
-    "flowcast.env_marks": lambda m, s: m.env_marks({"SHOP": s, s.replace("=", ""): "1"}),
-    "flowcast.changed_env": lambda m, s: [m.changed_env({"SHOP": s, "PATH": s, "CPATH": s}, marks) for marks in (s, "A=1")],
-    "flowcast.hides": lambda m, s: m.hides(s),
     "flowcommands.problem": lambda m, s: [m.problem(x, TMP, TMP) for x in commands_again(s)],
     "flowcommands.ready": command_ready,
     "flowscenarios.asks": lambda m, s: m.asks({"asks": {"service": s, "sign_in": s, "secret": s, "details": [
