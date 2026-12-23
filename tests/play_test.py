@@ -377,8 +377,10 @@ def start_player(plan, task):
 
 
 def page_text(endpoint, target):
-    """The text of tab `target`, read through the same Playwright (a one-off script, not the player)."""
-    script = ("const p=require(process.env.PW);(async()=>{const b=await p.chromium.connectOverCDP(process.argv[1]);"
+    """The text of tab `target`, read through the same Playwright (a one-off script, not the player), or why it wasn't
+    read (`error`)."""
+    script = ("const p=require(process.env.PW);(async()=>{const b=await p.chromium.connectOverCDP(process.argv[1],"
+              "{timeout:60000,maxPageAttachTime:3000});"
               "for(const pg of b.contexts()[0].pages()){const s=await b.contexts()[0].newCDPSession(pg);"
               "const {targetInfo:i}=await s.send('Target.getTargetInfo');if(i.targetId===process.argv[2]){"
               "console.log(JSON.stringify({url:pg.url(),text:await pg.innerText('body')}))}}process.exit(0)})()")
@@ -386,9 +388,18 @@ def page_text(endpoint, target):
               "path.join(d,'..','@playwright','mcp','package.json');if(path.basename(d)==='.bin'&&fs.existsSync(p)){"
               "console.log(require('module').createRequire(p).resolve('playwright-core'));break}}")
     pw = subprocess.run(player_cmd()[:-1] + ["-e", finder], capture_output=True, text=True).stdout.strip()
-    out = subprocess.run(["node", "-e", script, endpoint, target], capture_output=True, text=True,
-                         env=dict(os.environ, PW=pw)).stdout.strip()
-    return json.loads(out) if out else {}
+    r = subprocess.run(["node", "-e", script, endpoint, target], capture_output=True, text=True,
+                       env=dict(os.environ, PW=pw))
+    return json.loads(r.stdout) if r.stdout.strip() else {"error": r.stderr.strip()[-300:] or "no such tab"}
+
+
+def end(proc):
+    """Kills a process this test started, with its group, whether or not it already ended (macOS then refuses it)."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
 
 
 def player_test():
@@ -406,9 +417,17 @@ def player_test():
     open(os.path.join(site, "v2", "teams.html"), "w").write(TEAMS % "Save team")
     open(os.path.join(site, "slow-login.html"), "w").write(SLOW_LOGIN)
 
+    held, release = threading.Event(), threading.Event()
+
     class Quiet(__import__("http.server").server.SimpleHTTPRequestHandler):
         def __init__(self, *a, **k):
             super().__init__(*a, directory=site, **k)
+
+        def do_GET(self):  # /hold: no answer until the test lets go, so a page that asks for it is stuck, at no cost
+            if self.path == "/hold":
+                held.set()
+                release.wait(120)
+            super().do_GET()
 
         def do_POST(self):  # the slow sign-in: answers after a second
             time.sleep(1)
@@ -489,7 +508,22 @@ def player_test():
         page = page_text(endpoint, tab) if tab else {}
         check(evs and evs[-1]["ev"] == "done" and "Signed in as tester@example.com" in page.get("text", ""),
               "a lead-in moves on only once the sign-in's request has its answer, as when it was recorded (%s)"
-              % (evs[-1] if evs else err[-300:]))
+              % ([evs[-1] if evs else err[-300:], page],))
+        # Another tab of the browser doesn't answer: its page is stuck on a request. The replay needs only its own.
+        open(os.path.join(site, "stuck.html"), "w").write(
+            "<script>const r = new XMLHttpRequest(); r.open('GET', '/hold', false); r.send()</script>")
+        subprocess.run(["curl", "-sf", "-X", "PUT", endpoint + "/json/new?" + app + "/stuck.html"], capture_output=True)
+        check(held.wait(60), "(the other tab is stuck)")
+        evs, made, path, err = run(rec, app)
+        tab = next((e["target"] for e in evs if e["ev"] == "tab"), None)
+        check([e["ev"] for e in evs][-1:] == ["done"], "a replay plays beside a tab that doesn't answer (%s %s)"
+              % (evs[-1:], err[-300:]))
+        evs, _, path, err = run(dict(rec, steps=rec["steps"][:1]), app, tab=tab, start=None, lead_in=[])
+        check([e["ev"] for e in evs] == ["ready", "tab", "lead_in", "started", "step", "done"] and evs[1]["target"] == tab,
+              "and goes on in the tab an earlier part of it left (%s %s)" % (evs, err[-300:]))
+        evs, _, path, err = run(dict(rec, steps=rec["steps"][:1]), app, tab="NO-SUCH-TAB", start=None, lead_in=[])
+        check(evs and evs[-1].get("reason") == "the page was closed", "or says at once that it was closed (%s)" % evs)
+        release.set()
         # The app changed: the button now says Save team. The replay stops at that step, saying why.
         evs, made, path, err = run(rec, app, action_timeout_ms=2000, start=app + "/v2/teams.html")
         broke = evs[-1] if evs else {}
@@ -499,21 +533,21 @@ def player_test():
         # Stopped mid-replay: killed after it said step 1, the page stays as it was, nothing more happens.
         played, made = fp.prepare(rec, app=app)
         proc, path = start_player(fp.player_plan(played, endpoint, task, {"login": "acme-dev-pass"}, pace=30), task)
-        tab = None
+        tab, ev = None, {}
         for line in proc.stdout:
             ev = json.loads(line)
             tab = ev.get("target") or tab
             if ev["ev"] == "step":
                 break
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
-        page = page_text(endpoint, tab)
+        end(proc)
+        check(ev.get("ev") == "step", "(it got to step 1 before it was stopped: %s)" % ev)
+        page = page_text(endpoint, tab) if tab else {}
         check(page.get("url") == app + "/teams.html" and "created" not in page.get("text", ""),
               "stopped after step 1: the tab stays on its page, and step 2 never runs (%s)"
-              % page.get("text", "")[:120].replace("\n", " "))
+              % (page.get("error") or page.get("text", ""))[:120].replace("\n", " "))
     finally:
-        os.killpg(browser.pid, signal.SIGTERM)
-        browser.wait()
+        release.set()
+        end(browser)
         web.shutdown()
 
 

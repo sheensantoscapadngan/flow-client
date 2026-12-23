@@ -7023,13 +7023,16 @@ runs now (the recording keeps the `app` and `api` addresses it ran on). Then:
    sign-in's request was cut off by the address the lead-in opens next (found by the real check).
 
 **The player.** `lib/flowplay.js` drives the browser over CDP with the Playwright the pinned Playwright MCP brings:
-bin/flow runs it as `npx -y -p <config playwright_mcp> node lib/flowplay.js <plan>`, the same npx install the test
-pass's MCP uses (the npx cache key is the package), so any machine that can test can replay, and the packaged app
+bin/flow runs it as `npx --prefer-offline -y -p <config playwright_mcp> node lib/flowplay.js <plan>`, the same npx
+install the test pass's MCP uses (the npx cache key is the package), so any machine that can test can replay, with the
+npm registry answering or not (0.5.12: npx asked it on every run, over a minute when it didn't), and the packaged app
 does the same (it carries lib/ with the engine; Node and npx come from the login shell's PATH, as for the MCP). It
 takes only the recording's validated actions, each mapped to one Playwright call; nothing is evaluated. Its plan file
 can hold the login password, so it is readable only by the user and removed as soon as the player says it read it.
 It opens its own tab in the browser's default context (so the browser's sign-ins are there), reports each step on
-stdout, and never closes the tab: when it ends, or is killed, the page stays as it was.
+stdout, and never closes the tab: when it ends, or is killed, the page stays as it was. Its own tab is the only one it
+waits for (0.5.12): connecting looks into every open tab, and one that doesn't answer (a stuck page, a machine short of
+memory) ended the replay as "Flow's browser didn't answer".
 
 **A step that can't be done** ends the replay there, the page left as it is, with the step and why in plain words:
 "Couldn't do step 4, Save the invoice: no Save button on the page". Why comes from Playwright's error by kind
