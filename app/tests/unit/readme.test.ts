@@ -1,13 +1,16 @@
 // The README and the docs beside it say only what is there: every link to a file, a picture or a heading in this
-// repository resolves, and every button, tab and column the README names (in bold, which it uses for nothing else) has
-// that exact label in the app today. A renamed button or a moved page fails here, not in front of a new reader.
+// repository resolves, and every button, tab and column that the README and How Flow works name (in bold, which they use
+// for nothing else) has that exact label in the app today. A renamed button or a moved page fails here, not in front of
+// a new reader. They are about the app, the one way people use Flow: no command of the engine under it is in them.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const root = join(import.meta.dirname, '..', '..', '..')
-const docs = ['README.md', 'REFERENCE.md', 'STACK.md', 'browser/README.md', 'app/README.md',
+const docs = ['README.md', 'shared/REFERENCE.md', 'shared/STACK.md', 'browser/README.md', 'app/README.md', 'app/docs/reviews.md',
   ...readdirSync(join(root, 'docs')).filter((f) => f.endsWith('.md')).map((f) => `docs/${f}`)]
+/** What someone who uses Flow reads. */
+const people = ['README.md', 'docs/how-it-works.md']
 const read = (file: string) => readFileSync(join(root, file), 'utf8')
 
 /** A page without its code, where a # or a ( means something else. */
@@ -45,18 +48,22 @@ describe('the README and the docs beside it', () => {
     expect(broken(file)).toEqual([])
   })
 
-  it('every label the README names is in the app', () => {
-    const labels = [...new Set([...prose(read('README.md')).matchAll(/\*\*([^*[\]]+)\*\*/g)].map((m) => m[1].replace(/\s+/g, ' ')))]
+  it('every label they name is in the app', () => {
+    const labels = [...new Set([...prose(people.map(read).join('\n')).matchAll(/\*\*([^*[\]]+)\*\*/g)].map((m) => m[1].replace(/\s+/g, ' ')))]
     expect(labels.length).toBeGreaterThan(15)
     expect(labels.filter((l) => !inApp(l))).toEqual([])
   })
 
-  it('every picture of the README has a dark one, and words for who cannot see it', () => {
-    const pictures = [...read('README.md').matchAll(/<picture>[\s\S]*?<\/picture>/g)].map((m) => m[0])
-    expect(pictures.length).toBeGreaterThan(3)
+  it('neither tells people to run a command', () => {
+    for (const file of people) expect(read(file)).not.toMatch(/`flow |```/)
+  })
+
+  it.each(people)('%s: every picture of the app has a dark one, and words for who cannot see it', (file) => {
+    const pictures = [...read(file).matchAll(/<picture>[\s\S]*?<\/picture>/g)].map((m) => m[0])
+    expect(pictures.length).toBeGreaterThan(5)
     for (const p of pictures) {
-      const [, name] = /src="app\/docs\/ux\/(readme-\w+)-light\.png"/.exec(p) ?? []
-      expect(p).toContain(`<source media="(prefers-color-scheme: dark)" srcset="app/docs/ux/${name}-dark.png">`)
+      const [, light, kind] = /src="((?:\.\.\/)?app\/docs\/ux\/readme-\w+)-light\.(png|webp)"/.exec(p) ?? []
+      expect(p).toContain(`<source media="(prefers-color-scheme: dark)" srcset="${light}-dark.${kind}">`)
       expect(/alt="([^"]*)"/.exec(p)?.[1].length).toBeGreaterThan(60)
     }
   })

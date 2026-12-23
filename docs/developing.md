@@ -2,7 +2,10 @@
 
 Where things are in this repository, and how to test them. The app's own page, [app/README.md](../app/README.md),
 covers running, testing, packaging and releasing the desktop app; [the design](../app/docs/design.md) covers why it
-works the way it does, and [app/docs/engine.md](../app/docs/engine.md) how the command-line tool under it works.
+works the way it does, [app/docs/reviews.md](../app/docs/reviews.md) what each review does, and
+[app/docs/engine.md](../app/docs/engine.md) how the engine under it works. The app is the one
+way people use Flow: the `flow` command is that engine, for the app and its agents, and nothing written for the people
+who use Flow explains it.
 
 This repository is public: every example, test and picture in it uses invented names. [CLAUDE.md](../CLAUDE.md) has
 the rules, and `scripts/install-hooks.sh` installs the checks that run before a commit.
@@ -20,13 +23,14 @@ the rules, and `scripts/install-hooks.sh` installs the checks that run before a 
 | `hooks/guard.py` | the guard Claude stages run with |
 | `browser/` | the shared Chrome container |
 | `config.defaults.json` | generic defaults; your own settings go in `~/.config/flow/` |
-| `examples/stack/` | an example stack profile |
+| `shared/REFERENCE.md`, `shared/STACK.md` | every setting and file, and how a repository's app is described, for the agents that set Flow up and repair it |
+| `shared/examples/stack/` | an example stack profile, for the same agents |
 | `scripts/check-publish.sh` | a pre-commit check for private words and secrets (`scripts/install-hooks.sh`) |
 | `~/work/<branch>/` | per-task state: plan, reports, notes, logs, `state.json` |
 | `~/work/review-<branch>/` | per-review state |
 | `~/work/address-<branch>/` | addressing your PR's comments |
 
-## Test the command-line tool
+## Test the engine
 
 ```sh
 python3 tests/run.py        # the stages, resume and staleness rules, reviews, UI, address, with stand-in agents

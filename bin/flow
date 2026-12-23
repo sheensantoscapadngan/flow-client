@@ -38,7 +38,7 @@ PROCESS_START = time.monotonic()
 # When the person's message came: the process's start, or, for a turn prepared ahead (`--await`), when it was sent.
 MESSAGE_AT = PROCESS_START
 
-# The oldest Python flow runs on (docs/command-line.md). The app looks for one at least this new to run flow with
+# The oldest Python flow runs on (docs/developing.md). The app looks for one at least this new to run flow with
 # (app/src/main/python.ts), and doctor says which one runs it. Raising it is a decision: macOS's own python3 is 3.9,
 # and a version manager's older python3 may be first on PATH. Everything here must also run on it.
 MIN_PYTHON = (3, 8)
@@ -76,7 +76,10 @@ FLOW_CMD = [sys.executable, str(ROOT / "lib" / "flowboot.py"), str(ROOT / "bin" 
 os.environ.setdefault("FLOW_USER_PATH", os.environ.get("PATH", ""))
 os.environ["PATH"] = str(ROOT / "bin") + os.pathsep + os.environ.get("PATH", "")
 SKILLS = ROOT / "skills"
-SHARED_RULES = ROOT / "shared" / "review-common.md"
+# What agents read beside their skills: the shared review rules, and the settings and stack references. Everything an
+# agent is pointed at lives in a folder the app ships (app/scripts/bundle-engine.mjs).
+SHARED = ROOT / "shared"
+SHARED_RULES = SHARED / "review-common.md"
 GUARD = ROOT / "hooks" / "guard.py"
 # Settings come in layers, each replacing the keys it sets: the repo's generic defaults, then the private folder's
 # shared config.json, then machine.json (this machine only, never synced), then the repos/<name>/repo.json of the
@@ -33542,7 +33545,7 @@ def agent_body(skill, prompt, backup):
         "Read and follow this skill: %s" % (SKILLS / skill / "SKILL.md"),
         "Context:\n- flow's checkout: %s\n- Reference for flow's files and settings: %s and %s\n- The private "
         "folder: %s (backed up to %s before this session; `flow fix --undo` restores it)\n- Example settings: %s"
-        % (ROOT, ROOT / "REFERENCE.md", ROOT / "STACK.md", CONFIG_DIR, backup, ROOT / "config.example.json"),
+        % (ROOT, SHARED / "REFERENCE.md", SHARED / "STACK.md", CONFIG_DIR, backup, ROOT / "config.example.json"),
         prompt, NO_IDS])
 
 
@@ -34909,7 +34912,7 @@ def stack_init_context(top, refresh, wish, links=()):
         "- Write its settings to %s (repo.json with \"remote\": \"%s\", stack/ for the stack)" % (repo_dir, slug),
         "- %s" % ("Rework the existing profile there." if exists else "There is no profile yet."),
         "- Port bases other stacks use (pick different ones): %s" % ("; ".join(taken) or "none"),
-        "- Example profile: %s" % (ROOT / "examples" / "stack")] + stack_group_lines(top, links) + [
+        "- Example profile: %s" % (SHARED / "examples" / "stack")] + stack_group_lines(top, links) + [
         "- The user asks: %s" % wish if wish else "- The user gave no extra request."])
 
 
@@ -34934,7 +34937,7 @@ def stack_group_lines(top, links):
             "repository with an app of its own gets its own stack, and an app that calls another lists it under "
             "`uses` in its stack.json; one with no app of its own (a CLI) gets `\"stack\": {\"use\": \"<repo>\", "
             "\"env\": {...}}` in its repo.json, filled from that repository's slot. The repositories:"
-            % (ROOT / "STACK.md"), line(own + " (this card's own)", top)] + [
+            % (SHARED / "STACK.md"), line(own + " (this card's own)", top)] + [
         line(l.get("name") or Path(l["worktree"]).name, l["worktree"]) for l in links]
 
 
