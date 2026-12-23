@@ -38,7 +38,7 @@ PROCESS_START = time.monotonic()
 # When the person's message came: the process's start, or, for a turn prepared ahead (`--await`), when it was sent.
 MESSAGE_AT = PROCESS_START
 
-# The oldest Python flow runs on (README, Requirements). The app looks for one at least this new to run flow with
+# The oldest Python flow runs on (docs/command-line.md). The app looks for one at least this new to run flow with
 # (app/src/main/python.ts), and doctor says which one runs it. Raising it is a decision: macOS's own python3 is 3.9,
 # and a version manager's older python3 may be first on PATH. Everything here must also run on it.
 MIN_PYTHON = (3, 8)
@@ -35756,7 +35756,7 @@ def main():
     p.add_argument("--only", action="append", metavar="STAGES", help=only_help)
     p.add_argument("--no-doc", action="store_true", help="do not write the walkthrough, even with run_doc set")
     p.add_argument("--doc", action="store_true", help="write the walkthrough beside the test pass (off by default)")
-    sub.add_parser("walk", help="walk the change chapter by chapter with Codex (interactive)")
+    sub.add_parser("walk", help="walk the change chapter by chapter with Claude (interactive)")
     p = sub.add_parser("doc", help="write the walkthrough the app's Behaviour and How it's built tabs read: what the "
                                    "change does, how it works, its rules and risks, chapter by chapter (unattended); "
                                    "prints the Behaviour page as text")
