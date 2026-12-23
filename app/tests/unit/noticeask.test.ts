@@ -119,7 +119,7 @@ describe('Flow asks before macOS does', () => {
     const v = a.set({ on: true })
     expect(a.notifier.sent.map((s) => s.title)).toEqual(['Flow can notify you'])
     expect(v).toMatchObject({ settings: { on: true }, held: null, bar: null })
-    expect(a.disk.kept).toEqual(answered)
+    expect(a.disk.kept).toEqual({ ...answered, macAnswered: true })
     a.list([waits('cart')])
     await a.pass(60_000)
     expect(a.notifier.sent).toHaveLength(1)
@@ -264,7 +264,22 @@ describe('when macOS doesn’t let them through', () => {
     expect(c.disk.kept).toMatchObject({ hushed: true })
     c.set({ on: false })
     expect(c.set({ on: true })).toMatchObject({ held: 'blocked', bar: 'blocked' })
-    expect(c.disk.kept).toEqual({ ...answered, sound: false })
+    expect(c.disk.kept).toEqual({ ...answered, sound: false, macAnswered: true })
+  })
+
+  it('that macOS’s question was answered is kept once one got through or was refused, not while macOS drops them', async () => {
+    const a = await since(answered, 'asking')
+    await a.tell()
+    await a.pass(MINUTE)
+    expect(a.disk.kept).toEqual(answered)
+    a.notifier.asking = false
+    a.notifier.refuse = true
+    a.back()
+    expect(a.disk.kept).toEqual({ ...answered, macAnswered: true })
+    // The switches moved after keep it.
+    a.set({ on: false })
+    a.set({ on: true })
+    expect(a.disk.kept).toMatchObject({ macAnswered: true })
   })
 
   it('Send a test in Settings is one of them: refused or through, the bar says the same', async () => {

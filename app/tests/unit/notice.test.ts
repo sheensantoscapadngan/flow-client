@@ -120,6 +120,7 @@ describe('the other words', () => {
     // Where Flow asks first, nothing kept is no answer yet; anything kept of it is one.
     expect(noticeSettings(undefined, true)).toEqual({ ...NOTICE_DEFAULTS, on: null })
     expect(noticeSettings({ on: true, sound: false }, true)).toEqual({ ...NOTICE_DEFAULTS, sound: false })
+    expect(noticeSettings({ on: true, hushed: true, macAnswered: true }, true)).toEqual({ ...NOTICE_DEFAULTS, hushed: true, macAnswered: true })
   })
 })
 
@@ -135,7 +136,7 @@ describe('guard: only the notifier shows a notification', () => {
 
   it('the demo data and every test run get the recording one, and only the app’s wiring picks', () => {
     expect(files.filter((f) => /new SystemNotifier\(/.test(code(f)))).toEqual([join('main', 'noticewire.ts')])
-    expect(code('main/noticewire.ts')).toMatch(/o\.record \? new RecordingNotifier\(hear\) : new SystemNotifier\(hear\)/)
+    expect(code('main/noticewire.ts')).toMatch(/o\.record \? new RecordingNotifier\(hear\) : new SystemNotifier\(hear, /)
     expect(code('main/index.ts')).toMatch(/record: demo\(\) \|\| testRun/)
     for (const env of ["FLOW_APP_DATA === 'fixtures'", 'FLOW_APP_USER_DATA', "FLOW_APP_HIDDEN === '1'"])
       expect(code('main/index.ts').match(/const testRun = .*/)![0]).toContain(env)
@@ -147,7 +148,7 @@ describe('guard: only the notifier shows a notification', () => {
 describe('the notifier', () => {
   interface Made { id: string; opts: unknown; on: Map<string, () => void>; shown: number; closed: number }
   /** Electron's Notification as macOS has it: `there` are the ones delivered, by its ids. */
-  async function system(mac: boolean) {
+  async function system(mac: boolean, answered = false) {
     const made: Made[] = []
     const e = { made, cleared: 0, badge: -1, there: new Set<string>(), looked: 0, objects: [] as { id: string; on: Map<string, () => void> }[], heard: 0 }
     vi.resetModules()
@@ -182,7 +183,7 @@ describe('the notifier', () => {
       }
     }))
     const { SystemNotifier, FIND_MS } = await import('../../src/main/notifier')
-    return Object.assign(e, { n: new SystemNotifier(() => void e.heard++, mac), FIND_MS })
+    return Object.assign(e, { n: new SystemNotifier(() => void e.heard++, () => answered, mac), FIND_MS })
   }
   const say = (body: string) => ({ title: 'Cart', body })
   const quiet = { sound: false, click: () => {} }
@@ -256,6 +257,20 @@ describe('the notifier', () => {
     at.made[2].on.get('show')!()
     await vi.advanceTimersByTimeAsync(at.FIND_MS * 2)
     expect([at.looked, at.n.health(), at.heard]).toEqual([looked, 'shown', 2])
+  })
+
+  it('macOS’s question answered in an earlier run, it is taken at its word: nothing is looked for, and a no is still one', async () => {
+    const at = await system(true, true)
+    at.n.show('a', say('A.'), quiet)
+    at.made[1].on.get('show')!()
+    expect([at.n.health(), at.looked]).toEqual(['shown', 0])
+    at.n.show('b', say('B.'), quiet)
+    at.made[2].on.get('failed')!()
+    expect(at.n.health()).toBe('refused')
+    // Allowed again in System Settings.
+    at.n.show('c', say('C.'), quiet)
+    at.made[3].on.get('show')!()
+    expect([at.n.health(), at.looked]).toEqual(['shown', 0])
   })
 
   it('a click that comes to the object the look made is the notification’s, once', async () => {

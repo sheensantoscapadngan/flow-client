@@ -26,6 +26,8 @@ export interface NoticeSettings extends Record<NoticeKind, boolean> {
   /** They said Not now to macOS keeping Flow's notifications back: the bar says so no more, until they switch it on
    * themselves. */
   hushed?: boolean
+  /** Not a choice: macOS's own question is known to be answered, so what macOS says is taken at its word. */
+  macAnswered?: boolean
 }
 export const NOTICE_DEFAULTS: NoticeSettings = { on: true, sound: true, cards: true, prs: true, chats: true }
 
@@ -35,7 +37,7 @@ export function noticeSettings(kept: unknown, asks = false): NoticeSettings {
   const k = (kept && typeof kept === 'object' ? kept : {}) as Record<string, unknown>
   const s = Object.fromEntries(Object.entries(NOTICE_DEFAULTS).map(([name, on]) => [name, typeof k[name] === 'boolean' ? k[name] : on])) as unknown as NoticeSettings
   if (asks && typeof k.on !== 'boolean') s.on = null
-  return k.hushed === true ? { ...s, hushed: true } : s
+  return { ...s, ...(k.hushed === true && { hushed: true }), ...(k.macAnswered === true && { macAnswered: true }) }
 }
 
 /** What became of the last notification, all the app can know of whether the system shows them (main/notifier.ts).

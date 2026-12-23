@@ -9,9 +9,10 @@
 // notifications are off for Flow, or the build is unsigned. `show` is only that macOS gave no error, and it gives none
 // while its question is not answered either: it drops the notification and says nothing (Chromium found the same,
 // chrome/services/mac_notifications/mac_notification_service_un.mm). So one that says `show` is looked for among those
-// delivered (`getHistory`), until one was there: found, they get through; not there, macOS is still asking. One it
-// delivered may still be kept quiet by a Focus, which is its business. On Linux nobody is asked, and nothing says it
-// was refused.
+// delivered (`getHistory`), until one was there: found, they get through; not there, macOS is still asking. Once one got
+// through, was refused or was clicked, the question is answered, for good (kept, noticewire.ts), and nothing is looked
+// for again: a person who keeps Flow's out of Notification Centre has none there, though they see them. One it delivered
+// may still be kept quiet by a Focus, which is its business. On Linux nobody is asked, and nothing says it was refused.
 import { app, Notification } from 'electron'
 import type { NoticeHealth, Words } from '../shared/notice'
 
@@ -38,8 +39,9 @@ export class SystemNotifier implements Notifier {
   private state: NoticeHealth = 'unknown'
   private prepared: Notification | null = null
 
-  /** `heard`: what became of one is known, the same as of the last one or not. */
-  constructor(private heard: () => void = () => {}, private mac = process.platform === 'darwin') {}
+  /** `heard`: what became of one is known, the same as of the last one or not. `answered`: macOS's question was, in this
+   * run or an earlier one. */
+  constructor(private heard: () => void = () => {}, private answered: () => boolean = () => false, private mac = process.platform === 'darwin') {}
 
   prepare() {
     if (this.prepared || this.state === 'none') return
@@ -88,10 +90,10 @@ export class SystemNotifier implements Notifier {
     for (const id of [...this.live.keys()]) this.remove(id)
   }
 
-  /** The system gave no error for it: it is there, or macOS dropped it. Once one was there, the next are too, as macOS
-   * says `failed` when the person switches them off. */
+  /** The system gave no error for it: it is there, or macOS dropped it, its question not answered. Once that is, no
+   * error is enough, as macOS says `failed` when the person switches them off. */
   private async taken(id: string, n: Notification) {
-    for (const until = Date.now() + FIND_MS; this.mac && this.state !== 'shown'; ) {
+    for (const until = Date.now() + FIND_MS; this.mac && this.state !== 'shown' && !this.answered(); ) {
       const there = await Notification.getHistory().catch(() => null)
       // Taken away, clicked or sent again meanwhile: nothing is known of this one.
       if (this.live.get(id)?.n !== n) return

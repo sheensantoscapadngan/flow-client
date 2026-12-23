@@ -8414,17 +8414,19 @@ top of every window, as the update bar is (with that one there, only that one), 
 Ticking the switch is Turn on, and always sends the confirmation, so they see at once whether it works. Its row in
 Settings says asking and blocked in the bar's words, also after Not now. What shows is worked out once, in the main
 process, and sent to every window (`NoticeView`), so a click in one clears the others. Kept in the app's settings.json:
-`on`, absent until answered (0.5.12 kept it once any switch was moved, so those people have answered), and `hushed`, the
-Not now to blocked. Linux asks nobody and never says one was refused: on by default, and no bar; a desktop with nothing
+`on`, absent until answered (0.5.12 kept it once any switch was moved, so those people have answered), `hushed`, the
+Not now to blocked, and `macAnswered` (below). Linux asks nobody and never says one was refused: on by default, and no bar; a desktop with nothing
 to show them says so.
 
 **What macOS says of permission** (`main/notifier.ts`; Electron 45.7, read from its source). Electron has macOS ask as
 its first notification object is made, and keeps the answer to itself. An error from macOS is `failed`: notifications
 are off for Flow, or the build is unsigned. No error is `show`, and that is not proof: while macOS's own question is
-unanswered it takes a notification, gives no error and drops it (Chromium's own notes say so). So until one got through
-since Flow opened, one that says `show` is looked for among those delivered (`Notification.getHistory`) for a second
-and a half: there, it got through; not there, macOS is still asking. One that got through may still be kept quiet by a
-Focus. With Flow's "Show in Notification Centre" off, one may be missing from that list though its banner showed.
+unanswered it takes a notification, gives no error and drops it (Chromium's own notes say so). So until one got
+through, one that says `show` is looked for among those delivered (`Notification.getHistory`) for a second
+and a half: there, it got through; not there, macOS is still asking. Once one got through or was refused, the question
+is answered: that is kept (`macAnswered`), and from then on, in later runs too, macOS is taken at its word. So someone
+who then keeps Flow's out of Notification Centre, where they are missing from that list though the banner shows, is
+never told they are blocked. One that got through may still be kept quiet by a Focus.
 
 **What it costs** (`main/noticewatch.ts`). The boards are watched on the push stream the windows use (section 46): with
 someone watching, a machine's Flow looks over its cards' folders each second, as it does for an open board, and starts

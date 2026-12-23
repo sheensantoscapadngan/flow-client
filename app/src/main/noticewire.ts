@@ -43,10 +43,12 @@ export function wireNotices(o: NoticeWire) {
   let heard = 0
   const hear = () => {
     heard++
+    // It said no, or one got through: macOS's question is answered.
+    if (process.platform === 'darwin' && ['shown', 'refused'].includes(notifier.health()) && !settings().macAnswered) o.settings.write({ ...settings(), macAnswered: true })
     ask.heard()
     changed()
   }
-  const notifier = o.record ? new RecordingNotifier(hear) : new SystemNotifier(hear)
+  const notifier = o.record ? new RecordingNotifier(hear) : new SystemNotifier(hear, () => settings().macAnswered === true)
   // One state for the bar of every window and for Settings.
   const changed = () => toWindows('notices-changed', ask.view())
   const ask = new NoticeAsk({ mac: process.platform === 'darwin', settings, health: () => notifier.health(), confirm: () => notices.test(), changed, again: o.times?.again })
