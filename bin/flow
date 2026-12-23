@@ -22189,9 +22189,10 @@ def replay_play(t, sid, stay=False):
     if in_page(rec):
         endpoint, why = replay_browser()
         if not endpoint:
-            # With no browser here, a test that also ran commands plays those.
+            # With no browser here, a test that also ran commands plays those (`recording` still gives a test with only
+            # a page its steps, for the card's list).
             commands = kept(False) if why.startswith("cant_replay.") else why
-            if isinstance(commands, str):
+            if isinstance(commands, str) or in_page(commands):
                 raise Refusal(why) if why.startswith("cant_replay.") else FlowError(why)
             rec = commands
     pages = in_page(rec)
@@ -22382,11 +22383,14 @@ def replay_pace():
 
 def replay_player_cmd():
     """The player: lib/flowplay.js under Node, with the Playwright the pinned Playwright MCP brings (the same npx
-    install the test pass uses). FLOW_REPLAY_PLAYER (a JSON list) stands in for it in the tests."""
+    install the test pass uses). FLOW_REPLAY_PLAYER (a JSON list) stands in for it in the tests. npx asks the npm
+    registry about the package on every run, and waits over a minute when that doesn't answer, though it is installed:
+    it asks only when it doesn't have it."""
     own = os.environ.get("FLOW_REPLAY_PLAYER")
     if own:
         return json.loads(own)
-    return ["npx", "-y", "-p", CONFIG["playwright_mcp"], "node", str(ROOT / "lib" / play_lib().PLAYER)]
+    return ["npx", "--prefer-offline", "-y", "-p", CONFIG["playwright_mcp"], "node",
+            str(ROOT / "lib" / play_lib().PLAYER)]
 
 
 def replay_run(t, sid, rec, endpoint, state, folder, tab, session=None):
