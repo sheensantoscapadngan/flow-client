@@ -1135,6 +1135,44 @@ def install_check_test():
     check(skills["level"] == "warn" and skills["action"]["argv"] == [str(checkout.resolve() / "install.sh")]
           and skills["elsewhere"] == 0 and "install.skills.codex" in placed["failing"],
           "that checkout's skills not linked: a problem for both, fixed by the checkout's own install.sh")
+    link(checkout, checkout)
+    (checkout / "skills" / "acme-new").mkdir()
+    items, placed = doctor(app)
+    ran = doctor(checkout)
+    skills = items["install.skills.claude"]
+    check(skills["level"] == "ok" and "acme-new" in skills["message"] and placed == {"ok": True, "failing": []}
+          and ran[0]["install.skills.codex"]["level"] == "ok" and ran[1] == {"ok": True, "failing": []},
+          "a connected copy that gains a skill stays connected, for the app and for that copy's own doctor, and holds "
+          "no work back; doctor still names the new skill (%r)" % skills["message"])
+    claude, codex = home / ".claude" / "skills", home / ".codex" / "skills"
+    os.symlink(str(older / "skills" / "acme-gone"), str(claude / "acme-new"))
+    items, placed = doctor(app)
+    check(items["install.skills.claude"]["level"] == "ok" and placed["ok"],
+          "nor does the new skill's name leading elsewhere, while the others lead to this copy")
+    link(checkout, None)
+    os.symlink(str(checkout / "skills" / "acme-new"), str(claude / "acme-new"))
+    for name in ("acme-review", "acme-plan"):
+        os.symlink(str(older / "skills" / name), str(claude / name))
+    items, placed = doctor(app)
+    check(items["install.skills.claude"]["level"] == "warn" and items["install.skills.claude"]["elsewhere"] == 2
+          and items["install.skills.codex"]["level"] == "warn" and items["install.skills.codex"]["elsewhere"] == 0
+          and placed["failing"] == ["install.skills.claude", "install.skills.codex"],
+          "most of them links into another copy, or none at all, is still not connected")
+    link(checkout, None)
+    for name in ("acme-review", "acme-plan", "acme-new"):
+        (claude / name).mkdir()
+        if name != "acme-plan":
+            os.symlink(str(checkout / "skills" / name), str(codex / name))
+    (codex / "acme-plan").mkdir()
+    items, placed = doctor(app)
+    check(items["install.skills.claude"]["level"] == "ok" and items["install.skills.codex"]["level"] == "ok"
+          and "acme-plan" not in items["install.skills.codex"]["message"] and placed["ok"],
+          "a folder of the person's own by a skill's name, which install.sh leaves alone, is nothing left to do")
+    shutil.rmtree(str(claude / "acme-review"))
+    items, _ = doctor(app)
+    check(items["install.skills.claude"]["level"] == "warn" and "(acme-review)" in items["install.skills.claude"]["message"],
+          "folders of their own and no link at all, with a skill left to link: not connected, naming only that one")
+    (checkout / "skills" / "acme-new").rmdir()
     link(older, older)
     items, placed = doctor(app)
     item = items["install.link"]

@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { folderName, installEngine, linkedFolder, linkedToOldEngine, prune, resolveEngine, runningFrom, shouldLink, terminalCheckout } from '../../src/main/engine'
+import { folderName, installEngine, linkedFolder, linkedToOldEngine, linkNewSkills, prune, resolveEngine, runningFrom, shouldLink, terminalCheckout } from '../../src/main/engine'
 
 const A = 'a'.repeat(40)
 const B = 'b'.repeat(40)
@@ -116,6 +116,55 @@ describe('the engine the app came with', () => {
     rmSync(join(m.home, '.codex', 'skills', 'acme-review'))
     mkdirSync(join(m.home, '.codex', 'skills', 'acme-review'))
     expect(shouldLink(m.home, a)).toBe(false)
+  })
+
+  it("links the skills a person's own checkout has gained, and changes nothing else", () => {
+    const m = mac()
+    const engine = installEngine(m.bundle(A), m.base, m.home).root
+    const checkout = join(m.root, 'src', 'flow')
+    const gain = (name: string) => mkdirSync(join(checkout, 'skills', name), { recursive: true })
+    const at = (tool: string, name: string) => join(m.home, tool, 'skills', name)
+    const names = (tool: string) => readdirSync(join(m.home, tool, 'skills')).sort()
+    for (const name of ['acme-plan', 'acme-review', 'acme-walk']) gain(name)
+    mkdirSync(join(checkout, 'bin'))
+    mkdirSync(join(checkout, '.git'))
+    for (const f of ['bin/flow', 'install.sh']) writeFileSync(join(checkout, f), '')
+    symlinkSync(join(checkout, 'bin', 'flow'), join(m.home, 'bin', 'flow'))
+    // Never linked there: that is the person's step to take, not upkeep.
+    expect(linkNewSkills(m.home, engine)).toEqual([])
+    expect(existsSync(join(m.home, '.claude'))).toBe(false)
+    for (const tool of ['.claude', '.codex']) mkdirSync(join(m.home, tool, 'skills'), { recursive: true })
+    for (const name of ['acme-plan', 'acme-review', 'acme-walk']) symlinkSync(join(checkout, 'skills', name), at('.claude', name))
+    // Codex's lead to another copy: linking the new ones alone would leave it half on each.
+    const other = join(m.root, 'other', 'skills', 'acme-plan')
+    mkdirSync(other, { recursive: true })
+    symlinkSync(other, at('.codex', 'acme-plan'))
+    for (const name of ['acme-new', 'acme-own', 'acme-theirs']) gain(name)
+    // What the person put there under a new skill's name stays: a folder, and a link of their own (even a broken one).
+    mkdirSync(at('.claude', 'acme-own'))
+    symlinkSync(join(m.root, 'nowhere'), at('.claude', 'acme-theirs'))
+    expect(linkNewSkills(m.home, engine)).toEqual([at('.claude', 'acme-new')])
+    expect(realpathSync(at('.claude', 'acme-new'))).toBe(realpathSync(join(checkout, 'skills', 'acme-new')))
+    expect(lstatSync(at('.claude', 'acme-own')).isSymbolicLink()).toBe(false)
+    expect(readlinkSync(at('.claude', 'acme-theirs'))).toBe(join(m.root, 'nowhere'))
+    expect(names('.codex')).toEqual(['acme-plan'])
+    expect(readlinkSync(join(m.home, 'bin', 'flow'))).toBe(join(checkout, 'bin', 'flow'))
+    expect(linkNewSkills(m.home, engine)).toEqual([])
+  })
+
+  it("links no skills by itself where ~/bin/flow is not a checkout of Flow's", () => {
+    const m = mac()
+    const engine = installEngine(m.bundle(A), m.base, m.home).root
+    mkdirSync(join(m.home, '.claude', 'skills'), { recursive: true })
+    expect(linkNewSkills(m.home, engine)).toEqual([])
+    // A repository of their own with a `flow` in it, and skills they link themselves.
+    const theirs = join(m.root, 'src', 'tools')
+    for (const d of ['bin', '.git', 'skills/acme-a', 'skills/acme-b']) mkdirSync(join(theirs, d), { recursive: true })
+    writeFileSync(join(theirs, 'bin', 'flow'), '')
+    symlinkSync(join(theirs, 'bin', 'flow'), join(m.home, 'bin', 'flow'))
+    symlinkSync(join(theirs, 'skills', 'acme-a'), join(m.home, '.claude', 'skills', 'acme-a'))
+    expect(linkNewSkills(m.home, engine)).toEqual([])
+    expect(readdirSync(join(m.home, '.claude', 'skills'))).toEqual(['acme-a'])
   })
 
   it('never takes a half-made copy for a whole one', () => {
