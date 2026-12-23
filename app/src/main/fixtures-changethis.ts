@@ -6,6 +6,7 @@
 import { passageOf, type DecisionRequest } from '../shared/record'
 import type { ItemChange, ProposedChange } from '../shared/changethis'
 import type { StreamLine, TaskStatus } from '../shared/types'
+import { removeChange } from './fixtures-remove'
 
 const ASKS = /^Change this:\s*/i
 const SETTLES = /^(yes,? )?(let['\u2019]s|please|do|make) .*\b(that|it|this)\b/i
@@ -41,10 +42,11 @@ export class DemoChangeThis {
       after: diagram ? `${diagram}\n  Note over ${/participant (\w+)/.exec(diagram)?.[1] ?? 'A'}: ${words.replace(/[;:#]/g, ' ')}` : code ? `${code}\n// ${words}`
         : api ? '{\n  "file": "orders.csv",\n  "rows": 1204,\n  "total": 48210\n}' : `${words}.`,
       also: ['The test for it checks the new behavior'], stays: ['Everything else on this page'],
-      breaks: api ? 'A client that refuses fields it does not know has to allow this one first.' : ''
+      breaks: api ? 'A client that refuses fields it does not know has to allow this one first.' : '',
+      ...removeChange(name, said)?.change
     }
     for (const c of this.of(name)) if (c.key === key && c.state === 'open') c.state = 'dismissed'
-    this.of(name).push({ id: change.id, key, state: 'open', summary: words, at: new Date().toISOString() })
+    this.of(name).push({ id: change.id, key, state: 'open', summary: change.summary, at: new Date().toISOString() })
     return change
   }
 

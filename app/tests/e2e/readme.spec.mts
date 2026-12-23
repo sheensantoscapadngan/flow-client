@@ -109,21 +109,21 @@ test('the change: what it does now, seen working', async () => {
   await expect(page.getByTestId('primary')).toHaveText('Open the pull request')
   // From "The change" down: the card's header is in the plan's picture, the proof is this one's.
   await size(1080, 860)
-  await page.getByTestId('evidence-page').getByText('The change', { exact: true }).evaluate((el) => {
-    let box = el.parentElement!
-    while (box.scrollHeight <= box.clientHeight || !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement!
-    box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 12
-  })
+  await scrollTo(theChange(), 12)
+  await page.mouse.move(0, 0)
   await shot('change', 860)
 })
 
-test('changing direction: what to do differently, said on the built change', async () => {
-  await page.getByTestId('tab-conversation').click()
-  await page.getByTestId('change-what-open').click()
-  await page.getByTestId('change-what-box').fill('Let the admin choose who takes over each report')
-  await expect(page.getByTestId('change-what')).toContainText('Nothing is planned or approved again.')
-  await shot('direction', 640)
-  await page.getByTestId('change-what-cancel').click()
+test('changing direction: a line of the page, shown back as it would be, before anything is made', async () => {
+  await size(1080, 940)
+  await scrollTo(theChange(), 12)
+  await shift(2).getByTestId('change-this').click()
+  await page.getByTestId('inline-ask').getByTestId('composer-input').fill(DIFFERENT)
+  await page.keyboard.press('Enter')
+  await offered()
+  await shot('direction', 940)
+  await page.getByTestId('change-not-now').click()
+  await page.getByTestId('inline-close').click()
 })
 
 test('a replay: the steps beside the page, one click from taking over', async () => {
@@ -209,6 +209,20 @@ const scrollTo = (target: Locator, top: number) => target.evaluate((el, top) => 
   box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - top
 }, top)
 
+/** The top of a finished change's page, and one of the lines under it: what was true, and what is now. */
+const theChange = () => page.getByTestId('evidence-page').getByText('The change', { exact: true })
+const shift = (n: number) => page.getByTestId('shift').nth(n - 1)
+
+/** What the person says should be different, and the offer it comes back as (fixtures-remove.ts removeChange). */
+const DIFFERENT = 'Let the admin choose who takes over each report'
+async function offered() {
+  await expect(page.getByTestId('change-offer').getByTestId('diff-after')).toContainText('whoever the admin chooses', { timeout: 20_000 })
+  await expect(shift(2).getByTestId('item-change')).toHaveAttribute('data-state', 'offer', { timeout: 20_000 })
+  await page.mouse.move(0, 0)
+  await expect(page.getByTestId('change-make')).toBeInViewport({ ratio: 1 })
+  await settle(page)
+}
+
 /** The demo's replay moved on by one, to a step of its five. */
 async function nextStep(step: number) {
   await app.evaluate(() => (globalThis as unknown as { flowDemoReplay: (op: string) => unknown }).flowDemoReplay('next'))
@@ -246,7 +260,7 @@ for (const theme of THEMES) {
     const heading = page.getByText('What will be true', { exact: true })
     await scrollTo(heading, 30)
     await settle(page)
-    const shape = new Clip(page, await around(heading, { top: 18, height: 314 }))
+    const shape = new Clip(page, await around(heading, { top: 18, height: 346 }))
     await shape.hold(1000)
     await shape.save(art('shape', theme), 1000)
   })
@@ -254,7 +268,7 @@ for (const theme of THEMES) {
   test(`${theme}: what a change does now, then each behavior seen working`, async () => {
     await compact(theme, { FLOW_APP_DEMO_REMOVE: 'built' }, 'build', CHANGE)
     await onTab('behaviour')
-    const start = page.getByTestId('evidence-page').getByText('The change', { exact: true })
+    const start = theChange()
     await scrollTo(start, 14)
     await settle(page)
     const see = new Clip(page, await around(start, { top: 12, height: 400 }))
@@ -292,27 +306,36 @@ for (const theme of THEMES) {
     await replay.save(art('replay', theme), 1500)
   })
 
-  test(`${theme}: another direction, said and made`, async () => {
-    await compact(theme, { FLOW_APP_DEMO_REMOVE: 'built' }, 'build', CHANGE)
-    await onTab('conversation')
-    await page.getByTestId('change-what-open').click()
-    const box = page.getByTestId('change-what-box')
-    await box.focus()
-    const card = page.getByTestId('change-what')
-    const frame = await around(card, { top: 100, height: 330 })
-    const direction = new Clip(page, frame)
-    await direction.point(520, frame.y + 280)
-    await direction.hold(900)
-    await direction.type('Let the admin choose who takes over each report')
+  test(`${theme}: another direction: Change on a line, the line shown back changed, and made`, async () => {
+    // Tall enough for the whole offer in the panel, which takes at most 60% of the window.
+    await compact(theme, { FLOW_APP_DEMO_REMOVE: 'built' }, 'build', CHANGE, 900, 920)
+    await onTab('behaviour')
+    await scrollTo(theChange(), 14)
+    await settle(page)
+    const direction = new Clip(page, await around(theChange(), { top: 12, height: 770 }))
+    await direction.point(560, 420)
+    await direction.hold(1200)
+    const change = shift(2).getByTestId('change-this')
+    await direction.to(change)
+    await direction.hold(400)
+    await change.click()
+    await settle(page)
+    await direction.point(560, 420)
     await direction.hold(700)
-    const go = page.getByRole('button', { name: /Record and make it/ })
-    await direction.to(go)
-    await direction.hold(300)
-    await go.click()
-    await expect(page.getByText('Recorded. Flow is making the code do it')).toBeVisible({ timeout: 20_000 })
+    await direction.type(DIFFERENT)
+    await direction.hold(500)
+    await page.keyboard.press('Enter')
+    await offered()
+    await direction.hold(4200)
+    await direction.to(page.getByTestId('change-make'))
+    await direction.hold(350)
+    await page.getByTestId('change-make').click()
+    await expect(shift(2).getByTestId('item-change')).toContainText('Flow is making it', { timeout: 20_000 })
+    await page.getByTestId('inline-close').click()
+    await direction.point(560, 420)
     await settle(page)
     await direction.hold(3000)
-    await direction.save(art('direction', theme), 1000)
+    await direction.save(art('direction', theme), 1500)
   })
 
   test(`${theme}: a finding on someone's pull request, commented on`, async () => {
@@ -342,7 +365,7 @@ for (const theme of THEMES) {
   test(`${theme}: the hero: a change seen working, and its replay in front`, async () => {
     await compact(theme, { FLOW_APP_DEMO_REMOVE: 'built' }, 'build', CHANGE, 900, 620)
     await onTab('behaviour')
-    await scrollTo(page.getByTestId('evidence-page').getByText('The change', { exact: true }), 14)
+    await scrollTo(theChange(), 14)
     await settle(page)
     const back = await screenshot(page, join(userData, 'back.png'))
     await size(1100, 560)

@@ -249,7 +249,8 @@ data source, adding the token for the service and passing `Range` through for vi
 
 - **A change's page** (`views/Card.tsx`): the full name, its repositories and branch, the labelled stages and the
   Next panel at the top, then the tabs Chat, Behavior (what it does, each behavior with its proof), Decisions and How
-  it’s built, each shown when it has something in it (design.md sections 17 to 19 and 24).
+  it’s built, each shown when it has something in it (design.md sections 17 to 19 and 24). Everything on them offers Ask
+  and Change: a change comes back as the same thing, changed, before anything is made (section 49).
 - **A review's page** (`views/ReviewCard.tsx`): the pull request first, then the tabs Chat, Behavior, Findings (each
   becomes your comment on the PR or is dropped), How it’s built and Comments, and review rounds with what changed
   since your last one (sections 6, 31 and 32).

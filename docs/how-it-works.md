@@ -22,11 +22,12 @@ Your answers become part of a plan. It says what will be true once the change is
 software. Flow checks the plan against your code: what it would break, who else relies on what it touches, and the cases
 nobody has mentioned.
 
-Ask about any line and change what you like. Flow builds it when you press **Approve plan**.
+Press **Ask** on any line to know more, or **Change** to say what should be different. Flow shows you the line as it
+would be, and it goes into the plan when you agree. The build starts when you press **Approve plan**.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-plan-dark.png">
-  <img src="../app/docs/ux/readme-plan-light.png" alt="The plan for the change, waiting to be approved. Under What will be true it lists seven behaviors, such as: reports they owned move to the admin who removes them, and keep going out on schedule.">
+  <img src="../app/docs/ux/readme-plan-light.png" alt="The plan for the change, waiting to be approved. Under What will be true it lists seven behaviors, such as: reports they owned move to the admin who removes them, and keep going out on schedule. Each has two buttons, Ask and Change.">
 </picture></p>
 
 ## 3. Agents build it
@@ -65,15 +66,21 @@ Command-line tools replay in a terminal, and you can take over there too.
 
 **Try it** starts your software with the change in it, so you can explore it for yourself.
 
-## 5. Change direction
+## 5. Change what you see
 
-Seeing a change work often shows you what you really want. Say so in **Chat**, or press **Change what’s built**. Flow
-records your decision, changes the code and checks it again.
+Seeing a change work often shows you what you really want. Press **Change** right there, on a behavior, an API response,
+a diagram or a few words you highlight, and say what should be different. Flow shows you the same thing as it would be,
+with what else would change, what stays the same, and who it would break.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-direction-dark.png">
-  <img src="../app/docs/ux/readme-direction-light.png" alt="The same change, built and tested. Under Change what’s built someone has written: let the admin choose who takes over each report. A line below says Flow records it as a decision, makes the code follow it, and brings the plan in line. The button says Record and make it.">
+  <img src="../app/docs/ux/readme-direction-light.png" alt="The page of the finished change, with a conversation open under one of its lines: the member's reports move to the admin and keep going out on schedule. It shows the line as it is now and as it would be, moving to whoever the admin chooses. Below are what also changes, what stays the same, and two buttons, Make this change and Not now.">
 </picture></p>
+
+Say more to adjust it. Press **Make this change**, and Flow builds it and checks it again, or **Not now** to leave
+things as they are. When you only want to know something, press **Ask**. Nothing changes until you say so.
+
+For something the page doesn't show, say it in **Chat** or press **Change what’s built**.
 
 Your decisions stay with the repository, under **Decisions**. Flow brings the related ones into your next plan, and
 tells you when a new decision conflicts with an earlier one.
@@ -90,8 +97,8 @@ The code is under **Changes** the whole way through, whenever you want to read i
 
 Pull requests waiting for your review appear on the **Review** board by themselves. Press **Start review** and Flow
 reads the change, tests it in the running software and shows you how it behaves. Each problem it finds says what goes
-wrong, who it hits and why. Choose **Comment on it**, **Drop it** or **Ask**. Flow drafts the comments; you edit them
-and post the ones you want.
+wrong, who it hits and why. Choose **Comment on it**, **Drop it** or **Ask**. If you notice something yourself, press
+**Raise** on it. Flow drafts the comments; you edit them and post the ones you want.
 
 When the author pushes again, Flow reads what is new and says which of your comments were addressed.
 
