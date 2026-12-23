@@ -60,6 +60,8 @@ export interface ReplayView {
   offered: boolean
   reason: CantReplayCode | null
   whyNot: string | null
+  /** Whether it lists every test of the card. A Flow from before that lists the ones that used a browser only. */
+  every: boolean
   now: ReplayNow | null
   tests: Record<string, ReplayTest>
 }
@@ -91,6 +93,13 @@ export const CANT_REPLAY: Record<CantReplayCode, { say: string; then: string; fi
   'cant_replay.no_steps': { say: 'Nothing to replay: this test only looked at the page.', then: 'Its recording shows all it did.', fix: null },
   'cant_replay.not_kept': { say: 'Can’t replay this test: Flow didn’t keep its steps when it last tested it.', then: 'Test again keeps them.', fix: 'test-again' },
   'cant_replay.not_browser': { say: 'Nothing to replay: this test doesn’t use a browser.', then: 'Its results show what it checked.', fix: null },
+  'cant_replay.no_commands': { say: 'Can’t replay this test: Flow didn’t keep the commands it ran.', then: 'Test again keeps them.', fix: 'test-again' },
+  'cant_replay.hidden': { say: 'Can’t replay this test: it ran with a password or token Flow doesn’t keep.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.input': { say: 'Can’t replay this test: Flow didn’t keep what was piped into its command.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.folder_gone': { say: 'Can’t replay this test: the folder it ran in is gone.', then: 'Test again makes it anew.', fix: 'test-again' },
+  'cant_replay.script_gone': { say: 'Can’t replay this test: a file it runs is gone.', then: 'Test again makes it anew.', fix: 'test-again' },
+  'cant_replay.requests': { say: 'Nothing to replay: this test only sends requests to the app.', then: 'Its requests and answers show what it checked.', fix: null },
+  'cant_replay.not_run': { say: 'Nothing to replay yet: this test hasn’t run to its end.', then: 'Once it has, it can be replayed here.', fix: null },
   'cant_replay.no_browser': { say: 'Replay needs Flow’s own browser, which this machine’s Flow doesn’t run.', then: 'Nothing on this machine can change that.', fix: null },
   'cant_replay.chrome_extension': { say: 'Replay needs Flow’s own browser, and this machine uses Claude in Chrome.', then: 'Replay it in the app, which has Flow’s browser.', fix: null },
   // A replay that ended before its first step (its `last.code`), not a test that can't be replayed.
@@ -140,7 +149,7 @@ export function toReplayView(raw: unknown): ReplayView | null {
         settingUp: n.setting_up === 'app' ? 'app' : null, page: str(n.tab) }
     : null
   const offered = r.offered !== false
-  return { offered, reason: offered ? null : toCant(r.reason), whyNot: offered ? null : str(r.why_not), now, tests }
+  return { offered, reason: offered ? null : toCant(r.reason), whyNot: offered ? null : str(r.why_not), every: r.every === true, now, tests }
 }
 
 // ------------------------------------------------------------------------------------------------ on a test
@@ -155,11 +164,24 @@ export interface CantReplay {
 }
 
 /** What a test shows beside Test again: Replay (`playing`: a replay of it is in Flow's browser now), why it can't be
- * replayed (the test's reason, or this machine's when it can't replay at all), or nothing (not a browser test). */
+ * replayed (the test's reason, or this machine's when it can't replay at all), that Flow is being asked (`checking`),
+ * or that it couldn't be (`unread`, with Try again). Never nothing: a test always says one of these. */
 export type ReplayOffer =
   | { kind: 'replay'; name: string; playing: boolean }
-  | ({ kind: 'cant'; name: string } & CantReplay)
-  | null
+  | ({ kind: 'cant'; name: string | null } & CantReplay)
+  | { kind: 'checking' }
+  | { kind: 'unread' }
+
+/** The card's replay view as the window has it: undefined before the first answer, null from a Flow with no replays;
+ * `error`, why the last read failed. */
+export interface ReplayRead {
+  view: ReplayView | null | undefined
+  error: string | null
+}
+
+/** A Flow that has no replays, or lists only the tests that used a browser: said, with what adds the rest. */
+const OLD_FLOW: CantReplay = { code: null, say: 'Can’t replay this test: this machine’s Flow is too old to replay one.', then: 'Updating Flow there adds it.', fix: null }
+const BROWSER_ONLY: CantReplay = { code: null, say: 'Can’t replay this test: this machine’s Flow replays browser tests only.', then: 'Updating Flow there adds the others.', fix: null }
 
 /** A reason in the person's words, from its code; an older Flow's own words when it sent no code. */
 export function cantReplay(code: CantReplayCode | null, older: string | null, test = true): CantReplay {
@@ -168,12 +190,28 @@ export function cantReplay(code: CantReplayCode | null, older: string | null, te
   return { code: null, say: test ? `Can’t replay this test${why ? `: ${why.replace(/[.!?…]$/, '')}` : ''}.` : sentence(why || 'This machine’s Flow can’t replay a test.'), then: null, fix: null }
 }
 
-export function replayOffer(view: ReplayView | null, scenario: string | null | undefined): ReplayOffer {
-  const t = scenario ? view?.tests[scenario] : undefined
-  if (!view || !t) return null
+/** What test `scenario` offers. Every test gets an answer, whatever its kind and whatever came of asking Flow. */
+export function replayOffer({ view, error }: ReplayRead, scenario: string): ReplayOffer {
+  if (view === undefined) return { kind: error ? 'unread' : 'checking' }
+  if (view === null) return { kind: 'cant', name: null, ...OLD_FLOW }
+  const t = view.tests[scenario]
+  if (!t) return { kind: 'cant', name: null, ...(view.every ? cantReplay('cant_replay.not_run', null) : BROWSER_ONLY) }
   if (!t.replayable) return { kind: 'cant', name: t.name, ...cantReplay(t.reason, t.why) }
   if (!view.offered) return { kind: 'cant', name: t.name, ...cantReplay(view.reason, view.whyNot, false) }
   return { kind: 'replay', name: t.name, playing: view.now?.scenario === scenario && view.now?.state === 'playing' }
+}
+
+/** What a row's tests offer: each that can be replayed, and each reason once, however many of its tests share it
+ * (`more`: how many others). A line per test that says the same would only repeat it. */
+export function replayOffers(read: ReplayRead, scenarios: string[]): { id: string; offer: ReplayOffer; more: number }[] {
+  const out: { id: string; offer: ReplayOffer; more: number }[] = []
+  for (const id of scenarios) {
+    const offer = replayOffer(read, id)
+    const same = offer.kind === 'replay' ? null : out.find((x) => x.offer.kind === offer.kind && (offer.kind !== 'cant' || (x.offer as typeof offer).say === offer.say))
+    if (same) same.more += 1
+    else out.push({ id, offer, more: 0 })
+  }
+  return out
 }
 
 /** One sentence: capitalised, ended. */

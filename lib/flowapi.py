@@ -480,6 +480,11 @@ def legacy_intent(method, parts, body):
     return None
 
 
+# What a command this service starts gets that a replay in the person's terminal doesn't: it is theirs, not the app's.
+TERMINAL_LEAVES = {"FLOW_SETUP", "FLOW_OWNER_CALL", "FLOW_RUN_DOC", "FLOW_SESSIONS_SOCK", "FLOW_INTENT", "FLOW_BY",
+                   "FLOW_INTENT_AT", "FLOW_APP_TASK", "FLOW_TASK_DIR", "FLOW_WORKTREE"}
+
+
 class Api:
     def __init__(self, flow_cmd, work_dir, token, version, port=None, env=None, browser_dir=None, settings=None,
                  config_dir=None, engine=None):
@@ -4905,14 +4910,38 @@ class Api:
     # A browser test played again in Flow's browser, from its recording (design.md section 41, bin/flow cmd_replay,
     # lib/flowplay.py). One user of the browser at a time: no replay while a test pass or a chat turn uses it.
 
-    def replay_view(self, name):
-        """GET /api/tasks/<task>/replay: whether replays are offered here, each recorded test with its last replay,
-        and the card's replay in Flow's browser now (lib/flowplay.py view)."""
+    def replay_view(self, name, terminal=False):
+        """GET /api/tasks/<task>/replay?terminal=1: whether replays are offered here, each test with its last replay, and
+        the card's replay now (lib/flowplay.py view). `terminal`: the app asking can open one for a test that runs
+        commands; one that doesn't say so is from before those, and is told such a test can't be replayed."""
         import flowplay
         import flowreplay
         d = self.task_dir(name)
         return flowplay.view(d, flowreplay, self.browser_dir, name, offered=bool(self.browser_dir),
-                             why_not="cant_replay.no_browser")
+                             why_not="cant_replay.no_browser", terminal=terminal)
+
+    def replay_terminal(self, name, body):
+        """POST /api/tasks/<task>/replay/terminal {scenario}: how the app starts the replay of a test that runs commands,
+        in the terminal it opened for it on this machine: {argv, cwd}, `flow replay <task> <ID> --stay` with the settings
+        this service runs with (never a token). Nothing starts here, but Flow's browser when the test has page steps too.
+        Refused as replay_start is, with the reason's code."""
+        import flowplay
+        import flowproof
+        import flowreplay
+        d = self.task_dir(name)
+        sid = (body or {}).get("scenario") if isinstance(body, dict) else None
+        if not isinstance(sid, str) or not SCENARIO_ID.match(sid):
+            raise ApiError(400, "scenario is one test's id, such as \"T2\"")
+        wt = self.worktree(d)
+        rec = flowplay.recording(d, sid, flowreplay, flowproof.read(d), wt, page=bool(self.browser_dir))
+        if isinstance(rec, str):
+            raise ApiError(409, flowreasons.terminal(rec), "not_replayable", refusal=rec)
+        if self.browser_dir and any(p["kind"] == "page" for p in flowplay.parts(rec)):
+            self.browser_start()
+        env = self.command_env(name)
+        own = ["%s=%s" % (k, env[k]) for k in sorted(env) if k.startswith("FLOW_") and k not in TERMINAL_LEAVES
+               and not re.search(r"token|secret|password|key", k, re.I)]
+        return {"argv": ["/usr/bin/env"] + own + self.flow_cmd + ["replay", name, sid, "--stay"], "cwd": str(wt)}
 
     def replay_start(self, name, body):
         """POST /api/tasks/<task>/replay {scenario}: plays that test again in Flow's browser (`flow replay <task>
@@ -4930,6 +4959,8 @@ class Api:
         rec = flowreplay.load(d / flowreplay.FOLDER / ("%s.json" % sid))
         if rec is None:
             code = flowplay.no_recording(d, sid)
+            # Its commands play in a terminal the app opens (replay_terminal), which an app that asks here hasn't.
+            code = flowplay.NOT_BROWSER if code == flowplay.NO_COMMANDS else code
             raise ApiError(404, flowreasons.terminal(code), "no_recording", refusal=code)
         if not rec["replayable"]:
             raise ApiError(409, flowreasons.terminal(rec["reason"]), "not_replayable", refusal=rec["reason"])
@@ -5835,7 +5866,9 @@ class Api:
             if rest[:1] == ["app"]:
                 return self.app_route(method, rest[1:], name, body)
             if rest == ["replay"] and method == "GET":
-                return 200, self.replay_view(name)
+                return 200, self.replay_view(name, terminal=bool((query or {}).get("terminal")))
+            if rest == ["replay", "terminal"] and method == "POST":
+                return 200, self.replay_terminal(name, body)
             if rest == ["replay"] and method == "POST":
                 return 202, self.replay_start(name, body)
             if rest == ["replay", "stop"] and method == "POST":

@@ -1,6 +1,6 @@
-// Replay a test in the app (design.md section 41, "In the app"). Beside a browser test's recording, wherever the test
-// shows: Replay, or why it can't be replayed, in plain words, with what the person can do about it (Test again, where
-// that records it anew). Replay plays it again in Flow's browser, in a tab of the pane of its own: the page live, with
+// Replay a test in the app (design.md section 41, "In the app"). Wherever a test shows, whatever its kind: Replay, or
+// why it can't be replayed, in plain words, with what the person can do about it (Test again, where that records it
+// anew; Try again, where Flow couldn't be asked). Never nothing. Replay plays it again in Flow's browser, in a tab of the pane of its own: the page live, with
 // the test's steps beside it (the done ones ticked, the current one marked), the toolbar saying where it is, and one
 // control, Pause and take over, after which the page is the person's for good (no Hand back, no Continue). Its outcome
 // is said plainly when it ends. Nothing here names a test's id, a port or a host.
@@ -8,7 +8,7 @@ import { AlertCircle, Check, ChevronLeft, ChevronRight, Loader2, MonitorPlay, Ro
 import { useEffect, useState, type ReactNode } from 'react'
 import { couldnt } from '../../../shared/errors'
 import {
-  replayControl, replayGoing, replayNote, replayOffer, replayPage, replayPhase, replaySteps, replayWords,
+  replayControl, replayGoing, replayNote, replayOffer, replayOffers, replayPage, replayPhase, replaySteps, replayWords,
   type CantReplay, type ReplayAsk, type ReplayPhase, type ReplayStepState, type ReplayView
 } from '../../../shared/replay'
 import { flow } from '../api'
@@ -17,7 +17,7 @@ import { useIntent, type IntentView } from '../intent'
 import { IntentLine } from './IntentLine'
 import { useProof } from './record/Evidence'
 import { RetestLink } from './record/Retest'
-import { loadReplays, replaysNow, useReplayFollow, useReplays } from '../replay'
+import { loadReplays, replaysNow, useReplayFollow, useReplayRead, useReplays } from '../replay'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { LiveView, openInPane } from './BrowserPane'
@@ -25,32 +25,52 @@ import { AddressField, IconButton } from './PaneTabs'
 
 // ------------------------------------------------------------------------------------------------ beside a test
 
+/** The Replay of each of a row's tests, or why it can't be replayed, each reason once (shared/replay.ts replayOffers). */
+export function Replays({ task, scenarios, testAgainBeside, label }: { task: string; scenarios: string[]; testAgainBeside?: boolean; label?: string }) {
+  const read = useReplayRead(task)
+  const offers = replayOffers(read, scenarios)
+  return offers.map(({ id, more }) => (
+    <Replay key={id} task={task} scenario={id} className="self-auto" label={label} named={offers.length > 1} more={more} testAgainBeside={testAgainBeside} />
+  ))
+}
+
 /**
- * A test's Replay, beside its recording: nothing when the test isn't a browser test; why it can't be replayed, in
- * words on the page (never only on hover), when it can't, with the fix where there is one (CantReplayLine). The press
- * answers at once (its spinner), opens the replay's tab once Flow has it, or says in plain words why it can't now (a
- * test pass is using Flow's browser). While a replay of it plays, it shows that replay instead of starting another.
+ * A test's Replay, beside its recording: why it can't be replayed, in words on the page (never only on hover), when it
+ * can't, with the fix where there is one (CantReplayLine). The press answers at once (its spinner), opens the replay's
+ * tab once Flow has it, or says in plain words why it can't now (a test pass is using Flow's browser). While a replay
+ * of it plays, it shows that replay instead of starting another.
  */
-export function Replay({ task, scenario, label, named, testAgainBeside, className }: {
+export function Replay({ task, scenario, label, named, more, testAgainBeside, className }: {
   task: string
-  scenario: string | null | undefined
+  scenario: string
   /** The press's words ("Replay it" in a row's detail); "Replay" by default. */
   label?: string
   /** One of several tests side by side: the press, and why it can't, each say which test. */
   named?: boolean
+  /** How many other tests beside it can't be replayed for the same reason: said once, here. */
+  more?: number
   /** Test again for this test is already beside it (a row's detail): a reason it fixes says so, without a second one. */
   testAgainBeside?: boolean
   className?: string
 }) {
-  const view = useReplays(task)
-  const offer = replayOffer(view, scenario)
+  const read = useReplayRead(task)
+  const view = read.view ?? null
+  const offer = replayOffer(read, scenario)
   const [loading, setLoading] = useState(false)
   const { run, forTarget } = useIntent(task)
-  const mine = scenario ? forTarget(`replay:${scenario}`) : []
+  const mine = forTarget(`replay:${scenario}`)
   const busy = loading || mine.some((v) => v.phase === 'pending')
-  useOpenOnceStarted(task, scenario, offer?.kind === 'replay' ? offer.name : null, mine, view)
-  if (!offer || !scenario) return null
-  if (offer.kind === 'cant') return <CantReplayLine scenario={scenario} cant={offer} named={named} beside={testAgainBeside} className={className} />
+  useOpenOnceStarted(task, scenario, offer.kind === 'replay' ? offer.name : null, mine, view)
+  if (offer.kind === 'cant') return <CantReplayLine scenario={scenario} cant={offer} named={named} more={more} beside={testAgainBeside} className={className} />
+  if (offer.kind === 'unread') {
+    return (
+      <ReplayLine className={className} testid="replay-unread" say="Couldn’t check whether this test can be replayed.">
+        <Button variant="link" size="sm" className="ml-1 h-auto flex-none p-0" onClick={read.retry} data-testid="replay-retry">Try again</Button>
+      </ReplayLine>
+    )
+  }
+  // Asked for the first time: said only when the answer takes a moment, so a detail that opens doesn't flicker.
+  if (offer.kind === 'checking') return <ReplayLine className={cn('animate-[fade-in_200ms_ease-out_400ms_backwards]', className)} testid="replay-checking" say="Checking whether this test can be replayed…" quiet />
   // The press spins at once; Flow starts the replay, or saves it until its browser is free (said under it, with
   // Cancel), or says why it can't (with Try again).
   const press = async () => {
@@ -84,30 +104,42 @@ export function Replay({ task, scenario, label, named, testAgainBeside, classNam
 /** A test's name cut to fit a button. */
 const short = (name: string) => (name.length > 36 ? `${name.slice(0, 35).trimEnd()}…` : name)
 
+/** A line where Replay would be. */
+function ReplayLine({ say, then, quiet, children, testid, code, className }: { say: ReactNode; then?: string | null; quiet?: boolean; children?: ReactNode; testid: string; code?: string | null; className?: string }) {
+  return (
+    <div className={cn('flex w-full min-w-0 items-start gap-2 text-[12px]', className)} data-testid={testid} data-reason={code ?? undefined}>
+      <MonitorPlay className="mt-0.5 size-3.5 flex-none text-muted" aria-hidden />
+      <div className="flex min-w-0 flex-col">
+        <span className={quiet ? 'text-muted' : 'text-text'} data-testid={`${testid}-why`}>{say}</span>
+        {then && <span className="text-muted" data-testid={`${testid}-then`}>{then}</span>}
+      </div>
+      {children}
+    </div>
+  )
+}
+
 /**
  * Why a test can't be replayed, said where Replay would be (shared/replay.ts CANT_REPLAY, from the engine's reason
  * code): what it is, then what the person can do. Where that is Test again (it records the test anew), the button is
  * here, or already beside it (`beside`); on a card that can't test any more, the line says only why. A reason with no
  * fix says so plainly.
  */
-function CantReplayLine({ scenario, cant, named, beside, className }: {
+function CantReplayLine({ scenario, cant, named, more = 0, beside, className }: {
   scenario: string
-  cant: CantReplay & { name: string }
+  cant: CantReplay & { name: string | null }
   named?: boolean
+  more?: number
   beside?: boolean
   className?: string
 }) {
   const retest = useProof()?.setup.retest ?? null
   const fixable = cant.fix === 'test-again' && (beside || retest)
+  const then = cant.fix !== 'test-again' || fixable ? cant.then : null
   return (
-    <div className={cn('flex w-full min-w-0 items-start gap-2 text-[12px]', className)} data-testid="replay-cant" data-reason={cant.code ?? undefined}>
-      <MonitorPlay className="mt-0.5 size-3.5 flex-none text-muted" aria-hidden />
-      <div className="flex min-w-0 flex-col">
-        <span className="text-text" data-testid="replay-cant-why">{named ? `${short(cant.name)}: ` : ''}{cant.say}</span>
-        {cant.then && (cant.fix !== 'test-again' || fixable) && <span className="text-muted" data-testid="replay-cant-then">{cant.then}</span>}
-      </div>
+    <ReplayLine className={className} testid="replay-cant" code={cant.code}
+      say={`${named && cant.name ? `${short(cant.name)}: ` : ''}${cant.say}${more ? ` The same goes for ${more === 1 ? 'the other test' : `${more} other tests`} here.` : ''}`} then={then}>
       {fixable && !beside && retest && <RetestLink retest={retest} ids={[scenario]} strong className="ml-1 flex-none" />}
-    </div>
+    </ReplayLine>
   )
 }
 

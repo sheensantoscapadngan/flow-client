@@ -25,7 +25,7 @@ import { MediaViewer, Recording, type Zoomed } from '../../Media'
 import { RetestLink } from '../../record/Retest'
 import { ShowItSlot } from '../../record/ShowIt'
 import { AlsoCheck } from '../../record/AlsoCheck'
-import { Replay } from '../../Replay'
+import { Replays } from '../../Replay'
 import { useProof } from '../../record/Evidence'
 import { YourStepPanel } from '../../YourStep'
 import { useBehaviour } from '../context'
@@ -126,7 +126,12 @@ export function ItemPane({ task, view, page, items, at, record, watch, ended, on
       <div className="pt-4" data-testid="item-pane-body" data-item={at} data-entity={pageEntity(at)}>
         {item?.kind === 'row' && <RowBody key={at} task={task} view={view} page={page} row={item.row} record={record} watch={watch} ended={ended} />}
         {item?.kind === 'unseen' && <UnseenBody key={at} task={task} page={page} u={item.unseen} ended={ended} />}
-        {item?.kind === 'unchanged' && <ObservationList task={task} obs={[item.obs]} />}
+        {item?.kind === 'unchanged' && (
+          <div className="flex flex-col gap-3">
+            {!ended && testsOf([item.obs]).length > 0 && <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions"><Replays task={task} scenarios={testsOf([item.obs])} label="Replay it" /></div>}
+            <ObservationList task={task} obs={[item.obs]} />
+          </div>
+        )}
         {/* What the change no longer does: why, and what was last seen of it (its proof stays in the card's record). */}
         {item?.kind === 'gone' && (
           <div className="flex flex-col" data-testid="pane-gone">
@@ -145,11 +150,14 @@ function Label({ children }: { children: ReactNode }) {
   return <h4 className="m-0 mt-4 mb-1.5 text-[11px] font-medium text-muted first:mt-0">{children}</h4>
 }
 
+/** The tests whose checks these are, each once: what Test again and Replay are about. */
+const testsOf = (obs: PageObservation[]) => [...new Set(obs.filter((o) => o.source === 'test' && o.scenario).map((o) => o.scenario!))]
+
 function RowBody({ task, view, page, row, record, watch, ended }: { task: string; view: string; page: Page; row: PageRow; record: CardRecord | null; watch: boolean; ended: boolean }) {
   const proof = useProof()
   const obs = rowObservations(page, row)
   const media = rowMedia(page, row)
-  const scenarios = [...new Set(obs.filter((o) => o.source === 'test' && o.scenario).map((o) => o.scenario!))]
+  const scenarios = testsOf(obs)
   const tests = proof?.setup.change.s.test?.scenarios
   const nameOf = (id: string | null) => (id && tests?.find((t) => t.id === id)?.name) || ''
   const retest = !ended ? proof?.setup.retest ?? null : null
@@ -186,11 +194,9 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
       )}
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
         {retest && <RetestLink retest={retest} ids={scenarios} strong={row.group === 'broken'} />}
-        {/* Replay it (design.md section 41): the test again in Flow's browser, to take over at any step, or why it
-            can't be, with what to do. Only a browser test says either; with more than one, each says which. */}
-        {!ended && scenarios.map((id) => (
-          <Replay key={id} task={task} scenario={id} className="self-auto" label="Replay it" named={scenarios.length > 1} testAgainBeside={Boolean(retest)} />
-        ))}
+        {/* Replay it (design.md section 41): the test again, live, to take over at any step, or why it can't be, with
+            what to do. Every test says one of them; with more than one, each says which. */}
+        {!ended && <Replays task={task} scenarios={scenarios} label="Replay it" testAgainBeside={Boolean(retest)} />}
       </div>
       {/* Its heading only over what shows under it: a finding the card no longer has shows nothing. */}
       {row.findings.length > 0 && proof?.setup.finding && !ended && proof.setup.finding(row.findings, <Label>The finding it shows</Label>)}
@@ -341,6 +347,8 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
   const places = useRefPlaces(u.refs)
   const held = rowObservations(page, u)
   const retest = !ended ? proof?.setup.retest ?? null : null
+  // Its own test, and the ones behind what held so far; a test that waits on the person says it in their step.
+  const tests = [...new Set([...(u.scenario && u.why !== 'waits_on_you' ? [u.scenario] : []), ...testsOf(held)])]
   const showable = !ended && proof?.setup.built !== false && u.action === 'show' && u.items[0] && proof?.show
   return (
     <div className="flex flex-col gap-2" data-testid="pane-unseen" data-why={u.why} {...places.row}>
@@ -351,6 +359,7 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
       <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions">
         {showable && <ShowItSlot task={task} id={u.items[0]} fails={false} show={proof!.show} />}
         {retest && u.scenario && u.why !== 'waits_on_you' && <RetestLink retest={retest} ids={[u.scenario]} />}
+        {!ended && <Replays task={task} scenarios={tests} label="Replay it" testAgainBeside={Boolean(retest && u.scenario && u.why !== 'waits_on_you')} />}
         {places.toggle}
       </div>
       {places.list}
