@@ -1460,7 +1460,9 @@ where it can; the person mostly picks.
    "On this Mac · ~/src/acme" or "Not on this Mac yet · Flow clones it to ~/src/acme". Cloning
    happens when the card starts (blobless, with progress in the card), into the clones folder
    (`clones_dir`, default `~/src`, changeable on This Mac).
-2. **Base branch**: defaults to the repository's default branch; a searchable list of its remote branches.
+2. **Base branch**: defaults to the base this repository's last change used, else its default branch; a searchable
+   list of its remote branches. A name nobody listed can be typed and picked; Flow checks it as the work starts, and a
+   base that is not there says so then, with nothing made.
 3. **Ticket** (optional): one field with your open tickets from connected trackers listed under it
    ("Assigned to you", most recently updated first), plus paste a key or link. A chosen ticket shows as a
    compact card: key, title, state, assignee, the first lines of its description, a link out. When no
@@ -1477,7 +1479,8 @@ where it can; the person mostly picks.
   `user/repos?affiliation=owner,collaborator,organization_member&sort=pushed`, paged, cached ~5 min;
   repositories an SSO-protected organisation hides are reported as `sso_required` with that organisation's
   name, not silently missing), `resolve(text)` (URL or `owner/name` → `{owner, name, url, default_branch,
-  local}`), `branches(repo)` (remote heads via `gh api` or `git ls-remote`, default first), `clone(repo)`
+  local}`), `branches(repo)` (every remote head from one `git ls-remote`, default first, then the newest; by `gh`
+  where git cannot reach it), `clone(repo)`
   (blobless into `clones_dir`, streamed progress, idempotent).
 - Ticket sources gain `mine(limit)` (open tickets assigned to the viewer, newest first); Linear implements it.
 - Service: `GET /api/repos?q=`, `GET /api/repos/branches?repo=`, `POST /api/repos/clone` (stream),
@@ -1487,8 +1490,53 @@ where it can; the person mostly picks.
 ### App (A12)
 
 The dialog above, built from the same components as the chat (command-menu style pickers, the chat
-composer for notes). Remember the last repository and base. Tests: stand-in `gh` with repos, branches, an
+composer for notes). Remember the last repository, and each repository's last base. Tests: stand-in `gh` with repos, branches, an
 SSO-hidden organisation; a public URL; clone progress; ticket picked from the list; inline connect.
+
+### Shown from what is known
+
+Picking a repository or a branch never waits for GitHub. A picker shows what Flow last knew in the frame it opens,
+after a restart too, and GitHub's answer comes in behind it, said by a small quiet sign in the search line. This holds
+everywhere one is picked: New change and its other repositories, New review's link, New chat, Add a repository, What
+to read, Build this, and a terminal's place.
+
+**The engine keeps the lists** (lib/flowkept.py): the repositories `gh` lists, a pasted link's repository, and each
+repository's branches, as files under `~/.cache/flow`. `GET /api/repos`, `/api/repos/branches` and
+`/api/chats/branches` take how long to wait: `now=1` answers from what is known and has GitHub asked behind it;
+`after=<rev>` waits, up to 25 seconds, until there is something newer than that; neither waits until the list is
+current, as before, so an older app gains the kept lists and an older engine, which reads neither, still answers a
+newer app. An answer says `refreshing` (GitHub is being asked), `rev` (what to give as `after`) and `at` (when GitHub
+last gave the list whole; null: it never did, and what shows is what this machine knows without it). A list is asked
+for again when it is opened or picked and is over 30 seconds old (branches; the repositories, 5 minutes); nothing asks
+on a timer. A failed question is not asked again for 15 seconds.
+
+A repository never listed shows its origin branches as the checkout last fetched them, or its default branch from the
+listing, then GitHub's first page, then the whole list: `git ls-remote --symref` names every branch and the default in
+one question however many there are, and the dates come by commit from the last list, the checkout, then `gh` for the
+rest. The checkouts here are read from git's own files, kept by their stamp (`~/.cache/flow/checkouts.json`): asking
+git about each one, on every list and every letter typed, was most of the wait (4 to 5 seconds with 60 checkouts).
+
+**The app has one store** (renderer/src/picks.ts, its rules shared/picks.ts), on section 42's `createResource`:
+`repoLists`, `branchLists`, `chatBranchLists` and `pickedLast`, whose `kept` option keeps the last value in the
+window's storage across restarts. `following` asks with `now`, then `after` while the engine says it is refreshing. As
+the app starts it reads the repositories, and the branches of the repository used last. Typing narrows what is known at
+once; the engine's answer for the words joins it. No component asks for a list itself (`picks.test.ts` holds this).
+
+**Nothing moves under the person.** While a picker is open its rows keep their places (`steadyRows`): a new one goes
+after them, and one GitHub no longer has stays where it was, greyed, "Not on GitHub now", and can't be picked. The
+highlight stays on its row and the words typed stay typed. Opened again, it is GitHub's list in its order. At most 200
+rows are drawn, with how many more there are.
+
+**What is remembered does not mislead.** A branch deleted on GitHub leaves the list once GitHub has said so. If it was
+picked, it stays picked and the line beside Add another repository says "GitHub has no release/4.2 now. Pick another
+base."; if it was only the base used last, New change starts from the default branch and says that. The line is there
+from the start, so saying it moves nothing. Starting from a base that is gone is refused with its name
+(`flowmulti.no_base`), and never starts from the checkout's old copy of it. When GitHub can't be asked, the list says
+"GitHub isn't answering, so these may be out of date."
+
+Tests: `tests/repos_test.py` (`known_cost_test`, `slow_github_test`, `many_branches_test`), `tests/run.py`
+`repos_api_test`, `app/tests/unit/picks.test.ts`, and `app/tests/e2e/pickers.spec.mts` on a GitHub that is silent
+until the test says so (main/fixtures-github.ts, `FLOW_APP_DEMO_GITHUB=holds`).
 
 ## 15. Integrated everywhere: GitHub and trackers
 
@@ -6291,7 +6339,8 @@ start more than one card. A proposal already in the transcript when the chat ope
 since, or built), so a built idea is not offered again.
 
 **Another branch.** Beside each repository in New chat (and in Add a repository) is a branch picker, there from the
-start (quiet until a repository is picked) and open to a click while its list loads. Left alone it
+start (quiet until a repository is picked). It shows what Flow last knew at once and holds still while GitHub answers
+(section 14, "Shown from what is known"). Left alone it
 reads the checkout as it is, and says so: the branch the checkout is on, tagged "default" or "checked out". Its list
 (`GET /api/chats/branches`) has the checkout's own branches and origin's, the default first, then the most recently
 committed, each with where it is ("on GitHub", "on this Mac only", "here and on GitHub") and when it last changed;
@@ -6305,7 +6354,7 @@ says "This chat read <branch>, so the change starts from it and its pull request
 start from the default branch instead.", the brief says which branch it builds on, and every other repository of the
 chat starts from the branch it read of it. An engine without the route (404) shows no picker, and its chips are plain
 labels (`RepoChat.branches` is false when the chat's repositories carry no `branch`). Code:
-`components/ChatBranch.tsx` (the picker, its list, the dialog), `shared/chats.ts` (`toChatBranches`,
+`components/ChatBranch.tsx` (the picker, the dialog), `renderer/src/picks.ts` (its list), `shared/chats.ts` (`toChatBranches`,
 `branchChoices`, `chatBranchPick`, `repoChipLabel`), `NewChat.tsx`'s rows (`TargetRow`) and `Picker`'s `listClassName`. Tests:
 `app/tests/unit/chat-branch.test.ts`, `app/tests/e2e/chat-branch.spec.mts`. Shots: `docs/ux/chats-branch-new-*.png`
 (the picker open in New chat), `chats-branch-chip-*.png` (the header chip), `chats-branch-sheet-*.png` (What to
@@ -6317,7 +6366,8 @@ search open or not) or straight into the message box. A branch's link (/tree/<br
 the name is dropped once the branches are known) works the same way, and `#42` typed in the branch picker is that pull
 request. It shows at once from the link alone, `acme/shop #42`, in place of the repository and branch pickers; its
 title, "head into base", state and fork fill in when GitHub answers (`GET /api/chats/pull`), and × takes it back.
-Nothing waits for that. In the message box a link on its own becomes a chip above the box; a link inside a sentence
+Nothing waits for that, and nothing moves for it: the field has room for the title and its line, or for why not, from
+the start, and what Flow clones first is said beside the dialog's buttons. In the message box a link on its own becomes a chip above the box; a link inside a sentence
 makes the chip and stays in the words; a link taken back with × is plain text when pasted again. The chip joins the
 chat with the message it is sent with, or by itself on Enter. A chat takes three repositories, each at a branch, a
 pull request, or its checkout, one read per repository: a second link to the same one takes the first's place.
@@ -6590,9 +6640,10 @@ shows, where a turn that uses the app starts, section 16, and the main chat's tu
 [{repo, branch?}|{github, branch?}], title?}` (1 to 3, 201; a branch that is nowhere is 400), `POST
 /api/chats/<id>/repos {repos}` (the same shape), `POST /api/chats/<id>/branch {repo|github, branch}` (the branch the
 chat reads of one of its repositories from its next turn on; null: the checkout), `GET /api/chats/branches?repo=&q=`
-(`{repo, default_branch, checked_out, branches: [{name, committed_at, default, local, remote}], via, error}`: a
-checkout's own branches and origin's, origin fetched first when the checkout last fetched over ten minutes ago; a
-repository not here lists GitHub's; an older engine answers 404, and the app shows no branch picker),
+(`{repo, default_branch, checked_out, branches: [{name, committed_at, default, local, remote}], via, at, refreshing,
+rev, error}`, with `now` and `after` as in section 14, "Shown from what is known": a checkout's own branches and
+origin's, a repository not here GitHub's, from the list kept; nothing is fetched to list them; an older engine answers
+404, and the app shows no branch picker),
 `GET /api/chats/pull?pr=<link or owner/name#42>` (`{repo, number, pr, error: {code, fields}}`, kept a minute; an older
 engine answers 404), `GET /api/chats/<id>/newer` (`{newer: [{repo, github, name, branch, pr}]}`: what has commits not
 read for an answer yet; it asks origin and changes nothing). Each repository in `POST /api/chats`, `/repos` and
@@ -7155,7 +7206,8 @@ engine, and Models asks every AI tool whether it is signed in: a second or more,
 The transport is the caller's: a poll is one source. A push from Flow (renderer/src/push.ts) delivers a value with
 `seed(key, value, { rev })`, ignored when its `rev` is older than the value held, or asks for a read with
 `refresh(key)` at any time, and while its subscription is live sets the key's poll with `live(key, every)`: off
-(`null`) or a long fallback. The steady rules run on every value that comes in, whatever brought it. A click's
+(`null`) or a long fallback. `kept: {read, write}` gives a key its first value from before the app was closed and is
+told each one that comes in (the pickers' lists, section 14). The steady rules run on every value that comes in, whatever brought it. A click's
 expected result is an overlay, `overlay(key, id, apply)`: a function laid over whatever value comes in, in the order
 the clicks were made, until a value comes in that is known to include the click, the caller drops it (`drop(key,
 id)`: the rollback of a failure), or its hold (`HOLD_MS`, a minute) runs out. A value that comes in meanwhile shows

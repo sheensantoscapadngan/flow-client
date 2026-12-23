@@ -66,8 +66,11 @@ test('a change is started from a repository and a base, with GitHub answering', 
 
 test('after a restart, with GitHub silent: the last repository, its base and every list are there in the first frame', async () => {
   await launch('holds')
+  const from = Date.now()
   expect(await click('new', ['repo-value', 'base-value'])).toEqual(['acme/web', 'next'])
+  const opened = Date.now()
   const [list] = await click('repo-button', ['repo-list'])
+  console.log(`New change: the repository and its base in ${opened - from} ms, the repositories ${Date.now() - opened} ms after the click on them`)
   for (const name of ['last-used', 'older', 'acme/app', 'acme/web', 'Show all 11']) expect(list).toContain(name)
   // It says GitHub is still being asked, quietly, beside what is known.
   await expect(page.getByTestId('repo-reading')).toBeVisible()
@@ -127,7 +130,7 @@ test('the list grows and shrinks behind the person: rows, highlight and words ty
   expect(await next.boundingBox()).toEqual(at)
   await expect(page.getByTestId('base-reading')).toHaveCount(0)
   await page.getByTestId('base-search').press('Escape')
-  // It was picked: said under the field, and the pick stays the person's.
+  // It was picked: said on the last line, and the pick stays the person's.
   await expect(page.getByTestId('base-value')).toHaveText('release/4.2')
   await expect(page.getByTestId('base-note')).toContainText('GitHub has no release/4.2 now')
   await expect(words).toHaveValue('Words being typed')
@@ -155,9 +158,34 @@ test('thousands of branches open and search at once', async () => {
   console.log(`5001 branches: the list opened in ${Math.round(ms)} ms`)
   expect(ms).toBeLessThan(500)
   await page.getByTestId('base-search').fill('work-4999')
-  await expect(rows('base')).toHaveText(['team/work-4999'])
+  await expect(rows('base')).toHaveText(['team/work-4999', /Use work-4999/])
   await page.getByTestId('base-search').press('Escape')
   await page.getByTestId('new-card').getByRole('button', { name: 'Cancel' }).click()
+})
+
+test("a pull request pasted in New chat: nothing moves when GitHub finds it, or doesn't", async () => {
+  await github({ holds: true })
+  await page.getByTestId('nav-chat').click()
+  await page.getByTestId('repo-chat-new').click()
+  const paste = (text: string) => page.evaluate((t) => {
+    const dt = new DataTransfer()
+    dt.setData('text/plain', t)
+    document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+  }, text)
+  const places = async () => [await page.getByTestId('chat-pull').boundingBox(), await page.getByTestId('add-repo').boundingBox(), await page.getByTestId('chat-start').boundingBox()]
+  for (const [link, says] of [['acme/app#42', 'found'], ['acme/secret#7', 'failed']]) {
+    await github({ holds: true })
+    await paste(link)
+    await expect(page.getByTestId('chat-pull')).toHaveAttribute('data-state', 'looking')
+    await page.waitForTimeout(200) // the dialog has opened
+    const at = await places()
+    await github({})
+    await expect(page.getByTestId('chat-pull')).toHaveAttribute('data-state', says)
+    expect(await places()).toEqual(at)
+    await page.getByTestId('chat-pull-remove').click()
+  }
+  await page.getByTestId('new-chat').getByRole('button', { name: 'Cancel' }).click()
+  await page.getByTestId('nav-build').click()
 })
 
 test('New chat and New review list what is known with GitHub silent, and so does an older Flow that answers late', async () => {
@@ -178,8 +206,8 @@ test('New chat and New review list what is known with GitHub silent, and so does
   // An older engine asks GitHub before it answers anything.
   await app.evaluate(() => void ((globalThis as { __flowNet?: object }).__flowNet = { repos: { delay: 6000 }, branches: { delay: 6000 } }))
   await page.getByTestId('nav-build').click()
-  const [repo, base] = await click('new', ['repo-value', 'base-value'])
-  expect([repo, base]).toEqual(['acme/billing', 'fix/late-fees'])
+  // The base used last was typed, and GitHub has said since that it has none by that name.
+  expect(await click('new', ['repo-value', 'base-value', 'base-note'])).toEqual(['acme/billing', 'main', 'GitHub has no fix/late-fees now. This starts from main.'])
   const [all] = await click('repo-button', ['repo-list'])
   for (const name of ['last-used', 'acme/web']) expect(all).toContain(name)
 })

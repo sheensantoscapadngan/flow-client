@@ -15,6 +15,11 @@ const github = () => g.__github
 const answered = new Map<string, unknown>()
 let rev = 0
 
+/** Once GitHub answers again. */
+export async function githubAnswers(): Promise<void> {
+  while (github()?.holds) await new Promise((done) => setTimeout(done, 20))
+}
+
 /** One of the lists GitHub gives, asked for as the engine is: `whole` is GitHub's answer, `known` what this machine
  * knows with no answer yet. */
 export async function fromGithub<T extends object>(key: string, after: number | undefined, whole: () => T, known: () => T): Promise<T & Listing> {

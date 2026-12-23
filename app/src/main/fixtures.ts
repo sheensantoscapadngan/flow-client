@@ -3,7 +3,7 @@
 // would, so the whole slice can be driven (and tested) without the engine's service. Review snapshots are shaped per
 // design.md section 6 until R1 lands (see fixtures/review/README.md).
 import type { MeaningAsk, ReadSeen } from '../shared/readmarks'
-import { fromGithub, githubBranches } from './fixtures-github'
+import { fromGithub, githubAnswers, githubBranches } from './fixtures-github'
 import { DemoBusy } from './fixtures-busy'
 import type { IntentAnswer, IntentBody } from '../shared/intent'
 import { standInStatus } from './behaviour'
@@ -2063,6 +2063,7 @@ export class FixtureSource implements DataSource {
   }
   async repoChatPull(pr: string) {
     await sleep(1200 / this.speed)
+    await githubAnswers()
     return demoPull(pr)
   }
   async repoChatNewer(id: string) {
