@@ -500,8 +500,11 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin, onSaid 
     const again = () => void (frame ||= requestAnimationFrame(() => ((frame = 0), bump((n) => n + 1))))
     window.addEventListener('scroll', again, true)
     window.addEventListener('resize', again)
-    return () => (window.removeEventListener('scroll', again, true), window.removeEventListener('resize', again), cancelAnimationFrame(frame))
-  }, [])
+    // Its source grows while it is open (a change proposed here says so under the row): the panel makes room, never covers it.
+    const grows = block ? new ResizeObserver(again) : null
+    if (block) grows!.observe(block)
+    return () => (window.removeEventListener('scroll', again, true), window.removeEventListener('resize', again), grows?.disconnect(), cancelAnimationFrame(frame))
+  }, [block])
   // Esc minimizes, from anywhere on the card; inside the panel it never reaches the chat (which would stop a turn).
   useEscape(() => void onMinimize(), true)
   const slots = useBehaviourSlots()

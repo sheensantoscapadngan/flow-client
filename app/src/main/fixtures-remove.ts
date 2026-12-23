@@ -21,6 +21,22 @@ export function removeStatus(name: string, s: TaskStatus): TaskStatus {
   return { ...s, plan: { ...s.plan, open_decisions: open, unanswered: open.map((q) => q.id) }, decisions: [] }
 }
 
+/** What Flow answers when someone asks, on the built change, for the admin to choose who takes over each report (design.md
+ * section 49): its reply, and the line of The change back as it would be. Null for anything else asked. */
+export function removeChange(name: string, said: string) {
+  if (name !== REMOVE_CARD.name || !/\bchooses?\b.*\breports?\b/i.test(said)) return null
+  return {
+    reply: 'The dialog would ask who takes each report, instead of giving them all to the admin.',
+    change: {
+      summary: 'The admin chooses who takes over each report',
+      before: "The member's reports move to the admin and keep going out on schedule.",
+      after: "The member's reports move to whoever the admin chooses and keep going out on schedule.",
+      also: ['The dialog lists each report, with a person to choose for it'],
+      stays: ['When each report goes out, and who gets it', 'The person removed is signed out everywhere at once']
+    }
+  }
+}
+
 /** Its main test's steps, what each looks for, and its pages (the sign-in, then one per step). */
 export const REMOVE_REPLAY = {
   card: REMOVE_CARD.name,

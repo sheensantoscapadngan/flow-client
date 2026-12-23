@@ -230,6 +230,19 @@ test('an opened behavior, and any words highlighted, can be changed; its tile sa
   await page.getByTestId('change-selection').click()
   await expect(panel().getByTestId('inline-change')).toBeVisible()
   await closePanel()
+  // A line of The change: what its row says of the change asked of it is never under the conversation.
+  const shift = page.getByTestId('shift').first()
+  await shift.scrollIntoViewIfNeeded()
+  await shift.getByTestId('change-this').click()
+  await say('Say how long it took')
+  const said = shift.getByTestId('item-change')
+  await expect(said).toHaveAttribute('data-state', 'offer')
+  await expect.poll(async () => {
+    const [p, l] = [(await panel().boundingBox())!, (await said.boundingBox())!]
+    return p.y >= l.y + l.height || p.y + p.height <= l.y || p.x >= l.x + l.width
+  }).toBe(true)
+  await offer().getByTestId('change-not-now').click()
+  await closePanel()
 })
 
 test('before the build it goes into the plan, by the plan’s own conversation', async () => {

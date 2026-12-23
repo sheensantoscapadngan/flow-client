@@ -301,13 +301,14 @@ function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: Page
           <li key={s.id} className="flex gap-2.5" data-testid="shift" data-shown={shown === s.id || undefined}>
             {many && <span className="mt-px w-3 flex-none text-right text-[12px] tabular-nums text-faint" aria-hidden>{shiftNumber({ change: shifts }, s.id)}</span>}
             <Askable quote={() => ({ text: [s.was && `Was: ${displayText(s.was)}`, `Now: ${displayText(s.now)}`].filter(Boolean).join('\n'), where: 'Behavior · The change', thread: shiftThread(s.id) })}
-              className="min-w-0 flex-1 pr-[var(--ask-gutter,4rem)] [&>div.absolute]:top-0 [&>div.absolute]:right-0">
+              // Room on its left for the mark it has while its conversation is open (styles.css data-asking), off its words.
+              className="-ml-1.5 min-w-0 flex-1 pr-[var(--ask-gutter,4rem)] pl-1.5 [&>div.absolute]:top-0 [&>div.absolute]:right-0">
             <div className="grid min-w-0 grid-cols-[2.5rem_minmax(0,1fr)] items-baseline gap-x-2 gap-y-0.5">
               {s.was && (
                 <>
                   <span className="text-[12px] text-muted">Was</span>
                   <span className="text-[13px] leading-snug text-muted" data-testid="shift-was">
-                    {displayText(s.was)}{s.wasFrom === 'code' && <span className="ml-1.5 text-[11px] text-faint" data-testid="shift-from">from the code</span>}
+                    {displayText(s.was)}{s.wasFrom === 'code' && <span className="ml-1.5 text-[11px] whitespace-nowrap text-faint" data-testid="shift-from">from the code</span>}
                   </span>
                 </>
               )}
