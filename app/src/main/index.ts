@@ -34,7 +34,7 @@ import { sendIntent } from './intents'
 import { startsWork, type IntentBody, type IntentKind } from '../shared/intent'
 import { flowRun, loginEnv, type RunResult } from './flow'
 import { cachedFlight, checkEnv, DOCTOR_MAX_AGE, forgetDoctor, localDoctor } from './doctor'
-import { resolveEngine, shouldLink, terminalCheckout, type Engine } from './engine'
+import { linkNewSkills, resolveEngine, shouldLink, terminalCheckout, type Engine } from './engine'
 import { filesToWatch, watchForUpdate } from './updated'
 import { AutoUpdate, developerIdSigned, FakeUpdater, updatesOff, type Updater } from './autoupdate'
 import { autoUpdater } from 'electron-updater'
@@ -134,8 +134,11 @@ function getEngine(): Engine | null {
   // Flow isn't in Terminal yet, or is linked to another copy than this one (an earlier build's, say) that is not the
   // person's own checkout: link this one (install.sh is safe to rerun), then check the Mac again so a review or run is
   // not held back by the old answer. flow home sees the new links by itself (flowapi.install_stamp).
-  if (engine?.origin === 'bundled' && shouldLink(home(), engine.root))
-    execFile('/bin/sh', [join(engine.root, 'install.sh')], () => forgetDoctor())
+  if (engine?.origin === 'bundled') {
+    if (shouldLink(home(), engine.root)) execFile('/bin/sh', [join(engine.root, 'install.sh')], () => forgetDoctor())
+    // The person's own checkout keeps Terminal; the skills it gained since it was linked are linked for them.
+    else linkNewSkills(home(), engine.root)
+  }
   return engine
 }
 

@@ -3,7 +3,7 @@
 // ~/Library/Application Support/Flow/engine/<commit> (once per commit) and runs that copy: `python3 <copy>/bin/flow`.
 // FLOW_APP_ENGINE=<checkout> runs a checkout instead, for development.
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 
 /** What `.bundled` in the bundle says (written by scripts/bundle-engine.mjs). */
@@ -152,6 +152,9 @@ export function terminalCheckout(home: string, engineRoot: string): string | nul
   }
 }
 
+/** Where install.sh links the skills, in the home folder: Claude Code's and Codex's `skills`. */
+const TOOL_FOLDERS = ['.claude', '.codex']
+
 /**
  * Whether the app should run install.sh by itself, so Terminal, Claude Code and Codex use the engine at `engineRoot`
  * (reviews and runs need Flow in Terminal and its skills in both): ~/bin/flow is missing (a new Mac, where setup may
@@ -180,31 +183,69 @@ export function shouldLink(home: string, engineRoot: string): boolean {
     return false
   }
   if (root !== engine) return !existsSync(join(root, '.git'))
-  return skillsElsewhere(home, engine)
+  return TOOL_FOLDERS.some((tool) => {
+    const at = skillLinks(join(home, tool, 'skills'), engine)
+    return at.elsewhere.length + at.absent.length > 0
+  })
 }
 
-/** Whether a skill of the engine at `root` is missing from Claude Code's or Codex's skills, or is a link to another
- * copy. A folder that is not a link is the person's own; install.sh leaves it, and so does this. */
-function skillsElsewhere(home: string, root: string): boolean {
+/**
+ * Links the skills a person's own checkout on ~/bin/flow (terminalCheckout) has gained since its install.sh ran: a
+ * `git pull` there brings them, and nothing else would link them. Only where Flow is already linked, by doctor's rule
+ * (flowops.check_install): a first connection is the person's step. Only names with nothing there: a folder or a link
+ * the person put there stays, and so does ~/bin/flow, so this never runs install.sh, which sets every link again.
+ * Returns the links it made.
+ */
+export function linkNewSkills(home: string, engineRoot: string): string[] {
+  const checkout = terminalCheckout(home, engineRoot)
+  if (!checkout || !existsSync(join(checkout, 'install.sh'))) return []
+  const made: string[] = []
+  for (const tool of TOOL_FOLDERS) {
+    const folder = join(home, tool, 'skills')
+    const { linked, elsewhere, absent } = skillLinks(folder, checkout)
+    if (linked.length <= elsewhere.length) continue
+    for (const name of absent) {
+      try {
+        symlinkSync(join(checkout, 'skills', name), join(folder, name))
+        made.push(join(folder, name))
+      } catch {
+        // Something took the name first, or the folder can't be written: doctor still names the skill.
+      }
+    }
+  }
+  return made
+}
+
+/** The skills of the copy of Flow at `root` (its real path), by where a tool's skills folder has them: linked to this
+ * copy, a link that leads elsewhere (or nowhere), not there. A folder that is not a link is the person's own;
+ * install.sh leaves it, so it is in none. flowops.skill_links reads them the same way for doctor. */
+function skillLinks(folder: string, root: string) {
+  const out = { linked: [] as string[], elsewhere: [] as string[], absent: [] as string[] }
   let skills: string[]
   try {
     skills = readdirSync(join(root, 'skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
   } catch {
-    return false
+    return out
   }
-  return ['.claude', '.codex'].some((tool) => skills.some((name) => {
-    const at = join(home, tool, 'skills', name)
+  for (const name of skills) {
+    const at = join(folder, name)
+    let link: boolean
     try {
-      if (!lstatSync(at).isSymbolicLink()) return false
+      link = lstatSync(at).isSymbolicLink()
     } catch {
-      return true
+      out.absent.push(name)
+      continue
     }
+    let real: string | null = null
     try {
-      return realpathSync(at) !== join(root, 'skills', name)
+      real = realpathSync(at)
     } catch {
-      return true
+      // The link leads nowhere: the copy it pointed into is gone.
     }
-  }))
+    if (real === join(root, 'skills', name)) out.linked.push(name)
+    else if (link) out.elsewhere.push(name)
+  }
+  return out
 }
 
 /** Whether ~/bin/flow points into an older copy of the app's engine (so install.sh should move it to this one). */
