@@ -324,6 +324,9 @@ export interface DataSource {
    */
   replay?(name: string): Promise<unknown | null>
   replayStart?(name: string, scenario: string): Promise<ReplayStart>
+  /** What replays a test that runs commands, in a terminal of the app's on the card's machine (POST …/replay/terminal);
+   * throws why it can't be replayed, in plain words. */
+  replayTerminal?(name: string, scenario: string): Promise<{ argv: string[]; cwd: string }>
   replayStop?(name: string, takeOver: boolean, scenario?: string): Promise<{ result: string }>
   /** The demo data's own: the stand-in page a demo replay shows for one of its made-up browser tabs, instead of a real
    * browser (main/standin-browser.ts); null when the tab is not one of its own. */

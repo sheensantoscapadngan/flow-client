@@ -29,7 +29,7 @@ import { toCardSearch, type CardSearch } from '../shared/search'
 import type { CaseOp, CaseResult } from '../shared/tests'
 import type { StepMark, StepUnblock } from '../shared/step'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
-import type { ReplayStart } from '../shared/replay'
+import { replayRefusal, type ReplayStart } from '../shared/replay'
 import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import { toRepliesPosted, type RoundReply } from '../shared/rounds'
@@ -937,7 +937,8 @@ export class ServiceSource implements DataSource {
 
   /** GET /api/tasks/<id>/replay (design.md section 41); null from an engine older than the route. */
   async replay(name: string): Promise<unknown | null> {
-    const r = await this.request(`${this.t(name)}/replay`)
+    // It can open a terminal for a test that runs commands (replayTerminal), so those are offered too.
+    const r = await this.request(`${this.t(name)}/replay?terminal=1`)
     if (r.ok) return r.json()
     const why = await r.text()
     if (r.status === 404 && /no such endpoint/.test(why)) return null
@@ -967,6 +968,16 @@ export class ServiceSource implements DataSource {
       return { started: false, reason: typeof body.reason === 'string' ? body.reason : r.status === 404 ? 'no_recording' : 'other', message }
     }
     throw new Error(apiError(r.status, text))
+  }
+
+  /** POST /api/tasks/<id>/replay/terminal: what the replay's terminal runs, on the card's machine. */
+  async replayTerminal(name: string, scenario: string): Promise<{ argv: string[]; cwd: string }> {
+    const r = await this.request(`${this.t(name)}/replay/terminal`, { method: 'POST', body: JSON.stringify({ scenario }) })
+    const text = await r.text()
+    if (!r.ok) throw new Error(replayRefusal(r.status, text) ?? apiError(r.status, text))
+    const v = JSON.parse(text) as { argv?: unknown; cwd?: unknown }
+    if (!Array.isArray(v.argv) || !v.argv.length || !v.argv.every((a) => typeof a === 'string') || typeof v.cwd !== 'string') throw new Error('Flow couldn’t say how to replay this test.')
+    return { argv: v.argv as string[], cwd: v.cwd }
   }
 
   /** POST /api/tasks/<id>/replay/stop: Stop, or with `takeOver` Pause and take over. */

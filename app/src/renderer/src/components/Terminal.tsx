@@ -11,7 +11,7 @@ import { Terminal as XTerm, type ITheme } from '@xterm/xterm'
 import { ChevronDown, FolderGit2, House, Loader2, Plus, RotateCw, SquareTerminal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  anotherLabel, cardLabel, closeQuestion, endedLine, HOME_PANE, keepOpened, onCard, outsideLabel, termTheme, termTitle, termToShow, toTermInfos,
+  anotherLabel, cardLabel, cardOfPane, closeQuestion, endedLine, HOME_PANE, keepOpened, onCard, outsideLabel, termTheme, termTitle, termToShow, toTermInfos,
   type TermHere, type TermInfo, type TermWhere
 } from '../../../shared/terminal'
 import { encodeKey, isAnswer } from '../../../shared/termkeys'
@@ -255,21 +255,27 @@ export const monoFont = () => getComputedStyle(document.documentElement).getProp
  * whenever that changes size, and the shell told the new size. The keyboard is the terminal's while it has focus: only
  * Ctrl+` (the terminals' own key), ⌘ shortcuts on a Mac, and Ctrl with a digit or a comma on Linux reach the app. A
  * picture or file pasted or dropped onto it is sent where its shell runs and its path typed (TermFiles.tsx).
+ * `replay`: a test's replay runs in it (Replay.tsx), which says itself how it went: `locked` until the person takes it
+ * over, nothing they type reaches it, and from then the keyboard is its.
  */
-export function TerminalView({ id, visible, keyboard }: {
+export function TerminalView({ id, visible, keyboard, replay }: {
   id: string
   visible: boolean
   /** Whether it takes the keyboard as it comes up: the person asked for it, not only for the page it is on. */
   keyboard: { current: boolean }
+  replay?: { locked: boolean }
 }) {
   const box = useRef<HTMLDivElement>(null)
   const xterm = useRef<{ term: XTerm; fit: () => void } | null>(null)
   const info = useTerminal(id)
   // Its links go by the card it belongs to (the terminals outside any card have none), known from its first state.
   const pane = info?.pane ?? null
-  const { attach: linkUp, note: linkNote } = useTermLinks(pane === null || pane === HOME_PANE ? null : pane)
+  const { attach: linkUp, note: linkNote } = useTermLinks(pane === null ? null : cardOfPane(pane))
+  const locked = replay?.locked ?? false
+  const lock = useRef(locked)
+  lock.current = locked
   // Pictures and other files pasted or dropped onto it go where its shell runs (TermFiles.tsx).
-  const { attach: filesUp, paste: pasteKeys, remote: onAnotherMachine, note: filesNote } = useTermFiles(id, info?.machine ?? null, info?.state === 'running')
+  const { attach: filesUp, paste: pasteKeys, remote: onAnotherMachine, note: filesNote } = useTermFiles(id, info?.machine ?? null, info?.state === 'running' && !locked)
   const shown = useRef(visible)
   shown.current = visible
   // What its program asked its keys to be, so Shift+Enter is not Enter in one that tells them apart (termkeys.ts).
@@ -315,6 +321,7 @@ export function TerminalView({ id, visible, keyboard }: {
       // could never reach this Mac's clipboard); with none it is the shell's Ctrl+V, as before.
       if ((OS !== 'mac' || onAnotherMachine()) && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.code === 'KeyV') {
         e.preventDefault()
+        if (lock.current) return false
         void pasteKeys(term, true).catch(() => {})
         return false
       }
@@ -329,9 +336,10 @@ export function TerminalView({ id, visible, keyboard }: {
     })
     let again = false
     term.onData((d) => {
-      if (!again || !isAnswer(d)) flow().terminal.input(id, d)
+      // Locked, only what the terminal itself answers a program goes through, never the person's keys.
+      if (isAnswer(d) ? !again : !lock.current) flow().terminal.input(id, d)
     })
-    term.onBinary((d) => flow().terminal.input(id, Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)))
+    term.onBinary((d) => !lock.current && flow().terminal.input(id, Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)))
     term.onResize(({ cols, rows }) => {
       lastSize = { cols, rows }
       flow().terminal.resize(id, cols, rows)
@@ -410,12 +418,19 @@ export function TerminalView({ id, visible, keyboard }: {
     return () => cancelAnimationFrame(r)
   }, [visible, id, keyboard])
 
-  const over = info && (info.state === 'ended' || info.state === 'failed')
+  // Taken over: the keyboard is its from here.
+  const wasLocked = useRef(locked)
+  useEffect(() => {
+    if (wasLocked.current && !locked && shown.current) xterm.current?.term.focus()
+    wasLocked.current = locked
+  }, [locked])
+
+  const over = !replay && info && (info.state === 'ended' || info.state === 'failed')
   return (
     <div className={cn('absolute inset-0 flex flex-col bg-bg', !visible && 'invisible')} data-testid="terminal" data-id={id}
-      data-state={info?.state ?? 'starting'} data-visible={visible || undefined}>
+      data-state={info?.state ?? 'starting'} data-visible={visible || undefined} data-locked={locked || undefined}>
       <div ref={box} className="min-h-0 flex-1 overflow-hidden py-1.5 pl-2.5 [&_.xterm-viewport]:!bg-transparent" data-testid="terminal-screen" />
-      {info?.state === 'starting' && (
+      {!replay && info?.state === 'starting' && (
         <div className="pointer-events-none absolute top-2 right-3 flex items-center gap-1.5 text-xs text-muted" data-testid="terminal-starting">
           <Loader2 className="size-3.5 animate-spin" />{info.machine ? `Connecting to ${info.machine}…` : 'Starting…'}
         </div>

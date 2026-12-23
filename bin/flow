@@ -22191,7 +22191,7 @@ def replay_play(t, sid, stay=False):
         if not endpoint:
             # With no browser here, a test that also ran commands plays those.
             commands = kept(False) if why.startswith("cant_replay.") else why
-            if isinstance(commands, str):
+            if isinstance(commands, str) or in_page(commands):
                 raise Refusal(why) if why.startswith("cant_replay.") else FlowError(why)
             rec = commands
     pages = in_page(rec)
@@ -22266,8 +22266,11 @@ def replay_in_terminal(t, sid, rec, endpoint, state, folder, tab, session, wants
         fp.save_state(t.dir, sid, {k: v for k, v in state.items() if k != "step_name" and v is not None})
 
     def taken():
-        # The person's from here: nothing of Flow's waits for them, and the page the test left is theirs too.
-        message = fp.ended_message("taken_over", step=state["step"], of=of)
+        # The person's from here: nothing of Flow's waits for them, and the page the test left is theirs too. Taken over
+        # once it had ended, `after` keeps how it did.
+        if ending:
+            state.update(fp.load_state(t.dir, sid) or {}, after=ending["why"])
+        message = fp.ended_message("taken_over", step=state["step"], of=of, after=state.get("after"))
         kept(state="taken_over", message=message, ended=now(), waits=None, setting_up=None, tab=tab.get("target"))
         emit(t, "replay", scenario=sid, name=name, state="ended", why="taken_over", step=state["step"], of=of,
              message=message)

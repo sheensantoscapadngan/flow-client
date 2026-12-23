@@ -4935,7 +4935,7 @@ class Api:
         wt = self.worktree(d)
         rec = flowplay.recording(d, sid, flowreplay, flowproof.read(d), wt, page=bool(self.browser_dir))
         if isinstance(rec, str):
-            raise ApiError(409, flowreasons.terminal(rec), "not_replayable", refusal=rec)
+            raise ApiError(409, flowreasons.terminal(rec), refusal=rec)
         if self.browser_dir and any(p["kind"] == "page" for p in flowplay.parts(rec)):
             self.browser_start()
         env = self.command_env(name)

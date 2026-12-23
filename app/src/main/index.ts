@@ -739,13 +739,13 @@ app.whenReady().then(() => {
   ipcMain.handle('card-merge', (e, id: string, name: string, method: MergeMethod | null) =>
     streamed(e.sender, id, async (onLine) => {
       await (await ending()).merge(name, METHODS.includes(method as MergeMethod) ? method : null, onLine)
-      terminals.closePane(name)
+      terminals.closeCard(name)
       return {}
     }))
   ipcMain.handle('card-done', (e, id: string, name: string, force: boolean) =>
     streamed(e.sender, id, async (onLine) => {
       const d = await ending()
-      terminals.closePane(name)
+      terminals.closeCard(name)
       await d.markDone(name, force === true, onLine)
       return {}
     }))
@@ -757,7 +757,7 @@ app.whenReady().then(() => {
     streamed(e.sender, id, async (onLine) => {
       const d = await ds()
       if (!d.deleteCard) throw new Error("This Flow can't delete cards yet. Update Flow.")
-      terminals.closePane(name)
+      terminals.closeCard(name)
       await d.deleteCard(name, force === true, onLine)
       return {}
     }))
@@ -1204,6 +1204,11 @@ app.whenReady().then(() => {
       task: async (key) => (await ds()).task(key),
       repos: async () => { const r = await (await ds()).repos('', readSettings().repos ?? []); return [...r.recent, ...r.local] },
       chatRepos: async () => chatCheckouts(await (await ds()).repoChats?.()),
+      replay: async (card, scenario) => {
+        const source = await ds()
+        if (!source.replayTerminal) throw new Error('This copy of Flow is too old to replay this test. Update Flow, then try again.')
+        return source.replayTerminal(card, scenario)
+      },
       sshCommand: (host, command) => ssh.ttyCommand(host, command)
     }),
     // A file pasted into a terminal goes where its shell runs: a card's to the card (on its machine), kept by its Flow

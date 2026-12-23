@@ -17478,7 +17478,8 @@ def replay_terminal_test():
         check(not flowres.holders(folder), "its terminal still open holds nothing of the card")
         got = json.loads(e.flow("replay", task, "T1", "--stop", "--take-over", "--json"))
         term.type("pwd; echo $SHOP_MODE\n")
-        check(got == {"result": "taken_over"} and term.until("fast\n") and state("T1")["state"] == "taken_over",
+        check(got == {"result": "taken_over"} and term.until("fast\n") and state("T1")["state"] == "taken_over"
+              and state("T1")["after"] == "done" and state("T1")["message"] == "You took over.",
               "taken over after its end, it is the person's shell where the test ran (%r)" % term.text()[-120:])
         # The next replay of the card takes its place.
         term2 = opened("T2", None)

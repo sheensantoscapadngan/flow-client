@@ -73,7 +73,7 @@ import { DemoFailed } from './fixtures-failed'
 import { DemoPlanReview } from './fixtures-planreview'
 import { DemoStopped } from './fixtures-stopped'
 import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
-import { MANY_CARD, manyCardOn, manyFile, manyPage } from './fixtures-many'
+import { MANY_CARD, manyCardOn, manyCommands, manyFile, manyPage } from './fixtures-many'
 import { isBuilt } from '../shared/change'
 import { DemoPrNow, PR_NOW_CARD, prNowCardOn } from './fixtures-prnow'
 import { DemoSteps } from './fixtures-step'
@@ -100,6 +100,7 @@ import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
 import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fixtures-retest'
 import { DemoReplay } from './fixtures-replay'
+import { DemoCommandReplay } from './fixtures-replay-cli'
 import { DemoDue } from './fixtures-due'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import { DemoChats, demoChatBranches, demoChatRepo, FIX_MESSAGE, flowRound, oldDiscussion } from './fixtures-chats'
@@ -442,6 +443,11 @@ export class FixtureSource implements DataSource {
 
   /** Replaying a test in Flow's browser (design.md section 41, fixtures-replay.ts). */
   private replayDemo: DemoReplay
+  /** The replays of tests that ran commands, in a real terminal (fixtures-replay-cli.ts). */
+  private commandReplays = new DemoCommandReplay((card, src) => {
+    const path = this.taskPath(card, src)
+    return path ? readFileSync(path, 'utf8') : null
+  }, (card) => (card === MANY_CARD.name ? manyCommands() : null))
   /** Push (FLOW_APP_DEMO_FEED, fixtures-feed.ts): absent otherwise, as on an older Flow, so every view polls. */
   readonly feed?: DataSource['feed']
 
@@ -2265,15 +2271,22 @@ export class FixtureSource implements DataSource {
 
   /** As GET /api/tasks/<id>/replay and its POSTs: the demo's replay (fixtures-replay.ts). */
   async replay(name: string) {
-    return this.replayDemo.view(name, this.statusOf(this.card(name)).test?.scenarios ?? [])
+    const tests = this.testsOf(name)
+    return this.commandReplays.covers(name, tests) ? this.commandReplays.view(name, tests) : this.replayDemo.view(name, tests)
   }
+
+  async replayTerminal(name: string, scenario: string) {
+    return this.commandReplays.start(name, scenario, this.testsOf(name))
+  }
+
+  private testsOf = (name: string) => this.statusOf(this.card(name)).test?.scenarios ?? []
 
   async replayStart(name: string, scenario: string) {
     return this.replayDemo.start(name, scenario)
   }
 
   async replayStop(name: string, takeOver: boolean) {
-    return this.replayDemo.stop(name, takeOver)
+    return this.commandReplays.covers(name, this.testsOf(name)) ? this.commandReplays.stop(name, takeOver) : this.replayDemo.stop(name, takeOver)
   }
 
   async replayStandIn(name: string, page: string) {

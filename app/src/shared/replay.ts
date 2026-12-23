@@ -1,8 +1,9 @@
-// Replaying a browser test in the app (design.md section 41, "In the app"): the engine's replay view read tolerantly,
-// what a test offers (Replay, or why it can't be replayed), and, for the pane's replay tab, where the replay is, the
-// toolbar's words and the step list. Kept free of Electron and React so it is tested on its own. The engine's shapes
+// Replaying a test in the app (design.md section 41, "In the app"): the engine's replay view read tolerantly, what a
+// test offers (Replay, or why it can't be replayed), and, for the pane's replay tab, where the replay is, the toolbar's
+// words and the step list. A test's steps in a page play in Flow's browser, its commands in a terminal of the tab's own. Kept free of Electron and React so it is tested on its own. The engine's shapes
 // are app/docs/shapes-replay.md; nothing here shows a test's id, a port, a host or a slot.
 import { displayText, nameOf } from './display'
+import type { Waits } from './intent'
 import type { ReasonCode } from './reasons'
 import { startingPhase, startingWords } from './starting'
 
@@ -28,6 +29,10 @@ export interface ReplayLast {
   current: boolean
   /** The browser tab it left its page in: the main process shows that tab. Never shown. */
   page: string | null
+  /** How it had ended when the person took it over; null while it still played. */
+  after: Exclude<ReplayEnding, 'taken_over'> | null
+  /** What went otherwise than when the test ran, though the replay played on, in a sentence. */
+  differs: string | null
 }
 
 export interface ReplayTest {
@@ -38,6 +43,12 @@ export interface ReplayTest {
   /** An older Flow's own words for why (said after "Can't replay this test:"); never shown when there is a code. */
   why: string | null
   steps: string[]
+  /** For each step, the command it runs, or null for one in a page; null when the test has no commands to play. */
+  commands: (string | null)[] | null
+  /** Whether any of it plays in Flow's browser. */
+  page: boolean
+  /** The part of the test this replay doesn't play, and why. */
+  leftOut: { part: 'page' | 'commands'; reason: CantReplayCode } | null
   last: ReplayLast | null
 }
 
@@ -50,6 +61,8 @@ export interface ReplayNow {
   of: number | null
   /** What it sets up before its first step, when that is the app: it wasn't running, and the replay starts it. */
   settingUp: 'app' | null
+  /** What it waits its turn for, before anything starts. */
+  waits: Waits | null
   /** The browser tab it plays in, once it has one. Never shown. */
   page: string | null
 }
@@ -92,7 +105,8 @@ export const CANT_REPLAY: Record<CantReplayCode, { say: string; then: string; fi
   'cant_replay.other': { say: 'Can’t replay this test: it does something Flow can’t repeat step by step.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.no_steps': { say: 'Nothing to replay: this test only looked at the page.', then: 'Its recording shows all it did.', fix: null },
   'cant_replay.not_kept': { say: 'Can’t replay this test: Flow didn’t keep its steps when it last tested it.', then: 'Test again keeps them.', fix: 'test-again' },
-  'cant_replay.not_browser': { say: 'Nothing to replay: this test doesn’t use a browser.', then: 'Its results show what it checked.', fix: null },
+  // Only an engine asked by an app with no terminal for a replay sends it.
+  'cant_replay.not_browser': { say: 'Can’t replay this test: it needs a terminal, and this replay has none.', then: 'Updating the app adds it.', fix: null },
   'cant_replay.no_commands': { say: 'Can’t replay this test: Flow didn’t keep the commands it ran.', then: 'Test again keeps them.', fix: 'test-again' },
   'cant_replay.hidden': { say: 'Can’t replay this test: it ran with a password or token Flow doesn’t keep.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.input': { say: 'Can’t replay this test: Flow didn’t keep what was piped into its command.', then: TEST_AGAIN, fix: 'test-again' },
@@ -124,8 +138,15 @@ function toLast(raw: unknown): ReplayLast | null {
   if (!state) return null
   return {
     state, step: count(r.step) ?? 0, of: count(r.of) ?? 0, run: str(r.run) ?? str(r.started), message: str(r.message),
-    reason: str(r.reason), code: toCant(r.code), stepName: state === 'broke' ? str(r.name) : null, current: r.current !== false, page: str(r.tab)
+    reason: str(r.reason), code: toCant(r.code), stepName: state === 'broke' ? str(r.name) : null, current: r.current !== false, page: str(r.tab),
+    after: ENDINGS.includes(r.after as ReplayEnding) && r.after !== 'taken_over' ? (r.after as ReplayLast['after']) : null, differs: str(r.differs)
   }
+}
+
+function toLeftOut(raw: unknown): ReplayTest['leftOut'] {
+  const r = raw && typeof raw === 'object' ? (raw as { part?: unknown; reason?: unknown }) : null
+  const reason = toCant(r?.reason)
+  return r && reason && (r.part === 'page' || r.part === 'commands') ? { part: r.part, reason } : null
 }
 
 /** GET /api/tasks/<t>/replay, read tolerantly: a test without a name or steps is left out; null for no answer. */
@@ -141,12 +162,14 @@ export function toReplayView(raw: unknown): ReplayView | null {
     if (!name) continue
     const replayable = t.replayable === true
     const steps = Array.isArray(t.steps) ? t.steps.filter((s): s is string => typeof s === 'string') : []
-    tests[id] = { name, replayable, reason: replayable ? null : toCant(t.reason), why: replayable ? null : str(t.why), steps, last: toLast(t.last) }
+    const commands = Array.isArray(t.commands) && t.commands.some((c) => typeof c === 'string') ? steps.map((_, i) => str((t.commands as unknown[])[i])) : null
+    tests[id] = { name, replayable, reason: replayable ? null : toCant(t.reason), why: replayable ? null : str(t.why), steps, commands,
+      page: commands ? t.page === true : true, leftOut: toLeftOut(t.left_out), last: toLast(t.last) }
   }
   const n = r.now && typeof r.now === 'object' ? (r.now as Record<string, unknown>) : null
   const now: ReplayNow | null = n && (n.state === 'playing' || n.state === 'yours') && str(n.scenario)
     ? { state: n.state, scenario: n.scenario as string, name: str(n.name) ?? '', step: count(n.step), of: count(n.of),
-        settingUp: n.setting_up === 'app' ? 'app' : null, page: str(n.tab) }
+        settingUp: n.setting_up === 'app' ? 'app' : null, waits: n.waits && typeof n.waits === 'object' ? (n.waits as Waits) : null, page: str(n.tab) }
     : null
   const offered = r.offered !== false
   return { offered, reason: offered ? null : toCant(r.reason), whyNot: offered ? null : str(r.why_not), every: r.every === true, now, tests }
@@ -167,7 +190,7 @@ export interface CantReplay {
  * replayed (the test's reason, or this machine's when it can't replay at all), that Flow is being asked (`checking`),
  * or that it couldn't be (`unread`, with Try again). Never nothing: a test always says one of these. */
 export type ReplayOffer =
-  | { kind: 'replay'; name: string; playing: boolean }
+  | { kind: 'replay'; name: string; playing: boolean; terminal: boolean }
   | ({ kind: 'cant'; name: string | null } & CantReplay)
   | { kind: 'checking' }
   | { kind: 'unread' }
@@ -197,8 +220,9 @@ export function replayOffer({ view, error }: ReplayRead, scenario: string): Repl
   const t = view.tests[scenario]
   if (!t) return { kind: 'cant', name: null, ...(view.every ? cantReplay('cant_replay.not_run', null) : BROWSER_ONLY) }
   if (!t.replayable) return { kind: 'cant', name: t.name, ...cantReplay(t.reason, t.why) }
-  if (!view.offered) return { kind: 'cant', name: t.name, ...cantReplay(view.reason, view.whyNot, false) }
-  return { kind: 'replay', name: t.name, playing: view.now?.scenario === scenario && view.now?.state === 'playing' }
+  // A machine with no browser of Flow's still replays a test's commands: they need a terminal only.
+  if (!view.offered && t.page) return { kind: 'cant', name: t.name, ...cantReplay(view.reason, view.whyNot, false) }
+  return { kind: 'replay', name: t.name, playing: view.now?.scenario === scenario && view.now?.state === 'playing', terminal: t.commands !== null }
 }
 
 /** What a row's tests offer: each that can be replayed, and each reason once, however many of its tests share it
@@ -212,6 +236,17 @@ export function replayOffers(read: ReplayRead, scenarios: string[]): { id: strin
     else out.push({ id, offer, more: 0 })
   }
   return out
+}
+
+/** Why Flow refused to replay a test, in the app's words, from its answer; null for any other failure. */
+export function replayRefusal(status: number, body: string): string | null {
+  if (status === 404 && /no such endpoint/.test(body)) return OLD_FLOW.say
+  try {
+    const code = (JSON.parse(body) as { reason?: unknown } | null)?.reason
+    return isCant(code) ? CANT_REPLAY[code].say : null
+  } catch {
+    return null
+  }
 }
 
 /** One sentence: capitalised, ended. */
@@ -237,38 +272,70 @@ export interface ReplayAsk {
   since: string | null
   /** When it was asked for (ms): until Flow shows it, the tab says it is starting. */
   at: number
+  /** The terminal its commands run in (shared/terminal.ts TermInfo id); null for a test that plays in a page only. */
+  term: string | null
+}
+
+/** Whether a replay's terminal is still there: `gone` once what ran in it ended, or it couldn't be started (`error`). */
+export interface ReplayTerm {
+  gone: boolean
+  error: string | null
 }
 
 /** Where the tab's replay is. `yours`: `at`, the step it was on, and `from`, how it was when the person took it (still
  * playing, or ended: every step played, a step it couldn't do...). */
 export type ReplayPhase =
   | { kind: 'starting'; ms: number }
-  | { kind: 'setting-up'; app: boolean }
+  | { kind: 'setting-up'; app: boolean; waits: Waits | null }
   | { kind: 'playing'; step: number; of: number }
-  | { kind: 'yours'; at: number; of: number; from: 'playing' | Exclude<ReplayEnding, 'taken_over'> }
-  | { kind: 'ended'; why: Exclude<ReplayEnding, 'taken_over'>; step: number; of: number; message: string; reason: string | null; code: CantReplayCode | null; stepName: string | null }
+  | { kind: 'yours'; at: number; of: number; from: 'playing' | Exclude<ReplayEnding, 'taken_over'>; over: boolean }
+  | { kind: 'ended'; why: Exclude<ReplayEnding, 'taken_over'>; step: number; of: number; message: string; reason: string | null; code: CantReplayCode | null; stepName: string | null; differs: string | null; gone: boolean }
 
 /**
  * Where the replay the tab asked for is, from the engine's view: playing (setting up before its first step), ended
  * and how, or the person's (they took over, here or anywhere). `takenHere`: the person pressed Pause and take over
  * (or Take over) in this tab, which is final whatever the view says next. Before the view shows it, it is starting.
+ * `term`: its terminal, for a test with commands. One that is gone ends the replay, whatever the view still says: a
+ * replay that never started says why, one that was playing stopped there, and the person's own is over.
  */
-export function replayPhase(view: ReplayView | null, ask: ReplayAsk, now: number, takenHere = false): ReplayPhase {
+export function replayPhase(view: ReplayView | null, ask: ReplayAsk, now: number, takenHere = false, term: ReplayTerm | null = null): ReplayPhase {
   const t = view?.tests[ask.scenario]
   const playing = view?.now?.scenario === ask.scenario ? view.now : null
   const last = t?.last && t.last.run !== ask.since ? t.last : null
   const of = playing?.of ?? last?.of ?? t?.steps.length ?? 0
   const step = playing?.step ?? last?.step ?? 0
   if (takenHere || playing?.state === 'yours' || last?.state === 'taken_over') {
-    const from = !last || last.state === 'playing' || last.state === 'taken_over' ? 'playing' : last.state
-    return { kind: 'yours', at: step, of, from }
+    const from = !last || last.state === 'playing' ? 'playing' : last.state === 'taken_over' ? last.after ?? 'playing' : last.state
+    return { kind: 'yours', at: step, of, from, over: Boolean(term?.gone) }
   }
-  if (playing || last?.state === 'playing') return step > 0 ? { kind: 'playing', step, of } : { kind: 'setting-up', app: playing?.settingUp === 'app' }
+  const gone = Boolean(term?.gone)
+  const cut = { step, of, reason: null, code: null, stepName: null, differs: null, gone }
+  if (gone && !last) return { kind: 'ended', why: 'setup', message: term?.error ?? 'What it said is in the terminal.', ...cut }
+  if (gone && last?.state === 'playing') return { kind: 'ended', why: 'stopped', message: step ? `Replay stopped at step ${step} of ${of}.` : 'Replay stopped before the first step.', ...cut }
+  if (playing || last?.state === 'playing') return step > 0 ? { kind: 'playing', step, of } : { kind: 'setting-up', app: playing?.settingUp === 'app', waits: playing?.waits ?? null }
   if (last) {
     const why = last.state as Exclude<ReplayEnding, 'taken_over'>
-    return { kind: 'ended', why, step: last.step, of: last.of, message: last.message ?? '', reason: last.reason, code: last.code, stepName: last.stepName }
+    return { kind: 'ended', why, step: last.step, of: last.of, message: last.message ?? '', reason: last.reason, code: last.code, stepName: last.stepName, differs: last.differs, gone }
   }
   return { kind: 'starting', ms: Math.max(0, now - ask.at) }
+}
+
+/** What a replay leaves out, when it can't play all of a test: said while it plays, so nothing is missing unsaid. */
+export function leftOutLine(t: ReplayTest | null | undefined): string | null {
+  if (!t?.leftOut) return null
+  const why = CANT_REPLAY[t.leftOut.reason].say.replace(/^(Can’t replay this test|Nothing to replay): /, '')
+  const reason = `${why[0].toLowerCase()}${why.slice(1)}`
+  return t.leftOut.part === 'page' ? `This plays the test’s commands only. What it did in the page can’t be replayed: ${reason}`
+    : `This plays what the test did in the page only. Its commands can’t be replayed: ${reason}`
+}
+
+/** Whether the step the replay is on (else the last one) is in a page or in the terminal, for a test that has both:
+ * the tab shows that one. */
+export function replayPlace(t: ReplayTest | null | undefined, p: ReplayPhase): 'page' | 'terminal' {
+  if (!t?.commands) return 'page'
+  if (!t.page) return 'terminal'
+  const at = p.kind === 'playing' || p.kind === 'ended' ? p.step : p.kind === 'yours' ? p.at : 1
+  return t.commands[Math.max(1, Math.min(t.commands.length, at)) - 1] ? 'terminal' : 'page'
 }
 
 /** The browser tab the replay's page is in, once it has one. */
@@ -282,10 +349,11 @@ export function replayPage(view: ReplayView | null, ask: ReplayAsk): string | nu
 export const replayGoing = (p: ReplayPhase) => p.kind === 'starting' || p.kind === 'setting-up' || p.kind === 'playing'
 
 /** The one control: Pause and take over while it plays (or sets up), Take over once it ended with a page to use;
- * none while it starts, nor once it is the person's (taking over is final: there is no way back). */
+ * none while it starts, nor once it is the person's (taking over is final: there is no way back) or its terminal is
+ * gone. */
 export function replayControl(p: ReplayPhase): 'pause' | 'take' | null {
   if (p.kind === 'setting-up' || p.kind === 'playing') return 'pause'
-  if (p.kind === 'ended') return 'take'
+  if (p.kind === 'ended') return p.gone ? null : 'take'
   return null
 }
 
@@ -298,26 +366,34 @@ export function replayWords(p: ReplayPhase, name: string): string {
     case 'starting':
       return startingWords('replay', startingPhase(p.ms)) ?? 'Starting the replay…'
     case 'setting-up':
+      if (p.waits) return `Waiting its turn: ${test}`
       // The app wasn't running: the replay starts it first, which can take minutes, so it says so.
       return p.app ? `Starting the app: ${test}` : `Setting up: ${test}`
     case 'playing':
       return `Replaying: ${test} · step ${p.step} of ${p.of}`
     case 'yours':
-      return 'Yours now'
-    case 'ended':
-      if (p.why === 'done') return 'Replay finished. Take over to use it.'
-      if (p.why === 'stopped') return `${ended(p.message || 'Replay stopped.')} Take over to use it.`
+      return p.over ? 'This terminal has ended' : 'Yours now'
+    case 'ended': {
+      const take = p.gone ? '' : ' Take over to use it.'
+      // A test that only looked at a page has no steps: its replay opens that page.
+      if (p.why === 'done') return `${p.of === 0 ? 'This is the page the test looked at.' : 'Replay finished.'}${take}`
+      if (p.why === 'stopped') return `${ended(p.message || 'Replay stopped.')}${take}`
       if (p.why === 'broke') return `Replay broke at step ${p.step} of ${p.of}`
-      return 'Couldn’t set up this test'
+      return p.gone ? 'The replay didn’t start' : 'Couldn’t set up this test'
+    }
   }
 }
 
 /** The line under the toolbar, for an ending that needs its reason in full: a step that couldn't be done (the page is
- * left where it broke), or a setup that didn't work (with what may help). Null for the others. */
-export function replayNote(p: ReplayPhase): { text: string; hint: string } | null {
+ * left where it broke), a setup that didn't work (with what may help), or a command that ended otherwise than when the
+ * test ran. Null for the others. `where`: what shows, the page or the terminal. */
+export function replayNote(p: ReplayPhase, where: 'page' | 'terminal' = 'page'): { text: string; hint: string } | null {
   if (p.kind !== 'ended') return null
+  if (p.why === 'done' && p.differs) return { text: ended(displayText(p.differs)), hint: 'A replay changes no result. Test again to check it.' }
   if (p.why === 'broke')
-    return { text: ended(displayText(p.message) || `Couldn’t do step ${p.step}`), hint: 'The page is left where it broke. Take over to look around.' }
+    return { text: ended(displayText(p.message) || `Couldn’t do step ${p.step}`), hint: `The ${where} is left where it broke. Take over to look around.` }
+  // Its terminal never got as far as the replay: why, from the app or from what the terminal shows.
+  if (p.why === 'setup' && p.gone) return { text: ended(displayText(p.message)), hint: 'This doesn’t mark the test.' }
   // Why it ended, where that has words of its own (the app didn't start: Try it helps, not resetting its data).
   if (p.why === 'setup' && p.code) return { text: CANT_REPLAY[p.code].say, hint: CANT_REPLAY[p.code].then }
   // No command, port, host or slot: the app has no button that resets the app's data, so the hint says it in words.
@@ -358,8 +434,8 @@ export function toReplayBroke(raw: unknown): ReplayBroke | null {
 export type ReplayStepState = 'done' | 'current' | 'here' | 'broke' | 'todo'
 
 /** The step list beside the page: the done ones ticked, the current one marked, where the person took over or the
- * replay stopped (`here`), and the step that couldn't be done (`broke`). */
-export function replaySteps(steps: string[], p: ReplayPhase): { n: number; name: string; state: ReplayStepState }[] {
+ * replay stopped (`here`), and the step that couldn't be done (`broke`); each command under its step's name. */
+export function replaySteps(steps: string[], p: ReplayPhase, commands: (string | null)[] | null = null): { n: number; name: string; command: string | null; state: ReplayStepState }[] {
   const at = p.kind === 'playing' || p.kind === 'ended' ? p.step : p.kind === 'yours' ? p.at : 0
   // How it went: still playing, or how it ended (for the person's, how it was when they took it).
   const how = p.kind === 'ended' ? p.why : p.kind === 'yours' ? p.from : p.kind === 'playing' ? 'playing' : null
@@ -370,6 +446,8 @@ export function replaySteps(steps: string[], p: ReplayPhase): { n: number; name:
         : n < at ? 'done'
           : n > at ? 'todo'
             : how === 'broke' ? 'broke' : p.kind === 'playing' ? 'current' : 'here'
-    return { n, name: displayText(name) || `Step ${n}`, state }
+    // A command with no name of its own is its own name: said once.
+    const command = commands?.[i] ?? null
+    return { n, name: displayText(name) || `Step ${n}`, command: command && command !== name ? command : null, state }
   })
 }

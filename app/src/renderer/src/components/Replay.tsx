@@ -1,16 +1,18 @@
 // Replay a test in the app (design.md section 41, "In the app"). Wherever a test shows, whatever its kind: Replay, or
 // why it can't be replayed, in plain words, with what the person can do about it (Test again, where that records it
-// anew; Try again, where Flow couldn't be asked). Never nothing. Replay plays it again in Flow's browser, in a tab of the pane of its own: the page live, with
-// the test's steps beside it (the done ones ticked, the current one marked), the toolbar saying where it is, and one
-// control, Pause and take over, after which the page is the person's for good (no Hand back, no Continue). Its outcome
-// is said plainly when it ends. Nothing here names a test's id, a port or a host.
+// anew; Try again, where Flow couldn't be asked). Never nothing. Replay plays it again in a tab of the pane of its own:
+// the page live in Flow's browser, or the terminal its commands run in, with the test's steps beside it (the done ones
+// ticked, the current one marked), the toolbar saying where it is, and one control, Pause and take over, after which the
+// page or the terminal is the person's for good (no Hand back, no Continue). Its outcome is said plainly when it ends. Nothing here names a test's id, a port or a host.
 import { AlertCircle, Check, ChevronLeft, ChevronRight, Loader2, MonitorPlay, RotateCw } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { couldnt } from '../../../shared/errors'
 import {
-  replayControl, replayGoing, replayNote, replayOffer, replayOffers, replayPage, replayPhase, replaySteps, replayWords,
+  leftOutLine, replayControl, replayGoing, replayNote, replayOffer, replayOffers, replayPage, replayPhase, replayPlace, replaySteps, replayWords,
   type CantReplay, type ReplayAsk, type ReplayPhase, type ReplayStepState, type ReplayView
 } from '../../../shared/replay'
+import { waitingLine } from '../../../shared/reasons'
+import { replayPane } from '../../../shared/terminal'
 import { flow } from '../api'
 import { ask as askFlow } from '../ask'
 import { useIntent, type IntentView } from '../intent'
@@ -22,6 +24,7 @@ import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { LiveView, openInPane } from './BrowserPane'
 import { AddressField, IconButton } from './PaneTabs'
+import { openTerminal, TerminalView, useTerminals } from './Terminal'
 
 // ------------------------------------------------------------------------------------------------ beside a test
 
@@ -33,6 +36,66 @@ export function Replays({ task, scenarios, testAgainBeside, label }: { task: str
     <Replay key={id} task={task} scenario={id} className="self-auto" label={label} named={offers.length > 1} more={more} testAgainBeside={testAgainBeside} />
   ))
 }
+
+/** Opens a test's replay in a terminal of its own, on the card's machine (main/terminals.ts), and shows its tab at
+ * once: Flow plays the test's commands in it. `since`: the test's last replay before this one. */
+async function replayInTerminal(task: string, scenario: string, name: string, since: string | null): Promise<string | null> {
+  const { info, error } = await openTerminal({ kind: 'replay', card: task, scenario })
+  if (!info) return error ?? 'Flow couldn’t open a terminal.'
+  openInPane(task, { kind: 'replay', scenario, name, since, term: info.id })
+  void loadReplays(task).catch(() => {})
+  return null
+}
+
+/** A test's Replay as a press: what the test offers, whether the press is under way, and what came of it. One way for
+ * the button in a test's detail and the quiet one on its row and its recording. */
+function useReplayPress(task: string, scenario: string) {
+  const read = useReplayRead(task)
+  const offer = replayOffer(read, scenario)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const { run, forTarget } = useIntent(task)
+  const mine = forTarget(`replay:${scenario}`)
+  const busy = loading || mine.some((v) => v.phase === 'pending')
+  useOpenOnceStarted(task, scenario, offer.kind === 'replay' ? offer.name : null, mine, read.view ?? null)
+  // The press spins at once. A test's commands play in a terminal the app opens now, which says itself what it waits
+  // for; one in a page only is started by Flow, or saved until its browser is free (said under it, with Cancel), or
+  // refused with why (with Try again).
+  const press = async () => {
+    if (offer.kind !== 'replay' || busy) return
+    setError(null)
+    // The one playing here is shown; one playing in a terminal of the person's own, outside the app, is replaced.
+    const term = offer.playing && offer.terminal ? (await flow().terminal.list(replayPane(task))).at(-1)?.id : null
+    if (offer.playing && (!offer.terminal || term)) return openInPane(task, { kind: 'replay', scenario, name: offer.name, since: null, term })
+    setLoading(true)
+    // Its last replay as it is now: the one this press starts is any other.
+    await loadReplays(task).catch(() => {})
+    const since = replaysNow(task)?.tests[scenario]?.last?.run ?? null
+    if (offer.terminal) {
+      setError(await replayInTerminal(task, scenario, offer.name, since))
+      return setLoading(false)
+    }
+    setLoading(false)
+    const v = run('replay.start', { scenario }, { target: `replay:${scenario}`, line: true, onAnswer: (a) => {
+      if (a.state === 'saved') waitingToOpen.set(v.id, { task, scenario, since })
+      if (a.state !== 'started' && a.state !== 'done') return
+      // Playing: the replay's own tab follows it from here, so the request is over.
+      queueMicrotask(() => v.dismiss())
+      openInPane(task, { kind: 'replay', scenario, name: offer.name, since })
+      void loadReplays(task).catch(() => {})
+    } })
+  }
+  // Taken back (Cancel): nothing opens once the browser is free.
+  const said = (
+    <>
+      <IntentLine views={mine.map((v) => (v.phase === 'saved' ? { ...v, cancel: () => (waitingToOpen.delete(v.id), v.cancel()) } : v))} testid="replay-refused" />
+      {error && <span className="text-[12px] text-failed" role="status" data-testid="replay-error">{couldnt('replay this test', error)}</span>}
+    </>
+  )
+  return { read, offer, busy, press, said }
+}
+
+const PLAYS = 'Plays this test again, step by step. Pause and take over at any point to use it yourself.'
 
 /**
  * A test's Replay, beside its recording: why it can't be replayed, in words on the page (never only on hover), when it
@@ -53,14 +116,7 @@ export function Replay({ task, scenario, label, named, more, testAgainBeside, cl
   testAgainBeside?: boolean
   className?: string
 }) {
-  const read = useReplayRead(task)
-  const view = read.view ?? null
-  const offer = replayOffer(read, scenario)
-  const [loading, setLoading] = useState(false)
-  const { run, forTarget } = useIntent(task)
-  const mine = forTarget(`replay:${scenario}`)
-  const busy = loading || mine.some((v) => v.phase === 'pending')
-  useOpenOnceStarted(task, scenario, offer.kind === 'replay' ? offer.name : null, mine, view)
+  const { read, offer, busy, press, said } = useReplayPress(task, scenario)
   if (offer.kind === 'cant') return <CantReplayLine scenario={scenario} cant={offer} named={named} more={more} beside={testAgainBeside} className={className} />
   if (offer.kind === 'unread') {
     return (
@@ -71,32 +127,36 @@ export function Replay({ task, scenario, label, named, more, testAgainBeside, cl
   }
   // Asked for the first time: said only when the answer takes a moment, so a detail that opens doesn't flicker.
   if (offer.kind === 'checking') return <ReplayLine className={cn('animate-[fade-in_200ms_ease-out_400ms_backwards]', className)} testid="replay-checking" say="Checking whether this test can be replayed…" quiet />
-  // The press spins at once; Flow starts the replay, or saves it until its browser is free (said under it, with
-  // Cancel), or says why it can't (with Try again).
-  const press = async () => {
-    if (offer.playing) return openInPane(task, { kind: 'replay', scenario, name: offer.name, since: null })
-    setLoading(true)
-    // Its last replay as it is now: the one this press starts is any other.
-    await loadReplays(task).catch(() => {})
-    const since = replaysNow(task)?.tests[scenario]?.last?.run ?? null
-    setLoading(false)
-    const v = run('replay.start', { scenario }, { target: `replay:${scenario}`, line: true, onAnswer: (a) => {
-      if (a.state === 'saved') waitingToOpen.set(v.id, { task, scenario, since })
-      if (a.state !== 'started' && a.state !== 'done') return
-      // Playing: the replay's own tab follows it from here, so the request is over.
-      queueMicrotask(() => v.dismiss())
-      openInPane(task, { kind: 'replay', scenario, name: offer.name, since })
-      void loadReplays(task).catch(() => {})
-    } })
-  }
   return (
     <span className={cn('inline-flex max-w-[260px] flex-col items-start gap-1 self-center', className)}>
-      <Button variant="outline" size="sm" loading={busy} onClick={() => !busy && void press()} data-testid="replay" data-intent="replay.start"
-        title="Plays this test again in Flow’s browser, step by step. Pause and take over at any point to use it yourself.">
+      <Button variant="outline" size="sm" loading={busy} onClick={() => void press()} data-testid="replay" data-intent="replay.start" title={PLAYS}>
         {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.playing ? 'Show the replay' : named ? `Replay ${short(offer.name)}` : label ?? 'Replay'}
       </Button>
-      {/* Taken back (Cancel): nothing opens once the browser is free. */}
-      <IntentLine views={mine.map((v) => (v.phase === 'saved' ? { ...v, cancel: () => (waitingToOpen.delete(v.id), v.cancel()) } : v))} testid="replay-refused" />
+      {said}
+    </span>
+  )
+}
+
+/** Replay where a test shows in passing: on a behaviour's row in the list, and on the recording itself. A small press in
+ * the row's own type, there only when the test can be replayed: why it can't is said in its detail, not on every row.
+ * `scenarios`: the tests it could play, the one that matters first; the first that can be replayed is the one. */
+export function QuietReplay({ task, scenarios, className }: { task: string; scenarios: string[]; className?: string }) {
+  const read = useReplayRead(task)
+  const first = scenarios.find((id) => replayOffer(read, id).kind === 'replay')
+  return first ? <QuietPress task={task} scenario={first} className={className} /> : null
+}
+
+function QuietPress({ task, scenario, className }: { task: string; scenario: string; className?: string }) {
+  const { offer, busy, press, said } = useReplayPress(task, scenario)
+  if (offer.kind !== 'replay') return null
+  return (
+    <span className={cn('inline-flex flex-none flex-col items-end gap-1', className)}>
+      <button type="button" onClick={(e) => (e.stopPropagation(), void press())} aria-busy={busy || undefined} data-testid="replay-quiet" data-intent="replay.start"
+        aria-label={`${offer.playing ? 'Show the replay of' : 'Replay'} ${offer.name}`} title={PLAYS}
+        className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[12px] text-muted hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&_svg]:size-3.5">
+        {busy ? <Loader2 className="animate-spin" aria-hidden /> : <MonitorPlay aria-hidden />}{offer.playing ? 'Show the replay' : 'Replay'}
+      </button>
+      {said}
     </span>
   )
 }
@@ -181,20 +241,28 @@ const STEP_ICON: Record<ReplayStepState, ReactNode> = {
 }
 
 /**
- * The replay's tab: its toolbar (where it is, and its one control), the reason when it couldn't go on, and the page
- * with the steps beside it. `taken`: the person took it over here, which is final; `onTaken` keeps that on the tab.
- * `tools`: the pane's own buttons at the toolbar's end (Fill the window).
+ * The replay's tab: its toolbar (where it is, and its one control), the reason when it couldn't go on, and the page or
+ * the terminal it plays in, with the steps beside it. A test's commands run in a terminal of the tab's own (`ask.term`),
+ * which nothing typed reaches until it is taken over; a test with both shows the one its step is in, and both once it is
+ * the person's. `taken`: the person took it over here, which is final; `onTaken` keeps that on the tab. `onCancel`: a
+ * replay waiting its turn is called off (the tab closes). `tools`: the pane's own buttons at the toolbar's end (Fill the
+ * window).
  */
-export function ReplayTab({ task, ask, taken, onTaken, tools }: {
+export function ReplayTab({ task, ask, taken, onTaken, onCancel, tools }: {
   task: string
   ask: ReplayAsk
   taken: boolean
   onTaken: () => void
+  onCancel: () => void
   tools?: ReactNode
 }) {
   const view = useReplays(task)
   const [clock, setClock] = useState(() => Date.now())
-  const phase = replayPhase(view, ask, clock, taken)
+  const terminals = useTerminals(replayPane(task))
+  const info = ask.term ? terminals.list.find((t) => t.id === ask.term) ?? null : null
+  const term = ask.term && (info || terminals.loaded)
+    ? { gone: !info || info.state === 'ended' || info.state === 'failed', error: info?.error ?? null } : null
+  const phase = replayPhase(view, ask, clock, taken, term)
   // Followed every second while it plays (shared/poll.ts, as the card's progress is), and once more when it ends.
   useReplayFollow(task, replayGoing(phase))
   useEffect(() => {
@@ -207,11 +275,19 @@ export function ReplayTab({ task, ask, taken, onTaken, tools }: {
   const [error, setError] = useState<string | null>(null)
   const [liveTaken, setLiveTaken] = useState(false)
   const [path, setPath] = useState('')
+  const test = view?.tests[ask.scenario] ?? null
   const control = replayControl(phase)
   const yours = phase.kind === 'yours'
+  // Once nothing plays, a test with both lets the person look at either.
+  const place = ask.term ? replayPlace(test, phase) : 'page'
+  const [picked, setPicked] = useState<'page' | 'terminal' | null>(null)
+  const both = Boolean(ask.term && page && !replayGoing(phase))
+  const show = both && picked ? picked : place
+  const keyboard = useRef(false)
+  keyboard.current = yours && show === 'terminal'
 
-  /** Pause and take over (or Take over, once it ended): the replay stops where it is, and the page is the person's
-   * from here, through the pane's take-over (the live view takes it over once this tab is theirs). Final. */
+  /** Pause and take over (or Take over, once it ended): the replay stops where it is, and the page or the terminal is
+   * the person's from here (the live view takes the page over once this tab is theirs). Final. */
   const takeOver = async () => {
     setPressing(true)
     setError(null)
@@ -227,15 +303,23 @@ export function ReplayTab({ task, ask, taken, onTaken, tools }: {
   }
 
   const words = replayWords(phase, ask.name)
-  const note = replayNote(phase)
-  const steps = replaySteps(view?.tests[ask.scenario]?.steps ?? [], phase)
+  const step = / · step \d+ of \d+$/.exec(words)?.[0] ?? ''
+  const note = replayNote(phase, show)
+  const steps = replaySteps(test?.steps ?? [], phase, test?.commands)
+  const left = leftOutLine(test)
+  const waiting = phase.kind === 'starting' || phase.kind === 'setting-up'
   return (
     <>
       <div className="flex h-9 flex-none items-center gap-1 border-b border-border px-2" data-testid="replay-toolbar" data-phase={phase.kind}
         data-why={phase.kind === 'ended' ? phase.why : undefined}>
         <PhaseDot phase={phase} />
-        <span className={cn('min-w-0 truncate px-1 text-xs', yours ? 'font-medium text-text' : 'text-text')} title={words} data-testid="replay-words">{words}</span>
-        {yours && (
+        {/* The test's name gives way in a narrow pane, never the step it is on. */}
+        <span className={cn('flex min-w-0 px-1 text-xs whitespace-pre text-text', yours && 'font-medium')} title={words} data-testid="replay-words">
+          <span className="truncate">{words.slice(0, words.length - step.length)}</span>
+          {step && <span className="flex-none">{step}</span>}
+        </span>
+        {both && <PlacePicker show={show} onPick={setPicked} />}
+        {yours && show === 'page' && (
           <>
             <IconButton label="Back" onClick={() => void flow().live.history('back')}><ChevronLeft /></IconButton>
             <IconButton label="Forward" onClick={() => void flow().live.history('forward')}><ChevronRight /></IconButton>
@@ -243,10 +327,10 @@ export function ReplayTab({ task, ask, taken, onTaken, tools }: {
             <AddressField path={path} outside={null} readOnly={!liveTaken} onGo={(v) => void go(v)} />
           </>
         )}
-        {!yours && <span className="flex-1" />}
+        {!(yours && show === 'page') && <span className="flex-1" />}
         {control && (
           <Button variant={control === 'pause' ? 'default' : 'outline'} size="sm" loading={pressing} onClick={() => !pressing && void takeOver()} data-intent="replay.stop"
-            data-testid="replay-take-over" title="The replay stops where it is and the page is yours from here. Flow doesn’t take it back.">
+            data-testid="replay-take-over" title={`The replay stops where it is and the ${show} is yours from here. Flow doesn’t take it back.`}>
             {control === 'pause' ? 'Pause and take over' : 'Take over'}
           </Button>
         )}
@@ -261,41 +345,38 @@ export function ReplayTab({ task, ask, taken, onTaken, tools }: {
           )}
         </div>
       )}
+      {left && <div className="flex-none border-b border-border bg-surface-2 px-3 py-1.5 text-xs text-muted" data-testid="replay-left-out">{left}</div>}
       <div className="relative flex min-h-0 flex-1">
-        <ol className="m-0 flex w-52 flex-none list-none flex-col gap-0.5 overflow-y-auto border-r border-border bg-surface p-2" data-testid="replay-steps"
-          aria-label="The test’s steps">
-          {steps.map((s) => (
-            <li key={s.n} data-testid="replay-step" data-state={s.state} aria-current={s.state === 'current' ? 'step' : undefined}
-              className={cn('flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-[12px]',
-                s.state === 'current' && 'bg-running/10 text-text', s.state === 'here' && 'bg-hover text-text', s.state === 'broke' && 'bg-failed/10 text-text',
-                s.state === 'todo' && 'text-faint', s.state === 'done' && 'text-muted')}>
-              <span className="mt-0.5 inline-flex size-3.5 flex-none items-center justify-center">{STEP_ICON[s.state]}</span>
-              <span className="w-4 flex-none text-right tabular-nums">{s.n}.</span>
-              <span className="min-w-0 flex-1">{s.name}</span>
-            </li>
-          ))}
-        </ol>
-        <div className="relative min-w-0 flex-1 bg-bg">
-          {page ? (
+        {/* A test that only looked at a page has no steps: its page has the whole tab. */}
+        {steps.length > 0 && (
+          <ol className="m-0 flex w-52 flex-none list-none flex-col gap-0.5 overflow-y-auto border-r border-border bg-surface p-2" data-testid="replay-steps"
+            aria-label="The test’s steps">
+            {steps.map((s) => (
+              <li key={s.n} data-testid="replay-step" data-state={s.state} aria-current={s.state === 'current' ? 'step' : undefined}
+                className={cn('flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-[12px]',
+                  s.state === 'current' && 'bg-running/10 text-text', s.state === 'here' && 'bg-hover text-text', s.state === 'broke' && 'bg-failed/10 text-text',
+                  s.state === 'todo' && 'text-faint', s.state === 'done' && 'text-muted')}>
+                <span className="mt-0.5 inline-flex size-3.5 flex-none items-center justify-center">{STEP_ICON[s.state]}</span>
+                <span className="w-4 flex-none text-right tabular-nums">{s.n}.</span>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="[overflow-wrap:anywhere]">{s.name}</span>
+                  {s.command && <code className="line-clamp-2 font-mono text-[11px] text-faint [overflow-wrap:anywhere]" title={s.command} data-testid="replay-command">{s.command}</code>}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+        <div className="relative min-w-0 flex-1 bg-bg" data-testid="replay-place" data-show={show}>
+          {ask.term && info && <TerminalView key={ask.term} id={ask.term} visible={show === 'terminal'} keyboard={keyboard} replay={{ locked: !yours }} />}
+          {show === 'page' && page && (
             <LiveView key={page} task={task} page={page} kept={yours} taken={liveTaken} onTaken={setLiveTaken} onPath={setPath} base={null}
               driving={phase.kind === 'playing' || phase.kind === 'setting-up'} />
-          ) : (
+          )}
+          {(show === 'page' ? !page : waiting) && (
             <div className="absolute inset-0 flex items-start justify-center bg-surface-2 px-4 pt-16" data-testid="replay-waiting">
               <div className="flex max-w-[340px] flex-col items-center gap-1.5 text-center">
-                {phase.kind === 'ended' ? (
+                {waiting ? <Before phase={phase} terminal={show === 'terminal'} onCancel={onCancel} /> : (
                   <div className="text-[13px] text-muted">Nothing opened in Flow’s browser.</div>
-                ) : (
-                  <>
-                    <Loader2 className="size-4 animate-spin text-muted" aria-hidden />
-                    <div className="text-[13px] font-medium text-text">
-                      {phase.kind === 'starting' ? 'Starting the replay' : phase.kind === 'setting-up' && phase.app ? 'Starting the app' : 'Setting this test up'}
-                    </div>
-                    <div className="text-xs text-muted">
-                      {phase.kind === 'setting-up' && phase.app
-                        ? 'It wasn’t running, so Flow starts it first, which can take a few minutes. Then its data and sign-in.'
-                        : 'Its data and its sign-in first. The page shows here before its first step.'}
-                    </div>
-                  </>
                 )}
               </div>
             </div>
@@ -303,6 +384,41 @@ export function ReplayTab({ task, ask, taken, onTaken, tools }: {
         </div>
       </div>
     </>
+  )
+}
+
+/** What goes on before a replay's first step: it waits its turn (with Cancel), its app starts, or it is set up. */
+function Before({ phase, terminal, onCancel }: { phase: ReplayPhase; terminal: boolean; onCancel: () => void }) {
+  const waits = phase.kind === 'setting-up' ? phase.waits : null
+  const app = phase.kind === 'setting-up' && phase.app
+  const first = terminal ? 'Its first command shows here.' : 'The page shows here before its first step.'
+  return (
+    <>
+      <Loader2 className="size-4 animate-spin text-muted" aria-hidden />
+      <div className="text-[13px] font-medium text-text" data-testid="replay-before">
+        {waits ? waitingLine(waits) : phase.kind === 'starting' ? 'Starting the replay' : app ? 'Starting the app' : 'Setting this test up'}
+      </div>
+      <div className="text-xs text-muted">
+        {waits ? 'The replay starts by itself after that.'
+          : app ? 'It wasn’t running, so Flow starts it first, which can take a few minutes. Then its data and sign-in.'
+            : terminal ? `Anything it needs first. ${first}` : `Its data and its sign-in first. ${first}`}
+      </div>
+      {waits && <Button variant="outline" size="sm" className="mt-1.5" onClick={onCancel} data-testid="replay-cancel">Cancel</Button>}
+    </>
+  )
+}
+
+/** Which of the two a replay with a page and commands shows, once nothing plays. */
+function PlacePicker({ show, onPick }: { show: 'page' | 'terminal'; onPick: (p: 'page' | 'terminal') => void }) {
+  return (
+    <span className="ml-1 inline-flex flex-none gap-0.5 rounded-md bg-surface-2 p-0.5" role="group" aria-label="What shows" data-testid="replay-places">
+      {(['page', 'terminal'] as const).map((p) => (
+        <button key={p} type="button" aria-pressed={show === p} onClick={() => onPick(p)} data-testid={`replay-show-${p}`}
+          className={cn('h-6 rounded px-2 text-[12px]', show === p ? 'bg-bg text-text shadow-sm' : 'text-muted hover:text-text')}>
+          {p === 'page' ? 'Page' : 'Terminal'}
+        </button>
+      ))}
+    </span>
   )
 }
 

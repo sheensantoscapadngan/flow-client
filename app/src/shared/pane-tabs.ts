@@ -68,10 +68,11 @@ export type PaneTarget =
   /** Flow's browser, live: the agent browser a card's chat drives (design.md section 16, "A chat drives the
    * browser"), with Take over. A card's pane only. */
   | { kind: 'live' }
-  /** A test played again in Flow's browser, in a tab of its own with its steps beside the page (design.md section
-   * 41): `scenario` is the test's id (for the engine, never shown), `since` its last replay's start before this one
-   * (shared/replay.ts ReplayAsk). A card's pane only; one at a time, as Flow's browser plays one at a time. */
-  | { kind: 'replay'; scenario: string; name: string; since: string | null }
+  /** A test played again, in a tab of its own with its steps beside the page in Flow's browser or, for its commands, the
+   * terminal they run in (design.md section 41): `scenario` is the test's id (for the engine, never shown), `since` its
+   * last replay's start before this one, `term` that terminal (shared/replay.ts ReplayAsk). A card's pane only; one at
+   * a time, as Flow's browser plays one at a time. */
+  | { kind: 'replay'; scenario: string; name: string; since: string | null; term?: string | null }
 
 /** The live tab's name: what the person sees Flow's chat driving. */
 export const LIVE_TAB = 'Flow’s browser'
