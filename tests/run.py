@@ -11978,6 +11978,11 @@ def chat_test():
           "--attach refuses what the app refuses, with the reason")
 
 
+# Flow home builds a card's status by itself (lib/flowowner.py check_due): a stand-in flow answers that one with an empty
+# status, and it is none of the runs a suite counts. Its own arguments start at the fourth.
+STATUS_AS_READ = "import sys\nif sys.argv[4:] == ['status', '--json']:\n    print('{}')\n    sys.exit()\n"
+
+
 def show_queue_test():
     print("== show it working while the card is busy: saved as the person's request, never refused, started once free")
     sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
@@ -11992,6 +11997,7 @@ def show_queue_test():
     # A stand-in flow: holds the card (an old lock file, a moment after it starts) until `release` exists.
     stand_in = os.path.join(root, "stand-in-flow")
     open(stand_in, "w").write(
+        STATUS_AS_READ +
         "import os, sys, time\n"
         "runs, task, release = sys.argv[1:4]\n"
         "time.sleep(0.3)\n"
@@ -12057,6 +12063,7 @@ def retest_test():
     # tests that show its behaviours, here one per behaviour, never every test).
     stand_in = os.path.join(root, "stand-in-flow")
     open(stand_in, "w").write(
+        STATUS_AS_READ +
         "import json, os, sys, time\n"
         "runs, task, release = sys.argv[1:4]\n"
         "args = sys.argv[4:]\n"
