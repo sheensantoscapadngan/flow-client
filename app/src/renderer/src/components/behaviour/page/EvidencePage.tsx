@@ -22,7 +22,7 @@
 // its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { changedSinceLook, goneKey, goneLine, isPicture, lookHash, lookKey, pageEntity, pageItems, partWaits, rowSeenOn, rowTests, shiftMark, shiftNumber, strip, testsOf, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
+import { changedSinceLook, goneKey, goneLine, isPicture, lookHash, lookKey, pageEntity, pageItems, partWaits, rowSaw, rowSeenOn, rowTests, shiftMark, shiftNumber, strip, testsOf, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
@@ -205,7 +205,7 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
                   <Near fixed className="aspect-[16/10] w-36 flex-none overflow-hidden rounded-md border border-border"><Cover task={task} f={r.frames[0] ?? null} /></Near>
                   <span className="flex min-w-0 flex-1 flex-col gap-1 text-[13px]">
                     <span className="font-medium" data-testid="item-title">{displayText(r.title)}</span>
-                    <span data-testid="item-saw"><span className="text-muted">Saw: </span>{displayText(r.seen)}</span>
+                    {rowSaw(r) && <span data-testid="item-saw"><span className="text-muted">Saw: </span>{displayText(r.seen)}</span>}
                     {r.expected && <span data-testid="item-expected"><span className="text-muted">Expected: </span>{displayText(r.expected)}</span>}
                     {/* A decision what it saw goes against: said here, and nowhere else (0.5.1). */}
                     {againstOf(r).map((d) => (

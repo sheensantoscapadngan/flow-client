@@ -9,13 +9,15 @@ import { ChevronRight } from 'lucide-react'
 import { useMemo } from 'react'
 import { checklistLines, needsLook, shownFirst, stepLine, type ChecklistLine } from '../../../../../shared/checklist'
 import { displayText } from '../../../../../shared/display'
-import { beforeLabel, obsSeenOn, RESULT_WORD, type PageFrame, type PageObservation } from '../../../../../shared/page'
+import { beforeLabel, checkSays, isSaid, RESULT_WORD, type PageFrame, type PageObservation } from '../../../../../shared/page'
 import { frameGroups } from '../../../../../shared/session'
 import { Badge, Dot, type Tone } from '../../../ui/badge'
 import { cn } from '../../../ui/cn'
 import { useKept } from '../../../ui/kept'
 import { ExchangeView } from '../../Exchange'
 import { RunReplay } from './RunReplay'
+
+const NOTHING: string[] = []
 
 const TONE: Record<PageObservation['result'], Tone> = { works: 'ready', broken: 'failed', waits: 'needs', skipped: 'neutral', couldnt: 'neutral' }
 
@@ -28,17 +30,18 @@ function Mark({ result }: { result: PageObservation['result'] | null }) {
 
 /** What a line's test checked beyond its line: each check when there are several, what it was to show, the input and
  * how long its step took when its terminal or call does not say so already. */
-function Checks({ line }: { line: ChecklistLine }) {
+function Checks({ line, said }: { line: ChecklistLine; said: string[] }) {
   const one = line.obs.length === 1
   return (
     <div className="flex flex-col gap-1.5 text-[12px] text-muted" data-testid="check-line-checks">
       {line.obs.map((o) => {
-        const more = [o.what && o.what !== o.caption ? `Checked: ${o.what}` : '', o.input ? `With: ${o.input}` : '', stepLine(o)].filter(Boolean)
+        const says = checkSays(o, said, one)
+        const more = [says.what ? `Checked: ${says.what}` : '', o.input ? `With: ${o.input}` : '', stepLine(o)].filter(Boolean)
         return (
           <div key={o.id} className="flex flex-col gap-0.5" data-testid="check-line-check" data-result={o.result}>
             {!one && <div className="flex items-start gap-2 text-[13px] text-text"><Mark result={o.result} /><span className="min-w-0 flex-1">{displayText(o.caption)}</span></div>}
             {more.map((m, i) => <div key={i} className={cn(!one && 'pl-[60px]')}>{displayText(m)}</div>)}
-            {obsSeenOn(o) && <div className={cn('text-needs', !one && 'pl-[60px]')}>{obsSeenOn(o)}</div>}
+            {says.seenOn && <div className={cn('text-needs', !one && 'pl-[60px]')}>{says.seenOn}</div>}
           </div>
         )
       })}
@@ -48,7 +51,7 @@ function Checks({ line }: { line: ChecklistLine }) {
 
 /** A line opened: its commands as one terminal session, played at once, or its calls (one alone opened), each with its
  * Before when it has one; then what its checks add. */
-function Opened({ task, line, play, replay }: { task: string; line: ChecklistLine; play: boolean; replay: boolean }) {
+function Opened({ task, line, play, replay, said }: { task: string; line: ChecklistLine; play: boolean; replay: boolean; said: string[] }) {
   const groups = useMemo(() => frameGroups(line.frames), [line.frames])
   const calls = line.frames.filter((f) => f.kind === 'exchange' && f.exchange?.kind === 'http').length
   const call = (f: PageFrame) => (
@@ -62,15 +65,15 @@ function Opened({ task, line, play, replay }: { task: string; line: ChecklistLin
           {g.kind === 'run' ? <RunReplay task={task} run={g.run} autoPlay={play} replay={replay} /> : g.frame.exchange ? call(g.frame) : null}
         </div>
       ))}
-      <Checks line={line} />
+      <Checks line={line} said={said} />
     </div>
   )
 }
 
 /** A behaviour's tests, one line each (shared/checklist.ts); `names`, a test's name by its id; `view` and `name`, where
  * it keeps how it was left (ui/kept.ts). */
-export function Checklist({ task, obs, frames, names, view, name, replay = false }: {
-  task: string; obs: PageObservation[]; frames: PageFrame[]; names?: (scenario: string) => string; view: string; name: string; replay?: boolean
+export function Checklist({ task, obs, frames, names, view, name, replay = false, said = NOTHING }: {
+  task: string; obs: PageObservation[]; frames: PageFrame[]; names?: (scenario: string) => string; view: string; name: string; replay?: boolean; said?: string[]
 }) {
   const { lines, shown } = useMemo(() => shownFirst(checklistLines(obs, frames, names)), [obs, frames, names])
   // The line open, and whether the person opened it (it plays) or it opened with the detail, at rest: a behaviour's
@@ -80,6 +83,8 @@ export function Checklist({ task, obs, frames, names, view, name, replay = false
     lines.length === 1 || lines[0]?.result === 'broken' ? { key: lines[0].key, play: false } : null, (o) => o && { ...o, play: false })
   const [all, setAll] = useKept(view, `${name}:all`, false)
   const more = lines.length - shown
+  // A behaviour's only test saw what the detail's title says: its line is what it ran, not the sentence again.
+  const known = lines.length === 1 && Boolean(lines[0].short) && isSaid(lines[0].title, said)
   const visible = all ? lines : lines.slice(0, shown)
   return (
     <div className="flex max-w-[960px] flex-col" data-testid="checklist" data-count={lines.length}>
@@ -92,16 +97,16 @@ export function Checklist({ task, obs, frames, names, view, name, replay = false
                 className="flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-1.5 text-left text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60">
                 <ChevronRight className={cn('size-3 flex-none text-muted transition-transform duration-150', on && 'rotate-90')} aria-hidden />
                 <Mark result={l.result} />
-                <span className="min-w-0 flex-1 truncate" data-testid="check-line-title">{displayText(l.title)}</span>
+                {!known && <span className="min-w-0 flex-1 truncate" data-testid="check-line-title">{displayText(l.title)}</span>}
                 {l.short && (
                   // What it ran: the first, cut to fit, and how many more, never cut; every one on hover.
-                  <span className="flex w-[32%] min-w-0 flex-none items-baseline gap-1 font-mono text-[11px] text-muted" title={l.ran.join('\n')} data-testid="check-line-ran">
+                  <span className={cn('flex min-w-0 items-baseline gap-1 font-mono text-[11px] text-muted', known ? 'flex-1' : 'w-[32%] flex-none')} title={l.ran.join('\n')} data-testid="check-line-ran">
                     <span className="min-w-0 truncate" data-testid="check-line-first">{l.short}</span>
                     {l.more > 0 && <><span className="flex-none" aria-hidden data-testid="check-line-more">+{l.more}</span><span className="sr-only"> and {l.more} more</span></>}
                   </span>
                 )}
               </button>
-              {on && <Opened task={task} line={l} play={open?.play ?? false} replay={replay} />}
+              {on && <Opened task={task} line={l} play={open?.play ?? false} replay={replay} said={said} />}
             </li>
           )
         })}

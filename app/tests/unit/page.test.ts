@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourShows, changedSinceLook, claimedFindings, framesBeside, goneLine, isPicture, itemAsk, itemGroup, itemLines, itemTitle, lookHash, lookKey, obsSeenOn, pageItems, pageOf, picturesOf, posterOf, rowMedia, rowSeenOn, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame, rowTests } from '../../src/shared/page'
+import { behaviourShows, changedSinceLook, claimedFindings, framesBeside, goneLine, isPicture, itemAsk, itemGroup, itemLines, itemTitle, lookHash, lookKey, obsSeenOn, pageItems, pageOf, picturesOf, posterOf, rowMedia, rowSeenOn, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame, checkSays, isSaid, rowSaid, rowSaw, rowTests } from '../../src/shared/page'
 import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
@@ -444,5 +444,29 @@ describe('the test a row’s Replay plays', () => {
     expect(rowTests(p, { obs, frames: [{ obs: 'T2/c1' } as PageFrame] })).toEqual(['T3', 'T2', 'T1'])
     expect(rowTests(p, { obs: ['T1/c1', 'T2/c1'], frames: [] })).toEqual(['T1', 'T2'])
     expect(rowTests(p, { obs: [], frames: [] })).toEqual([])
+  })
+})
+
+describe('each sentence said once', () => {
+  const SAW = 'A plan with no price opens an empty page'
+  const row = { ...page.broken[0], title: SAW, seen: `${SAW}.`, expected: 'A plan with no price says so', fresh: false, commit: 'a1b2c3d' }
+  const o = { ...Object.values(page.observations)[0], result: 'broken' as const, caption: SAW, what: 'A plan with no price says so', fresh: false, commit: 'a1b2c3d' }
+
+  it('knows a sentence by its words, whatever its case, spacing and full stop', () => {
+    expect(isSaid('It opens.', ['it  opens'])).toBe(true)
+    expect(isSaid('It opens', ['It opens a page', null])).toBe(false)
+    expect(isSaid('', [''])).toBe(false)
+  })
+
+  it('leaves out Saw when the title is that sentence, on the row and in what Ask quotes; another one stays', () => {
+    expect(rowSaw(row)).toBeNull()
+    expect(rowSaw({ ...row, title: 'Plans with no price' })).toBe(`${SAW}.`)
+    expect(itemLines(page, { kind: 'row', key: row.key, row }).filter((l) => l.startsWith('Saw: '))).toEqual([])
+  })
+
+  it('a row’s one check adds only what the row did not say; one of several keeps what it saw', () => {
+    expect(checkSays(o, rowSaid(row), true)).toEqual({ saw: null, what: null, seenOn: null })
+    expect(checkSays({ ...o, what: 'The page of a plan with no price' }, rowSaid(row), true)).toMatchObject({ saw: null, what: 'The page of a plan with no price' })
+    expect(checkSays(o, rowSaid(row), false)).toMatchObject({ saw: SAW, what: null })
   })
 })

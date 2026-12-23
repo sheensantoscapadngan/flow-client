@@ -192,6 +192,18 @@ const item = (key: string) => page.getByTestId('evidence-page').locator(`[data-t
 /** The quiet Replay beside a row's or a tile's own button. */
 const quiet = (key: string) => item(key).locator('xpath=..').getByTestId('replay-quiet')
 
+test('what was seen is said once: a row whose title says it has no Saw, and its detail says it nowhere else', async () => {
+  const row = item('problem:T9/c1')
+  const title = (await row.getByTestId('item-title').textContent())!
+  await expect(row.getByTestId('item-saw')).toHaveCount(0)
+  await expect(row.getByTestId('item-expected')).toHaveText('Expected: --fields prints only the fields asked for')
+  const open = await detail('problem:T9/c1')
+  await expect(open.getByTestId('item-pane-title')).toHaveText(title)
+  await expect(open.getByTestId('pane-saw')).toHaveText('Expected: --fields prints only the fields asked for')
+  await expect(open.getByTestId('pane-caption').filter({ hasText: title })).toHaveCount(0)
+  await page.getByTestId('item-back').click()
+})
+
 test('Replay is on the rows, quietly: one press plays the row’s test without opening it', async () => {
   await expect(quiet('scenario:T1')).toHaveText('Replay')
   await expect(quiet('scenario:T1')).toHaveAccessibleName(/^Replay: /)

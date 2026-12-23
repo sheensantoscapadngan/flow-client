@@ -755,6 +755,31 @@ export const itemGroup = (item: PageItem): string => (item.kind === 'row' ? GROU
 /** How long a step took, as the pane says it: "3.4 s", "12 s". */
 export const seconds = (ms: number) => `${ms < 10_000 ? Number((ms / 1000).toFixed(1)) : Math.round(ms / 1000)} s`
 
+/** A sentence as it reads, for telling whether it was said already: its words, whatever its case, spacing and end. */
+const plain = (s: string) => displayText(s).trim().replace(/\s+/g, ' ').replace(/[.!?…]+$/, '').toLowerCase()
+
+/** Whether a sentence was said already, by one of `said`. Each sentence is said once: what was seen is often a row's
+ * title, its Saw, its picture's caption and its one check at once, and only the first of them says anything. */
+export const isSaid = (s: string | null | undefined, said: (string | null | undefined)[]): boolean =>
+  Boolean(s) && said.some((x) => Boolean(x) && plain(x!) === plain(s!))
+
+/** What a broken row says it saw, unless its title is that very sentence. */
+export const rowSaw = (row: Pick<PageRow, 'title' | 'seen'>): string | null => (row.seen && !isSaid(row.seen, [row.title]) ? row.seen : null)
+
+/** Everything a row's detail says above its pictures and its checks. */
+export const rowSaid = (row: PageRow): string[] => [row.title, row.seen, row.expected, rowSeenOn(row)].filter((s): s is string => Boolean(s))
+
+/** A check's own words, less what was said above it. `alone`: a row's one check, whose words are most often the row's
+ * own; one of several always keeps what it saw, so the list reads as one. */
+export function checkSays(o: PageObservation, said: string[], alone: boolean): { saw: string | null; what: string | null; seenOn: string | null } {
+  const seenOn = obsSeenOn(o)
+  return {
+    saw: alone && isSaid(o.caption, said) ? null : o.caption,
+    what: isSaid(o.what, [o.caption, ...said]) ? null : o.what || null,
+    seenOn: alone && isSaid(seenOn, said) ? null : seenOn
+  }
+}
+
 /** One check as the pane lists it: its result and what was seen, what it checked, its input, its step and how long. */
 function checkLines(o: PageObservation): string[] {
   return [
@@ -782,7 +807,7 @@ function detailLines(p: Page, ids: string[]): string[] {
  */
 export function itemLines(p: Page, item: PageItem): string[] {
   const lines = item.kind === 'row'
-    ? [...(item.row.group === 'broken' ? [`Saw: ${item.row.seen}`, ...(item.row.expected ? [`Expected: ${item.row.expected}`] : [])] : []),
+    ? [...(item.row.group === 'broken' ? [...(rowSaw(item.row) ? [`Saw: ${item.row.seen}`] : []), ...(item.row.expected ? [`Expected: ${item.row.expected}`] : [])] : []),
         ...rowObservations(p, item.row).flatMap(checkLines), ...detailLines(p, item.row.items)]
     : item.kind === 'unseen'
       ? [`${unseenTag(item.unseen)}. ${unseenWhy(item.unseen)}`, ...detailLines(p, item.unseen.items)]
