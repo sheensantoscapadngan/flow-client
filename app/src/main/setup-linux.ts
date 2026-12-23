@@ -7,11 +7,12 @@
 import { realpathSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { packageWords, setupState, stripAnsi, type SetupLine, type SetupProbe, type SetupStepId } from '../shared/setup'
+import { packageWords, setupState, stripAnsi, type SetupLine, type SetupProbe, type SetupRunId } from '../shared/setup'
+import { AI_TOOLS } from '../shared/models'
 import type { DoctorItem } from '../shared/types'
 import { forgetDoctor } from './doctor'
 import { terminalCheckout } from './engine'
-import { SetupRunner, type SetupInput } from './setup'
+import { SetupRunner, type ExecOpts, type SetupInput } from './setup'
 
 /** What setup-machine.sh's system and packages steps say (--dry-run --json): the system, why Flow cannot set it up,
  * and the packages it would add. */
@@ -90,12 +91,24 @@ export class LinuxSetupRunner extends SetupRunner {
     return this.last
   }
 
-  override async run(step: SetupStepId, input: SetupInput, emit: (l: SetupLine) => void): Promise<{ ok: boolean; error?: string }> {
+  /** npm's tools go where everyone's do, which needs root here, with Node (new enough for both) in the same run: one
+   * password. Claude Code is the person's own. */
+  protected override async installTool(id: unknown, emit: (l: SetupLine) => void, log: (t: string) => void): Promise<{ ok: boolean; error?: string }> {
+    const tool = AI_TOOLS.find((t) => t.id === id)
+    const { root, error } = this.opts.engine()
+    if (!tool || !root) return { ok: false, error: error ?? 'Nothing to install.' }
+    emit({ type: 'status', text: `Installing ${tool.title}…` })
+    const steps = tool.id === 'claude' ? ['claude'] : ['node', tool.id]
+    return this.installed(tool.id, await this.runSteps(join(root, 'scripts', 'setup-machine.sh'), steps, emit, log, { key: 'install-ai', group: true }))
+  }
+
+  override async run(step: SetupRunId, input: SetupInput, emit: (l: SetupLine) => void): Promise<{ ok: boolean; error?: string }> {
     const log = (t: string) => {
       const text = stripAnsi(t)
       if (text.trim()) emit({ type: 'log', text })
     }
     const status = (text: string) => emit({ type: 'status', text })
+    if (step === 'install-ai' || step === 'gemini') return super.run(step, input, emit)
     const p = this.last ?? (await this.probe())
     const items = (p.engine && p.doctor ? setupState(p).steps.find((s) => s.id === step)?.items : []) ?? []
     const todo = items.filter((d) => d.level !== 'ok')
@@ -130,10 +143,6 @@ export class LinuxSetupRunner extends SetupRunner {
         return this.until(async () => (await this.exec(['docker', 'info'])).code === 0, 90,
           'Docker is installed, but it doesn’t answer you yet. Log out and back in (you joined its docker group), then check again.')
       }
-      case 'gemini': {
-        const again = setupState(await this.probe(true)).steps.find((s) => s.id === 'gemini')
-        return again?.status === 'done' ? { ok: true } : { ok: false, error: "Gemini isn't signed in yet. Run gemini in a terminal and choose Sign in with Google, then check again." }
-      }
       default:
         return super.run(step, input, emit)
     }
@@ -141,10 +150,10 @@ export class LinuxSetupRunner extends SetupRunner {
 
   /** Runs setup-machine.sh once for these steps, as root when one needs it (one password for all of them), and says
    * why it failed, or null. */
-  private async runSteps(script: string, steps: string[], emit: (l: SetupLine) => void, log: (t: string) => void): Promise<string | null> {
+  private async runSteps(script: string, steps: string[], emit: (l: SetupLine) => void, log: (t: string) => void, opts: ExecOpts = {}): Promise<string | null> {
     const user = userInfo().username
     const said: string[] = []
-    const go = (how: Elevation) => this.install(scriptCommand(script, steps, how, user), emit, (t) => (said.push(t), log(t)))
+    const go = (how: Elevation) => this.install(scriptCommand(script, steps, how, user), emit, (t) => (said.push(t), log(t)), opts)
     if (!needsRoot(steps) || process.getuid?.() === 0) return go('none')
     if ((await this.exec(['sudo', '-n', 'true'])).code === 0) return go('sudo-n')
     if ((await this.exec(['sh', '-c', 'command -v pkexec'])).code !== 0) return go('sudo-A')

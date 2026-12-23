@@ -1,5 +1,5 @@
-// Settings (design.md sections 33 and 34): one setup for every machine. Models (which AI does what: three kinds of work,
-// from the engine's one table) and Review lanes (which reviews run, for every repository or one, and lanes of one's
+// Settings (design.md sections 33 and 34): one setup for every machine. AI tools (what Flow works with here, set up in
+// place), Models (which of them does what: three kinds of work, from the engine's one table) and Review lanes (which reviews run, for every repository or one, and lanes of one's
 // own). Demo data with the demo machines (FLOW_APP_DEMO_MACHINES=1): This Mac has Claude Code and Codex; mini has Gemini
 // too, and a step there was set to Codex, whose sign-in there has gone. A machine's page keeps only its AI tools and
 // what isn't set up there. Views go to docs/ux/models-*.png and docs/ux/lanes-*.png in light and dark.
@@ -15,12 +15,12 @@ import { expectLineWhole, expectWhole } from '../helpers/whole.mts'
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
 
-async function launch() {
+async function launch(speed = '20') {
   const userData = mkdtempSync(join(tmpdir(), 'flow-app-models-'))
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   const app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: speed,
       FLOW_APP_DEMO_DOCTOR: 'fine', FLOW_APP_DEMO_MACHINES: '1' } as Record<string, string>
   })
   const page = await app.firstWindow()
@@ -60,6 +60,13 @@ async function shotOpen(app: ElectronApplication, page: Page, name: string) {
   await page.emulateMedia({ colorScheme: 'light' })
 }
 
+/** One AI tool's row, and what it says. */
+function toolsOf(page: Page) {
+  const tools = page.getByTestId('ai-tools')
+  const tool = (id: string) => tools.locator(`[data-testid=ai-tool][data-tool=${id}]`)
+  return { tools, tool, line: (id: string) => tool(id).getByTestId('ai-tool-line'), use: (id: string) => tool(id).getByTestId('ai-tool-use') }
+}
+
 /** The Models section's parts: one group's or step's row, what it says, its open list, and picking from it. */
 function modelsOf(page: Page) {
   const models = page.getByTestId('models')
@@ -88,11 +95,13 @@ test("Settings' Models: one field for each kind of work, and a single step on it
     await expect(page.getByTestId('settings-where')).toHaveText(`The same on every machine. Changes save at once and apply to ${THIS_MACHINE}, inference-2 and mini.`)
     const { models, row, words, open, pick } = modelsOf(page)
     await expect(models).toBeVisible()
-    // The tools here, then three rows with one field each, saying what runs. The steps are behind one line.
-    await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'])
+    // Three rows, each with what runs and its effort. The steps are behind one line.
     await expect(models.getByTestId('models-role').locator('span.font-medium')).toHaveText(['Does the work', 'Checks the work', 'Small jobs'])
-    await expect(models.getByTestId('models-words')).toHaveText(['Claude Code', 'Codex', 'Claude Code · Sonnet'])
-    await expect(models.getByTestId('models-effort')).toHaveCount(0)
+    await expect(models.getByTestId('models-words')).toHaveText(['Claude Code (default)', 'Codex (default)', 'Claude Code · Sonnet'])
+    const effort = (id: string) => row(id).getByTestId('models-effort')
+    await expect(models.getByTestId('models-effort')).toHaveCount(3)
+    for (const id of ['default', 'code_review', 'writeups']) await expect(effort(id).locator('option').first()).toHaveText('Auto effort')
+    await expect(effort('default').locator('option')).toHaveText(['Auto effort', 'low', 'medium', 'high', 'xhigh', 'max'])
     const steps = models.getByTestId('models-steps')
     await expect(steps).toHaveAttribute('aria-expanded', 'false')
     await expect(steps).toHaveText('Change a single stepShow')
@@ -101,12 +110,12 @@ test("Settings' Models: one field for each kind of work, and a single step on it
     // The list: each tool's own models by name, what runs ticked, and the tool that isn't set up here.
     let list = await open('default')
     await expect(list.getByTestId('models-pick-section').locator('> div:first-child')).toHaveText(['Claude Code', 'Codex', 'Gemini CLI'])
-    await expect(list.getByTestId('models-pick-option')).toHaveText(['Claude CodeIts own default model',
+    await expect(list.getByTestId('models-pick-option')).toHaveText(['Claude Code (default)The model Claude Code is set to',
       'OpusFollows the newest, now Opus 5.5', 'SonnetFollows the newest, now Sonnet 5.5', 'HaikuFollows the newest, now Haiku 5.5', 'FableFollows the newest, now Fable 5.2',
-      'Opus 5claude-opus-5', 'Sonnet 5claude-sonnet-5', 'CodexIts own default model', 'GPT-5.5gpt-5.5', 'GPT-5.5 minigpt-5.5-mini'])
+      'Opus 5claude-opus-5', 'Sonnet 5claude-sonnet-5', 'Codex (default)The model Codex is set to', 'GPT-5.5gpt-5.5', 'GPT-5.5 minigpt-5.5-mini'])
     await expect(list.getByLabel('Chosen')).toHaveCount(1)
     await expect(list.getByTestId('models-pick-option').first().getByLabel('Chosen')).toBeVisible()
-    await expect(list.getByTestId('models-pick-note')).toHaveText('Not set up')
+    await expect(list.getByTestId('models-pick-note')).toHaveText('Not set upSet up')
     await shotOpen(app, page, 'model-list')
     await page.keyboard.press('Escape')
 
@@ -114,8 +123,17 @@ test("Settings' Models: one field for each kind of work, and a single step on it
     await pick('default', 'claude:opus')
     await expect(words('default')).toHaveText('Claude Code · Opus')
     await expect(row('default')).toHaveAttribute('data-set', 'true')
-    await expect(words('code_review')).toHaveText('Codex')
+    await expect(words('code_review')).toHaveText('Codex (default)')
     await expect(words('writeups')).toHaveText('Claude Code · Sonnet')
+    // Its effort, beside it: the model stays, and an effort set alone leaves the model as it was.
+    await effort('default').selectOption('high')
+    await expect(words('default')).toHaveText('Claude Code · Opus')
+    await effort('code_review').selectOption('high')
+    await expect(words('code_review')).toHaveText('Codex (default)')
+    await expect(row('code_review')).toHaveAttribute('data-set', 'true')
+    await shot(app, page, 'this-mac-effort')
+    await effort('code_review').selectOption('')
+    await expect(row('code_review')).not.toHaveAttribute('data-set')
 
     // Every step under its kind of work, each saying what it runs on. Nothing is set on its own yet.
     await steps.click()
@@ -124,29 +142,26 @@ test("Settings' Models: one field for each kind of work, and a single step on it
       'Planning and building', 'Testing', 'Chats', 'Setup and repairs', 'Plan review', 'Code review', 'Write-up check', 'Second look at bugs',
       'Walkthrough', 'Comment drafts', 'Wording and small checks'])
     for (const id of ['build', 'testing', 'chat', 'setup']) await expect(words(id)).toHaveText('Claude Code · Opus')
-    for (const id of ['plan_review', 'review_lanes', 'walkthrough_check']) await expect(words(id)).toHaveText('Codex')
+    for (const id of ['plan_review', 'review_lanes', 'walkthrough_check']) await expect(words(id)).toHaveText('Codex (default)')
     await expect(models.getByTestId('models-back')).toHaveCount(0)
-    const effort = (id: string) => row(id).getByTestId('models-effort')
+    // A group's effort is its steps' too, testing's at medium at the most.
+    await expect(effort('build').locator('option').first()).toHaveText('Auto effort · high')
     await expect(effort('testing')).toHaveValue('')
-    await expect(effort('testing').locator('option')).toHaveText(['Auto · medium', 'low', 'medium', 'high', 'xhigh', 'max'])
-    await expect(effort('plan_review').locator('option')).toHaveText(['Auto', 'low', 'medium', 'high', 'xhigh'])
+    await expect(effort('testing').locator('option')).toHaveText(['Auto effort · medium', 'low', 'medium', 'high', 'xhigh', 'max'])
+    await expect(effort('plan_review').locator('option')).toHaveText(['Auto effort', 'low', 'medium', 'high', 'xhigh'])
     await expect(row('walkthrough').getByTestId('models-ran')).toHaveText('Last ran on claude-sonnet-5-5')
 
     // The plan review on Fable, and every other check stays where it was; one click puts it back.
     await pick('plan_review', 'claude:fable')
     await expect(words('plan_review')).toHaveText('Claude Code · Fable')
-    await expect(words('code_review')).toHaveText('Codex')
-    await expect(words('review_lanes')).toHaveText('Codex')
+    await expect(words('code_review')).toHaveText('Codex (default)')
+    await expect(words('review_lanes')).toHaveText('Codex (default)')
     await expect(row('plan_review').getByTestId('models-back')).toHaveText('Same as Checks the work')
     // What checks the work moves: the steps that follow it move too, not the one set on its own.
     await pick('code_review', 'codex:gpt-5.5')
     await expect(words('review_lanes')).toHaveText('Codex · GPT-5.5')
     await expect(words('plan_review')).toHaveText('Claude Code · Fable')
-    // An effort for all of a kind of work, once it has a model of its own; testing stays at medium at the most.
-    const work = models.locator('[data-testid=models-group][data-group=default]').getByTestId('models-effort').first()
-    await work.selectOption('high')
-    await expect(effort('build').locator('option').first()).toHaveText('Auto · high')
-    await expect(effort('testing').locator('option').first()).toHaveText('Auto · medium')
+    // A step's own effort, on the model it follows: set on its own, and one click puts it back.
     await effort('testing').selectOption('high')
     await expect(row('testing')).toHaveAttribute('data-set', 'true')
     await expect(effort('testing')).toHaveValue('high')
@@ -165,10 +180,11 @@ test("Settings' Models: one field for each kind of work, and a single step on it
     await lanes.getByTestId('lanes-one-by-one').click()
     await expect(lanes.locator('[data-testid=lane][data-lane=review-bugs-codex]').getByTestId('lane-runs-on')).toHaveText('Turned off, under Models')
     await expect(row('second_look').getByTestId('models-back')).toHaveCount(0)
-    await pick('second_look', 'claude')
+    // By itself it runs on what does the work, now Opus: picking that is no setting of its own.
+    await pick('second_look', 'claude:opus')
     await expect(row('second_look')).not.toHaveAttribute('data-set')
-    await expect(words('second_look')).toHaveText('Claude Code')
-    await expect(lanes.locator('[data-testid=lane][data-lane=review-bugs-codex]').getByTestId('lane-runs-on')).toHaveText('Runs on the second look: Claude Code')
+    await expect(words('second_look')).toHaveText('Claude Code · Opus')
+    await expect(lanes.locator('[data-testid=lane][data-lane=review-bugs-codex]').getByTestId('lane-runs-on')).toHaveText('Runs on the second look: Claude Code · Opus')
 
     // The closed line says one step is on its own.
     await steps.click()
@@ -192,7 +208,7 @@ test("Settings' Models: one field for each kind of work, and a single step on it
         await expect(row(id).getByTestId('models-pick-list')).toHaveCount(0)
       }
     }
-    for (const id of ['build', 'small_checks']) await expectLineWhole(effort(id))
+    for (const id of ['default', 'writeups', 'build', 'testing', 'small_checks']) await expectLineWhole(effort(id))
     await expectLineWhole(page.getByTestId('lanes-scope'))
     await row('small_checks').evaluate((el) => el.scrollIntoView({ block: 'end' }))
     await open('small_checks')
@@ -201,7 +217,7 @@ test("Settings' Models: one field for each kind of work, and a single step on it
 
     // Picking what it runs on by itself puts it back.
     await pick('code_review', 'codex')
-    await expect(words('code_review')).toHaveText('Codex')
+    await expect(words('code_review')).toHaveText('Codex (default)')
     await expect(row('code_review')).not.toHaveAttribute('data-set')
     await expect(page.getByTestId('settings-not-everywhere')).toHaveCount(0)
 
@@ -231,13 +247,121 @@ test("Settings' Models: one field for each kind of work, and a single step on it
   }
 })
 
+test("Settings' AI tools: what each one does, any of them set up right there, and one stopped moves its work to the others", async () => {
+  // At its real pace: each wait shows, as it does for a person.
+  const { app, page, userData } = await launch('1')
+  try {
+    await expect(page.getByTestId('nav-build')).toBeVisible()
+    await page.getByTestId('nav-settings').click()
+    const { tools, tool, line, use } = toolsOf(page)
+    const { words, open, row } = modelsOf(page)
+    // Every tool Flow works with, on this computer or not, and what it does now in the words of the rows under it.
+    await expect(tools.getByTestId('ai-tool').locator('span.font-medium')).toHaveText(['Claude Code', 'Codex', 'Gemini CLI'])
+    await expect(line('claude')).toHaveText('Does the work · Second look at bugs · Small jobs')
+    await expect(line('codex')).toHaveText('Checks the work')
+    await expect(line('gemini')).toHaveText('Not set up. Uses your Gemini API key')
+    await expect(tools.getByTestId('ai-tool-ready')).toHaveCount(2)
+    for (const id of ['claude', 'codex']) await expect(use(id)).toBeChecked()
+    await expect(use('gemini')).not.toBeChecked()
+    await shot(app, page, 'start', 'ai-tools')
+
+    // Set up: said at once, installed, and then what only the person can give. Cancel leaves it unused, installed.
+    await tool('gemini').getByTestId('ai-tool-set-up').click()
+    await expect(tool('gemini').getByTestId('ai-tool-doing')).toHaveText('Installing Gemini CLI…')
+    await expect(use('gemini')).toBeChecked()
+    await expect(tool('gemini').getByTestId('gemini-key')).toBeVisible()
+    await shot(app, page, 'gemini-key', 'ai-tools')
+    await tool('gemini').getByTestId('gemini-cancel').click()
+    await expect(line('gemini')).toHaveText('Not signed in. Uses your Gemini API key')
+    await expect(use('gemini')).not.toBeChecked()
+
+    // A key Google refuses: said in words, with the field still there. One it takes: the tool is in use.
+    await use('gemini').click()
+    const key = tool('gemini').getByTestId('gemini-key-field')
+    await key.fill('wrong-key')
+    await key.press('Enter')
+    await expect(tool('gemini').getByTestId('ai-tool-doing')).toHaveText('Checking the key with Google…')
+    await expect(tool('gemini').getByTestId('ai-tool-error')).toHaveText("Google didn't accept this key. Check that you copied all of it, and that it can use the Gemini API.")
+    await shot(app, page, 'gemini-refused', 'ai-tools')
+    await key.fill('demo-key')
+    await tool('gemini').getByTestId('gemini-key-save').click()
+    await expect(tool('gemini').getByTestId('ai-tool-ready')).toBeVisible()
+    await expect(use('gemini')).toBeChecked()
+    await expect(line('gemini')).toHaveText('Nothing runs on it yet: pick it below, under Models')
+    // Its models are in every list now.
+    const list = await open('writeups')
+    await expect(list.locator('[data-testid=models-pick-option][data-key=gemini]')).toHaveText('Gemini CLI (default)The model Gemini CLI is set to')
+    await list.locator('[data-testid=models-pick-option][data-key=gemini]').click()
+    await expect(words('writeups')).toHaveText('Gemini CLI (default)')
+    await expect(line('gemini')).toHaveText('Small jobs')
+    await expect(line('claude')).toHaveText('Does the work · Second look at bugs')
+    await expect(row('writeups').getByTestId('models-effort')).toHaveCount(0)
+    await shot(app, page, 'three', 'ai-tools')
+
+    // One stopped: its box goes at once, and its work moves to the tools still used.
+    await use('codex').click()
+    await expect(use('codex')).not.toBeChecked()
+    await expect(line('codex')).toHaveText('Set up, not used')
+    await expect(words('code_review')).toHaveText('Gemini CLI (default)')
+    await expect(line('gemini')).toHaveText('Checks the work · Small jobs')
+    await use('gemini').click()
+    await expect(words('writeups')).toHaveText('Claude Code · Sonnet')
+    await expect(line('claude')).toHaveText('Does the work · Checks the work · Small jobs')
+    // The last one stays, and says why; the box is never greyed out.
+    await use('claude').click()
+    await expect(use('claude')).toBeChecked()
+    await expect(tool('claude').getByTestId('ai-tool-refused')).toHaveText('Flow needs at least one AI tool. Tick another one first.')
+    await expect(tools.locator('input[type=checkbox]:disabled')).toHaveCount(0)
+    // One that is ready is used with one click.
+    await use('codex').click()
+    await expect(line('codex')).toHaveText('Checks the work')
+    await expect(tool('claude').getByTestId('ai-tool-refused')).toHaveCount(0)
+  } finally {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test("Settings' AI tools: a company account signs in in the browser and pastes its code, and a setup goes on while another page shows", async () => {
+  const { app, page, userData } = await launch('1')
+  try {
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async () => {}
+    })
+    await expect(page.getByTestId('nav-build')).toBeVisible()
+    await page.getByTestId('nav-settings').click()
+    const { tool, line } = toolsOf(page)
+    const { open } = modelsOf(page)
+    // From the list of a model: the same setup, in the tool's own row.
+    await (await open('writeups')).getByTestId('models-pick-set-up').click()
+    await expect(tool('gemini')).toHaveAttribute('data-setup', 'install')
+    await page.getByTestId('nav-build').click()
+    await expect(page.getByTestId('settings')).toHaveCount(0)
+    await page.waitForTimeout(2200)
+    await page.getByTestId('nav-settings').click()
+    await tool('gemini').getByTestId('gemini-company').click()
+    await shot(app, page, 'gemini-company', 'ai-tools')
+    await tool('gemini').getByTestId('gemini-project-field').fill('acme-tools-123')
+    await tool('gemini').getByTestId('gemini-sign-in').click()
+    await expect(tool('gemini').getByTestId('login-line')).toContainText('Sign in in your browser, then paste the code it shows here.')
+    await shot(app, page, 'gemini-code', 'ai-tools')
+    await tool('gemini').getByTestId('login-paste').fill('demo-code')
+    await tool('gemini').getByRole('button', { name: 'Send' }).click()
+    await expect(tool('gemini').getByTestId('ai-tool-ready')).toBeVisible()
+    await expect(line('gemini')).toHaveText('Nothing runs on it yet: pick it below, under Models')
+  } finally {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
 test("Settings' Models follow the tool: a typed model is checked with it and saved only when accepted, and an exact model says when the tool has another", async () => {
   const { app, page, userData } = await launch()
   try {
     await expect(page.getByTestId('nav-build')).toBeVisible()
     await page.keyboard.press('ControlOrMeta+,')
     const { models, row, words, pick, type } = modelsOf(page)
-    await expect(words('default')).toHaveText('Claude Code')
+    await expect(words('default')).toHaveText('Claude Code (default)')
     await expect(models.getByTestId('models-newer')).toHaveCount(0)
     const check = row('default').getByTestId('models-check')
     const attempt = async (model: string) => {
@@ -258,7 +382,7 @@ test("Settings' Models follow the tool: a typed model is checked with it and sav
     await expect(check).toHaveAttribute('data-state', 'unknown')
     await expect(check).toHaveText("Claude Code doesn't offer a model named claude-typo-9 to this account. Check the spelling, or pick one it offers. Not saved.")
     await expect(row('default')).not.toHaveAttribute('data-set')
-    await expect(words('default')).toHaveText('Claude Code')
+    await expect(words('default')).toHaveText('Claude Code (default)')
     await shot(app, page, 'check-unknown')
     // One the tool knows but the plan doesn't include: not saved either.
     await attempt('claude-opus-lab')
@@ -411,15 +535,12 @@ test('Settings with one AI tool that has no other model to look with: the second
         tools: v.tools.map((t) => (t.id === 'claude' ? { ...t, installed: false, signed_in: false, used: false } : t)),
         roles: v.roles.map((r) => (r.id === 'second_look' ? { ...r, effective: null, pick: null } : { ...r, effective: codex, pick: codex })) }) } }
     })
-    // As on a Mac the app sets up (the demo sets up nothing), so Set up is offered.
-    await app.evaluate(({ ipcMain }) => {
-      ipcMain.removeHandler('setup-auto')
-      ipcMain.handle('setup-auto', () => true)
-    })
     await page.getByTestId('nav-settings').click()
     const models = page.getByTestId('models')
-    await expect(models.getByTestId('models-tool')).toHaveText(['Codex'])
-    await expect(models.getByTestId('models-words')).toHaveText(['Codex', 'Codex', 'Codex'])
+    const { line } = toolsOf(page)
+    await expect(line('claude')).toHaveText('Not set up. Uses your Anthropic account')
+    await expect(line('codex')).toHaveText('Does the work · Checks the work · Small jobs')
+    await expect(models.getByTestId('models-words')).toHaveText(['Codex (default)', 'Codex (default)', 'Codex (default)'])
     await models.getByTestId('models-steps').click()
     await expect(models.locator('[data-testid=models-role][data-role=second_look]').getByTestId('models-words')).toHaveText('Needs a second AI tool')
     await models.getByTestId('models-steps').click()
@@ -494,7 +615,7 @@ test('Settings shows Models and Review lanes at once while a slow read catches u
     const models = page.getByTestId('models')
     const lanes = page.getByTestId('lanes')
     const security = lanes.locator('[data-testid=lane][data-lane=review-security]')
-    await expect(models.getByTestId('models-tool')).toHaveText(['Claude Code', 'Codex'], AT_ONCE)
+    await expect(page.getByTestId('ai-tools').getByTestId('ai-tool')).toHaveCount(3, AT_ONCE)
     await expect(models.getByTestId('models-role')).toHaveCount(3, AT_ONCE)
     await expect(lanes.getByTestId('lanes-scope')).toHaveValue('default', AT_ONCE)
     await expect(lanes.locator('[data-testid=lanes-preset][aria-checked=true]')).toHaveText('Standard', AT_ONCE)

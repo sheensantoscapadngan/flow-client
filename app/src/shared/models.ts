@@ -115,11 +115,13 @@ const GROUPS_SINCE = 33
 const OLD_ROLES: Record<string, number> = { default: 0, build: 0, testing: 26, plan_review: 0, code_review: 0, second_look: 28, writeups: 0 }
 
 /** The whole setting as this view has it, for another machine to take as it is: every group and step (null where
- * nothing is set) and, when chosen here, the tools used. `api`: that machine's level, when known. One from before the
+ * nothing is set) and, when chosen here, the tools something runs on: one used here that nothing runs on yet is not
+ * asked of a machine that may not have it. `api`: that machine's level, when known. One from before the
  * groups gets the same choice in the roles it has: there an unset plan review and unset write-ups follow the work, so
  * they are given what they run on here. */
 export function wholeModels(view: ModelsView, api?: number | null): ModelsPatch {
-  const tools = view.used_set ? { tools: view.used } : {}
+  const running = view.used.filter((t) => toolRuns(view, t).length)
+  const tools = view.used_set ? { tools: running.length ? running : view.used } : {}
   if (typeof api !== 'number' || api >= GROUPS_SINCE)
     return { roles: Object.fromEntries(view.roles.map((r) => [r.id, r.off ? OFF : r.set])), ...tools }
   const row = (id: string) => view.roles.find((r) => r.id === id)
@@ -404,6 +406,51 @@ export function patchFor(view: ModelsView, id: string, choice: ModelChoice, sett
   return { roles: { [id]: clean }, ...(view.used.includes(clean.runner) ? {} : { tools: [...view.used, clean.runner] }) }
 }
 
+/** What runs on a tool, by the Models section's own names: each group whose steps follow it there, and each step that
+ * runs there while its group runs on another. */
+export function toolRuns(view: ModelsView, id: ToolId): string[] {
+  const on = (r: ModelsRole) => r.effective?.runner === id
+  return view.roles.filter((r) => !r.group).flatMap((g) => (on(g) ? [g] : view.roles.filter((s) => s.group === g.id && on(s))).map((r) => r.label))
+}
+
+/** One AI tool in Settings: whether it is used and set up, and what it does, said under its name. */
+export interface ToolRow {
+  id: ToolId
+  title: string
+  used: boolean
+  state: 'ready' | 'signed-out' | 'missing'
+  line: string
+  /** It is used, and nothing can run on it until it is set up. */
+  needs: boolean
+}
+
+/** Every AI tool Flow works with, whether it is on this machine or not. */
+export function toolRows(view: ModelsView): ToolRow[] {
+  return AI_TOOLS.map(({ id, title, account }) => {
+    const t = view.tools.find((x) => x.id === id)
+    const used = view.used.includes(id)
+    const state = ready(t) ? 'ready' : t?.installed ? 'signed-out' : 'missing'
+    const runs = toolRuns(view, id)
+    const what = state === 'signed-out' ? 'Not signed in' : 'Not set up'
+    const line = state !== 'ready' ? (used && runs.length ? `${what}. Waiting on it: ${listed(runs)}` : `${what}. Uses your ${account}`)
+      : !used ? 'Set up, not used' : runs.length ? runs.join(' · ') : 'Nothing runs on it yet: pick it below, under Models'
+    return { id, title: t?.title ?? title, used, state, line, needs: used && state !== 'ready' && runs.length > 0 }
+  })
+}
+
+/** The change that stops using a tool: what is set to it goes back to what it follows, each effort kept, so its work
+ * moves to the tools still used. Null for the last one: Flow needs one. */
+export function withoutTool(view: ModelsView, id: ToolId): ModelsPatch | null {
+  const tools = view.used.filter((t) => t !== id)
+  if (!tools.length) return null
+  return { roles: Object.fromEntries(view.roles.filter((r) => r.set?.runner === id).map((r) => [r.id, r.set!.effort ? { effort: r.set!.effort } : null])), tools }
+}
+
+/** The view with other tools used, shown at once while it is saved; what then runs where comes with the answer. */
+export function withTools(view: ModelsView, tools: ToolId[] | null): ModelsView {
+  return tools ? { ...view, used: tools, tools: view.tools.map((t) => ({ ...t, used: tools.includes(t.id) })) } : view
+}
+
 /** The tools line on a machine's page: each tool, and whether it is used, set up, or neither. */
 export function toolLine(view: ModelsView): { id: ToolId; title: string; state: 'ready' | 'signed-out' | 'missing'; used: boolean }[] {
   return view.tools
@@ -449,7 +496,7 @@ export interface SwitchModelAct {
 export const AI_TOOLS: { id: ToolId; title: string; account: string }[] = [
   { id: 'claude', title: 'Claude Code', account: 'Anthropic account' },
   { id: 'codex', title: 'Codex', account: 'OpenAI account' },
-  { id: 'gemini', title: 'Gemini CLI', account: 'Google account' }
+  { id: 'gemini', title: 'Gemini CLI', account: 'Gemini API key' }
 ]
 
 /** "a", "a and b", "a, b and c". */

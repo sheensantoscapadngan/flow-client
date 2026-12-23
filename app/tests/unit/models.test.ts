@@ -6,7 +6,7 @@ import { nextView } from '@shared/stages'
 import type { TaskStatus } from '@shared/types'
 import { failedSays, failedSwitch } from '@shared/failed'
 import { DemoModels } from '../../src/main/fixtures-models'
-import { checkLine, chosenBy, modelGroups, modelName, modelOptions, modelRow, offerNote, OFF, patchFor, preChecked, refusedModelStop, secondLook, setOnTheirOwn, toolLine, toolPart, wholeModels, withChoices, withEffort, type ModelChoice, type ModelsView, type ToolId } from '@shared/models'
+import { checkLine, chosenBy, modelGroups, modelName, modelOptions, modelRow, offerNote, OFF, patchFor, preChecked, refusedModelStop, secondLook, setOnTheirOwn, toolLine, toolPart, toolRows, toolRuns, wholeModels, withChoices, withEffort, withoutTool, withTools, type ModelChoice, type ModelsView, type ToolId } from '@shared/models'
 
 // The engine's own answer (lib/flowmodels.py view()) for a Mac with Claude Code and Codex set up, Gemini not installed.
 const engine = (): ModelsView => JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'models.json'), 'utf8'))
@@ -185,6 +185,38 @@ describe('the Models section (design.md section 33)', () => {
     v.tools[2] = { ...v.tools[2], installed: true, signed_in: false }
     expect(toolLine(v)[2]).toEqual({ id: 'gemini', title: 'Gemini CLI', state: 'signed-out', used: false })
   })
+  it('AI tools: every tool has a row, set up or not, saying what it does in the same words as the rows below it', () => {
+    const v = engine()
+    const lines = (view: ModelsView) => toolRows(view).map((t) => [t.id, t.used, t.state, t.line])
+    expect(lines(v)).toEqual([
+      ['claude', true, 'ready', 'Does the work · Second look at bugs · Small jobs'],
+      ['codex', true, 'ready', 'Checks the work'],
+      ['gemini', false, 'missing', 'Not set up. Uses your Gemini API key']
+    ])
+    // A group set to another tool still names the one step left on this one.
+    const small = set(v, 'writeups', { runner: 'codex' })
+    expect(toolRuns(small, 'codex')).toEqual(['Checks the work', 'Small jobs'])
+    // Signed out with work on it: said, and what waits. Signed out with none: only said.
+    const out = (id: ToolId): ModelsView => ({ ...v, tools: v.tools.map((t) => (t.id === id ? { ...t, installed: true, signed_in: false } : t)) })
+    expect(toolRows(out('codex'))[1]).toMatchObject({ state: 'signed-out', needs: true, line: 'Not signed in. Waiting on it: Checks the work' })
+    expect(toolRows(out('gemini'))[2]).toMatchObject({ state: 'signed-out', needs: false, line: 'Not signed in. Uses your Gemini API key' })
+    // Used with nothing on it yet, and set up but not used.
+    const ready: ModelsView = { ...v, tools: v.tools.map((t) => ({ ...t, installed: true, signed_in: true })) }
+    expect(toolRows(ready)[2]!.line).toBe('Set up, not used')
+    expect(toolRows(withTools(ready, ['claude', 'codex', 'gemini']))[2]!.line).toBe('Nothing runs on it yet: pick it below, under Models')
+  })
+  it('AI tools: one stopped gives back what was set to it, efforts kept, and the last one stays', () => {
+    let v = set(engine(), 'code_review', { runner: 'codex', model: 'gpt-5.5', effort: 'high' })
+    v = set(v, 'testing', { runner: 'codex' })
+    expect(withoutTool(v, 'codex')).toEqual({ roles: { code_review: { effort: 'high' }, testing: null }, tools: ['claude'] })
+    expect(withoutTool({ ...v, used: ['codex'] }, 'codex')).toBeNull()
+  })
+  it('a tool used here that nothing runs on yet is not asked of the other machines', () => {
+    const v: ModelsView = { ...engine(), used_set: true, used: ['claude', 'codex', 'gemini'] }
+    expect(wholeModels(v, 33).tools).toEqual(['claude', 'codex'])
+    expect(wholeModels(set(v, 'writeups', { runner: 'gemini' }), 33).tools).toEqual(['claude', 'codex', 'gemini'])
+    expect(wholeModels({ ...v, used_set: false }, 33)).not.toHaveProperty('tools')
+  })
   it("setup's first question comes checked with what is set up; with nothing set up, Flow's usual pair", () => {
     expect(preChecked({ codex: { installed: true, signed_in: true }, gemini: { installed: true, signed_in: false } })).toEqual(['codex'])
     expect(preChecked({ claude: { installed: false, signed_in: false } })).toEqual(['claude', 'codex'])
@@ -313,7 +345,7 @@ describe('the Models section (design.md section 33)', () => {
     const both = { claude: ['default', 'build', 'testing', 'chat', 'setup', 'second_look', 'writeups', 'walkthrough'], codex: ['code_review', 'plan_review', 'review_lanes', 'walkthrough_check'], gemini: ['drafts'] }
     expect(toolPart('claude', both)).toBe('Claude Code plans, builds and gives every change a second look at bugs, with your Anthropic account.')
     expect(toolPart('codex', both)).toBe('Codex checks every plan and change, with your OpenAI account.')
-    expect(toolPart('gemini', both)).toBe('Gemini CLI drafts your comments, with your Google account.')
+    expect(toolPart('gemini', both)).toBe('Gemini CLI drafts your comments, with your Gemini API key.')
     expect(toolPart('codex', { claude: ['build'], codex: ['default', 'chat', 'walkthrough'] })).toBe('Codex answers your chats and writes up your changes, with your OpenAI account.')
     expect(toolPart('gemini', { gemini: [] })).toMatch(/^Nothing runs on Gemini CLI until you pick it in Settings, under Models\./)
   })

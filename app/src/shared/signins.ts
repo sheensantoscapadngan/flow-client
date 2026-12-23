@@ -33,9 +33,9 @@ export const BANNER_DAYS = 3
 const TOOL = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' } as const
 const TOOLS: SignInTool[] = ['claude', 'codex', 'gemini']
 
-/** How to sign in again in Terminal, where the app can't do it in place. Gemini signs in inside its own session. */
+/** How to sign in again in Terminal, where the app doesn't set this computer up. */
 export const TERMINAL_SIGN_IN: Record<SignInTool, string> = {
-  claude: 'claude auth login', codex: 'codex login', gemini: 'run gemini and sign in with Google'
+  claude: 'claude auth login', codex: 'codex login', gemini: 'gemini'
 }
 const DAY = 86_400_000
 

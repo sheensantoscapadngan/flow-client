@@ -122,6 +122,7 @@ export class DemoModels {
     if (patch.tools) {
       if (!patch.tools.length) throw new Error('Choose at least one AI tool.')
       view.used = patch.tools
+      view.used_set = true
       view.tools = view.tools.map((t) => ({ ...t, used: patch.tools!.includes(t.id) }))
     }
     settle(view)
@@ -132,6 +133,14 @@ export class DemoModels {
     }
     this.views.set(machine ?? 'local', view)
     return structuredClone(view)
+  }
+
+  /** This Mac's tool as setting it up leaves it (fixtures-setup.ts). */
+  have(tool: ToolId, state: { installed?: boolean; signed_in?: boolean }) {
+    const view = this.get(null)
+    Object.assign(view.tools.find((t) => t.id === tool)!, state)
+    settle(view)
+    this.views.set('local', view)
   }
 
   check(machine: string | null, runner: ToolId, model: string): ModelCheck {

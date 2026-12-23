@@ -155,7 +155,7 @@ describe('what setup runs with on Linux', () => {
 
   it("finds the tools setup installed: Claude Code's ~/.local/bin on Linux, Homebrew's on a Mac", () => {
     expect(installedBins('/home/x', 'linux')).toEqual(['/usr/local/bin', '/home/x/.local/bin', '/home/x/bin'])
-    expect(installedBins('/Users/x', 'darwin')).toEqual(['/opt/homebrew/bin', '/usr/local/bin', '/Users/x/bin'])
+    expect(installedBins('/Users/x', 'darwin')).toEqual(['/opt/homebrew/bin', '/usr/local/bin', '/Users/x/.local/bin', '/Users/x/bin'])
   })
 
   it('updates an AppImage itself, and leaves a .deb or .rpm to the package manager', () => {

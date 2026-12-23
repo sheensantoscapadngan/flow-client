@@ -32,7 +32,7 @@ describe('sign-ins that end', () => {
     expect(list.map((x) => [x.tool, x.machine])).toEqual([['gemini', 'This Mac'], ['gemini', 'mini']])
     expect(bannerText(list)).toBe("Gemini's sign-in on This Mac has ended. One more sign-in ends soon too.")
     expect(stopText('gemini', null)).toBe("Gemini's sign-in expired. Sign in again, then Flow carries on.")
-    expect(TERMINAL_SIGN_IN.gemini).toBe('run gemini and sign in with Google')
+    expect(TERMINAL_SIGN_IN.gemini).toBe('gemini')
     expect(words(item('gemini', 'fail')).title).toBe('Gemini account')
   })
 

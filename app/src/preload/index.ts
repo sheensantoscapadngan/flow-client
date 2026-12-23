@@ -24,7 +24,7 @@ import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import type { ReplayStart } from '../shared/replay'
 import type { AppAction, AppLine, AppState } from '../shared/browser'
 import type { TryAsk } from '../shared/tryit'
-import type { RemoteLogin, SetupLine, SetupState, SetupStepId } from '../shared/setup'
+import type { RemoteLogin, SetupLine, SetupRunId, SetupState } from '../shared/setup'
 import type { MachineEntry, Placement, QueuedCard } from '../shared/machines'
 import type { MockReport } from '../shared/mocks'
 import type { Glance, Inbox, InboxPreview } from '../shared/inbox'
@@ -362,7 +362,7 @@ const api = {
       state: (host: string): Promise<Result & { value?: SetupState; login?: RemoteLogin }> => ipcRenderer.invoke('machine-setup-state', host),
       /** Signs in there once with its password and puts Flow's key there; then its checklist. */
       login: (host: string, password: string): Promise<Result & { value?: SetupState; login?: RemoteLogin }> => ipcRenderer.invoke('machine-setup-login', host, password),
-      run: (host: string, step: SetupStepId, input: Record<string, unknown>, onLine: (l: SetupLine) => void): Promise<Result> =>
+      run: (host: string, step: SetupRunId, input: Record<string, unknown>, onLine: (l: SetupLine) => void): Promise<Result> =>
         streamed((id) => ipcRenderer.invoke('machine-setup-run', id, host, step, input), onLine as unknown as (l: StreamLine) => void),
       input: (host: string, step: string, text: string): Promise<boolean> => ipcRenderer.invoke('machine-setup-input', host, step, text),
       stop: (host: string, step: string): Promise<boolean> => ipcRenderer.invoke('machine-setup-stop', host, step),
@@ -374,7 +374,9 @@ const api = {
   setup: {
     state: (fresh?: boolean): Promise<SetupState> => ipcRenderer.invoke('setup-state', fresh),
     auto: (): Promise<boolean> => ipcRenderer.invoke('setup-auto'),
-    run: (step: SetupStepId, input: Record<string, unknown>, onLine: (l: SetupLine) => void): Promise<Result> =>
+    /** Whether the app sets up AI tools here (Settings' AI tools): with demo data too, where it is only acted out. */
+    aiTools: (): Promise<boolean> => ipcRenderer.invoke('setup-ai-tools'),
+    run: (step: SetupRunId, input: Record<string, unknown>, onLine: (l: SetupLine) => void): Promise<Result> =>
       streamed((id) => ipcRenderer.invoke('setup-run', id, step, input), onLine as unknown as (l: StreamLine) => void),
     input: (step: string, text: string): Promise<boolean> => ipcRenderer.invoke('setup-input', step, text),
     stop: (step: string): Promise<boolean> => ipcRenderer.invoke('setup-stop', step),

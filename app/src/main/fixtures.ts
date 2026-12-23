@@ -895,6 +895,11 @@ export class FixtureSource implements DataSource {
     return this.repairDemo.undo(name)
   }
 
+  /** This Mac's AI tool as the demo's setup leaves it (fixtures-setup.ts). */
+  haveTool(tool: ToolId, state: { installed?: boolean; signed_in?: boolean }) {
+    ;(this.demoModels ??= new DemoModels(this.dir)).have(tool, state)
+  }
+
   private demoModels: DemoModels | null = null
   async models(machine: string | null) {
     return (this.demoModels ??= new DemoModels(this.dir)).get(machine)

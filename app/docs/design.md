@@ -5909,10 +5909,10 @@ skills and the chats' prompts).
 
 People use Claude, Codex or Gemini, each with their own models, and want to say which does what. What a step needs
 follows from the kind of work it is, and there are three. So a person picks three things, one field each (the tool and
-the model together), and may change a single step on its own. One table (`lib/flowrunners.py` ROLES) that both the
+the model together) with its effort beside it, and may change a single step on its own. One table (`lib/flowrunners.py` ROLES) that both the
 engine and the app read:
 
-| Group, and its steps | Covers (label prefixes; the longest prefix wins) | Flow's pick |
+| Group, and its steps | Covers (label prefixes; the longest prefix wins) | With nothing chosen |
 |---|---|---|
 | **Does the work** (`default`) | anything not listed | the primary tool, its own default model |
 | Planning and building (`build`) | plan, implement, autofix, finish | the group's |
@@ -6001,14 +6001,15 @@ the person named (`signin_tools`): a third tool installed that nothing reaches (
 Codex) is offered, never required.
 
 **One rule for what runs a step** (`resolve`; the module docstring says it once): what the step is set to, else what its
-group is set to, else Flow's pick (an `agents.stages` prefix, for power users, wins over all three). What was chosen is
-what runs: a choice with no model is the tool's own default.
+group is set to, else what Flow runs it on by itself (an `agents.stages` prefix, for power users, wins over all three).
+What was chosen is what runs: a choice with no model is the tool's own default. The effort is its own choice, by the
+same rule: a step set to a model with no effort takes the effort its group is set to, where its tool has that one.
 - **Checks the work, unset,** is the first of Codex, Gemini CLI, Claude Code that is used and isn't the building one's
   tool, else that same tool (a second tool catches what the one that built it misses).
 - **The second look** is always another model than the one that checks the code: its own setting, else another tool set
   up here (Claude, Codex, Gemini), since one provider's models share their blind spots; with one tool, another of its
   models by its moving name (`second_models`: Claude's Fable, or Opus where Fable already checks). Set to what already
-  checks, it isn't another look, so Flow's pick runs. A tool that names no other model (Codex, Gemini CLI alone) has
+  checks, it isn't another look, so what Flow would run by itself does. A tool that names no other model (Codex, Gemini CLI alone) has
   nothing to run it: its row and Settings' lane list say "Needs a second AI tool", with Set up under the presets
   (section 34); and a review lists those lanes as not run, with why (the stage's `skipped_code` "second_tool"), in its
   progress and in the terminal. Such a lane is owed nothing until another model is set up, then runs at the next review.
@@ -6045,7 +6046,13 @@ it can, else Claude, and says so once per step: in the terminal, and as a `notic
 provider-neutral, "One step ran on another of your tools", the tools named only in its `detail`), which the app no
 longer shows since the card has no Activity tab (section 19). Today that is the interactive planning and test sessions in Terminal (only Claude holds one
 Flow can return to). A conversation stays on the tool it started on (`agent-sessions.json` in the task folder), so
-moving the work to another tool never breaks a resume.
+moving the work to another tool never breaks a resume. Once that tool is gone from the machine, the conversation
+starts again on the one its step runs on now, told what was said and decided so far (`carry_over`, `told_before`;
+`tool_gone_test`), and a step does the same. A session in a terminal needs Claude Code (`terminal_tool`): without it
+Flow says so before anything is saved, with what runs the same step in the app.
+
+**One tool is enough.** Whatever the one tool is, a whole build and a whole review run on it, and nothing reaches for
+another (`one_tool_test` runs both with each tool as the only one on PATH, and fails on any run of another).
 
 **Setup asks first.** On every machine, This Mac and any linked server alike, the checklist's first step after the
 system's own is *AI tools: Which AI tools do you use?* (Claude Code, Codex, Gemini CLI), pre-checked with the ones
@@ -6060,24 +6067,45 @@ builds and checks every plan and change" with Codex alone; a tool nothing reache
 ("Codex works with your OpenAI account"), never a claim about a mix the person didn't choose. Developer tools and the
 sign-ins wait for the answer; only
 the chosen tools' installs and sign-ins are required, the other tools' steps are not listed, and doctor never fails
-for a tool not in use (installed but unused shows as fine; its sign-in, at most a warning). Gemini signs in inside its
-own session, so its step says how (run `gemini` in Terminal, Sign in with Google) and Check again; the app runs no
-sign-in command for it. Its sign-in is read from `~/.gemini` (or GEMINI_API_KEY) and from what its runs print; the
-boards' sign-in banner and a card's stop cover all three tools.
+for a tool not in use (installed but unused shows as fine; its sign-in, at most a warning). The boards' sign-in banner
+and a card's stop cover all three tools.
 
-**Models in Settings.** The AI tools on This Mac (set up, not signed in, not installed; used or not), then the three
-groups, one field each, always saying what runs ("Claude Code · Opus"; the tool alone where the model is its own
-choice). The field opens one list (`components/Picker.tsx`): each tool's models by
-name, what a moving name stands for today under it, and a tick on what runs, set or not. Nothing there is called Flow's
-pick: picking what a row runs on by itself is what puts it back (`patchFor`), so what looks the same is the same.
-Typing narrows the list, and a name no tool offers can be tried on each tool set up here. A tool that isn't set up says
-so there, with Set up.
+**Signing in to Gemini.** Gemini CLI has no sign-in command, so `lib/flowsignin.py` is one, run here and over SSH
+alike: `gemini status`, `gemini key` and `gemini google [project]`. A personal Google account can't use Gemini CLI since
+June 2026, so its step asks first (`GeminiKey`, views/Setup.tsx): an **API key**, asked of Google before it is kept and
+refused in plain words when it isn't one (kept in Gemini's own place for it, readable by the person alone; given on
+stdin, so it is on no command line and in no log), with a link to where Google gives one; or **a company's Google
+account**, with its Google Cloud project where it has one, which opens Google's page and takes the code it shows. A
+wrong code opens a new page and says so. The sign-in is read from the method Gemini would use and whether that method's
+credential is there, and from what its runs print.
+
+**Installing needs no administrator.** `scripts/setup-machine.sh` installs Codex and Gemini CLI with npm, into
+`~/.local` where npm's own folder isn't the person's to write; Gemini needs Node 20, and an older one is said before
+anything is installed. A tool installed while the app is open is found at once, with no restart.
+
+**AI tools in Settings** (`components/AiTools.tsx`). One row for each tool Flow can work with, there or not, and what
+is going on underneath in words: "Flow runs these on this Mac, with your own accounts. One is enough. With two or
+more, one checks what another built." A row says what the tool does now, in the Models section's names ("Does the
+work · Small jobs"), or what it needs, with one button that gets it ready right there: installed, signed in to, then
+used (`ai-setup.ts`). Ticking one that isn't ready does the same. It goes on while another page shows, and Cancel stops it.
+What Flow uses stays as it is until the tool is ready, so no step lands on a tool that can't run it yet; then it joins
+the ones used. Unticking one moves its steps to the tools still used (`withoutTool`); the last one stays.
+
+**Models in Settings.** The three groups, one field each, always saying what runs ("Claude Code · Opus"; a tool with no
+model named is its own choice, "Codex (default)"), and the effort beside it. The field opens one list
+(`components/Picker.tsx`): each tool's models by name, what a moving name stands for today under it, and a tick on what
+runs, set or not. Nothing there is called Flow's pick: picking what a row runs on by itself is what puts it back
+(`patchFor`), so what looks the same is the same. Typing narrows the list, and a name no tool offers can be tried on
+each tool set up here. A tool that isn't set up says so there, with Set up.
+
+**Effort** reads "Auto effort · high" while nobody set it, with what auto is today: the group's, or the one Flow has for
+that step (none is passed where Flow has none, so the tool uses its own). It lists what the tool takes, and is empty
+for one that takes none (Gemini CLI). Setting it leaves the model as it is, and the other way round.
 
 *Change a single step*, closed until asked for, lists every step under its group with its own field and its effort. A
 step that follows its group is quiet, and says what it runs on; one set on its own shows so, with "Same as Checks the
-work" beside its name (and first in its list) to put it back, and the closed line counts them ("1 set on its own"). Its effort reads "Auto ·
-medium" while it is Flow's or the group's. A group's effort shows by its name there once the group is set. Efforts are
-only here: the three fields are the choice, and an effort is a detail of it. Only the second look can be Off.
+work" beside its name (and first in its list) to put it back, and the closed line counts them ("1 set on its own").
+Only the second look can be Off.
 
 Each change shows at once, with the steps that follow it (`withChoices`), and is saved behind it, one after the other;
 one that wasn't saved goes back, with why under its row. It then goes to every other machine (section 34). Under a row,
@@ -6089,9 +6117,16 @@ Settings. Provider and model names appear on these sections only; everywhere els
 **What the other tools can't do yet.** Codex: no Flow guard hook (its workspace sandbox keeps writes to the change's
 folders, the task folder and the repository's git folder; network on), no Terminal session Flow can come back to, no
 Claude in Chrome; its `exec --json` events were checked against a stand-in that speaks the documented format, not a
-live run. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`), no fork (a fork continues the session itself), no
-effort setting, no Terminal session; `--resume`, the MCP settings file (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`) and its
-stream-json events were checked only against the stand-in.
+live run. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`), no fork (a fork continues the
+session itself), no effort setting, no Terminal session.
+
+**How Flow runs Gemini** (`Gemini.job`, `run_gemini`). It has no flags for MCP servers, a folder it doesn't trust, or
+its last message in a file, so Flow starts it through a small process of its own that does those. The settings of one
+run (the person's own, with Flow's servers added, and what changes files off for a read-only run) go in a home folder
+made for that run (`GEMINI_CLI_HOME`), never in the person's. On someone else's code it starts in an empty folder of
+Flow's and is given the code as a folder to read, because Gemini takes settings, hooks, MCP servers and `.env` from the
+folder it starts in. Its commands, resume, read-only runs, stop and both sign-ins were checked with the published
+package against a stand-in for Google's side, not with a Google account.
 
 Code: `lib/flowrunners.py` (groups and steps, resolution, adapters, the Models view), `lib/flowmodels.py` (what the tools offer,
 the check, what ran, a refused model), `bin/flow` (`start_agent`, `choose_runner`, `note_fallback`, `note_models`,
@@ -6102,7 +6137,9 @@ the check, what ran, a refused model), `bin/flow` (`start_agent`, `choose_runner
 (the engine's own answer). Tests: `tests/runners_test.py`, `tests/models_test.py`, `tests/run.py agents_test` and
 `model_stop_test`, `lanes_run_test` (the second look with no other model, one tool, two, and off), `tests/lanes_test.py` (`runs_on`),
 `app/tests/unit/models.test.ts`, `progress.test.ts` (a lane not run),
-`setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png), `setup.spec.mts` (the AI tools step).
+`setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png, ai-tools-*.png), `setup.spec.mts` (the AI
+tools step), `setup-gemini.spec.mts`, and `app/tests/live/ai-tools-live.spec.mts`: the built app with the real engine
+and setup script, from no tool to three set up in Settings, and what each pick puts on the tool's command line.
 
 ## 34. Settings, and review lanes
 
@@ -6165,7 +6202,7 @@ presets for the lanes the choice runs there, with the section's one Set up ("Bug
 a review skips it until one is set up · Set up Claude Code"; with more, "… and 1 more lane need …"; `shared/lanes.ts`
 `onSecondLook`, `skippedHere`): a person with only Codex on Standard sees that a lane of it won't run here without
 opening anything, and with the lanes open there is still one Set up, not one per lane. A choice that runs none there
-(Quick) says nothing. Set up adds the tool to This Mac's and opens its setup.
+(Quick) says nothing. Set up gets the tool ready in the AI tools section (section 33).
 
 **When it applies.** From the next review on, and never to one already done: a review card keeps the lanes it ran
 (`selected`), a build the ones its first review ran (`lanes`; one reviewed before lanes existed ran every built-in

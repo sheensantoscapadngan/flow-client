@@ -1,6 +1,6 @@
-// Models (design.md section 33): which AI runs what. On Settings, the whole choice in three fields, one per kind of work
-// from the engine's own table (shared/models.ts): Does the work, Checks the work, Small jobs, each one field for the
-// tool and the model together. A choice reaches its own kind of work and nothing else. "Change a single step", closed
+// Models (design.md section 33): which AI runs what. On Settings, under the AI tools Flow works with there (AiTools.tsx),
+// the whole choice in three rows, one per kind of work from the engine's own table (shared/models.ts): Does the work, Checks the work, Small jobs, each one field for the
+// tool and the model together, with its effort beside it. A choice reaches its own kind of work and nothing else. "Change a single step", closed
 // until asked for, lists every step under its kind, with its effort, for the one that should run on something else
 // (the plan review on Fable); there the second look can be off too. Each change shows at once, is saved on This Mac,
 // and Settings gives every other machine the same. The models to pick come from the tools themselves (the engine asks
@@ -9,14 +9,16 @@
 // its tools, and what is set to one it doesn't have yet, with Set up.
 import { Check } from 'lucide-react'
 import { useCallback, useRef, useState } from 'react'
-import { checkLine, chosenBy, modelGroups, modelOptions, modelRow, patchFor, setOnTheirOwn, toolLine, withChoices, withEffort,
+import { checkLine, chosenBy, modelGroups, modelOptions, modelRow, patchFor, setOnTheirOwn, toolLine, withChoices, withEffort, withoutTool, withTools,
   type ModelCheck, type ModelChoice, type ModelRow, type ModelSpec, type ModelsPatch, type ModelsView, type SwitchModelAct, type ToolId } from '../../../shared/models'
+import { setUpTool } from '../ai-setup'
 import { flow } from '../api'
 import { useResource } from '../resource'
 import { models, settingKey } from '../settings-data'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { Select } from '../ui/select'
+import { AiToolsSection, useSetsUpTools } from './AiTools'
 import { DisclosureRow, PANEL, Section, StatusMark } from './MachinePage'
 import { Picker } from './Picker'
 
@@ -30,10 +32,11 @@ export async function switchModel(machine: string | null, act: SwitchModelAct, t
   return r.ok
 }
 
-/** The Models section. `machine`: null for This Mac. `onSetUp`: open that machine's setup, where a tool it doesn't
- * have yet is installed and signed in to; left out where the app can't set it up (demo data). `onSaved`: each saved
- * choice, for Settings to give the other machines. `toolsOnly`: a machine's page, which only shows its tools and the
- * steps set to one it doesn't have, and sends choosing to Settings (`onSettings`). */
+/** AI tools and Models, on Settings: which tools Flow works with on This Mac, and which of them does what. `onSaved`:
+ * each saved choice, for Settings to give the other machines. `toolsOnly`: a machine's page, which only shows its tools
+ * and the steps set to one it doesn't have, and sends choosing to Settings (`onSettings`); there `onSetUp` opens that
+ * machine's setup, where a tool it doesn't have yet is installed and signed in to (left out with demo data). `machine`:
+ * null for This Mac. */
 export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onSettings }: {
   machine: string | null; where: string; onSetUp?: () => void; onSaved?: (view: ModelsView) => void
   toolsOnly?: boolean; onSettings?: () => void
@@ -43,26 +46,32 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
   const read = useResource(models, key, { every: null, arg: undefined, fresh: true })
   const saved = read.value ?? null
   const error = saved ? null : read.error
-  const [rowError, setRowError] = useState<{ id: string; text: string } | null>(null)
+  const [rowError, setRowError] = useState<{ id: string; text: string; tool?: ToolId } | null>(null)
   const [open, setOpen] = useState(false)
   // Each choice shows at once, laid over what was last read, and is saved behind it: one after the other, so a second
   // one never undoes the first.
   const [choices, setChoices] = useState<Record<string, ModelChoice>>({})
+  const [tools, setTools] = useState<ToolId[] | null>(null)
   const latest = useRef<Record<string, number>>({})
+  const toolsTurn = useRef(0)
   const queue = useRef<Promise<unknown>>(Promise.resolve())
-  const view = saved && withChoices(saved, choices)
+  const view = saved && withTools(withChoices(saved, choices), tools)
+  const canSetUp = useSetsUpTools()
 
-  const save = useCallback((id: string, patch: ModelsPatch): Promise<boolean> => {
+  const save = useCallback((id: string, patch: ModelsPatch, tool?: ToolId): Promise<boolean> => {
     const mine = latest.current[id] = (latest.current[id] ?? 0) + 1
     setRowError(null)
     if (patch.roles) setChoices((c) => ({ ...c, ...patch.roles }))
+    if (patch.tools) setTools(patch.tools)
+    const turn = patch.tools ? (toolsTurn.current += 1) : 0
     const done = queue.current.then(async () => {
       const r = await flow().setModels(machine, patch)
       if (r.ok && r.value) {
         models.seed(key, r.value, { own: true })
         onSaved?.(r.value)
-      } else if (mine === latest.current[id]) setRowError({ id, text: r.error ?? 'That was not saved.' })
-      if (mine === latest.current[id]) setChoices(({ [id]: _, ...rest }) => rest)
+      } else if (mine === latest.current[id]) setRowError({ id, text: r.error ?? 'That was not saved.', tool })
+      if (mine === latest.current[id]) setChoices((c) => Object.fromEntries(Object.entries(c).filter(([k]) => k !== id && !(id === TOOLS && patch.roles && k in patch.roles))))
+      if (turn && turn === toolsTurn.current) setTools(null)
       return r.ok
     })
     queue.current = done.catch(() => false)
@@ -87,7 +96,7 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
     )
   }
   if (!view) return null
-  const setUp = async (tool: ToolId) => {
+  const setUpThere = async (tool: ToolId) => {
     // The tool joins the ones used here, so that machine's setup asks for it; then its setup opens.
     if (!view.used.includes(tool) && !(await save(`setup-${tool}`, { tools: [...view.used, tool] }))) return
     onSetUp?.()
@@ -109,7 +118,7 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
               {onSetUp && (
                 <>
                   <span aria-hidden className="text-faint">·</span>
-                  <Button variant="link" className="h-auto p-0 text-[13px]" onClick={() => void setUp(r.notSetUp!)} data-testid="models-set-up">Set up</Button>
+                  <Button variant="link" className="h-auto p-0 text-[13px]" onClick={() => void setUpThere(r.notSetUp!)} data-testid="models-set-up">Set up</Button>
                 </>
               )}
             </li>
@@ -123,13 +132,19 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
   const item = (row: ModelRow, step: boolean) => (
     <ModelItem key={row.id} row={row} step={step} view={view} where={where} error={rowError?.id === row.id ? rowError.text : null}
       onChange={(choice) => void save(row.id, patchFor(view, row.id, choice, Object.keys(choices).every((id) => id === row.id)))} onCheck={check}
-      onSetUp={onSetUp ? (tool) => void setUp(tool) : undefined} />
+      onSetUp={canSetUp ? setUpTool : undefined} />
   )
+  const use = (tool: ToolId, on: boolean) => {
+    const patch = on ? { tools: [...view.used, tool] } : withoutTool(view, tool)
+    if (!patch) return setRowError({ id: TOOLS, tool, text: 'Flow needs at least one AI tool. Tick another one first.' })
+    void save(TOOLS, patch, tool)
+  }
   return (
+    <>
+    <AiToolsSection view={view} onUse={use} error={rowError?.tool ? { tool: rowError.tool, text: rowError.text } : null} />
     <Section title="Models" testid="models"
       aside={<span className="min-w-0 truncate text-[12px] text-muted">Which AI does what</span>}>
       <ul className={PANEL}>
-        <ToolsItem view={view} />
         {groups.map((g) => item(g.row, false))}
         {steps && <DisclosureRow open={open} onToggle={() => setOpen(!open)} label="Change a single step" detail={setOnTheirOwn(groups)} testid="models-steps" />}
         {steps && open && groups.map((g) => (
@@ -142,8 +157,12 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
         ))}
       </ul>
     </Section>
+    </>
   )
 }
+
+/** The key the choice of tools is saved under, beside each group's and step's own. */
+const TOOLS = 'tools'
 
 /** The AI tools there: set up, not signed in or not installed, and which aren't used. */
 function ToolsItem({ view }: { view: ModelsView }) {
@@ -162,7 +181,7 @@ function ToolsItem({ view }: { view: ModelsView }) {
   )
 }
 
-/** One group (its field is the tool and the model), or one step in the fold (with its effort beside it). */
+/** One group, or one step in the fold: its field for the tool and the model, and its effort beside it. */
 function ModelItem({ row, step, view, where, error, onChange, onCheck, onSetUp }: {
   row: ModelRow; step: boolean; view: ModelsView; where: string; error: string | null
   onChange: (choice: ModelChoice) => void; onCheck: (tool: ToolId, model: string) => Promise<ModelCheck | null>
