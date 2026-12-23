@@ -189,7 +189,8 @@ clean up; only what is going up to GitHub finishes first.
 - `flow done [task] [--force] [--json]`: stops what runs on a finished card, then cleans up after it. When something
   will not stop, nothing is removed and it says so. It keeps the record, tears the app's
   stack down (`flow stack teardown`), removes test files, then removes each worktree Flow made and its branch.
-  Uncommitted or unpushed work keeps its worktree unless `--force` is given. It is safe to run again, and it
+  Uncommitted or unpushed work keeps its worktree unless `--force` is given. A worktree another card still uses
+  always stays, with its branch and stack, until the last card that uses it is done. It is safe to run again, and it
   carries on after a crash. Flow runs it by itself once every PR of the card is merged; a PR closed without merging
   leaves the card as it is until you mark it done.
 - `flow replay [task] <ID>`: plays one browser test of the card again in Flow's browser, live, from the recording the
@@ -240,7 +241,8 @@ clean up; only what is going up to GitHub finishes first.
 - `flow delete [task] [--check] [--force] [--yes] [--json]`: deletes a card from this machine at any stage. It tears
   the app's stack down, removes each worktree Flow made and its local branch, takes the card's record out of the
   repository's store, and removes its task folder with its chats. Nothing on GitHub changes: no PR is closed and no
-  remote branch is deleted. Uncommitted or unpushed work refuses it unless `--force` is given. `--check` only says what
+  remote branch is deleted. Uncommitted or unpushed work refuses it unless `--force` is given. A worktree another card
+  still uses stays, with its branch and stack. `--check` only says what
   would go and what would be lost. It asks first, or takes `--yes`, and stops whatever flow command runs for the card before it deletes it.
 - `flow decide <key> <decision>`: records a decision on one finding without a session. On your own change
   `fix`, `drop`, `note`, or `defer` (a point in `discuss-notes.md`; a `fix` stays pending until `flow discuss`
