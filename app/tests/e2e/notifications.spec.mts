@@ -157,7 +157,8 @@ test("Settings' Notifications: on by default, kinds behind a row, a test, what i
   await box.getByTestId('notices-sound').uncheck()
   await shot('kinds')
   await expect.poll(() => (JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')) as { notices?: unknown }).notices)
-    .toEqual({ on: true, sound: false, cards: true, prs: false, chats: true })
+    // One got through, so macOS's own question is known to be answered.
+    .toEqual({ on: true, sound: false, cards: true, prs: false, chats: true, ...(process.platform === 'darwin' && { macAnswered: true }) })
 
   // macOS refuses the next one: said here and in the bar at the top, with the way to its settings, until one gets
   // through. (Linux never says it refused one.)
