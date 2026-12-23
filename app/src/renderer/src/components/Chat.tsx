@@ -508,6 +508,7 @@ export function Chat({
   bare,
   closed,
   aboveComposer,
+  atEnd,
   compact,
   flush,
   autoFocus,
@@ -537,6 +538,9 @@ export function Chat({
   closed?: string
   /** Pinned just above the box (a thread's decision buttons). */
   aboveComposer?: ReactNode
+  /** The transcript's last word, after its last reply and scrolling with it (a change to say yes to): however tall, the
+   * reply above it is a scroll away and the box below it always shows. */
+  atEnd?: ReactNode
   /** Until something is said, only the box, the suggested questions over it: no empty transcript holding space (a
    * finding's thread). The box always shows, so the first thing said can be typed; a suggestion is a shortcut. */
   compact?: boolean
@@ -734,6 +738,7 @@ export function Chat({
             )
           })}
           {snap.error && <p className="m-0 text-[12px] text-failed" data-testid="chat-error">{snap.error}</p>}
+          {atEnd}
         </ConversationContent>
         </div>
 

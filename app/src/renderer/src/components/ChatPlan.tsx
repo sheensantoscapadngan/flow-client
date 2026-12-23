@@ -30,16 +30,17 @@ const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms))
 /**
  * Opens the approved plan to change it (`flow plan --reopen`), waits until the card says so, then sends the plan's
  * conversation the person's words, or, from Change the plan, that they want to change it: Claude speaks first, with
- * what the plan does now and what should change (lib/flowreplan.py). Answers an error in plain words, or null.
+ * what the plan does now and what should change (lib/flowreplan.py). `send: false` only opens it: the caller has its
+ * own message (renderer/src/changeThis.ts). Answers an error in plain words, or null.
  */
-export async function reopenPlan(task: string, message?: string | null): Promise<string | null> {
+export async function reopenPlan(task: string, message?: string | null, { send = true }: { send?: boolean } = {}): Promise<string | null> {
   const r = await ask(task, 'start.reopen-plan', {})
   if (!r.ok) return couldnt('reopen the plan', r.error)
   // The action runs on its own; the plan's conversation takes turns once the card says the plan is open.
   for (let waited = 0; waited < 20_000; waited += 300) {
     const s = await flow().task(task).catch(() => null)
     if (s?.replan?.open) {
-      void sendTurn(task, 'plan', message?.trim() || REPLAN_OPENING)
+      if (send) void sendTurn(task, 'plan', message?.trim() || REPLAN_OPENING)
       return null
     }
     await sleep(300)

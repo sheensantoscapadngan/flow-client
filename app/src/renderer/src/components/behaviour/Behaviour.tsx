@@ -22,7 +22,8 @@ import { couldnt } from '../../../../shared/errors'
 import { reviewReading } from '../../../../shared/stages'
 import { behaviourShows, pageOf } from '../../../../shared/page'
 import { docWriting } from '../../../../shared/built'
-import { cardRecord, passageKey, passagePreface, type CardRecord } from '../../../../shared/record'
+import { cardLines, threadKey } from '../../../../shared/changethis'
+import { cardRecord, passagePreface, type CardRecord } from '../../../../shared/record'
 import { testsSeen } from '../../../../shared/tests'
 import { AUTHOR_OPEN_KEY, authorWords, readAuthorOpen, storeAuthorOpen, toPrDetails } from '../../../../shared/github'
 import type { TaskStatus } from '../../../../shared/types'
@@ -32,6 +33,8 @@ import { walkthrough } from '../../resources'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
+import { useChangeTurns } from '../../changeThis'
+import { useCardEngine } from '../Machines'
 import { usePublished } from '../record/store'
 import { ProofProvider, ProofRunTests, type ProofSetup } from '../record/Evidence'
 import { BehaviourProvider, type AskKind, type BehaviourCtx, type Quote } from './context'
@@ -155,10 +158,11 @@ export function Shell({ task, kind, session, w, seen, openChapter, ended = false
   // comment on a review still drafts in the slide-over.
   const inline = useInlineAsk()
   const ask = useCallback((q: Quote, k: AskKind = 'ask') => {
-    const from = document.activeElement
-    if (inline && k !== 'comment' && from && root.current?.contains(from)) {
-      const key = k === 'discuss' && q.item ? q.item : q.thread ?? (q.about ? passageKey(`behaviour ${q.about.id}`, '') : passageKey(q.where, q.text))
-      return inline.open(from, { key, task, quote: q, preface: key.startsWith('ask:') ? passagePreface(q.where, q.text) : undefined })
+    const at = document.activeElement
+    const from = root.current?.contains(at) ? at : k === 'change' ? root.current : null
+    if (inline && k !== 'comment' && from) {
+      const key = k === 'discuss' && q.item ? q.item : threadKey(q)
+      return inline.open(from, { key, task, quote: q, preface: key.startsWith('ask:') ? passagePreface(q.where, q.text) : undefined, change: k === 'change' })
     }
     setCode(null)
     setAsking({ q, kind: k })
@@ -168,20 +172,27 @@ export function Shell({ task, kind, session, w, seen, openChapter, ended = false
   const open = pub?.open
   // "Details by area" is How it's built's: a link to a chapter opens it there (DetailsByArea.tsx).
   const toChapter = useCallback((id: string) => (askChapter(task, id), open?.('built')), [task, open])
+  // Change, beside every Ask on the person's own change, and what becomes of each: worked out once for the whole view.
+  const engine = useCardEngine(task)
+  const change = kind === 'build' && !ended && Boolean(inline) && engine.has('changeThis')
+  const s = pub?.s
+  const turnOf = useChangeTurns(task, s)
+  const changes = useMemo(() => (kind === 'build' ? cardLines(s, record ?? pub?.record, turnOf) : null), [kind, s, record, pub?.record, turnOf])
   const ctx: BehaviourCtx = useMemo(() => ({
-    task, kind, w, seen,
+    task, kind, w, seen, change, changes,
     openRef: (r) => (setAsking(null), setCode(r)),
     ask,
     zoom: (src, caption, items) => setZoomed({ ...(items?.find((m) => m.src === src) ?? { src, caption }), items }),
     openChapter: openChapter ?? toChapter,
     keys,
     ended
-  }), [task, kind, w, seen, ask, openChapter, toChapter, keys, ended])
+  }), [task, kind, w, seen, change, changes, ask, openChapter, toChapter, keys, ended])
 
   return (
     <BehaviourProvider value={ctx}>
-      {/* Room on the right of each row for its ask buttons (Askable): one on a build card, two on a review. */}
-      <div ref={root} className={cn('behaviour relative', kind === 'review' ? '[--ask-gutter:9.5rem]' : '[--ask-gutter:4.25rem]')} data-testid={testid}>
+      {/* Room on the right of each row for its buttons (Askable): Ask and Change on a build card, Ask and Raise on a
+          review, Ask alone on a finished one. */}
+      <div ref={root} className={cn('behaviour relative', kind === 'review' || change ? '[--ask-gutter:9.5rem]' : '[--ask-gutter:4.25rem]')} data-testid={testid}>
         {children}
         {!inline && <SelectionAsk root={root} kind={kind} onAsk={ask} />}
       </div>

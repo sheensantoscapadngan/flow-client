@@ -1,7 +1,7 @@
 // A diagram up close (design.md section 17, "A diagram up close"): the drawing full size over the page, to zoom (a
 // pinch, ⌘ or ctrl with the wheel, + and −, 0 to fit) and move (drag, scroll, the arrow keys); the part under the
 // pointer lights up (a message, an arrow, a box), and a click on it asks about exactly that part (on a review, the
-// highlight's bar at the part: Ask, or Raise as finding). It covers the page, never the top bar above it, so the
+// highlight's bar at the part: Ask, or Raise as finding; on the person's own change, Ask or Change). It covers the page, never the top bar above it, so the
 // top bar's buttons stay in reach. Esc closes it; an Ask panel opened from it sits over it, and Esc minimizes that first.
 import { Minus, Plus, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
@@ -43,7 +43,7 @@ function usePageArea(from: RefObject<HTMLElement | null>): DOMRect {
   return el()?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight)
 }
 
-export function DiagramView({ svg, title, where, from, onAsk, onRaise, onClose }: {
+export function DiagramView({ svg, title, where, from, onAsk, onChange, onRaise, onClose }: {
   /** The drawing, as the page drew it (in the app's theme). */
   svg: string
   /** What kind of diagram it is ("Sequence diagram"). */
@@ -54,7 +54,9 @@ export function DiagramView({ svg, title, where, from, onAsk, onRaise, onClose }
   from: RefObject<HTMLElement | null>
   /** A part was asked about: the panel beside `at`. */
   onAsk: (part: Part<Element>, at: Element) => void
-  /** On a review: a part was raised as a finding. With it, a click on a part offers both, as a highlight does. */
+  /** On the person's own change: a part is to be changed. With it, a click on a part offers both, as a highlight does. */
+  onChange?: (part: Part<Element>, at: Element) => void
+  /** On a review: a part was raised as a finding, offered the same way. */
   onRaise?: (part: Part<Element>) => void
   onClose: () => void
 }) {
@@ -214,19 +216,20 @@ export function DiagramView({ svg, title, where, from, onAsk, onRaise, onClose }
     mark(d.part, 'data-picked')
     // The panel sits beside the part's topmost piece (a message's words, a participant's top box).
     const at = [...d.part.els].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0]
-    if (!onRaise) return onAsk(d.part, at)
-    // On a review, the highlight's bar at the part: over it, or under it when the view's header is in the way.
+    if (!onRaise && !onChange) return onAsk(d.part, at)
+    // The highlight's bar at the part: over it, or under it when the view's header is in the way.
     const box = dialog.current!.getBoundingClientRect()
     setPicked({ part: d.part, at, bar: barAt(d.part.els.map((el) => el.getBoundingClientRect()), box, HEAD) })
   }
   const ask = () => picked && (setPicked(null), onAsk(picked.part, picked.at))
+  const change = () => picked && onChange && (setPicked(null), onChange(picked.part, picked.at))
   const raise = () => picked && onRaise && (setPicked(null), onRaise(picked.part))
   // `a` asks about the part whose bar is showing, as it asks about a highlight.
   const chosen = useRef<(() => void) | null>(null)
   chosen.current = picked ? ask : null
 
   const percent = `${Math.round(view.scale * 100)}%`
-  const verb = onRaise ? 'ask about or raise' : 'ask about'
+  const verb = onRaise ? 'ask about or raise' : onChange ? 'ask about or change' : 'ask about'
   return createPortal(
     // Over the page, under the Ask panel and the sheets (z-30); the top bar above the page stays in reach.
     <div className="fixed z-[29] flex bg-[var(--overlay)] p-6 [animation:fade-in_140ms_ease-out]" data-testid="diagram-backdrop"
@@ -261,7 +264,7 @@ export function DiagramView({ svg, title, where, from, onAsk, onRaise, onClose }
           </div>
         </div>
         {/* Outside the canvas, which takes the pointer for a drag, so its buttons get their clicks. */}
-        {picked && <AskToolbar at={picked.bar} below={picked.bar.below} onAsk={ask} onRaise={raise} />}
+        {picked && <AskToolbar at={picked.bar} below={picked.bar.below} onAsk={ask} onChange={onChange && change} onRaise={onRaise && raise} />}
       </div>
     </div>,
     document.body

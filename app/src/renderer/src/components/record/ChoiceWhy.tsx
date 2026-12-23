@@ -1,7 +1,8 @@
 // A choice where it applies (design.md section 19, 0.5.1): on a Behaviour row's pane and beside the code it shaped,
-// who chose it, what and why, with whether it is followed and Ask. A decision the running app breaks leads a broken
+// who chose it, what and why, with whether it is followed, and Ask and Change. A decision the running app breaks leads a broken
 // row's list, worded "Goes against: …": the one place that failure is said. Everything comes from the record already
 // in hand, so it shows at once.
+import type { ReactNode } from 'react'
 import { displayText } from '../../../../shared/display'
 import { followedOf, whoLabel, type CardRecord, type RecDecision } from '../../../../shared/record'
 import { outcomeOf, rowReason } from '../../../../shared/decided'
@@ -9,12 +10,15 @@ import { cn } from '../../ui/cn'
 import { FollowedChip } from './Followed'
 
 /** One choice: "Goes against: <chosen>" on a broken row, else what was asked and chosen; then who chose it and why. */
-export function ChoiceWhy({ d, record, against = false, onAsk, className }: {
+export function ChoiceWhy({ d, record, against = false, onAsk, onChange, changes, className }: {
   d: RecDecision
   record: Pick<CardRecord, 'evidence'>
   /** What the row saw goes against it. */
   against?: boolean
   onAsk?: () => void
+  /** On the person's own change, wherever Ask is (design.md section 49), and what becomes of one asked here. */
+  onChange?: () => void
+  changes?: ReactNode
   className?: string
 }) {
   const f = followedOf(record, d)
@@ -44,7 +48,15 @@ export function ChoiceWhy({ d, record, against = false, onAsk, className }: {
               className="cursor-pointer rounded-sm font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">Ask</button>
           </>
         )}
+        {onChange && (
+          <>
+            {' · '}
+            <button type="button" onClick={onChange} data-testid="choice-change"
+              className="cursor-pointer rounded-sm font-medium text-text underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">Change</button>
+          </>
+        )}
       </div>
+      {changes}
     </div>
   )
 }

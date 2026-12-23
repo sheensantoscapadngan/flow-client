@@ -74,10 +74,10 @@ test('a built change: Plan, Changes, Change what’s built and Open the PR now a
   await expect(prNow).toHaveText('Open the PR now')
   await expect(prNow).toHaveAttribute('title', /still running/)
 
-  // Change what's built, beside the tabs: one click opens it over the chat's box.
+  // Change what's built, beside the tabs: one click opens it under them, on the tab the person is on.
   await page.getByTestId('change-what-open').click()
   await expect(page.getByTestId('change-what')).toHaveAttribute('data-state', 'asking')
-  await expect(page.getByTestId('tab-conversation')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('tab-behaviour')).toHaveAttribute('aria-current', 'page')
   await page.getByTestId('change-what-cancel').click()
   await expect(page.getByTestId('change-what')).toHaveCount(0)
 

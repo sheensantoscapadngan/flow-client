@@ -101,12 +101,15 @@ export const Mermaid = memo(function Mermaid({ code, where, className }: { code:
   // A part clicked in the full-size view is asked about as though its words were highlighted on the page and Ask
   // pressed, quoted with which diagram it is from; the view stays open under the panel. Where the page has no panel
   // of its own, the view closes for the page's slide-over.
-  const ask = useCallback((p: Part<Element>, at: Element) => {
+  const about = useCallback((p: Part<Element>, at: Element, change: boolean) => {
     const from = diagramWhere(kind, where)
-    if (host.current && inline?.askAbout(host.current, p.label, { where: from, at, source: `From ${from}` })) return
+    if (host.current && inline?.askAbout(host.current, p.label, { where: from, at, source: `From ${from}`, change })) return
     setFull(false)
-    view?.ask({ text: p.label, where: from })
+    view?.ask({ text: p.label, where: from }, change ? 'change' : 'ask')
   }, [kind, where, inline, view])
+  const ask = useCallback((p: Part<Element>, at: Element) => about(p, at, false), [about])
+  // On the person's own change, a part can be changed too, in the same conversation.
+  const change = inline?.change ? (p: Part<Element>, at: Element) => about(p, at, true) : undefined
   // On a review, a part can also be raised as a finding, in the sheet a highlight's Raise as finding opens (the card's,
   // else the view's); the full-size view stays open under it.
   const toSheet = inline?.raise ?? (view?.kind === 'review' ? (q: Quote) => view.ask(q, 'comment') : undefined)
@@ -154,7 +157,7 @@ export const Mermaid = memo(function Mermaid({ code, where, className }: { code:
           <Maximize2 aria-hidden />Expand
         </button>
       )}
-      {full && svg && <DiagramView svg={svg} title={title} where={placeName(where) || undefined} from={host} onAsk={ask} onRaise={raise} onClose={() => setFull(false)} />}
+      {full && svg && <DiagramView svg={svg} title={title} where={placeName(where) || undefined} from={host} onAsk={ask} onChange={change} onRaise={raise} onClose={() => setFull(false)} />}
     </div>
   )
 })

@@ -594,12 +594,10 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // again is offered.
   const changeable = !ended && canChangeWhatItDoes(s)
   const changing = changeable && engine.has('changeWhatItDoes')
-  // On Decisions it opens at the tab's foot, where its button is; anywhere else over the box of a chat that can take it.
+  // It opens where the person is: under the tabs on Behavior and How it's built, at the foot on Decisions, over the box
+  // of a chat that can take it on Chat.
   const openChange = (text = '') => {
-    if (tab !== 'decisions') {
-      pick('conversation')
-      if (chats.entry?.readOnly) chats.pick(chats.open[0]?.id ?? DRAFT_CHAT)
-    }
+    if (chat && chats.entry?.readOnly) chats.pick(chats.open[0]?.id ?? DRAFT_CHAT)
     setChangeWhat({ text })
   }
   const replanFromScratch = () => {
@@ -849,7 +847,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       {prNow && !ended && <button type="button" hidden data-palette={PR_NOW_LABEL} onClick={() => act('pr-now')} />}
       {!chat && (
       // Highlight anything on these tabs and ask about it in line (design.md section 19).
-      <InlineAsk task={name} kind="build" session={sess} at={{ view: 'card', name, tab }} place={TABS.find((t) => t.id === tab)?.label ?? 'Change'} passages={s.passages} threads={s.threads}>
+      <InlineAsk task={name} kind="build" session={sess} at={{ view: 'card', name, tab }} place={TABS.find((t) => t.id === tab)?.label ?? 'Change'} passages={s.passages} threads={s.threads}
+        change={!ended && engine.has('changeThis')}>
+      {tab !== 'decisions' && changeBox}
       {/* One column under the tab bar; a view opened inside it (a behaviour's detail) takes all of it (ui/tab-view.tsx). */}
       <TabView>
       {tab === 'behaviour' && (

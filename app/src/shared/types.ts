@@ -614,6 +614,9 @@ export interface TaskStatus {
   threads?: Record<string, number>
   /** Each passage thread (`ask:<hash>`, a passage highlighted on the card) and its first message, which quotes it. */
   passages?: Record<string, string>
+  /** The changes proposed on what the card shows, by the conversation they were worked out in, oldest first
+   * (shared/changethis.ts); absent from an older flow. */
+  changes?: Record<string, import('./changethis').ItemChange[]>
   /** The card's extra chats, open and closed (shared/chats.ts toCardChats reads them); absent from an older flow. */
   chats?: unknown
   /** The engine's next step; `state` and `stopped` feed the Next panel (shared/stages.ts EngineNext). */

@@ -8,18 +8,18 @@ import type { FlowUpdate, MachineEntry, Placement, PlacedMachine, QueuedCard } f
 import type { CardRequest, StreamLine, TaskSummary } from '../shared/types'
 import { placementRepos } from '../shared/machines'
 import type { Disk, MachineStorage } from '../shared/storage'
-import { workOn } from '../shared/fleet'
+import { NEEDS_API, workOn } from '../shared/fleet'
 import { runsNow } from '../shared/running'
 import { thisMachine } from '../shared/platform'
 import { reasonLine } from '../shared/reasons'
 
 const GB = 2 ** 30
-/** The Flow this demo app carries, at this release's level of routes (lib/flowops.py API_LEVEL: an upload's answer
- * says where the file was kept, for a terminal there), and the older one inference-2 runs until it is updated: its
+/** The Flow this demo app carries, which has every route the app asks for (its level is lib/flowops.py API_LEVEL's:
+ * the newest any feature needs), and the older one inference-2 runs until it is updated: its
  * level (`api`) is below what Change what’s built, Keep both and Fix it with Flow need (shared/fleet.ts NEEDS_API), so
  * a card there is not offered them, and its uploads say nowhere. flow home updates it by itself once the cards running
  * there finish (`update`, design.md section 13). */
-const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, app_version: '0.5.8', api: 31 }
+const APP_FLOW = { commit: 'a3f9c2e17b5d4c08e6f1a2b3c4d5e6f708192a3b', bundled: true, app_version: '0.5.8', api: Math.max(...Object.values(NEEDS_API)) }
 const OLD_FLOW = { commit: '5b21d0e4c3a2f1908e7d6c5b4a39281706f5e4d3', bundled: true, app_version: '0.5.2', api: 16 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 

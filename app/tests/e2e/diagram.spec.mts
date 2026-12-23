@@ -1,8 +1,8 @@
 // A diagram up close (design.md section 17, "A diagram up close": scroll through, zoom in, and
 // ask about a specific part of a diagram). On "Export members as CSV"'s How
 // it's built, a journey's sequence diagram opens full size; + and −, the keys and a pinch zoom it, Fit fits it, a drag
-// moves it; the message under the pointer lights up and a click asks about exactly it, quoted with which diagram it
-// is from; Esc minimizes the question, then closes the view. A flow diagram's arrow is named by the boxes at its ends.
+// moves it; the message under the pointer lights up and a click offers Ask and Change at exactly it, quoted with which
+// diagram it is from; Esc minimizes the question, then closes the view. A flow diagram's arrow is named by the boxes at its ends.
 // On a review, a click on a part shows the highlight's bar there, Ask and Raise as finding, and Raise as finding opens
 // the same sheet with the part quoted. The view covers the page only, never the top bar, whose buttons stay usable,
 // nor the dock of minimized questions at the window's foot.
@@ -138,16 +138,20 @@ for (const theme of ['light', 'dark'] as const) {
     await expect.poll(() => scale(full)).toBeCloseTo(fitted, 2)
     await page.keyboard.press('0')
 
-    // The message under the pointer lights up, and says what a click asks about.
+    // The message under the pointer lights up, and says what a click asks about or changes.
     const message = full.locator('svg text.messageText', { hasText: 'asks for a members export' })
     await message.hover()
     const label = 'Members page → Acme API: asks for a members export'
-    await expect(full.getByTestId('diagram-hint')).toHaveText(`Click to ask about ${label}`)
+    await expect(full.getByTestId('diagram-hint')).toHaveText(`Click to ask about or change ${label}`)
     await expect(full.locator('svg [data-hot]')).toHaveCount(2)
     await screenshot(page, join(shots, `diagram-full-${theme}.png`))
 
-    // A click asks about exactly that message, quoted with which diagram it is from; the view stays open under it.
+    // A click offers Ask and Change at exactly that message, on the person's own change; Ask opens its thread, quoted
+    // with which diagram it is from, and the view stays open under it.
     await message.click()
+    const bar = full.getByTestId('selection-ask')
+    await expect(bar.getByRole('button')).toHaveText(['Ask', 'Change'])
+    await bar.getByRole('button', { name: 'Ask', exact: true }).click()
     const thread = page.getByTestId('inline-ask')
     await expect(thread).toBeVisible()
     await expect(thread.getByTestId('inline-quote')).toHaveText(label)
@@ -190,10 +194,11 @@ test('a flow diagram\'s arrow is named by the boxes at its ends, and a box by it
   const full = page.getByTestId('diagram-full')
   await expect(full).toBeVisible()
   await full.locator('svg .edgeLabel p', { hasText: '2. starts an export' }).hover()
-  await expect(full.getByTestId('diagram-hint')).toHaveText('Click to ask about Members page → Background job: 2. starts an export')
+  await expect(full.getByTestId('diagram-hint')).toHaveText('Click to ask about or change Members page → Background job: 2. starts an export')
   await full.locator('svg g.node', { hasText: 'Background job' }).hover()
-  await expect(full.getByTestId('diagram-hint')).toHaveText('Click to ask about Background job')
+  await expect(full.getByTestId('diagram-hint')).toHaveText('Click to ask about or change Background job')
   await full.locator('svg g.node', { hasText: 'Background job' }).click()
+  await full.getByTestId('selection-ask').getByRole('button', { name: 'Ask', exact: true }).click()
   const thread = page.getByTestId('inline-ask')
   await expect(thread.getByTestId('inline-quote')).toHaveText('Background job')
   await expect(thread.getByTestId('inline-source')).toHaveText('From the flow diagram in “Where an export starts, before and after”')
