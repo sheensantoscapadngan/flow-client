@@ -665,9 +665,12 @@ def no_video_secrets_test():
           "one typed key by key into a password field too (%r)" % out)
     out, _ = built(field, keys(5, "hunter22"), test_of("T1", click(6, "Save")), test_of("T2", click(7, "X")))
     check([out[i].get("reason") for i in ("T1", "T2")] == [fr.WHY_PASSWORD] * 2, "in every test it leads in to (%r)" % out)
-    out, _ = built(field, keys(5, "flow-test-Kd82qx"), test_of("T1", click(6, "Save")))
-    check(out["T1"]["replayable"] and out["T1"]["lead_in"][1] == {"do": "type", "text": "flow-test-Kd82qx"},
-          "a throwaway account's is typed as it was (%r)" % out)
+    out, kept = built(field, keys(5, "flow-test-Kd82qx"), test_of("T1", click(6, "Save")))
+    check(out["T1"].get("reason") == fr.WHY_PASSWORD and "Kd82qx" not in kept,
+          "whoever's it is: what is typed by key there is never kept (%r)" % out)
+    out, kept = built(field, keys(5, SECRET), test_of("T1", click(6, "Save")))
+    check(out["T1"]["replayable"] and out["T1"]["lead_in"][1] == {"do": "type", "secret": "login"} and SECRET not in kept,
+          "but the login's, which is a reference (%r)" % out)
     out, _ = built(test_of("T1", field, result=None), test_of("T1", keys(5, "hunter22")))
     check(out["T1"].get("reason") == fr.WHY_PASSWORD, "wherever the field was chosen: before the test, here (%r)" % out)
     out, kept = built(test_of("T1", browser(4, "browser_type", {"element": "Password", "text": "hunter22"},
@@ -687,6 +690,114 @@ def no_video_secrets_test():
     out, kept = built(test_of("T1", opened(3, shop + "/keys"), looked(4, ".getByText('Key %s')" % SECRET)))
     check(out["T1"]["replayable"] and "place" not in out["T1"] and SECRET not in kept,
           "a place named by a password is no place to keep (%r)" % out)
+
+
+def typed_by_key_test():
+    print("== text typed by key goes to whatever has the focus: kept only when that is known to be no secret field")
+    report = {"scenarios": [{"id": i, "name": i, "via": "ui"} for i in ("T1", "T2")],
+              "logins": [{"where": "x", "user": "a@example.com", "password": "hunter22", "made_by": "T1"}]}
+    page = "http://localhost:8101/join"
+    fields = lambda *names, on=None: "```yaml\n- generic [ref=e1]:\n%s\n```" % "\n".join(  # noqa: E731
+        "  - textbox%s%s [ref=e%d]" % (' "%s"' % n if n else "", " [active]" if n == on else "", i + 2)
+        for i, n in enumerate(names))
+
+    def seen(text, n=90, **inp):
+        return browser(n, "browser_snapshot", inp, text="### Snapshot\n%s\n" % text)
+
+    def act(n, name, code, shot=None):
+        return browser(n, name, {}, text="### Ran Playwright code\n```js\n%s\n```\n### Page\n- Page URL: %s\n%s" % (
+            code, page, "### Snapshot\n%s\n" % shot if shot else ""))
+
+    def press(n, *keys):
+        return [x for i, k in enumerate(keys) for x in browser(
+            n * 1000 + i, "browser_press_key", {"key": k},
+            code="// Press %s\nawait page.keyboard.press('%s');" % (k, k))]
+    email = lambda n=5: act(n, "browser_type", "await page.getByLabel('Email').fill('a@example.com');")  # noqa: E731
+    begin = lambda shot=None: act(3, "browser_navigate", "await page.goto('%s');" % page, shot)  # noqa: E731
+    secret = "hunter22"
+
+    def built(*calls):
+        path, records = captured([x for c in calls for x in c])
+        out = fr.build(records, report, secrets={"login": SECRET}, recorded="r")
+        kept = open(path).read()
+        done = [a for r in records for a in r.get("actions") or []]
+        return out, kept, "".join(a.get("key") or a.get("text") or "" for a in done if not a.get("target")), done
+
+    def hidden(what, *calls, spaces=0):
+        out, kept, typed, done = built(*calls)
+        by_key = [a for a in done if a.get("password")]
+        letters = [a["key"] for a in done if a["do"] == "press" and len(a["key"].replace("Shift+", "")) == 1]
+        check(out["T1"].get("reason") == fr.WHY_PASSWORD and by_key == [{"do": "type", "password": True}]
+              and letters == [" "] * spaces
+              and secret not in kept + json.dumps(out) and secret not in typed, "%s (%r)" % (what, done))
+
+    def shown(what, text, *calls):
+        out, _, typed, done = built(*calls)
+        check(out["T1"]["replayable"] and text in typed and not any(a.get("password") for a in done),
+              "%s (%r, %s)" % (what, typed, out["T1"].get("reason")))
+    sign_up = fields("Email", "Password")
+    hidden("Tab into a password field: that a secret was typed, not its letters or how many",
+           test_of("T1", begin(sign_up), email(), press(6, "Tab", *secret)))
+    hidden("Shift+Tab back into one", test_of("T1", begin(sign_up), email(), press(6, "Shift+Tab", *secret)))
+    hidden("typed as one text", test_of("T1", begin(sign_up), email(), press(6, "Tab"), browser(
+        7, "browser_press_sequentially", {"text": secret}, code="await page.keyboard.type('%s');" % secret)))
+    hidden("into the field the page says has the focus, letters, capitals and spaces alike", test_of(
+        "T1", begin(sign_up), press(5, "Tab"), seen(fields("Email", "Password", on="Password")),
+        press(6, "Shift+H", " ", *secret)))
+    hidden("a one-time code", test_of("T1", begin(fields("Email", "Enter the 6-digit code")), email(), press(6, "Tab", *secret)))
+    hidden("a field with no name, which may be one", test_of("T1", begin(fields("Email", "")), email(), press(6, "Tab", *secret)))
+    hidden("a frame the page's snapshot doesn't look into", test_of(
+        "T1", begin(fields("Email").replace("\n```", "\n  - iframe [ref=e9]\n```")), email(), press(6, "Tab", *secret)))
+    hidden("the lead-in's too", begin(sign_up), email(), press(6, "Tab", *secret), test_of("T1", click(7, "Save")))
+    plain = fields("Email", "Name", "Postal code")
+    shown("Tab between ordinary fields keeps the text, spaces too", "acme shop", test_of(
+        "T1", begin(plain), email(), press(6, "Tab", *"acme shop")))
+    shown("and through a second Tab, to one called a code that is no secret", "acmeTab90210", test_of(
+        "T1", begin(plain), email(), press(6, "Tab", *"acme"), press(7, "Tab", *"90210")))
+    shown("on a page with a password field, the page's own word on which field it is decides", "acme", test_of(
+        "T1", begin(fields("Email", "Name", "Password")), press(5, "Tab"),
+        seen(fields("Email", "Name", "Password", on="Name")), press(6, *"acme")))
+    shown("a click on a field by its name does too", "acme", test_of("T1", begin(sign_up), act(
+        5, "browser_click", "await page.getByRole('textbox', { name: 'Email' }).click();"), press(6, *"acme")))
+    # The focus isn't known, and neither is the page.
+    hidden("Tab on a page whose fields Flow never saw", test_of("T1", begin(), email(), press(6, "Tab", *secret)))
+    hidden("a click on something Flow doesn't know", test_of("T1", begin(plain), act(
+        5, "browser_click", "await page.locator('#next').click();"), press(6, *secret)))
+    hidden("Enter, which may open another page", test_of("T1", begin(plain), email(), press(6, "Enter", *secret)))
+    hidden("a button pressed with Space, then Tab", test_of("T1", begin(plain), email(), press(6, "Tab", " ", "Tab", *secret)),
+           spaces=1)
+    hidden("a snapshot of only a part of the page", test_of("T1", begin(), seen(plain, target="e4"), press(6, "Tab", *secret)))
+    hidden("a snapshot kept outside the task's folder", test_of(
+        "T1", begin("- [Snapshot](%s.yml)" % os.path.abspath(__file__)), press(6, "Tab", *secret)))
+    hidden("one linked in a way Flow doesn't read", test_of("T1", begin("- [Snapshot](page.txt)"), press(6, "Tab", *secret)))
+    # A script's own typing makes the test unreplayable, and none of its code is kept.
+    script = "await (async (page) => { await page.keyboard.press('Tab'); await page.keyboard.type('%s'); })(page);" % secret
+    out, kept, _, done = built(test_of("T1", begin(plain), act(5, "browser_run_code_unsafe", script), press(6, *secret)))
+    check(out["T1"].get("reason") == fr.WHY_SCRIPT and secret not in kept + json.dumps(out)
+          and done[-1] == {"do": "type", "password": True}, "a page script: neither what it typed nor what follows (%r)" % out)
+    # The snapshot as the browser's tools give it: a file in the task's folder.
+    with tempfile.TemporaryDirectory() as folder:
+        for name, shot in (("plain", plain), ("sign-up", sign_up)):
+            open(os.path.join(folder, name + ".yml"), "w").write(shot)
+        got = []
+        for name in ("plain", "sign-up"):
+            c = fr.Capture(os.path.join(folder, name + ".jsonl"), "p", task_dir=folder)
+            for ev in begin("- [Snapshot](%s)" % os.path.join(folder, name + ".yml")) + press(6, "Tab", *"acme"):
+                c.line(ev)
+            got.append([a.get("key") or a["do"] for r in fr.read_capture(c.path, "p") for a in r.get("actions") or []][1:])
+        check(got == [["Tab"] + list("acme"), ["Tab", "type"]], "read from the file the result links to (%r)" % got)
+        # The test log, which shows each call as it is made.
+        c = fr.Capture(os.path.join(folder, "log.jsonl"), "p", task_dir=folder)
+        line = '* browser.browser_press_key: {"key": "%s"}'
+        for ev in begin(sign_up) + press(6, "Tab") + press(7, "h")[:1]:
+            c.line(ev)
+        log = [c.mask(line % k) for k in ("h", "Tab")]
+        c.line(press(7, "h")[1])
+        log.append(c.mask("     // Press h"))
+        for ev in seen(fields("Email", "Password", on="Email")) + press(8, "a")[:1]:
+            c.line(ev)
+        check(log == [line % fr.MASK, line % "Tab", "     // Press " + fr.MASK] and c.mask(line % "a") == line % "a",
+              "the test log hides the same characters, and no key's name (%r)" % log)
 
 
 # ----------------------------------------------------------------------------------------------- the shape
@@ -869,6 +980,12 @@ def reasons_test():
     os.utime(capture, (wrote, wrote))
     check(fr.load(path) == dict(now, lead_in=[{"do": "goto", "url": "http://localhost:8101/teams"}]),
           "what its own pass captured gives its page and its lead-in (%r)" % fr.load(path))
+    lines = open(capture).read().splitlines()
+    typed = json.dumps({"pass": "pass-1", "k": "browser", "tool": "browser_press_key", "error": False,
+                        "actions": [{"do": "press", "key": "h"}]})
+    open(capture, "w").write("\n".join(lines[:1] + [typed] + lines[1:]) + "\n")
+    os.utime(capture, (wrote, wrote - 1))
+    check(fr.load(path) == looked, "not when it typed by key before: that Flow kept what was typed wherever it went")
     check(not fr.validate(dict(older, reason="cant_replay.nothing_known")) and not fr.validate(older),
           "a reason that is no code of the list, or none, is not a valid recording")
 
@@ -876,7 +993,8 @@ def reasons_test():
 def main():
     try:
         for t in (parser_forms_test, parser_locators_test, parser_quoting_test, parser_rejects_test, timing_probe_test,
-                  capture_test, matching_test, rules_test, no_video_test, only_looked_test, no_video_secrets_test, shape_test, setup_test, folder_test, capture_file_test,
+                  capture_test, matching_test, rules_test, no_video_test, only_looked_test, no_video_secrets_test,
+                  typed_by_key_test, shape_test, setup_test, folder_test, capture_file_test,
                   mask_test, reasons_test):
             t()
     finally:
