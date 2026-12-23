@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { behaviourShows, changedSinceLook, claimedFindings, framesBeside, goneLine, isPicture, itemAsk, itemGroup, itemLines, itemTitle, lookHash, lookKey, obsSeenOn, pageItems, pageOf, picturesOf, posterOf, rowMedia, rowSeenOn, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame } from '../../src/shared/page'
+import { behaviourShows, changedSinceLook, claimedFindings, framesBeside, goneLine, isPicture, itemAsk, itemGroup, itemLines, itemTitle, lookHash, lookKey, obsSeenOn, pageItems, pageOf, picturesOf, posterOf, rowMedia, rowSeenOn, seenOnLine, shiftLines, shiftMark, stepItem, stepPageKey, strip, toPage, unchangedLine, unseenTag, type Page, type PageFrame, rowTests } from '../../src/shared/page'
 import { pageDocs } from '../../src/shared/search'
 import { passageKey } from '../../src/shared/record'
 import { findingsModel } from '../../src/shared/findings'
@@ -431,5 +431,18 @@ describe('a row’s recordings, first in its detail (video first)', () => {
     const paired = frame({ kind: 'poster', src: 'test-videos/T1.jpg', base: { frame: shot, stale: false, steps: 'same', before: null } })
     expect(framesBeside([poster, shot, paired], ['test-videos/T1.webm'])).toEqual([shot, paired])
     expect(framesBeside([poster, shot], [])).toEqual([poster, shot])
+  })
+})
+
+describe('the test a row’s Replay plays', () => {
+  const like = Object.values(page.observations)[0]
+  const seen = (id: string, result: 'works' | 'broken') => ({ ...like, id, scenario: id.split('/')[0], source: 'test' as const, result })
+  const p: Page = { ...page, observations: { 'T1/c1': seen('T1/c1', 'works'), 'T2/c1': seen('T2/c1', 'works'), 'T3/c1': seen('T3/c1', 'broken'), 'T2/c2': seen('T2/c2', 'works') } }
+  const obs = ['T1/c1', 'T2/c1', 'T3/c1', 'T2/c2']
+
+  it('is the one that doesn’t work, then the one whose picture shows, then the rest, each once', () => {
+    expect(rowTests(p, { obs, frames: [{ obs: 'T2/c1' } as PageFrame] })).toEqual(['T3', 'T2', 'T1'])
+    expect(rowTests(p, { obs: ['T1/c1', 'T2/c1'], frames: [] })).toEqual(['T1', 'T2'])
+    expect(rowTests(p, { obs: [], frames: [] })).toEqual([])
   })
 })

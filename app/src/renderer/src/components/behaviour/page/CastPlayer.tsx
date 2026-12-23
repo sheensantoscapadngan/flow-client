@@ -214,7 +214,7 @@ function NearScreen({ cmds, parts, children }: { cmds: RunCommand[]; parts: Play
   )
 }
 
-const BAR_BUTTON = 'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 font-sans text-[12px] text-term-muted outline-none transition-colors duration-150 hover:bg-white/10 hover:text-term-text focus-visible:ring-2 focus-visible:ring-white/40 [&_svg]:size-3.5'
+export const BAR_BUTTON = 'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 font-sans text-[12px] text-term-muted outline-none transition-colors duration-150 hover:bg-white/10 hover:text-term-text focus-visible:ring-2 focus-visible:ring-white/40 [&_svg]:size-3.5'
 
 /** The terminal's title bar: three quiet dots, then its controls. */
 function Bar({ children }: { children?: ReactNode }) {
@@ -227,20 +227,27 @@ function Bar({ children }: { children?: ReactNode }) {
   )
 }
 
+/** A press for the bar, and what came of it, under the terminal. */
+export interface Again {
+  press: ReactNode
+  said: ReactNode
+}
+
 /**
  * The commands one test ran, as one terminal (shared/session.ts TerminalRun). `cell`: the window at rest filling its
- * box, nothing to press (a tile is a button of its own). `full`: Play, Pause and Replay, Before and After, and the quiet
+ * box, nothing to press (a tile is a button of its own). `full`: Play, Pause and Play again, Before and After, and the quiet
  * line of facts under it; Space or Enter on the focused terminal plays and pauses. `autoPlay`: playing from the start,
- * for a session opened to be watched (a checklist's line, Checklist.tsx).
+ * for a session opened to be watched (a checklist's line, Checklist.tsx). `again`: running the test itself again, live,
+ * from the bar, beside playing its recording (RunReplay.tsx).
  */
-export function TerminalRunView(props: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string; autoPlay?: boolean }) {
+export function TerminalRunView(props: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string; autoPlay?: boolean; again?: Again }) {
   // The same session however often the page around it is drawn again (a poll gives new objects for the same frames),
   // so playing goes on; another session (a retest wrote other commands) starts at rest.
   const run = useMemo(() => props.run, [props.run.key]) // eslint-disable-line react-hooks/exhaustive-deps
   return <RunView key={run.key} {...props} run={run} />
 }
 
-function RunView({ task, run, size, className, autoPlay = false }: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string; autoPlay?: boolean }) {
+function RunView({ task, run, size, className, autoPlay = false, again }: { task: string; run: TerminalRun; size: 'cell' | 'full'; className?: string; autoPlay?: boolean; again?: Again }) {
   const [side, setSide] = useState<'after' | 'before'>('after')
   const [p, setP] = useState<{ mode: Mode; n: number; whole: boolean }>(() => (autoPlay && size === 'full' ? { mode: 'playing', n: 1, whole: reducedMotion() } : { mode: 'rest', n: 0, whole: false }))
   const cmds = useMemo(() => (side === 'before' && run.before ? run.before : run.after), [run, side])
@@ -258,7 +265,7 @@ function RunView({ task, run, size, className, autoPlay = false }: { task: strin
   // Play: shown at once (the button is Pause from this frame); the recordings load and the terminal opens behind it.
   const start = (whole = reducedMotion()) => setP((x) => ({ mode: 'playing', n: x.n + 1, whole }))
   const toggle = () => (p.mode === 'rest' || p.mode === 'ended' ? start() : setP((x) => ({ ...x, mode: x.mode === 'playing' ? 'paused' : 'playing' })))
-  // The other side over the same terminal: once it has been played, shown whole at once, to compare; Replay plays it.
+  // The other side over the same terminal: once it has been played, shown whole at once, to compare; Play again plays it.
   const choose = (s: 'after' | 'before') => {
     if (s === side) return
     setSide(s)
@@ -272,7 +279,7 @@ function RunView({ task, run, size, className, autoPlay = false }: { task: strin
     toggle()
   }
   const facts = runFacts(cmds)
-  const label = p.mode === 'playing' ? 'Pause' : p.mode === 'paused' ? 'Resume' : p.mode === 'ended' ? 'Replay' : 'Play'
+  const label = p.mode === 'playing' ? 'Pause' : p.mode === 'paused' ? 'Resume' : p.mode === 'ended' ? 'Play again' : 'Play'
   return (
     <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
       <div role="group" aria-label={`Terminal: ${cmds.map((c) => c.command).join(', ')}`} tabIndex={0} onKeyDown={keys}
@@ -287,6 +294,7 @@ function RunView({ task, run, size, className, autoPlay = false }: { task: strin
               ))}
             </span>
           )}
+          {again?.press}
           <button type="button" onClick={toggle} className={BAR_BUTTON} data-testid="terminal-play" data-playing={p.mode === 'playing' || undefined}
             aria-label={`${label} ${cmds.length > 1 ? 'the commands' : 'the command'}`}>
             {p.mode === 'playing' ? <Pause aria-hidden /> : p.mode === 'ended' ? <RotateCcw aria-hidden /> : <Play aria-hidden />}{label}
@@ -298,6 +306,7 @@ function RunView({ task, run, size, className, autoPlay = false }: { task: strin
           : <NearScreen cmds={cmds} parts={parts}>{(ps) => <Screen task={task} parts={ps} n={p.n} whole={p.whole} playing={p.mode === 'playing'} onEnd={onEnd} />}</NearScreen>}
       </div>
       <span className="sr-only" aria-live="polite">{p.mode === 'ended' ? 'Played to the end' : p.mode === 'playing' ? 'Playing' : p.mode === 'paused' ? 'Paused' : ''}</span>
+      {again?.said}
       {(facts || unread) && (
         <div className={cn('px-0.5 text-[12px]', cmds.some(failedExit) ? 'text-text' : 'text-muted')} data-testid="terminal-facts">
           {[run.before && side === 'before' ? run.beforeLabel : '', facts, unread ? 'Flow couldn’t read this recording.' : ''].filter(Boolean).join(' · ')}

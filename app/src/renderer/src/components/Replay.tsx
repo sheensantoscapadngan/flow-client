@@ -5,7 +5,7 @@
 // ticked, the current one marked), the toolbar saying where it is, and one control, Pause and take over, after which the
 // page or the terminal is the person's for good (no Hand back, no Continue). Its outcome is said plainly when it ends. Nothing here names a test's id, a port or a host.
 import { AlertCircle, Check, ChevronLeft, ChevronRight, Loader2, MonitorPlay, RotateCw } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { couldnt } from '../../../shared/errors'
 import {
   leftOutLine, replayControl, replayGoing, replayNote, replayOffer, replayOffers, replayPage, replayPhase, replayPlace, replaySteps, replayWords,
@@ -28,13 +28,25 @@ import { openTerminal, TerminalView, useTerminals } from './Terminal'
 
 // ------------------------------------------------------------------------------------------------ beside a test
 
-/** The Replay of each of a row's tests, or why it can't be replayed, each reason once (shared/replay.ts replayOffers). */
+/** How many tests' Replay a row's detail shows side by side; with more, the first, and the rest behind a press. */
+const REPLAYS_BESIDE = 3
+
+/** The Replay of each of a row's tests, or why it can't be replayed, each reason once (shared/replay.ts replayOffers).
+ * Many tests are not a wall of buttons: the first, and "Replay another of its 8 tests" for the rest. */
 export function Replays({ task, scenarios, testAgainBeside, label }: { task: string; scenarios: string[]; testAgainBeside?: boolean; label?: string }) {
   const read = useReplayRead(task)
+  const [all, setAll] = useState(false)
   const offers = replayOffers(read, scenarios)
-  return offers.map(({ id, more }) => (
-    <Replay key={id} task={task} scenario={id} className="self-auto" label={label} named={offers.length > 1} more={more} testAgainBeside={testAgainBeside} />
-  ))
+  const plays = offers.filter((x) => x.offer.kind === 'replay')
+  const folded = !all && plays.length > REPLAYS_BESIDE
+  return (
+    <>
+      {offers.filter((x) => !folded || x.offer.kind !== 'replay' || x === plays[0]).map(({ id, more }) => (
+        <Replay key={id} task={task} scenario={id} className="self-auto" label={label} named={offers.length > 1} more={more} testAgainBeside={testAgainBeside} />
+      ))}
+      {folded && <Button variant="ghost" size="sm" onClick={() => setAll(true)} data-testid="replays-more">{`Replay another of its ${plays.length} tests`}</Button>}
+    </>
+  )
 }
 
 /** Opens a test's replay in a terminal of its own, on the card's machine (main/terminals.ts), and shows its tab at
@@ -92,7 +104,18 @@ function useReplayPress(task: string, scenario: string) {
       {error && <span className="text-[12px] text-failed" role="status" data-testid="replay-error">{couldnt('replay this test', error)}</span>}
     </>
   )
-  return { read, offer, busy, press, said }
+  return { read, offer, busy, press, said, waits: mine.some((v) => v.phase === 'saved') }
+}
+
+/** The quiet Replay last pressed for each test, in a detail: what came of it is said there and not again by the
+ * detail's own Replay. Gone with it, the detail's says it. */
+const saysAt = new Map<string, string>()
+const sayers = new Set<() => void>()
+const useSaysAt = (of: string) => useSyncExternalStore((on) => (sayers.add(on), () => void sayers.delete(on)), () => saysAt.get(of) ?? null)
+function setSaysAt(of: string, place: string | null) {
+  if (place) saysAt.set(of, place)
+  else saysAt.delete(of)
+  for (const on of [...sayers]) on()
 }
 
 const PLAYS = 'Plays this test again, step by step. Pause and take over at any point to use it yourself.'
@@ -117,6 +140,7 @@ export function Replay({ task, scenario, label, named, more, testAgainBeside, cl
   className?: string
 }) {
   const { read, offer, busy, press, said } = useReplayPress(task, scenario)
+  const elsewhere = useSaysAt(`${task}:${scenario}`)
   if (offer.kind === 'cant') return <CantReplayLine scenario={scenario} cant={offer} named={named} more={more} beside={testAgainBeside} className={className} />
   if (offer.kind === 'unread') {
     return (
@@ -132,33 +156,67 @@ export function Replay({ task, scenario, label, named, more, testAgainBeside, cl
       <Button variant="outline" size="sm" loading={busy} onClick={() => void press()} data-testid="replay" data-intent="replay.start" title={PLAYS}>
         {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.playing ? 'Show the replay' : named ? `Replay ${short(offer.name)}` : label ?? 'Replay'}
       </Button>
-      {said}
+      {!elsewhere && said}
     </span>
   )
 }
 
-/** Replay where a test shows in passing: on a behaviour's row in the list, and on the recording itself. A small press in
- * the row's own type, there only when the test can be replayed: why it can't is said in its detail, not on every row.
- * `scenarios`: the tests it could play, the one that matters first; the first that can be replayed is the one. */
-export function QuietReplay({ task, scenarios, className }: { task: string; scenarios: string[]; className?: string }) {
+/**
+ * Replay where a test shows in passing: on a behaviour's row and tile in the list, and on the recording itself. A small
+ * press in the place's own type, there only when the test can be replayed: why it can't is said in its detail, not on
+ * every row. `scenarios`: the tests it could play, the one that matters first; the first that can be replayed is the
+ * one. Two pieces, so each place puts them where they fit: the press, and what came of it (what it waits for, with
+ * Cancel; why it didn't start), said where it was pressed. `inDetail`: the test's own Replay is on the same page.
+ */
+export function useQuietReplay(task: string, scenarios: string[], { inDetail = false, className }: { inDetail?: boolean; className?: string } = {}): { press: ReactNode; said: ReactNode } {
+  const place = useId()
+  const [pressed, setPressed] = useState<string | null>(null)
   const read = useReplayRead(task)
-  const first = scenarios.find((id) => replayOffer(read, id).kind === 'replay')
-  return first ? <QuietPress task={task} scenario={first} className={className} /> : null
+  const scenario = scenarios.find((id) => replayOffer(read, id).kind === 'replay') ?? ''
+  const { offer, busy, press, said, waits } = useReplayPress(task, scenario)
+  const of = `${task}:${scenario}`
+  const at = useSaysAt(of)
+  useEffect(() => () => void (saysAt.get(of) === place && setSaysAt(of, null)), [of, place])
+  if (!scenario || offer.kind !== 'replay') return { press: null, said: null }
+  const go = () => {
+    setPressed(scenario)
+    if (inDetail) setSaysAt(of, place)
+    void press()
+  }
+  return {
+    press: (
+      <button type="button" onClick={(e) => (e.stopPropagation(), go())} aria-busy={busy || undefined} data-testid="replay-quiet" data-scenario={scenario} data-intent="replay.start"
+        aria-label={`${offer.playing ? 'Show the replay' : 'Replay'}: ${offer.name}`} title={PLAYS} className={cn(QUIET, className)}>
+        {busy ? <Loader2 className="animate-spin" aria-hidden /> : <MonitorPlay aria-hidden />}{waits ? 'Waiting its turn' : offer.playing ? 'Show the replay' : 'Replay'}
+      </button>
+    ),
+    said: pressed === scenario && (!inDetail || at === place) ? said : null
+  }
 }
 
-function QuietPress({ task, scenario, className }: { task: string; scenario: string; className?: string }) {
-  const { offer, busy, press, said } = useReplayPress(task, scenario)
-  if (offer.kind !== 'replay') return null
+const QUIET = 'inline-flex flex-none cursor-pointer items-center gap-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3'
+
+/** The quiet Replay on a row's picture, in its top corner (a terminal's bar, so it covers no words): beside the row's
+ * own button, never inside it, so each is one press of its own and a click anywhere else still opens the row. `at`
+ * places the picture's box over the picture; `under`, what came of the press, below the row. */
+export function PictureReplay({ task, scenarios, at, under }: { task: string; scenarios: string[]; at: string; under: string }) {
+  const { press, said } = useQuietReplay(task, scenarios, {
+    className: 'pointer-events-auto h-[22px] rounded-md border border-border bg-surface px-1.5 text-[11px] text-muted transition-colors duration-150 hover:border-border-strong hover:text-text'
+  })
+  if (!press) return null
   return (
-    <span className={cn('inline-flex flex-none flex-col items-end gap-1', className)}>
-      <button type="button" onClick={(e) => (e.stopPropagation(), void press())} aria-busy={busy || undefined} data-testid="replay-quiet" data-intent="replay.start"
-        aria-label={`${offer.playing ? 'Show the replay of' : 'Replay'} ${offer.name}`} title={PLAYS}
-        className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[12px] text-muted hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [&_svg]:size-3.5">
-        {busy ? <Loader2 className="animate-spin" aria-hidden /> : <MonitorPlay aria-hidden />}{offer.playing ? 'Show the replay' : 'Replay'}
-      </button>
-      {said}
-    </span>
+    <>
+      <span className={cn('pointer-events-none absolute flex aspect-[16/10] items-start justify-end p-1', at)}>{press}</span>
+      {said && <div className={under}>{said}</div>}
+    </>
   )
+}
+
+/** The quiet Replay at the end of a line of text. */
+export function LineReplay({ task, scenarios, inDetail, className }: { task: string; scenarios: string[]; inDetail?: boolean; className?: string }) {
+  const { press, said } = useQuietReplay(task, scenarios, { inDetail, className: 'h-6 rounded-md px-1.5 text-[12px] text-muted hover:bg-hover hover:text-text' })
+  if (!press) return null
+  return <span className={cn('inline-flex flex-none flex-col items-end gap-1', className)}>{press}{said}</span>
 }
 
 /** A test's name cut to fit a button. */

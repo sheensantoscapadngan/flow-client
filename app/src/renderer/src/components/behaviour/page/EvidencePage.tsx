@@ -22,13 +22,14 @@
 // its detail, its line unfolded for the way back when it is in a folded group, and the words are marked where they show.
 import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { changedSinceLook, goneKey, goneLine, isPicture, lookHash, lookKey, pageEntity, pageItems, partWaits, rowSeenOn, shiftMark, shiftNumber, strip, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
+import { changedSinceLook, goneKey, goneLine, isPicture, lookHash, lookKey, pageEntity, pageItems, partWaits, rowSeenOn, rowTests, shiftMark, shiftNumber, strip, testsOf, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { displayText } from '../../../../../shared/display'
 import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
 import { keep, kept, useKept } from '../../../ui/kept'
 import { Near } from '../../../ui/near'
+import { LineReplay, PictureReplay } from '../../Replay'
 import { ProofRunTests, useProof } from '../../record/Evidence'
 import { useReadMarks } from '../../record/ReadMark'
 import { peekFocus, scroller, takeFocus, watchFocus } from '../../record/store'
@@ -197,26 +198,30 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
           <GroupHead text={`Doesn't work · ${page.broken.length}`} tone="failed" />
           <div className="flex flex-col divide-y divide-border rounded-[10px] border border-border bg-surface">
             {page.broken.map((r) => (
-              <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
-                className={cn('flex min-w-0 cursor-pointer items-start gap-3 p-3 text-left outline-none transition-[background-color,opacity] duration-150 first:rounded-t-[10px] last:rounded-b-[10px] hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60',
-                  (at?.key === r.key || lit(r) === 'on') && 'bg-hover', lit(r) === 'off' && 'opacity-50')}>
-                <Near fixed className="aspect-[16/10] w-36 flex-none overflow-hidden rounded-md border border-border"><Cover task={task} f={r.frames[0] ?? null} /></Near>
-                <span className="flex min-w-0 flex-1 flex-col gap-1 text-[13px]">
-                  <span className="font-medium" data-testid="item-title">{displayText(r.title)}</span>
-                  <span data-testid="item-saw"><span className="text-muted">Saw: </span>{displayText(r.seen)}</span>
-                  {r.expected && <span data-testid="item-expected"><span className="text-muted">Expected: </span>{displayText(r.expected)}</span>}
-                  {/* A decision what it saw goes against: said here, and nowhere else (0.5.1). */}
-                  {againstOf(r).map((d) => (
-                    <span key={d.id} className="text-failed" data-testid="item-against" data-entity={d.id}><span className="font-medium">Goes against: </span>{displayText(d.chosen ?? d.title)}</span>
-                  ))}
-                  {/* The findings it shows still to decide: decided in its detail, counted where Findings or Decisions
-                      count what is left (shared/findings.ts Left). */}
-                  {rowLeft(left, r.key) > 0 && (
-                    <span className="text-[12px] font-medium text-needs" data-testid="item-waits" data-count={rowLeft(left, r.key)}>{rowLeftLine(rowLeft(left, r.key))}</span>
-                  )}
-                  <Marks row={r} changed={changed(r)} shows={shiftMark(page, r)} />
-                </span>
-              </button>
+              <div key={r.key} className="group/row relative flex min-w-0 flex-col">
+                <button type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
+                  className={cn('flex min-w-0 cursor-pointer items-start gap-3 p-3 text-left outline-none transition-[background-color,opacity] duration-150 group-first/row:rounded-t-[10px] group-last/row:rounded-b-[10px] hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60',
+                    (at?.key === r.key || lit(r) === 'on') && 'bg-hover', lit(r) === 'off' && 'opacity-50')}>
+                  <Near fixed className="aspect-[16/10] w-36 flex-none overflow-hidden rounded-md border border-border"><Cover task={task} f={r.frames[0] ?? null} /></Near>
+                  <span className="flex min-w-0 flex-1 flex-col gap-1 text-[13px]">
+                    <span className="font-medium" data-testid="item-title">{displayText(r.title)}</span>
+                    <span data-testid="item-saw"><span className="text-muted">Saw: </span>{displayText(r.seen)}</span>
+                    {r.expected && <span data-testid="item-expected"><span className="text-muted">Expected: </span>{displayText(r.expected)}</span>}
+                    {/* A decision what it saw goes against: said here, and nowhere else (0.5.1). */}
+                    {againstOf(r).map((d) => (
+                      <span key={d.id} className="text-failed" data-testid="item-against" data-entity={d.id}><span className="font-medium">Goes against: </span>{displayText(d.chosen ?? d.title)}</span>
+                    ))}
+                    {/* The findings it shows still to decide: decided in its detail, counted where Findings or Decisions
+                        count what is left (shared/findings.ts Left). */}
+                    {rowLeft(left, r.key) > 0 && (
+                      <span className="text-[12px] font-medium text-needs" data-testid="item-waits" data-count={rowLeft(left, r.key)}>{rowLeftLine(rowLeft(left, r.key))}</span>
+                    )}
+                    <Marks row={r} changed={changed(r)} shows={shiftMark(page, r)} />
+                  </span>
+                </button>
+                {/* Replay in the picture's corner (Replay.tsx): the test that shows it, live, without opening the row. */}
+                {!ended && <PictureReplay task={task} scenarios={rowTests(page, r)} at="top-3 left-3 w-36" under="px-3 pb-3 pl-[168px]" />}
+              </div>
             ))}
           </div>
         </section>
@@ -226,21 +231,24 @@ export function EvidencePage({ task, page, record, ended, pr }: { task: string; 
           <GroupHead text={`Seen working · ${page.working.length}`} />
           <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
             {page.working.map((r) => (
-              <button key={r.key} type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
-                className={cn('flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-[10px] border border-border bg-surface p-0 text-left outline-none transition-[border-color,opacity] duration-150 hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/60',
-                  (at?.key === r.key || lit(r) === 'on') && 'border-ring', lit(r) === 'off' && 'opacity-50')}>
-                <Near fixed className="aspect-[16/10] w-full overflow-hidden border-b border-border"><Cover task={task} f={r.frames[0] ?? null} /></Near>
-                <span className="flex min-h-[3.5rem] flex-col gap-1 px-2.5 py-2">
-                  <span className="line-clamp-2 text-[13px] leading-snug" data-testid="item-title">{displayText(r.title)}</span>
-                  <Marks row={r} changed={changed(r)} shows={shiftMark(page, r)} />
-                </span>
-              </button>
+              <div key={r.key} className="relative flex min-w-0 flex-col">
+                <button type="button" onClick={() => openItem(r.key)} data-testid="page-item" data-key={r.key} data-entity={pageEntity(r.key)} data-open={at?.key === r.key || undefined} data-shift={lit(r)}
+                  className={cn('flex min-w-0 flex-1 cursor-pointer flex-col overflow-hidden rounded-[10px] border border-border bg-surface p-0 text-left outline-none transition-[border-color,opacity] duration-150 hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/60',
+                    (at?.key === r.key || lit(r) === 'on') && 'border-ring', lit(r) === 'off' && 'opacity-50')}>
+                  <Near fixed className="aspect-[16/10] w-full overflow-hidden border-b border-border"><Cover task={task} f={r.frames[0] ?? null} /></Near>
+                  <span className="flex min-h-[3.5rem] flex-col gap-1 px-2.5 py-2">
+                    <span className="line-clamp-2 text-[13px] leading-snug" data-testid="item-title">{displayText(r.title)}</span>
+                    <Marks row={r} changed={changed(r)} shows={shiftMark(page, r)} />
+                  </span>
+                </button>
+                {!ended && <PictureReplay task={task} scenarios={rowTests(page, r)} at="inset-x-0 top-0" under="px-1 pt-1.5" />}
+              </div>
             ))}
           </div>
         </section>
       )}
       {page.unseen.length > 0 && <NeverSeen page={page} open={at?.key ?? null} onOpen={openItem} shown={unseenShown} onToggle={() => unfold('unseen', !unseenShown)} />}
-      {page.unchanged.items.length > 0 && <Unchanged page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unchanged} onToggle={() => unfold('unchanged', !unfolded.unchanged)} />}
+      {page.unchanged.items.length > 0 && <Unchanged task={task} ended={ended} page={page} open={at?.key ?? null} onOpen={openItem} shown={unfolded.unchanged} onToggle={() => unfold('unchanged', !unfolded.unchanged)} />}
       {page.gone.length > 0 && <Gone page={page} pr={pr} open={at?.key ?? null} onOpen={openItem} shown={unfolded.gone} onToggle={() => unfold('gone', !unfolded.gone)} />}
       </div>
     </div>
@@ -348,7 +356,7 @@ function NeverSeen({ page, open, onOpen, shown, onToggle }: { page: Page; open: 
 }
 
 /** "Nothing else changed: 6 checks on existing behaviour, all work": one line, each check a click away. */
-function Unchanged({ page, open, onOpen, shown, onToggle }: { page: Page; open: string | null; onOpen: (key: string) => void; shown: boolean; onToggle: () => void }) {
+function Unchanged({ task, ended, page, open, onOpen, shown, onToggle }: { task: string; ended: boolean; page: Page; open: string | null; onOpen: (key: string) => void; shown: boolean; onToggle: () => void }) {
   return (
     <section data-group="unchanged" data-testid="unchanged" className="border-t border-border pt-1">
       <Line open={shown} onToggle={onToggle} testid="unchanged-toggle" text={unchangedLine(page.unchanged)} tone={page.unchanged.broken ? 'failed' : undefined} />
@@ -358,12 +366,13 @@ function Unchanged({ page, open, onOpen, shown, onToggle }: { page: Page; open: 
             const o = page.observations[id]
             const key = `obs:${id}`
             return (
-              <li key={id}>
+              <li key={id} className="flex min-w-0 items-start gap-1">
                 <button type="button" onClick={() => onOpen(key)} data-testid="page-item" data-key={key} data-entity={pageEntity(key)} data-open={open === key || undefined}
-                  className={cn('flex w-full min-w-0 cursor-pointer items-baseline gap-2 rounded-md px-1.5 py-1 text-left text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60', open === key && 'bg-hover')}>
+                  className={cn('flex min-w-0 flex-1 cursor-pointer items-baseline gap-2 rounded-md px-1.5 py-1 text-left text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60', open === key && 'bg-hover')}>
                   <span className="min-w-0 flex-1" data-testid="item-title">{displayText(o.caption)}</span>
                   <span className={cn('flex-none text-[11px]', o.result === 'works' ? 'text-muted' : 'text-failed')}>{o.result === 'works' ? 'Works' : "Doesn't work"}</span>
                 </button>
+                {!ended && <LineReplay task={task} scenarios={testsOf([o])} className="pt-0.5" />}
               </li>
             )
           })}

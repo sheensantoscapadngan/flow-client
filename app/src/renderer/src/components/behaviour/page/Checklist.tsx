@@ -15,7 +15,7 @@ import { Badge, Dot, type Tone } from '../../../ui/badge'
 import { cn } from '../../../ui/cn'
 import { useKept } from '../../../ui/kept'
 import { ExchangeView } from '../../Exchange'
-import { TerminalRunView } from './CastPlayer'
+import { RunReplay } from './RunReplay'
 
 const TONE: Record<PageObservation['result'], Tone> = { works: 'ready', broken: 'failed', waits: 'needs', skipped: 'neutral', couldnt: 'neutral' }
 
@@ -48,7 +48,7 @@ function Checks({ line }: { line: ChecklistLine }) {
 
 /** A line opened: its commands as one terminal session, played at once, or its calls (one alone opened), each with its
  * Before when it has one; then what its checks add. */
-function Opened({ task, line, play }: { task: string; line: ChecklistLine; play: boolean }) {
+function Opened({ task, line, play, replay }: { task: string; line: ChecklistLine; play: boolean; replay: boolean }) {
   const groups = useMemo(() => frameGroups(line.frames), [line.frames])
   const calls = line.frames.filter((f) => f.kind === 'exchange' && f.exchange?.kind === 'http').length
   const call = (f: PageFrame) => (
@@ -59,7 +59,7 @@ function Opened({ task, line, play }: { task: string; line: ChecklistLine; play:
     <div className="flex flex-col gap-2 pt-1 pb-3 pl-[30px] pr-3" data-testid="check-line-body">
       {groups.map((g) => (
         <div key={g.key} className="min-w-0">
-          {g.kind === 'run' ? <TerminalRunView task={task} run={g.run} size="full" autoPlay={play} /> : g.frame.exchange ? call(g.frame) : null}
+          {g.kind === 'run' ? <RunReplay task={task} run={g.run} autoPlay={play} replay={replay} /> : g.frame.exchange ? call(g.frame) : null}
         </div>
       ))}
       <Checks line={line} />
@@ -69,8 +69,8 @@ function Opened({ task, line, play }: { task: string; line: ChecklistLine; play:
 
 /** A behaviour's tests, one line each (shared/checklist.ts); `names`, a test's name by its id; `view` and `name`, where
  * it keeps how it was left (ui/kept.ts). */
-export function Checklist({ task, obs, frames, names, view, name }: {
-  task: string; obs: PageObservation[]; frames: PageFrame[]; names?: (scenario: string) => string; view: string; name: string
+export function Checklist({ task, obs, frames, names, view, name, replay = false }: {
+  task: string; obs: PageObservation[]; frames: PageFrame[]; names?: (scenario: string) => string; view: string; name: string; replay?: boolean
 }) {
   const { lines, shown } = useMemo(() => shownFirst(checklistLines(obs, frames, names)), [obs, frames, names])
   // The line open, and whether the person opened it (it plays) or it opened with the detail, at rest: a behaviour's
@@ -101,7 +101,7 @@ export function Checklist({ task, obs, frames, names, view, name }: {
                   </span>
                 )}
               </button>
-              {on && <Opened task={task} line={l} play={open?.play ?? false} />}
+              {on && <Opened task={task} line={l} play={open?.play ?? false} replay={replay} />}
             </li>
           )
         })}

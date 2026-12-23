@@ -59,6 +59,8 @@ async function shot(name: string) {
 
 const pane = () => page.getByTestId('replay-pane')
 const words = () => pane().getByTestId('replay-words')
+/** It plays to its end, however busy the machine is. */
+const finished = () => expect(words()).toHaveText('Replay finished. Take over to use it.', { timeout: 20_000 })
 const screen = () => pane().getByTestId('terminal-screen').locator('.xterm-rows')
 const states = () => pane().getByTestId('replay-step').evaluateAll((els) => els.map((e) => e.getAttribute('data-state')))
 /** The behaviour's detail that `id` is a test of, opened from its row. */
@@ -100,7 +102,7 @@ test('Replay plays a test’s commands one after the other in a terminal, beside
   await type('echo not-mine')
   await expect.poll(states).toEqual(['done', 'current', 'todo'])
   await shot('replay-terminal-playing')
-  await expect(words()).toHaveText('Replay finished. Take over to use it.')
+  await finished()
   await expect.poll(states).toEqual(['done', 'done', 'done'])
   // The last command failed when the test ran too: it plays as it did then.
   await expect(screen()).toContainText("shop: unknown format 'xml'")
@@ -167,7 +169,7 @@ test('while something else has the app it waits its turn, says what for, and Can
   await page.getByTestId('item-pane').getByTestId('replay').click()
   await expect(pane().getByTestId('replay-before')).toHaveText(/^Waiting for /)
   await demo('free')
-  await expect(words()).toHaveText('Replay finished. Take over to use it.')
+  await finished()
   await closeTab()
 })
 
@@ -183,5 +185,40 @@ test('one that can’t start says why; one that can’t be replayed says so in i
   const cant = (await detail('problem:T9/c1')).getByTestId('replay-cant')
   await expect(cant).toHaveAttribute('data-reason', 'cant_replay.script_gone')
   await expect(cant.getByTestId('replay-cant-why')).toContainText('Can’t replay this test: a file it runs is gone.')
+  await page.getByTestId('item-back').click()
+})
+
+const item = (key: string) => page.getByTestId('evidence-page').locator(`[data-testid="page-item"][data-key="${key}"]`)
+/** The quiet Replay beside a row's or a tile's own button. */
+const quiet = (key: string) => item(key).locator('xpath=..').getByTestId('replay-quiet')
+
+test('Replay is on the rows, quietly: one press plays the row’s test without opening it', async () => {
+  await expect(quiet('scenario:T1')).toHaveText('Replay')
+  await expect(quiet('scenario:T1')).toHaveAccessibleName(/^Replay: /)
+  await shot('replay-rows')
+  await quiet('scenario:T1').click()
+  await expect(pane()).toBeVisible()
+  await expect(page.getByTestId('item-pane')).toHaveCount(0)
+  await expect(pane().getByTestId('replay-step')).toHaveCount(3)
+  // Pressed while it plays, or once it has: the same tab, never a second one.
+  await finished()
+  await expect(page.getByTestId('browser-pane').locator('[data-testid=pane-tab][data-kind=replay]')).toHaveCount(1)
+  await closeTab()
+  // The row itself still opens with a click on its middle.
+  await detail('scenario:T1')
+})
+
+test('Replay is on the recording too: its terminal’s bar runs the commands again, beside playing the recording', async () => {
+  const term = page.getByTestId('item-pane').getByTestId('terminal').first()
+  await expect(term.getByTestId('replay-quiet')).toHaveText('Replay')
+  // Watching what was recorded is another thing, in other words.
+  await term.getByTestId('terminal-play').click()
+  await expect(term).toHaveAttribute('data-state', 'ended', { timeout: 30_000 })
+  await expect(term.getByTestId('terminal-play')).toHaveText('Play again')
+  await shot('replay-recording')
+  await term.getByTestId('replay-quiet').click()
+  await expect(pane()).toBeVisible()
+  await finished()
+  await closeTab()
   await page.getByTestId('item-back').click()
 })

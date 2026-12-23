@@ -632,6 +632,16 @@ export function stepItem(items: PageItem[], key: string, step: -1 | 1): string {
 /** A row's observations, in its order. */
 export const rowObservations = (p: Page, row: Pick<PageRow, 'obs'>): PageObservation[] => row.obs.map((id) => p.observations[id]).filter(Boolean)
 
+/** The tests some checks are of, each once: what Test again and Replay are about. */
+export const testsOf = (obs: PageObservation[]): string[] => [...new Set(obs.filter((o) => o.source === 'test' && o.scenario).map((o) => o.scenario!))]
+
+/** A row's tests, the one its Replay plays first: the test of what doesn't work, else of the picture it shows. */
+export function rowTests(p: Page, row: Pick<PageRow, 'obs' | 'frames'>): string[] {
+  const obs = rowObservations(p, row)
+  const lead = row.frames[0]?.obs
+  return testsOf([...obs.filter((o) => o.result === 'broken'), ...obs.filter((o) => o.id === lead), ...obs])
+}
+
 /** The frame a row's cell or line shows: its first. */
 export const leadFrame = (row: Pick<PageRow, 'frames'>, p?: Page, obs?: string[]): PageFrame | null =>
   row.frames[0] ?? (p && obs ? obs.flatMap((id) => p.observations[id]?.frames ?? [])[0] ?? null : null)

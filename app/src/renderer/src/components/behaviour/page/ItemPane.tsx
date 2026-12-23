@@ -12,7 +12,7 @@ import { ArrowLeft, MessageSquare } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
-import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, stepItem, partWaits, unseenTag, unseenWhy, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
+import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, obsSeenOn, RESULT_WORD, rowMedia, rowObservations, rowSeenOn, rowTests, stepItem, testsOf, partWaits, unseenTag, unseenWhy, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
 import { ChoiceWhy } from '../../record/ChoiceWhy'
@@ -25,7 +25,7 @@ import { MediaViewer, Recording, type Zoomed } from '../../Media'
 import { RetestLink } from '../../record/Retest'
 import { ShowItSlot } from '../../record/ShowIt'
 import { AlsoCheck } from '../../record/AlsoCheck'
-import { Replays } from '../../Replay'
+import { LineReplay, Replays } from '../../Replay'
 import { useProof } from '../../record/Evidence'
 import { YourStepPanel } from '../../YourStep'
 import { useBehaviour } from '../context'
@@ -34,7 +34,7 @@ import { typingIn, useEscape } from '../../../ui/escape'
 import { useFullView } from '../../../ui/tab-view'
 import { scroller } from '../../record/store'
 import { FrameView } from './Frame'
-import { TerminalRunView } from './CastPlayer'
+import { RunReplay } from './RunReplay'
 import { frameGroups } from '../../../../../shared/session'
 import { isChecklist, stepLine } from '../../../../../shared/checklist'
 import { Checklist } from './Checklist'
@@ -129,7 +129,7 @@ export function ItemPane({ task, view, page, items, at, record, watch, ended, on
         {item?.kind === 'unchanged' && (
           <div className="flex flex-col gap-3">
             {!ended && testsOf([item.obs]).length > 0 && <div className="flex flex-wrap items-center gap-2" data-testid="pane-actions"><Replays task={task} scenarios={testsOf([item.obs])} label="Replay it" /></div>}
-            <ObservationList task={task} obs={[item.obs]} />
+            <ObservationList task={task} obs={[item.obs]} replay={!ended} />
           </div>
         )}
         {/* What the change no longer does: why, and what was last seen of it (its proof stays in the card's record). */}
@@ -150,14 +150,11 @@ function Label({ children }: { children: ReactNode }) {
   return <h4 className="m-0 mt-4 mb-1.5 text-[11px] font-medium text-muted first:mt-0">{children}</h4>
 }
 
-/** The tests whose checks these are, each once: what Test again and Replay are about. */
-const testsOf = (obs: PageObservation[]) => [...new Set(obs.filter((o) => o.source === 'test' && o.scenario).map((o) => o.scenario!))]
-
 function RowBody({ task, view, page, row, record, watch, ended }: { task: string; view: string; page: Page; row: PageRow; record: CardRecord | null; watch: boolean; ended: boolean }) {
   const proof = useProof()
   const obs = rowObservations(page, row)
   const media = rowMedia(page, row)
-  const scenarios = testsOf(obs)
+  const scenarios = rowTests(page, row)
   const tests = proof?.setup.change.s.test?.scenarios
   const nameOf = (id: string | null) => (id && tests?.find((t) => t.id === id)?.name) || ''
   const retest = !ended ? proof?.setup.retest ?? null : null
@@ -187,7 +184,13 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
           {media.videos.map((v, n) => (
             <figure key={v.src} className="m-0 flex flex-col gap-1">
               <Recording src={fileUrl(task, v.src, v.seen)} play={watch && n === 0} label={nameOf(v.scenario) || displayText(row.title)} testid="pane-video" />
-              {media.videos.length > 1 && nameOf(v.scenario) && <figcaption className="text-[12px] text-muted">{displayText(nameOf(v.scenario))}</figcaption>}
+              {/* One recording has the detail's own Replay right under it; of several, each has its test's. */}
+              {media.videos.length > 1 && nameOf(v.scenario) && (
+                <figcaption className="flex min-w-0 items-start gap-2 text-[12px] text-muted">
+                  <span className="min-w-0 flex-1 py-1">{displayText(nameOf(v.scenario))}</span>
+                  {!ended && v.scenario && <LineReplay task={task} scenarios={[v.scenario]} inDetail />}
+                </figcaption>
+              )}
             </figure>
           ))}
         </div>
@@ -205,11 +208,11 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
       {isChecklist(media.frames, media.videos.length) ? (
         <>
           <Label>What was checked</Label>
-          <Checklist task={task} obs={obs} frames={media.frames} names={nameOf} view={view} name={`checklist:${row.key}`} />
+          <Checklist task={task} obs={obs} frames={media.frames} names={nameOf} view={view} name={`checklist:${row.key}`} replay={!ended} />
         </>
       ) : (
         <>
-          <Frames task={task} frames={media.frames} />
+          <Frames task={task} frames={media.frames} replay={!ended} />
           <Label>What was checked</Label>
           <ObservationList task={task} obs={obs} pictures={false} />
         </>
@@ -235,7 +238,7 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
 
 /** Every frame full width with its caption; a click on a picture opens it, and the rest in order, in the viewer (a
  * pair's Before and After each their own). */
-function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
+function Frames({ task, frames, replay }: { task: string; frames: PageFrame[]; replay?: boolean }) {
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   const groups = useMemo(() => frameGroups(frames), [frames])
   if (!frames.length) return null
@@ -250,7 +253,7 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
             lines until played; a picture or a call is drawn once near the part in view (ui/near.tsx). */}
         {groups.map((g) => (
           <figure key={g.key} className="m-0 flex flex-col gap-1" data-testid="pane-frame">
-            {g.kind === 'run' ? <TerminalRunView task={task} run={g.run} size="full" /> : <Near><FrameView task={task} f={g.frame} size="full" onOpen={open} /></Near>}
+            {g.kind === 'run' ? <RunReplay task={task} run={g.run} replay={Boolean(replay)} /> : <Near><FrameView task={task} f={g.frame} size="full" onOpen={open} /></Near>}
             {(g.kind === 'run' ? g.run.captions : [g.frame.caption].filter(Boolean)).map((c, i) => <figcaption key={i} className="text-[12px] text-muted">{displayText(c)}</figcaption>)}
           </figure>
         ))}
@@ -262,7 +265,7 @@ function Frames({ task, frames }: { task: string; frames: PageFrame[] }) {
 
 /** Each check with its result, what it was to show, what was seen, the input, and how long its step took; with
  * `pictures`, its recording first (on the first check it shows, when checks share one), then its frames. */
-function ObservationList({ task, obs, pictures = true }: { task: string; obs: PageObservation[]; pictures?: boolean }) {
+function ObservationList({ task, obs, pictures = true, replay }: { task: string; obs: PageObservation[]; pictures?: boolean; replay?: boolean }) {
   const firstWith = (o: PageObservation) => Boolean(o.video) && obs.find((x) => x.video === o.video) === o
   return (
     <div className={cn('flex flex-col gap-2', READ)} data-testid="pane-cases">
@@ -279,7 +282,7 @@ function ObservationList({ task, obs, pictures = true }: { task: string; obs: Pa
           {obsSeenOn(o) && <div className="mt-0.5 text-[12px] text-needs" data-testid="obs-older">{obsSeenOn(o)}</div>}
           {pictures && firstWith(o) && <Recording src={fileUrl(task, o.video!, o.at)} label={displayText(o.caption)} className={cn('mt-2', FRAME_MAX)} />}
           {pictures && framesBeside(o.frames, o.video ? [o.video] : []).length > 0 && (
-            <div className="mt-2"><Frames task={task} frames={framesBeside(o.frames, o.video ? [o.video] : [])} /></div>
+            <div className="mt-2"><Frames task={task} frames={framesBeside(o.frames, o.video ? [o.video] : [])} replay={replay} /></div>
           )}
         </div>
       ))}
@@ -367,7 +370,7 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
       {held.length > 0 && (
         <div data-testid="pane-held">
           <Label>{u.standIn ? `What held with the ${u.standIn} stand-in` : 'What held so far'}</Label>
-          <ObservationList task={task} obs={held} />
+          <ObservationList task={task} obs={held} replay={!ended} />
         </div>
       )}
       <Detail ids={u.items} page={page} />
