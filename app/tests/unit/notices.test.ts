@@ -34,6 +34,7 @@ function world(settings: Partial<NoticeSettings> = {}) {
     there: new Map<string, () => void>(),
     badge: null as number | null,
     prepared: 0,
+    counts: [] as number[],
     opened: [] as (NoticePlace | null)[],
     notices: null as unknown as Notices
   }
@@ -46,7 +47,7 @@ function world(settings: Partial<NoticeSettings> = {}) {
   }
   const start = () => new Notices({
     read: async (t) => (w.reads.push(t.name), w.asks.get(t.name) ?? null),
-    notifier, settings: () => w.settings, front: () => w.front, open: (p) => void w.opened.push(p)
+    notifier, settings: () => w.settings, front: () => w.front, open: (p) => void w.opened.push(p), counted: (n) => void w.counts.push(n)
   })
   w.notices = start()
   return Object.assign(w, {
@@ -525,5 +526,24 @@ describe('settled, switched off, and the icon', () => {
     expect(w.prepared).toBe(0)
     w.notices.listed([working('cart')])
     expect(w.prepared).toBeGreaterThan(0)
+  })
+
+  it('not answered yet: the icon counts, and nothing is read, told or asked of macOS; answered, what waits is known', async () => {
+    const w = await going(['cart', 'export'], { on: null })
+    w.asksFor('cart', 'A.', 'finding:F1')
+    w.asksFor('export', 'B.', 'finding:F1')
+    w.notices.listed([waits('cart'), working('export')])
+    w.notices.inboxRead(inbox({ prs: [pr(4)] }))
+    w.notices.replied({ chat: 'c1', title: 'Refunds' }, true)
+    await w.pass(60_000)
+    expect([w.badge, w.counts.at(-1), w.prepared, w.shown.length, w.reads.length]).toEqual([2, 2, 0, 0, 0])
+    w.settings.on = true
+    w.notices.settingsChanged()
+    w.notices.listed([waits('cart'), working('export')])
+    await w.pass(60_000)
+    expect(w.shown).toEqual([])
+    w.notices.listed([waits('cart'), waits('export')])
+    await w.pass()
+    expect(w.shown.map((s) => s.id)).toEqual(['card:export'])
   })
 })

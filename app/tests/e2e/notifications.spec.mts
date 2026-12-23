@@ -2,9 +2,10 @@
 // (main/notifier.ts RecordingNotifier, `__flowNotified`). FLOW_APP_NOTICES=quick watches the demo boards, with short
 // waits. A card comes to need the person with the window hidden, then with none at all: one notification, in the words
 // of its Next panel, and a click opens the card where that panel's button goes. A chat reply is told. Settings'
-// Notifications: the switches, a test, and what it says when the system refuses. Views go to
-// docs/ux/notifications-*.png in light and dark.
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+// Notifications: the switches, a test, and what it says when macOS refuses. FLOW_APP_NOTICES=ask is a Mac where nobody
+// answered yet (every other run counts as answered): the bar at the top through its whole path, and Settings agreeing.
+// Views go to docs/ux/notifications-*.png in light and dark.
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,29 +14,33 @@ import { screenshot } from '../helpers/screenshot.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
+const narrow = process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots')
 let app: ElectronApplication
 let page: Page
 let userData: string
 
 type Sent = { id: string; title: string; body: string; sound: boolean; gone: boolean }
 type Main = {
-  __flowNotified: { sent: Sent[]; count: number; refuse: boolean; click: (id?: string) => boolean }
+  __flowNotified: { sent: Sent[]; count: number; prepared: number; tried: number; refuse: boolean; asking: boolean; click: (id?: string) => boolean }
   __flowNet?: Record<string, unknown>
   __flowNetCalls?: Record<string, number>
   __flowFeed: { send: (l: unknown) => void; board: () => boolean }
   __flowFixtures: { task: (name: string) => Promise<{ task: unknown }> }
 }
 
-test.beforeEach(async () => {
-  userData = mkdtempSync(join(tmpdir(), 'flow-app-notices-'))
-  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
+async function launch(notices: 'quick' | 'ask' = 'quick') {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
     env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
-      FLOW_APP_DEMO_FEED: '1', FLOW_APP_NOTICES: 'quick' } as Record<string, string>
+      FLOW_APP_DEMO_FEED: '1', FLOW_APP_NOTICES: notices } as Record<string, string>
   })
   page = await app.firstWindow()
   await sized(page)
+}
+test.beforeEach(async () => {
+  userData = mkdtempSync(join(tmpdir(), 'flow-app-notices-'))
+  writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
+  await launch()
 })
 test.afterEach(async () => {
   await closeApp(app)
@@ -154,19 +159,22 @@ test("Settings' Notifications: on by default, kinds behind a row, a test, what i
   await expect.poll(() => (JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')) as { notices?: unknown }).notices)
     .toEqual({ on: true, sound: false, cards: true, prs: false, chats: true })
 
-  // The system refuses the next one: said here, with the way to its settings.
-  await app.evaluate(() => void ((globalThis as unknown as Main).__flowNotified.refuse = true))
-  await box.getByTestId('notices-test').click()
-  await expect(box.getByTestId('notices-refused')).toBeVisible()
+  // macOS refuses the next one: said here and in the bar at the top, with the way to its settings, until one gets
+  // through. (Linux never says it refused one.)
   if (process.platform === 'darwin') {
-    await expect(box.getByTestId('notices-refused')).toContainText("macOS didn't show Flow's last notification")
+    await now({ refuse: true })
+    await box.getByTestId('notices-test').click()
+    await expect(row(box)).toHaveAttribute('data-held', 'blocked')
+    await expect(row(box)).toContainText('Notifications are off for Flow in macOS')
+    await expect(page.getByTestId('notice-bar')).toHaveAttribute('data-bar', 'blocked')
     await expect(system).toBeVisible()
+    await box.getByTestId('notices-kinds').click()
+    await shot('refused')
+    await now({ refuse: false })
+    await box.getByTestId('notices-test').click()
+    await expect(row(box)).not.toHaveAttribute('data-held', 'blocked')
+    await expect(page.getByTestId('notice-bar')).toHaveCount(0)
   }
-  await box.getByTestId('notices-kinds').click()
-  await shot('refused')
-  await app.evaluate(() => void ((globalThis as unknown as Main).__flowNotified.refuse = false))
-  await box.getByTestId('notices-test').click()
-  await expect(box.getByTestId('notices-refused')).toHaveCount(0)
 
   // Off: the rest of the section goes, the icon is clear, and a card that needs the person says nothing.
   const said = (await sent()).length
@@ -179,7 +187,123 @@ test("Settings' Notifications: on by default, kinds behind a row, a test, what i
   await box.getByTestId('notices-on').check()
   await expect.poll(badge).toBeGreaterThan(0)
   await expect(box.getByTestId('notices-sound')).not.toBeChecked()
+  // Switched on again on a Mac, one is sent to see whether it works.
+  await expect.poll(async () => (await sent()).length).toBe(said + (process.platform === 'darwin' ? 1 : 0))
 })
+
+const row = (box: Locator) => box.getByTestId('notices-test-row')
+const now = (how: { refuse?: boolean; asking?: boolean }) => app.evaluate((_e, h) => void Object.assign((globalThis as unknown as Main).__flowNotified, h), how)
+const touched = () => app.evaluate(() => {
+  const n = (globalThis as unknown as Main).__flowNotified
+  return n.prepared + n.tried
+})
+/** The person comes back to Flow. */
+const back = () => app.evaluate(({ app }) => void app.emit('browser-window-focus', {}, null))
+const kept = () => (JSON.parse(readFileSync(join(userData, 'settings.json'), 'utf8')) as { notices?: unknown }).notices
+
+test.describe('a Mac where nobody answered yet', () => {
+  test.skip(process.platform !== 'darwin', 'Linux asks nobody, so there is no bar.')
+  test.beforeEach(async () => {
+    await closeApp(app)
+    await launch('ask')
+  })
+
+  test('Flow asks, macOS is asked, it refuses, and it gets through: the bar says each, and Settings the same', async () => {
+    const bar = page.getByTestId('notice-bar')
+    const box = page.getByTestId('notifications')
+    // The demo's cards need the person: Flow asks, and nothing touched macOS's notifications. The icon counts already.
+    await expect(bar).toHaveText('Get notified when a card needs you, even with Flow in the background.Not nowTurn on')
+    await expect.poll(badge).toBeGreaterThan(0)
+    expect(await touched()).toBe(0)
+    await expect(page.getByRole('status').filter({ has: bar })).toHaveCount(1)
+    await barShot('ask')
+    await page.getByTestId('nav-settings').click()
+    await expect(box.getByTestId('notices-on')).not.toBeChecked()
+    await expect(row(box)).toHaveCount(0)
+
+    // Turn on, by keyboard. macOS is asking: said at once, in both.
+    await now({ asking: true })
+    await bar.getByTestId('notice-bar-on').focus()
+    await page.keyboard.press('Enter')
+    await expect(bar).toHaveText('macOS is asking whether Flow can notify you. Choose Allow, at the top right of your screen.')
+    await expect(box.getByTestId('notices-on')).toBeChecked()
+    await expect(row(box)).toHaveAttribute('data-held', 'asking')
+    await expect(row(box)).toContainText('macOS is asking whether Flow can notify you')
+    await expect(box.getByTestId('notices-system')).toBeVisible()
+    await page.getByTestId('nav-build').click()
+    await barShot('asking')
+
+    // They choose Don't Allow: the next one is refused. System Settings, and back, still off: it stays.
+    await now({ asking: false, refuse: true })
+    await expect(bar).toHaveText('Notifications are off for Flow in macOS. Allow them in System Settings.Not nowOpen System Settings')
+    await barShot('blocked')
+    await page.getByTestId('nav-settings').click()
+    await expect(row(box)).toHaveAttribute('data-held', 'blocked')
+    await bar.getByTestId('notice-bar-system').click()
+    await back()
+    await expect(bar).toHaveAttribute('data-bar', 'blocked')
+    expect(await sent()).toEqual([])
+
+    // Allowed there: back in Flow, the confirmation gets through and the bar goes, everywhere.
+    await now({ refuse: false })
+    await back()
+    await expect(bar).toHaveCount(0)
+    await expect(row(box)).not.toHaveAttribute('data-held', 'blocked')
+    expect((await sent()).map((s) => s.title)).toEqual(['Flow can notify you'])
+  })
+
+  test('Not now is for good, for both questions, and the switch in Settings is the way back', async () => {
+    await page.getByTestId('notice-bar-no').click()
+    const bar = () => page.getByTestId('notice-bar')
+    await expect(bar()).toHaveCount(0)
+    await expect.poll(badge).toBe(0)
+    await closeApp(app)
+    await launch('ask')
+    const box = page.getByTestId('notifications')
+    await page.getByTestId('nav-settings').click()
+    await expect(box.getByTestId('notices-on')).not.toBeChecked()
+    await page.waitForTimeout(1000)
+    await expect(bar()).toHaveCount(0)
+    expect(await touched()).toBe(0)
+
+    // Ticked: the same as Turn on. Allowed, there is no bar at all, and Settings says one was sent.
+    await box.getByTestId('notices-on').check()
+    await expect(box.getByTestId('notices-test-says')).toContainText("Sent. If you didn't see it")
+    await expect(bar()).toHaveCount(0)
+    expect((await sent()).map((s) => s.title)).toEqual(['Flow can notify you'])
+
+    // Refused later, and Not now: only Settings says so from then on, until the switch is ticked again.
+    await now({ refuse: true })
+    await box.getByTestId('notices-test').click()
+    await bar().getByTestId('notice-bar-no').click()
+    await expect(bar()).toHaveCount(0)
+    await expect(row(box)).toHaveAttribute('data-held', 'blocked')
+    await expect.poll(kept).toMatchObject({ on: true, hushed: true })
+    await back()
+    await box.getByTestId('notices-test').click()
+    await page.waitForTimeout(500)
+    await expect(bar()).toHaveCount(0)
+    await box.getByTestId('notices-on').uncheck()
+    await box.getByTestId('notices-on').check()
+    await expect(bar()).toHaveAttribute('data-bar', 'blocked')
+  })
+})
+
+/** The top of the window with the bar, wide and narrow, in light and dark; the wide ones are the docs'. */
+async function barShot(name: string) {
+  const shown = page.getByTestId('notice-bar')
+  for (const width of [1280, 800]) {
+    await page.setViewportSize({ width, height: 420 })
+    for (const theme of ['light', 'dark'] as const) {
+      await dressed(theme)
+      // Nothing cut off or pushed out, however narrow.
+      expect(await shown.evaluate((el) => [el, ...el.querySelectorAll('*')].every((x) => x.scrollWidth <= x.clientWidth + 1 || !x.clientWidth))).toBe(true)
+      await screenshot(page, width === 1280 ? join(shots, `notifications-bar-${name}-${theme}.png`) : join(narrow, `notifications-bar-${name}-${theme}-${width}.png`))
+    }
+  }
+  await dressed('light')
+  await page.setViewportSize({ width: 1280, height: 900 })
+}
 
 /** The section in light and dark. */
 async function shot(name: string) {
@@ -187,11 +311,14 @@ async function shot(name: string) {
   const el = page.getByTestId('notifications')
   await el.scrollIntoViewIfNeeded()
   for (const theme of ['light', 'dark'] as const) {
-    await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
-    await page.emulateMedia({ colorScheme: theme })
-    await page.waitForTimeout(250)
+    await dressed(theme)
     await screenshot(el, join(shots, `notifications-${name}-${theme}.png`))
   }
-  await app.evaluate(({ nativeTheme }) => (nativeTheme.themeSource = 'light'))
-  await page.emulateMedia({ colorScheme: 'light' })
+  await dressed('light')
+}
+
+async function dressed(theme: 'light' | 'dark') {
+  await app.evaluate(({ nativeTheme }, t) => (nativeTheme.themeSource = t), theme)
+  await page.emulateMedia({ colorScheme: theme })
+  await page.waitForTimeout(250)
 }

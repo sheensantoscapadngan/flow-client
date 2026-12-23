@@ -20,24 +20,53 @@ export type NoticeKind = 'cards' | 'prs' | 'chats'
 
 /** The app's own choices (this computer's, in its settings.json). */
 export interface NoticeSettings extends Record<NoticeKind, boolean> {
-  on: boolean
+  /** Null: never answered. On a Mac Flow asks the person first, so macOS's own question never comes out of nowhere. */
+  on: boolean | null
   sound: boolean
+  /** They said Not now to macOS keeping Flow's notifications back: the bar says so no more, until they switch it on
+   * themselves. */
+  hushed?: boolean
 }
 export const NOTICE_DEFAULTS: NoticeSettings = { on: true, sound: true, cards: true, prs: true, chats: true }
 
-/** The settings as kept, with what is missing or not a yes or no at its default. */
-export function noticeSettings(kept: unknown): NoticeSettings {
+/** The settings as kept, with what is missing or not a yes or no at its default. `asks`: this computer asks first, so
+ * nothing kept of `on` is no answer yet, not a yes. (Any switch moved keeps the whole of it: that is an answer.) */
+export function noticeSettings(kept: unknown, asks = false): NoticeSettings {
   const k = (kept && typeof kept === 'object' ? kept : {}) as Record<string, unknown>
-  return Object.fromEntries(Object.entries(NOTICE_DEFAULTS).map(([name, on]) => [name, typeof k[name] === 'boolean' ? k[name] : on])) as unknown as NoticeSettings
+  const s = Object.fromEntries(Object.entries(NOTICE_DEFAULTS).map(([name, on]) => [name, typeof k[name] === 'boolean' ? k[name] : on])) as unknown as NoticeSettings
+  if (asks && typeof k.on !== 'boolean') s.on = null
+  return k.hushed === true ? { ...s, hushed: true } : s
 }
 
-/** What the app knows of whether the system shows its notifications: only what became of the ones it showed (macOS has
- * no way to ask). `unknown` until one was shown; `none`: this computer has nothing to show them with. */
-export type NoticeHealth = 'unknown' | 'shown' | 'refused' | 'none'
+/** What became of the last notification, all the app can know of whether the system shows them (main/notifier.ts).
+ * `unknown` until one was sent; `dropped`: macOS took it and showed nothing, as it does while its own question is not
+ * answered; `none`: this computer has nothing to show them with. */
+export type NoticeHealth = 'unknown' | 'shown' | 'dropped' | 'refused' | 'none'
+
+/** What keeps Flow's notifications from the person on a Mac: macOS is asking them, or it doesn't let them through. */
+export type NoticeHeld = 'asking' | 'blocked'
 
 export interface NoticeView {
   settings: NoticeSettings
   health: NoticeHealth
+  /** Said in Settings for as long as it is so. */
+  held: NoticeHeld | null
+  /** The bar at the top of every window (main/noticeask.ts): Flow's own question first, then what is held, until Not now. */
+  bar: 'ask' | NoticeHeld | null
+}
+
+/** What is held as the person switches them on, before the confirmation says: what is known of the last one, else that
+ * macOS asks. */
+export const heldAtFirst = (health: NoticeHealth): NoticeHeld | null => (health === 'shown' ? null : health === 'refused' ? 'blocked' : 'asking')
+
+/** The view a click on the bar or a switch gives, shown at once; what the main process makes of it follows. */
+export function noticeClicked(v: NoticeView, patch: Partial<NoticeSettings>, mac: boolean): NoticeView {
+  const settings = { ...v.settings, ...patch }
+  if (patch.on !== undefined) {
+    const held = mac && patch.on ? heldAtFirst(v.health) : null
+    return { ...v, settings: { ...settings, hushed: undefined }, held, bar: held }
+  }
+  return { ...v, settings, bar: patch.hushed ? null : v.bar }
 }
 
 /** Where a click on a notification leads. `go`: on to where the Next panel's button goes, else just the card. */

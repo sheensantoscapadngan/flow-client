@@ -39,6 +39,7 @@ import { rememberMachines, setMachineOpener, useMachines } from './components/Ma
 import { attention, cardEngine, localStatus, remoteStatus } from '../../shared/fleet'
 import { SignInBanner } from './components/SignInAgain'
 import { useUpdate } from './components/Update'
+import { NoticeBar } from './components/NoticeBar'
 import { InboxPreviewPage, useInbox } from './components/Inbox'
 import type { InboxPr } from '../../shared/inbox'
 import { publishInbox } from './components/address/mine'
@@ -456,13 +457,16 @@ export function App() {
               whatever the page has there, and there before the page has loaded. A card has its own beside Try it. */}
           {!termCard && <div className="flex flex-none items-center pr-4 [-webkit-app-region:no-drag]"><TopTerminalButton here={termHere} /></div>}
         </div>
-        {(updated || update?.phase === 'ready') && (
+        {updated || update?.phase === 'ready' ? (
           <div className="flex flex-none items-center gap-3 border-b border-border px-4 py-1.5 text-[12px]" role="status" data-testid="update-bar">
             <RefreshCw className="size-3.5 text-muted" />
             <span className="flex-1">{updated ? 'Flow was updated. Restart to use the new version.' : 'A new version of Flow is ready.'}</span>
             <Button variant="default" size="sm" onClick={() => void (updated ? flow().updated.restart() : flow().update.restart())}
               data-testid="update-restart">Restart</Button>
           </div>
+        ) : (
+          // There before the bar is, so its words are announced as it comes and as they change.
+          <div className="flex-none" role="status"><NoticeBar /></div>
         )}
         <TopBarSlot.Provider value={topBar}>
         <div className="relative flex min-h-0 flex-1 flex-col">
