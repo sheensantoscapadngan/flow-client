@@ -32,6 +32,8 @@ import time
 import uuid
 from pathlib import Path
 
+import flowres
+
 # What config.defaults.json says when nothing overrides it; an Api made without settings (tests, bin/flow's own uses)
 # keeps live sessions off.
 DEFAULTS = {"enabled": False, "idle_minutes": 20, "max_live": 6, "warm_on_focus": True, "rollover_tokens": 100000,
@@ -177,10 +179,12 @@ class LiveProcess:
             if err is not subprocess.DEVNULL:
                 err.close()
         self.started_at = self.clock()
-        threading.Thread(target=self._read, daemon=True).start()
+        # Named beside its card's registry while it runs, so ending the card's work ends it too (flowres.ended).
+        beside = flowres.beside(self.card, self.proc.pid) if self.card and Path(self.card).is_dir() else None
+        threading.Thread(target=self._read, args=(beside,), daemon=True).start()
         return self
 
-    def _read(self):
+    def _read(self, beside=None):
         proc = self.proc
         try:
             for raw in iter(proc.stdout.readline, ""):
@@ -188,6 +192,9 @@ class LiveProcess:
         except (OSError, ValueError):
             pass
         self.events.put(None)
+        if beside is not None:
+            proc.wait()
+            beside.release()
 
     def alive(self):
         return self.proc is not None and self.proc.poll() is None and not self.ended
@@ -397,7 +404,7 @@ class Manager:
         """Starts the process a conversation's next turn will use, with no message (so no tokens): the start is paid
         while the person types. `argv` names it, or without one, `card` and `conversation` do: the process its last
         turn ran in, started again when it was closed. Returns whether it started one."""
-        if not self.conf()["enabled"]:
+        if not self.conf()["enabled"] or (req.get("card") and flowres.ending(req["card"])):
             return False
         if not req.get("argv"):
             with self.lock:
@@ -560,6 +567,10 @@ class Manager:
             if self.procs.get(lp.session) is lp:
                 self.procs.pop(lp.session, None)
         lp.kill()
+        if lp.card and flowres.ending(lp.card):
+            # Stopped with the rest of its card's work (a merge, Mark done, a delete): it never starts again.
+            return {"code": EXIT_STOPPED, "context": lp.context, "window": lp.window, "live": True, "fell_back": retried,
+                    "session": lp.session, "stopped": True}
         if retried:
             return {"code": 1, "context": 0, "window": None, "live": True, "fell_back": True, "session": lp.session,
                     "stopped": False, "error": "the agent could not start: %s" % why}

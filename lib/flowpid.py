@@ -49,6 +49,63 @@ def children(pid):
     return out
 
 
+def table():
+    """Every process that runs now, zombies left out: {pid: (parent, process group, seconds it has run)}, or None when it
+    cannot tell. Asks `ps`, so this is for a look when something is stopped, never for a status read."""
+    import subprocess
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat=,etime="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    out = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 5 and all(p.isdigit() for p in parts[:3]) and not parts[3].startswith("Z"):
+            out[int(parts[0])] = (int(parts[1]), int(parts[2]), ran_s(parts[4]))
+    return out
+
+
+def ran_s(etime):
+    """`ps`'s elapsed time ([[days-]hours:]minutes:seconds) in seconds, or None."""
+    days, _, clock = etime.rpartition("-")
+    try:
+        parts = [int(p) for p in clock.split(":")]
+        total = int(days or 0) * 86400
+    except ValueError:
+        return None
+    for n, p in enumerate(reversed(parts)):
+        total += p * 60 ** n
+    return total
+
+
+def family(pid, rows):
+    """`pid` and the processes working for it, from table(): its process group when it leads one (a command and the
+    agents it started), else what descends from it in its own group. Never one it started in a group of its own (a
+    browser, a service), which outlives the command by design."""
+    if pid not in rows:
+        return {pid}
+    group = rows[pid][1]
+    if group == pid:
+        return {p for p, row in rows.items() if row[1] == pid}
+    out, more = {pid}, True
+    while more:
+        found = {p for p, row in rows.items() if row[0] in out and row[1] == group} - out
+        out |= found
+        more = bool(found)
+    return out
+
+
+def above(pid, rows):
+    """The processes `pid` was started from (its parent, that one's parent, ...), from table()."""
+    out = set()
+    while pid in rows and rows[pid][0] > 1 and rows[pid][0] not in out:
+        pid = rows[pid][0]
+        out.add(pid)
+    return out
+
+
 def zombie(pid):
     """Whether `pid` has exited and waits for its parent to reap it. False when it cannot tell."""
     if sys.platform.startswith("linux"):

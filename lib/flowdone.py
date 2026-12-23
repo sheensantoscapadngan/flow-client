@@ -1,8 +1,12 @@
 """Done: what a card leaves behind once its work is done (app/docs/design.md section 23, `flow done`).
 
-A card is done when its PRs are merged or closed (by the app's Merge, or by anyone on GitHub, seen at refresh), or
-when the person marks it done. Then flow cleans up after it, in four steps, each kept in the task folder's done.json
-as it finishes, so a run that stops halfway (a crash, a closed laptop) picks up where it was:
+A card is done when its PRs are merged (by the app's Merge, or by anyone on GitHub, seen at refresh), or when the
+person marks it done. A PR closed without merging ends nothing by itself: the card, what runs on it, its stack and its
+worktree stay until the person marks it done.
+
+Then flow stops what it runs on the card (lib/flowres.py ended) and, once that has really ended, cleans up in four
+steps, each kept in the task folder's done.json as it finishes, so a run that stops halfway (a crash, a closed laptop)
+picks up where it was:
 
   1. record     the card's record is kept in the repository's store (`flow record --save`), and its status is
                 kept as status-final.json, which the app shows once the worktree is gone
@@ -23,6 +27,7 @@ Nothing here prunes (no `git worktree prune`, no `docker * prune`, no filters): 
 removes. `reopen` takes a card out of Done; its worktrees come back when work starts on it (`restore`). `delete` takes a
 card off this machine altogether, at any stage, with the same app and worktree steps (`flow delete`).
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -35,6 +40,8 @@ from pathlib import Path
 
 import flowpid
 import flowprogress
+import flowreasons
+import flowres
 
 FILE = "done.json"
 REOPENED = ".done-reopened.json"
@@ -192,12 +199,29 @@ def card_prs(task_dir, state):
 
 
 def prs_closed(prs):
-    """"merged" when every PR the card has is merged, "closed" when they are all merged or closed and one is closed,
-    else None (one is open, or the card has no PR)."""
+    """"merged" when every PR the card has is merged, "closed" when they are all merged or closed and one is closed
+    without merging, else None (one is open, or the card has no PR)."""
     known = [p for p in prs if p.get("url")]
     if not known or any(p.get("state") not in ("merged", "closed") for p in known):
         return None
     return "merged" if all(p["state"] == "merged" for p in known) else "closed"
+
+
+def no_pr_yet(prs, state):
+    """Whether one of the card's repositories holds work with no PR: a file not committed, or a commit its base
+    branch does not have. The card's merged PRs do not end that work, so nothing ends the card by itself. One linked
+    only to be read holds none."""
+    bases = {l.get("worktree"): l.get("base_ref") for l in (state or {}).get("linked") or [] if isinstance(l, dict)}
+    for p in prs:
+        wt = p.get("worktree")
+        if p.get("url") or not wt or not Path(wt).is_dir():
+            continue
+        if any(pending_work(wt, "HEAD")):
+            return True
+        ahead = git(["rev-list", "--count", "HEAD", "--not", bases.get(wt) or "origin/HEAD"], wt)
+        if ahead.returncode != 0 or ahead.stdout.strip() != "0":
+            return True
+    return False
 
 
 # ------------------------------------------------------------------------------------------------ worktrees
@@ -263,9 +287,10 @@ alive = flowpid.alive
 
 def view(task_dir):
     """What the card shows of its cleanup, or None before one: {state: running|done|failed, why: merged|closed|
-    marked, step: {n, of, label} while it runs, line (what was removed and the space freed), kept (why a worktree
-    stays, in one line) or None, can_force, worktree_removed, freed, browser: [{stack, slot}] (the browser profiles
-    the app still has to clear), finished, error}."""
+    marked, step: {n, of, label} while it runs (n 0: what ran on the card is being stopped, before the first step), line
+    (what was removed and the space freed), kept (why a worktree stays, in one line) or None, can_force,
+    worktree_removed, freed, browser: [{stack, slot}] (the browser profiles the app still has to clear), finished,
+    error}."""
     rec = load(task_dir)
     if not isinstance(rec, dict):
         return None
@@ -319,6 +344,24 @@ def browser_cleared(task_dir, stack, slot):
 
 # ------------------------------------------------------------------------------------------------ the cleanup
 
+@contextlib.contextmanager
+def card_ended(task_dir, said, **grace):
+    """What runs on the card stopped, and kept from starting, for the block (lib/flowres.py ended), as a cleanup and a
+    delete need it. Each command stopped is noted as stopped on purpose first, so none reads as having failed or as
+    interrupted. A DoneError when something would not stop, or when this command was started from the card's own work."""
+    what = {"code": "running.other"}
+    try:
+        with flowres.ended(task_dir, what, command="done", said=said, note=flowprogress.note_stop, **grace) as claim:
+            yield claim
+    except flowres.StillRunning as e:
+        failed = DoneError(flowreasons.would_not_stop(e.codes), "still_running")
+        failed.pids = e.pids
+        raise failed
+    except flowres.Inside:
+        raise DoneError("This was started from the card's own chat, which it has to stop. Mark it done in Flow, or run "
+                        "it in another terminal.", "inside")
+
+
 class Cleanup:
     """`flow done`: one run of the four steps for a task folder. `flow_cmd` runs flow (`flow record --save`, `flow
     status --json`); `stack_cmd(*args)` the `flow stack` command line; `put(line)` gets each NDJSON line."""
@@ -352,15 +395,40 @@ class Cleanup:
             self.progress.emit = self.emit_progress
         self.progress.step(n)
 
-    def run(self, why=None, force=False):
+    def stopping(self, codes, posting):
+        """What ran on the card is being stopped (lib/flowres.py ended): said on the stream and in done.json, before
+        the first step."""
+        label = flowreasons.stopping(codes, posting)
+        if self.rec is not None and self.rec.get("started"):
+            self.rec["step"] = {"n": 0, "of": len(STEPS), "label": label, "name": "stop"}
+            self.save()
+        self.put({"type": "flow", "event": "stopping", "label": label})
+
+    def follow(self, lock, poll=0.2):
+        """Waits for the cleanup another run of this command does now (the service saw the merge as the person clicked),
+        saying its steps as they go, and takes its lock once it ended."""
+        last = None
+        while True:
+            try:
+                return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                step = (load(self.d) or {}).get("step") or {}
+            if step != last and step.get("label"):
+                last = step
+                self.put({"type": "flow", "event": "stopping", "label": step["label"]} if not step.get("n") else
+                         {"type": "flow", "event": "progress", "command": "done", "state": "running",
+                          "step": step["n"], "of": step["of"], "label": step["label"]})
+            time.sleep(poll)
+
+    def run(self, why=None, force=False, ended=card_ended):
+        """The cleanup, once what runs on the card has ended (`ended`, held until the cleanup is over)."""
         state = read_json(self.d / "state.json")
         if not isinstance(state, dict):
             raise DoneError("there is no task in %s" % self.d, "no_task")
         with open(str(self.d / LOCK), "w") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                raise DoneError("this card's cleanup is already running", "busy")
+            self.follow(lock)
+            if not (self.d / "state.json").is_file():
+                raise DoneError("there is no task in %s" % self.d, "no_task")  # deleted meanwhile
             prs = card_prs(self.d, state)
             rec = load(self.d) or {}
             if rec.get("finished") and not force:
@@ -369,23 +437,33 @@ class Cleanup:
             pr_state = prs_closed(prs)
             self.rec = dict(rec, why=why or rec.get("why") or pr_state or "marked", pr_state=pr_state,
                             force=bool(force or rec.get("force")), started=rec.get("started") or now(),
-                            finished=None, pid=os.getpid(), error=None, steps=rec.get("steps") or [])
+                            finished=None, pid=os.getpid(), error=None, still=None, steps=rec.get("steps") or [],
+                            # Requests made before this are taken back (lib/flowowner.py drain).
+                            ended_ns=time.time_ns())
             if force:
                 self.rec["steps"] = [s for s in self.rec["steps"] if s != "worktrees"]
-            self.rec["repos"] = self.repos(state, prs, rec.get("repos") or [])
-            self.repo = next((Path(r["main"]).name for r in self.rec["repos"] if r.get("primary") and r.get("main")), None)
+            self.rec["repos"] = rec.get("repos") or []
             self.save()
             emit(self.d, "done", status="start", why=self.rec["why"], force=bool(force))
             try:
-                for n, (name, _) in enumerate(STEPS, 1):
-                    if name in self.rec["steps"]:
-                        continue
-                    self.step(n)
-                    getattr(self, "step_" + name)(state)
-                    self.rec["steps"].append(name)
-                    self.save()
+                with ended(self.d, self.stopping):
+                    # Read once its work has ended: what that wrote last (a commit, a stage) is the card's too.
+                    state = read_json(self.d / "state.json") or state
+                    self.rec["repos"] = self.repos(state, card_prs(self.d, state), self.rec["repos"])
+                    self.repo = next((Path(r["main"]).name for r in self.rec["repos"]
+                                      if r.get("primary") and r.get("main")), None)
+                    for n, (name, _) in enumerate(STEPS, 1):
+                        if name in self.rec["steps"]:
+                            continue
+                        self.step(n)
+                        getattr(self, "step_" + name)(state)
+                        self.rec["steps"].append(name)
+                        self.save()
             except Exception as e:  # the step that failed is said; a rerun picks up from it
-                self.rec["error"] = "%s: %s" % (self.rec.get("step", {}).get("label", "Cleanup"), e)
+                said = isinstance(e, DoneError) and e.reason in ("still_running", "inside")
+                self.rec["error"] = str(e) if said else "%s: %s" % ((self.rec.get("step") or {}).get("label", "Cleanup"), e)
+                # What would not stop: cleaned up after by itself once it is gone (auto_due).
+                self.rec["still"] = getattr(e, "pids", None)
                 self.rec["pid"] = None
                 self.save()
                 emit(self.d, "done", status="failed", error=self.rec["error"])
@@ -718,29 +796,46 @@ def restore(task_dir):
 
 
 def auto_due(task_dir, state):
-    """The PR state ("merged" or "closed") a refresh should clean the card up for, or None: every PR the card has is
-    merged or closed, no cleanup has finished or is running, and the card was not reopened since for this same
+    """The PR state a refresh should clean the card up for by itself, or None. "merged": every PR the card has is
+    merged, and none of its repositories holds work with no PR yet. One closed without merging is the person's to
+    end (Mark done), whatever became of the others: its work landed nowhere, and stopping what runs on the card and
+    removing its worktree cannot be taken back, where one click can always follow. So "closed" only for a cleanup that
+    was started and cut short (a crash, a closed laptop).
+
+    None too when a cleanup has finished or runs, when one failed (the card says why; the person tries again), unless
+    it failed on work that would not stop and that is gone now, and when the card was reopened since for this same
     state."""
     d = Path(task_dir)
-    closed = prs_closed(card_prs(d, state))
+    prs = card_prs(d, state)
+    closed = prs_closed(prs)
     if not closed:
         return None
     rec = load(d)
-    if isinstance(rec, dict) and (rec.get("finished") or alive(rec.get("pid"))):
+    begun = isinstance(rec, dict)
+    if begun and (rec.get("finished") or alive(rec.get("pid"))):
         return None
     again = read_json(d / REOPENED)
     if isinstance(again, dict) and again.get("pr_state_at_reopen") == closed:
         return None
-    if isinstance(rec, dict) and rec.get("error"):
-        return None  # a failed cleanup says why on the card; the person retries it
+    if begun and rec.get("error") and (not rec.get("still") or any(alive(p) for p in rec["still"])):
+        return None
+    if not begun and (closed != "merged" or no_pr_yet(prs, state)):
+        return None
     return closed
+
+
+def ended_ns(task_dir):
+    """When the card's work was last ended by a cleanup (time_ns), or None: a request made before it is not carried
+    out after it (lib/flowowner.py)."""
+    rec = load(task_dir)
+    return rec.get("ended_ns") if isinstance(rec, dict) else None
 
 
 # ------------------------------------------------------------------------------------------------ deleting a card
 
 # `flow delete` (design.md section 23): the card goes from this machine, whatever stage it is at. What it ran is
-# stopped first (the service does that), then its app's slot is given back and its worktrees and local branches are
-# removed as the cleanup removes them (only the ones Flow made), its record leaves the repository's store, and its
+# stopped first, as for a cleanup (card_ended), then its app's slot is given back and its worktrees and local branches
+# are removed as the cleanup removes them (only the ones Flow made), its record leaves the repository's store, and its
 # task folder goes, with its chats. Nothing is asked of GitHub: its PR, and its branch there, stay as they are. Work not
 # committed or not pushed is never lost without `force`.
 DELETE_STEPS = [("app", "Removing the stack", 40), ("worktrees", "Removing the worktree", 10),
@@ -811,52 +906,60 @@ def delete_check(task_dir):
             "also": [s.name for s in siblings(d, state)]}
 
 
-def delete(task_dir, flow_cmd, stack_cmd, force=False, put=lambda line: None, stores=(), env=None):
-    """Deletes the card from this machine (see DELETE_STEPS above). Refused while its cleanup runs ("busy"), and,
-    without `force`, when a worktree Flow made has work not committed or not pushed ("unpushed"). Nothing is removed
-    until the stack is given back, so a failure there leaves the card as it was. Answers {deleted, also, removed:
-    [worktrees], kept: [why a worktree stays], browser: [{stack, slot}] (the browser profiles the app still has to
-    clear), records: [stores it left], freed}."""
+def delete(task_dir, flow_cmd, stack_cmd, force=False, put=lambda line: None, stores=(), env=None, ended=card_ended):
+    """Deletes the card from this machine (see DELETE_STEPS above), once its cleanup, when one runs, and what runs on it
+    have ended (`ended`). Refused, with nothing stopped, without `force` when a worktree Flow made has work not committed
+    or not pushed ("unpushed", looked at again once the work has ended). Nothing is removed until the stack is given
+    back, so a failure there leaves the card as it was. Answers {deleted, also, removed: [worktrees], kept: [why a
+    worktree stays], browser: [{stack, slot}] (the browser profiles the app still has to clear), records: [stores it
+    left], freed}."""
     d = Path(task_dir)
     state = read_json(d / "state.json")
     if not isinstance(state, dict):
         raise DoneError("there is no task in %s" % d, "no_task")
     with open(str(d / LOCK), "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise DoneError("this card's cleanup is running; delete it when it is done", "busy")
         c = Cleanup(d, flow_cmd, stack_cmd, put, env=env)
+        c.follow(lock)
+        if not (d / "state.json").is_file():
+            raise DoneError("there is no task in %s" % d, "no_task")  # deleted meanwhile
+
+        def refuse_loss():
+            pending = None if force else pending_words(delete_repos(d, state))
+            if pending:
+                raise DoneError("its worktree has %s; delete it anyway to lose that work" % pending, "unpushed")
+
+        refuse_loss()
         c.save = lambda: None  # nothing is written to a folder about to go: a delete that fails leaves no done.json
-        c.rec = {"repos": delete_repos(d, state), "force": True, "app": [], "browser": []}
-        pending = None if force else pending_words(c.rec["repos"])
-        if pending:
-            raise DoneError("its worktree has %s; delete it anyway to lose that work" % pending, "unpushed")
-        c.repo = next((Path(r["main"]).name for r in c.rec["repos"] if r.get("primary") and r.get("main")), None)
-        c.progress = flowprogress.Progress("delete", DELETE_STEPS, emit=c.emit_progress, repo=c.repo)
-        try:
-            c.step_app(state)
-            c.progress.step(2)
-            c.step_worktrees(state)
-            c.progress.step(3)
-        except Exception as e:  # the card stays, saying why; deleting again picks up what is left
-            c.progress.end("failed")
-            if c.progress.n == 1:
-                # A card holding no slot never gets here (teardown reads only the slot list then); one that does
-                # needs Docker to remove its containers and volumes.
-                raise DoneError("Flow couldn't remove its app's stack (%s). Start Docker, then delete again."
-                                % str(e).rstrip("."), "stack")
-            raise DoneError("%s: %s" % (DELETE_STEPS[c.progress.n - 1][1], e), "failed")
-        also = siblings(d, state)
-        records = []
-        import flowrecord
-        for name in [d.name] + [s.name for s in also]:
-            for store in stores:
-                if flowrecord.forget_card(store, name):
-                    records.append(str(store))
-        for folder in also + [d]:
-            shutil.rmtree(str(folder), ignore_errors=True)
-        c.progress.end("done")
+        with ended(d, c.stopping):
+            # Looked at again now that its work has ended: that may have committed something since.
+            refuse_loss()
+            state = read_json(d / "state.json") or state
+            c.rec = {"repos": delete_repos(d, state), "force": True, "app": [], "browser": []}
+            c.repo = next((Path(r["main"]).name for r in c.rec["repos"] if r.get("primary") and r.get("main")), None)
+            c.progress = flowprogress.Progress("delete", DELETE_STEPS, emit=c.emit_progress, repo=c.repo)
+            try:
+                c.step_app(state)
+                c.progress.step(2)
+                c.step_worktrees(state)
+                c.progress.step(3)
+            except Exception as e:  # the card stays, saying why; deleting again picks up what is left
+                c.progress.end("failed")
+                if c.progress.n == 1:
+                    # A card holding no slot never gets here (teardown reads only the slot list then); one that does
+                    # needs Docker to remove its containers and volumes.
+                    raise DoneError("Flow couldn't remove its app's stack (%s). Start Docker, then delete again."
+                                    % str(e).rstrip("."), "stack")
+                raise DoneError("%s: %s" % (DELETE_STEPS[c.progress.n - 1][1], e), "failed")
+            also = siblings(d, state)
+            records = []
+            import flowrecord
+            for name in [d.name] + [s.name for s in also]:
+                for store in stores:
+                    if flowrecord.forget_card(store, name):
+                        records.append(str(store))
+            for folder in also + [d]:
+                shutil.rmtree(str(folder), ignore_errors=True)
+            c.progress.end("done")
     repos = c.rec["repos"]
     return {"deleted": d.name, "also": [s.name for s in also],
             "removed": [r["worktree"] for r in repos if r.get("worktree_state") == "removed"],

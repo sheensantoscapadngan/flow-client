@@ -101,8 +101,8 @@ change's code for writing, the card's app, the same conversation), and says so o
 cancel: "Waiting for the review's test pass to finish with the app (about 10 min). Press Ctrl+C to cancel." It starts
 by itself when that ends. A decision, a mark or an answer is written at once, whatever runs; what it makes due
 (drafting a review's comments once every finding is decided, a change's decided fixes) `flow home` starts by itself,
-once, whether or not the app is open. `flow done` and
-`flow merge` wait for everything running on the card to end.
+once, whether or not the app is open. `flow done`, `flow merge` and `flow delete` stop what runs on the card before they
+clean up; only what is going up to GitHub finishes first.
 
 ## Commands that keep a machine healthy
 
@@ -184,12 +184,14 @@ once, whether or not the app is open. `flow done` and
 - `flow merge [task] [--method squash|merge|rebase] [--check] [--yes] [--json] [--no-done]`: merges the card's
   open PRs with your own gh. The card's other repositories go first, then its own. Each PR is pinned to the head
   that was checked, never `--admin` or `--auto`, and the first failure stops it. `--check` only says whether they
-  can merge now and why not. It writes to GitHub, so it asks first, or takes `--yes`. Then it runs `flow done`
+  can merge now and why not. It writes to GitHub, so it asks first, or takes `--yes`. Once merged, it runs `flow done`
   unless `--no-done` is given.
-- `flow done [task] [--force] [--json]`: cleans up after a finished card. It keeps the record, tears the app's
+- `flow done [task] [--force] [--json]`: stops what runs on a finished card, then cleans up after it. When something
+  will not stop, nothing is removed and it says so. It keeps the record, tears the app's
   stack down (`flow stack teardown`), removes test files, then removes each worktree Flow made and its branch.
   Uncommitted or unpushed work keeps its worktree unless `--force` is given. It is safe to run again, and it
-  carries on after a crash. Flow runs it by itself once every PR of the card is merged or closed.
+  carries on after a crash. Flow runs it by itself once every PR of the card is merged; a PR closed without merging
+  leaves the card as it is until you mark it done.
 - `flow replay [task] <ID>`: plays one browser test of the card again in Flow's browser, live, from the recording the
   last test pass made of it: its setup with fresh names (or a quick agent that sets it up), its sign-in, then its
   steps about a second apart. It is not a test and changes no result. It stops at a step it can't do and says which

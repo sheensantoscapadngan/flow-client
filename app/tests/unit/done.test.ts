@@ -28,7 +28,7 @@ describe("a card's end", () => {
     expect(toMerge(null)).toMatchObject({ ready: false, canMerge: false, method: null, methods: [], prs: [] })
   })
 
-  it('is done once every PR is merged or closed, or once the person marked it done', () => {
+  it('is done once every PR is merged, or once the person marked it done; never by a PR closed without merging', () => {
     expect(prsClosed(null)).toBeNull()
     expect(prsClosed(pr(1, 'merged'))).toBe('merged')
     expect(prsClosed(pr(1, 'merged'), [{ pr: pr(2, 'closed') }])).toBe('closed')
@@ -37,7 +37,11 @@ describe("a card's end", () => {
     expect(prsClosed(pr(1, 'merged'), [{ pr: pr(1, 'merged') }, { pr: null }])).toBe('merged')
     expect(isDone({ pr: pr(1, 'open'), done: null })).toBe(false)
     expect(isDone({ pr: pr(1, 'open'), done: toDone({ state: 'running' }) })).toBe(true)
-    expect(isDone({ pr: pr(1, 'closed'), done: null })).toBe(true)
+    expect(isDone({ pr: pr(1, 'merged'), done: null })).toBe(true)
+    expect(isDone({ pr: pr(1, 'closed'), done: null })).toBe(false)
+    expect(isDone({ pr: pr(1, 'merged'), repos: [{ pr: pr(2, 'closed') }], done: null } as never)).toBe(false)
+    // Closed, then marked done (or cleaned up by a Flow from before): in Done, and it stays there.
+    expect(isDone({ pr: pr(1, 'closed'), done: toDone({ state: 'done', why: 'closed' }) })).toBe(true)
   })
 
   it('has its folder, and its terminals, until a cleanup starts, and after one that kept the worktree', () => {
@@ -52,6 +56,7 @@ describe("a card's end", () => {
     expect(endOffer({ pr: pr(1, 'open') })).toEqual({ kind: 'open' })
     expect(endOffer({ pr: pr(1, 'draft') })).toEqual({ kind: 'open' })
     expect(endOffer({ pr: pr(1, 'merged') })).toEqual({ kind: 'closed', state: 'merged' })
+    expect(endOffer({ pr: pr(1, 'closed') })).toEqual({ kind: 'closed', state: 'closed' })
     const done = toDone({ state: 'done', why: 'marked' })
     expect(endOffer({ pr: pr(1, 'open'), done })).toEqual({ kind: 'done' })
     expect(canReopen({ pr: pr(1, 'open'), done })).toBe(true)
@@ -72,6 +77,13 @@ describe("a card's end", () => {
     expect(endWords({ pr: pr(1, 'merged'), done: toDone({ ...finished, why: 'marked' }) }, ago)).toBe('Merged at 2026-12-13T02:00:00')
     // While the cleanup runs there is no time yet.
     expect(endWords({ pr: pr(1, 'merged'), done: toDone({ state: 'running', why: 'merged' }) }, ago)).toBe('Merged')
+  })
+
+  it('says what it stops before the first step, with no count', () => {
+    const stopping = toDone({ state: 'running', why: 'merged', step: { n: 0, of: 4, label: 'Stopping the review' } })!
+    expect(stopping.step).toEqual({ n: 0, of: 4, label: 'Stopping the review' })
+    expect(stepWords(stopping)).toBe('Stopping the review…')
+    expect(progressOf({ type: 'flow', event: 'stopping', label: "Stopping the review's test pass" })).toEqual({ label: "Stopping the review's test pass", n: 0, of: 0, detail: null })
   })
 
   it("follows flow merge and flow done's lines as progress", () => {

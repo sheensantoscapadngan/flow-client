@@ -839,7 +839,10 @@ def bundled(root):
 # 30: a test waiting on a real service takes a sign-in done on this computer, or the names it asked for (POST
 # .../scenarios/<id>/unblock, kinds `sign-in` and `details`), and a step's `asks` say which. An older Flow refuses the
 # two kinds and sends no `asks`, so there the app offers only a key or login to paste.
-API_LEVEL = 30
+# 31: a merge, Mark done and Delete stop what runs on the card themselves, and their streams say it first (a `stopping`
+# line); a PR closed without merging is cleaned up after only once marked done. An older Flow waits for what runs
+# before it cleans up, and says nothing meanwhile, so there the app says that it waits.
+API_LEVEL = 31
 
 
 def version(root):

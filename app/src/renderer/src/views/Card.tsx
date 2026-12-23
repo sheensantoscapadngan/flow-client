@@ -920,9 +920,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       </Confirm>
     )}
     {ending && summary && (
-      <FinishDialog t={summary} mode={ending} onClose={() => setEnding(null)} onFinished={refresh}
-        // Merged and cleaned up, the change leaves the board; anything else it says stays a toast here.
-        toast={(text, tone) => (tone === 'info' && ending === 'merge' && onMerged ? onMerged(s.pr?.url ?? null) : toast(text, tone))} />
+      <FinishDialog t={summary} mode={ending} onClose={() => setEnding(null)} onFinished={refresh} toast={toast}
+        // Merged and cleaned up while they watched, the change leaves the board; anything else it says is a toast here.
+        onMerged={onMerged ? () => onMerged(s.pr?.url ?? null) : undefined} />
     )}
     {baseOpen && base?.update && (
       <UpdateSheet view={base} sub={title} onClose={() => setBaseOpen(false)}

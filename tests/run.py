@@ -3378,7 +3378,7 @@ def show_stop_test():
           "Stop asked by the round's name stops it, and its exit event is in the PR's review's events (%r)" % exits)
     check(not left, "its agent stopped with it, not left running with nobody waiting (%d left)" % len(left))
     calls = open(os.path.join(docker_dir, "calls")).read() if os.path.exists(os.path.join(docker_dir, "calls")) else ""
-    check("rm -f flow-test-review-feature-mail" in calls and "agent-x" not in calls.replace("ps", ""),
+    check("rm -f -v flow-test-review-feature-mail" in calls and "agent-x" not in calls.replace("ps", ""),
           "the containers the pass started itself are removed as it stops, and only those")
     # Flow's own test of a row is Flow's, not the person's; theirs stay theirs.
     open(held, "w").write("")

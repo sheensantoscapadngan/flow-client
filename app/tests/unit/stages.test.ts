@@ -156,7 +156,11 @@ describe('the Next panel', () => {
     const none = nextView(s, { comments: 0, merge: { ready: true, why: null } })
     expect(none.primary).toEqual({ kind: 'merge', label: 'Merge' })
     expect(none.notes.some((n) => /comment/i.test(n.text))).toBe(false)
-    expect(nextView(s, { closed: 'merged' }).primary).toEqual({ kind: 'clean', label: 'Clean up' })
+    expect(nextView(s, { closed: 'merged' }).primary).toEqual({ kind: 'clean', label: 'Mark done' })
+    // Closed without merging: Mark done leads, and the comments someone left are still one click away.
+    expect(nextView(s, { closed: 'closed', comments: 2 })).toMatchObject({ says: 'Its pull request was closed without merging. This change stays here until you mark it done.',
+      notes: expect.arrayContaining([{ text: '2 review comments wait on you' }]),
+      primary: { kind: 'clean', label: 'Mark done' }, secondary: { kind: 'tab', label: 'Go through them' } })
   })
 
   it('stopped: final checks interrupted offer them again; ended on an error, say why with Try again and Ask Claude', () => {
@@ -392,6 +396,18 @@ describe('the Next panel on a review', () => {
   it('a review GitHub merged offers Mark done; one the person can merge, Merge', () => {
     expect(next('6-waiting', { closed: 'merged' }).primary).toEqual({ kind: 'clean', label: 'Mark done' })
     expect(next('6-waiting', { merge: { ready: true, canMerge: true } }).primary).toEqual({ kind: 'merge', label: 'Merge' })
+  })
+
+  it('a PR closed without merging leads with Mark done, whatever else the card would say, and keeps that beside it', () => {
+    const idle = next('6-waiting', { closed: 'closed' })
+    expect(idle).toMatchObject({ says: 'The pull request was closed without merging. This review stays here until you mark it done.', notes: [], primary: { kind: 'clean', label: 'Mark done' } })
+    expect(idle.secondary).toEqual(next('6-waiting', {}).primary)
+    // While Flow works on it nothing stops by itself: the panel still says what it does, with Stop beside Mark done.
+    const s = review('1-reviewing')
+    const going = nextReview(s, reviewView(s), { closed: 'closed', canStop: true })
+    expect(going.state).toBe('running')
+    expect(going.says).toMatch(/ The pull request was closed without merging\.$/)
+    expect(going).toMatchObject({ primary: { kind: 'clean', label: 'Mark done' }, secondary: { kind: 'stop' } })
   })
 
   it("a review's stops: one that holds it is the sentence, one that does not a note; no way to run it is the page's", () => {
