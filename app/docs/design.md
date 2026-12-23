@@ -6944,18 +6944,26 @@ timings (the skill's step timings, recognised by what they may name) are left ou
 **Secrets.** The stack's login password is never kept: typed, it becomes a reference the replay reads from the login
 file then; in setup it is `{{login_password}}`; anywhere else the test is not replayable. A password typed into a
 password field that is not one of the report's `logins` makes the test not replayable. The captured stream
-(`test-capture.jsonl`) holds parsed actions only. The same holds with no video, where nothing marks off the sign-in.
+(`test-capture.jsonl`) holds parsed actions only, and no password at all (0.5.12): it says that a secret was typed, and
+into what. Which it was stays in the memory of the process that runs the pass, until the report names the test's own
+accounts: theirs goes into the recording as before, any other nowhere. (What a pass typed before it was stopped, a later
+process that continues it doesn't know: a test that signed in then is replayable once it is tested again.)
 An address is kept without a sign-in in it, and without its query when that carries a credential; a test that opens
 such an address is not replayable (`secret`).
 
-**Text typed by key (0.5.12)** goes to whatever has the focus, so it is kept only when that is known to be no field for
-a password or a one-time code. The browser's own snapshots say which field has the focus and what the page's fields are;
-the fields a test fills or clicks by name say the first too. After Tab, a click on something else, a key that may do
+**Which fields are secret (0.5.12).** Those for a password or a one-time code: as the page says it (the input's type, or
+its `autocomplete`), or its name does. A snapshot gives a field's role and name only, so `lib/flowfields.js`, run in every
+tab like the address strip, adds the page's word to the snapshot's text (`[type=password]`), and nothing to the page. A
+filled field is found by the ref the tester used, else by what the recording's locator or the tester calls it. When
+nothing says, the text is kept only on a page whose every field is known to be no secret one.
+
+**Text typed by key (0.5.12)** goes to whatever has the focus, so it is kept only when that is known to be no secret
+field. The snapshots say which field has the focus; the fields a test fills or clicks by name do too. After Tab, a click on something else, a key that may do
 anything (Enter, a shortcut) or a page script the focus isn't known, and then the text is kept only when every field on
 the page is known and none is, or may be (no name, a frame not looked into), a secret one. Otherwise the capture and the
 recording say only that a secret was typed there, never its characters or how many, and the test isn't replayable
-(`password`), whoever's password it was; the login file's, typed as one text, is still a reference. The test log hides
-the same keys, and the code of a page script that types is not kept.
+(`password`) unless it was the login's or one of the test's own accounts'. The test log hides the same text and keys, and
+the code of a page script that types is not kept.
 
 **Kept like the videos.** A pass of every scenario replaces the folder; a rerun replaces only its scenarios'
 recordings, and one that no longer used the browser loses its old one. A malformed file is dropped, never fatal, as a
@@ -7012,7 +7020,8 @@ runs now (the recording keeps the `app` and `api` addresses it ran on). Then:
    sign-in's request was cut off by the address the lead-in opens next (found by the real check).
 
 **The player.** `lib/flowplay.js` drives the browser over CDP with the Playwright the pinned Playwright MCP brings:
-bin/flow runs it as `npx --prefer-offline -y -p <config playwright_mcp> node lib/flowplay.js <plan>`, the same npx
+bin/flow runs it as `npx --prefer-offline -y -p <config playwright_mcp> node lib/flowplay.js <plan>` (`npx`, which every
+npx start goes through, a test pass's browser too), the same npx
 install the test pass's MCP uses (the npx cache key is the package), so any machine that can test can replay, with the
 npm registry answering or not (0.5.12: npx asked it on every run, over a minute when it didn't), and the packaged app
 does the same (it carries lib/ with the engine; Node and npx come from the login shell's PATH, as for the MCP). It

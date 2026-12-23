@@ -600,11 +600,19 @@ def cdp_endpoint():
     return os.environ.get("FLOW_CDP_ENDPOINT") or CONFIG.get("cdp_endpoint", "http://127.0.0.1:9222")
 
 
+def npx(*args):
+    """A command of a package this machine has, run with npx: the test pass's browser, a chat's, a replay's player. npx
+    asks the npm registry about the package on every run, and waits over a minute when that doesn't answer, though it is
+    installed: --prefer-offline asks only when it isn't."""
+    return ["npx", "--prefer-offline", "-y"] + list(args)
+
+
 def playwright_mcp_args(t, name, args):
     out_dir = t.p("browser-output")
     out_dir.mkdir(parents=True, exist_ok=True)
     package = CONFIG["playwright_mcp"]
-    cfg = {"mcpServers": {"browser": {"command": "npx", "args": ["-y", package] + args + ["--output-dir", str(out_dir)]}}}
+    command = npx(package, *args)
+    cfg = {"mcpServers": {"browser": {"command": command[0], "args": command[1:] + ["--output-dir", str(out_dir)]}}}
     path = t.p(name)
     path.write_text(json.dumps(cfg, indent=2) + "\n")
     return ["--mcp-config", str(path)]
@@ -628,9 +636,11 @@ def test_browser_args(t, spec=None, own=False):
     server, `flow` (lib/flowtestmcp.py)."""
     # Files the agent saves without a name land in the output folder, outside the worktree that bounds the names it
     # may give, so the tool results name them by absolute path for the agent to copy into the task folder. The init
-    # page shows each tab's address in its videos, where the recording has no address bar of its own.
+    # page shows each tab's address in its videos, where the recording has no address bar of its own; the second says in
+    # its snapshots which fields take a password or a one-time code.
     record = ["--caps=devtools", "--file-paths", "absolute", "--timeout-navigation", "60000",
-              "--init-page", str(ROOT / "lib" / "flowvideo-url.js")]
+              "--init-page", str(ROOT / "lib" / "flowvideo-url.js"),
+              "--init-page", str(ROOT / "lib" / "flowfields.js")]
     if own or browser_mode() == "chrome-extension":
         return test_mcp_args(t, ["--isolated", "--headless", "--viewport-size", "1280x800"] + record, spec) \
             + ["--no-chrome"]
@@ -649,7 +659,7 @@ def test_mcp_args(t, browser, spec=None):
         for tool, limit in sorted(TEST_BROWSER_LIMITS.items()):
             watch += ["--limit", "%s=%d" % (tool, limit)]
         servers["browser"] = {"command": sys.executable, "args": watch + [
-            "--", "npx", "-y", CONFIG["playwright_mcp"]] + browser + ["--output-dir", str(out_dir)]}
+            "--"] + npx(CONFIG["playwright_mcp"], *browser) + ["--output-dir", str(out_dir)]}
     if spec:
         servers["flow"] = {"command": sys.executable, "args": [str(ROOT / "lib" / "flowtestmcp.py"), "--spec",
                                                                str(spec)]}
@@ -21315,7 +21325,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     ran = [str(sc.get("id")) for sc in data["scenarios"]]
     stamp_before_links(t, redone, befores_from)
     if capture is not None:
-        keep_test_replays(t, data, redone, token, everything=whole, slot=slot)
+        keep_test_replays(t, data, redone, token, everything=whole, slot=slot, typed=getattr(capture, "typed", None))
     # Each scenario's result is as old as its own pass: the ones this pass did not run keep the code theirs ran on.
     diffs = dict(st.get("scenario_diffs") or {})
     diffs.update({i: t.diff_hash() for i in redone})
@@ -21833,7 +21843,7 @@ def before_agent(t, slot, commit, quiet):
     try:
         report = {"scenarios": [{"id": b["id"], "name": b["name"]} for b in befores if b]}
         recordings = fr.build(fr.read_capture(t.p(fb.CAPTURE), token), report,
-                              secrets={"login": slot_login_password(t)}, recorded=now(), slot=slot)
+                              secrets={"login": slot_login_password(t)}, recorded=now(), slot=slot, typed=capture.typed)
         fr.write_all(t.p(fb.REPLAYS), recordings, ids, everything=True)
     except Exception as e:  # noqa: BLE001 - a recording is never worth a failed pass
         say_later("Note: the Before pass's browser steps were not kept (%s)." % e)
@@ -21922,7 +21932,7 @@ def cmd_before(t, args):
     return 0 if got in ("done", "none") else 1
 
 
-def keep_test_replays(t, data, redone, token, everything=False, slot=None):
+def keep_test_replays(t, data, redone, token, everything=False, slot=None, typed=None):
     """Writes the recording of each test this pass ran in the browser (test-replays/<ID>.json, lib/flowreplay.py) from
     what it captured as it streamed and its report (`data`, merged with the earlier one on a rerun). A rerun scenario's
     recording replaces its earlier one, as its video does; one that no longer used the browser loses it; a pass of every
@@ -21930,7 +21940,7 @@ def keep_test_replays(t, data, redone, token, everything=False, slot=None):
     fr = replay_lib()
     try:
         recordings = fr.build(fr.read_capture(t.p(fr.CAPTURE), token), data,
-                              secrets={"login": slot_login_password(t)}, recorded=now(), slot=slot)
+                              secrets={"login": slot_login_password(t)}, recorded=now(), slot=slot, typed=typed)
         fr.write_all(t.p(fr.FOLDER), recordings, redone, everything=everything)
     except Exception as e:  # noqa: BLE001 - a recording is never worth a failed pass
         print("Note: the browser tests' recordings were not kept (%s)." % e)
@@ -22407,14 +22417,11 @@ def replay_pace():
 
 def replay_player_cmd():
     """The player: lib/flowplay.js under Node, with the Playwright the pinned Playwright MCP brings (the same npx
-    install the test pass uses). FLOW_REPLAY_PLAYER (a JSON list) stands in for it in the tests. npx asks the npm
-    registry about the package on every run, and waits over a minute when that doesn't answer, though it is installed:
-    it asks only when it doesn't have it."""
+    install the test pass uses). FLOW_REPLAY_PLAYER (a JSON list) stands in for it in the tests."""
     own = os.environ.get("FLOW_REPLAY_PLAYER")
     if own:
         return json.loads(own)
-    return ["npx", "--prefer-offline", "-y", "-p", CONFIG["playwright_mcp"], "node",
-            str(ROOT / "lib" / play_lib().PLAYER)]
+    return npx("-p", CONFIG["playwright_mcp"], "node", str(ROOT / "lib" / play_lib().PLAYER))
 
 
 def replay_run(t, sid, rec, endpoint, state, folder, tab, session=None):

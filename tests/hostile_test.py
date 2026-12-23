@@ -498,7 +498,7 @@ READERS = {
     "flowreplay.page_fields": lambda m, s: [m.page_fields(shot) for shot in (
         s, "- textbox " + s, '- textbox "%s" [active] [ref=e1]: x' % s, "- iframe [ref=e1]" + s)],
     "flowreplay._secret_name": lambda m, s: m._secret_name(s),
-    "flowreplay._field": lambda m, s: m._field([{"by": "label", "text": s}, {"by": "first"}]),
+    "flowreplay._field_name": lambda m, s: m._field_name([{"by": "label", "text": s}, {"by": "first"}]),
     "flowreplay._password_fill": lambda m, s: m._password_fill({"do": "fill", "target": [{"name": s, "text": s}], "text": s}),
     "flowreplay.segment": lambda m, s: m.segment(captured(s)),
     "flowreplay._own_test": lambda m, s: [m.segment(recs) for recs in filmless(s)],

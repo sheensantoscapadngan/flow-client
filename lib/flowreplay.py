@@ -19,6 +19,7 @@ import os
 import re
 import tempfile
 import time
+import uuid
 from urllib.parse import unquote_plus
 
 import flowscenarios
@@ -727,10 +728,10 @@ class Capture:
     `task_dir` is the task folder (a file uploaded from it is kept relative to it); `secrets` ({name: value}) are
     values that never go in the file. Never raises: what it can't read is left out.
 
-    Text typed by key goes to whatever has the focus. `focus` is what that field is called and `fields` the page's
-    fields, each None when it isn't known: read from the browser's own snapshots, and from the fields the test acts on.
-    Text typed into a field for a password or a one-time code, or into one not known on a page that has or may have
-    such a field, is kept as {"do": "type", "password": true}: never its characters, nor how many there were.
+    Text goes into the file only when it is known to go into no field for a password or a one-time code. `fields` are the
+    page's fields, from the browser's own snapshots (page_fields), and `focus` whether what is typed by key now goes
+    into a secret one; each is None when it isn't known. Any other text is kept as {"do", "target"?, "password": true,
+    "typed": <its key in `typed`>}: `typed` holds it in memory only, for build to tell the test's own accounts by.
 
     It also keeps the pass's passwords out of the test log (`mask`, which pump_stream applies to every line it shows
     before the line is written): the `secrets`, the `hidden` ones given (the earlier report's logins), and each one it
@@ -742,6 +743,7 @@ class Capture:
         self.hidden = {v for v in list(self.secrets.values()) + list(hidden or ()) if isinstance(v, str) and len(v) >= 3}
         self.calls = {}
         self.focus = self.fields = None
+        self.typed, self.run = {}, uuid.uuid4().hex[:8]
         self.typing = False  # the last thing done was typing by key: a space now is text, not a press of a button
         self.keyed = False  # the event being shown types a character the test log hides
         self.last = None
@@ -790,13 +792,13 @@ class Capture:
         command's `"password": "..."`), hidden from then on. Returns whether it presses a key the log should hide."""
         found = []
         # A call sent before the one ahead of it was answered: what that one does to the focus isn't known yet.
-        unsure = self._may_be_secret() or any(BROWSER_TOOL.match(c[0]) for c in self.calls.values())
-        if name.endswith("__browser_type") and PASSWORDISH.search(str(inp.get("element") or "")) or name.endswith(
+        unsure = self._may_be_secret(self.focus) or any(BROWSER_TOOL.match(c[0]) for c in self.calls.values())
+        if name.endswith("__browser_type") and self._may_be_secret(self._into([], inp)) or name.endswith(
                 "__browser_press_sequentially") and unsure:
             found.append(inp.get("text"))
         if name.endswith("__browser_fill_form"):
             found += [f.get("value") for f in inp.get("fields") or [] if isinstance(f, dict)
-                      and PASSWORDISH.search(str(f.get("name") or ""))]
+                      and self._may_be_secret(self._into([], f))]
         for s in _strings_in(inp):
             found += PASSWORD_PAIR.findall(s)
         self.hidden |= {v for v in found if isinstance(v, str) and len(v) >= 3}
@@ -896,8 +898,10 @@ class Capture:
                 else:
                     actions = _secret_refs(self._files(parse_code(code)), self.secrets)
                     self.focus, self.fields, self.typing = before
-                    actions = [self._follow(a) for a in actions]
-                    self.hidden |= {a["text"] for a in actions if _password_fill(a) and len(a.get("text") or "") >= 3}
+                    # What the tester said each field is: one for the call, or a form's, which it fills in order.
+                    form = [f for f in inp.get("fields") or [] if isinstance(f, dict)] if tool == "browser_fill_form" else []
+                    actions = [self._follow(a, form[i] if len(form) == len(actions) else {} if form else inp)
+                               for i, a in enumerate(actions)]
                     if any(a["do"] == "goto" and self._address(a["url"]) != a["url"] for a in actions):
                         raise Unreplayable(WHY_SECRET)
                 rec["actions"] = actions
@@ -905,42 +909,75 @@ class Capture:
                 rec["why"] = e.why
                 rec["detail"] = "a page script that types" if e.why == WHY_SCRIPT and SCRIPT_TYPES.search(
                     e.detail or "") else redact(e.detail or "", self.hidden.union(self.secrets.values()))[:2000]
-        if rec.get("actions") == [HIDDEN_KEYS] and (self.last or {}).get("actions") == [HIDDEN_KEYS]:
-            return  # the next character of the same text
+        now, last = (_hidden_keys(x) for x in (rec, self.last or {}))
+        if now and last:  # the next character of the same text
+            more = self.typed.pop(now)
+            self.typed[last] = None if more is None or self.typed.get(last) is None else self.typed[last] + more
+            return
         self._write(rec)
 
     def _moved(self):
         self.focus = self.fields = None
         self.typing = False
 
-    def _may_be_secret(self):
-        """Whether text typed by key now goes, or may go, into a field for a password or a one-time code."""
-        if self.focus:
-            return _secret_name(self.focus)
-        return self.fields is None or any(not name or _secret_name(name) for name in self.fields)
+    def _may_be_secret(self, field):
+        """Whether text typed into `field` goes, or may go, into one for a password or a one-time code: True or False as
+        the page or its name says, None when neither does, which any other secret field on the page may then be."""
+        if field is not None:
+            return bool(field)
+        return self.fields is None or any(f["secret"] is not False for f in self.fields)
 
-    def _follow(self, a):
+    def _into(self, target, said):
+        """Whether the field an action fills is a secret one (True, False, or None when nothing says): as the page's
+        snapshot has it by its ref, else by what the recording's target and the tester (`said`, the call's input) call
+        it. A field called as a secret one on the page is one."""
+        ref = str(said.get("target") or said.get("ref") or "")
+        field = next((f for f in self.fields or [] if ref and f["ref"] == ref), None)
+        if field:
+            return field["secret"]
+        called = str(said.get("element") or said.get("name") or "")
+        words = "%s %s %s" % (_target_words(target), called, ref)
+        name = _field_name(target) or JUST_A_FIELD.sub("", called).strip()
+        if _secret_name(words) or any(f["secret"] and f["name"].lower() == name.lower() for f in self.fields or []):
+            return True
+        return False if name else None
+
+    def _hide(self, a, text):
+        """The action as it is kept when what it typed may be a secret, `text` (None: not known)."""
+        key = "%s-%d" % (self.run, len(self.typed) + 1)
+        self.typed[key] = text
+        if text and len(text) >= 3:
+            self.hidden.add(text)
+        return dict({"do": "type" if a["do"] == "press" else a["do"], "password": True, "typed": key},
+                    **({"target": a["target"]} if a.get("target") else {}))
+
+    def _follow(self, a, said):
         """One action as it is kept, with the focus and the page's fields brought up to it. Filling a field leaves the
         page's fields as they were seen; anything else that may change them makes them not known."""
         do, target, key = a["do"], a.get("target"), a.get("key") or ""
         if do in ("fill", "type") and target:
-            self.focus, self.typing = _field(target), False
-            return a
+            self.focus, self.typing = self._into(target, said), False
+            return a if "secret" in a or not self._may_be_secret(self.focus) else self._hide(a, a["text"])
         text = do == "type" or do == "press" and not target and bool(CHARACTER.match(key)) and (
-            key != " " or self.typing or bool(self.focus and _secret_name(self.focus)))
+            key != " " or self.typing or bool(self.focus))
         if text:
             self.typing = True
-            if "secret" in a or not self._may_be_secret():
+            if "secret" in a or not self._may_be_secret(self.focus):
                 return a
             self.focus = self.focus or MAYBE  # the rest of what is typed there is the same secret
-            return dict(HIDDEN_KEYS)
+            return self._hide(a, a["text"] if do == "type" else key if len(key) == 1 else
+                              key[-1].upper() if key[:-1] == "Shift+" and key[-1].isalpha() else None)
         if do == "press" and key in ("Tab", "Shift+Tab"):
             self.focus, self.typing = None, False
         elif do == "press" and EDIT_KEY.match(key):
-            self.focus = _field(target) if target else self.focus
+            self.focus = self._into(target, said) if target else self.focus
+        elif do == "click":
+            # It may be no field, or another one than its words say; its snapshot, when it has one, says which.
+            focus = self._into(target, said) if _field_name(target) else PASSWORDISH.search(_target_words(target)) and True
+            self._moved()
+            self.focus = focus
         else:
             self._moved()
-            self.focus = _field(target) if do == "click" else None
         return a
 
     def _seen(self, name, inp, text):
@@ -964,7 +1001,7 @@ class Capture:
         if not part:
             self.fields = fields
         # A field the test itself called a password stays one, whatever its name on the page.
-        if (focus or not part) and (self.focus in (None, MAYBE) or not PASSWORDISH.search(self.focus)):
+        if self.focus is not True and (focus is not None or not part):
             self.focus = focus
 
     def _address(self, url):
@@ -1030,8 +1067,7 @@ PLAIN_CODE = re.compile(r"\b(?:postal|post|zip|discount|promo|promotion|coupon|v
 CHARACTER = re.compile(r"^(?:(?:Shift|Alt)\+){0,2}.$", re.S)
 EDIT_KEY = re.compile(r"^(?:Backspace|Delete|Home|End|Arrow(?:Left|Right)|(?:Control|Meta|ControlOrMeta)\+[acvxz])$")
 KEY_SHOWN = re.compile(r'''("key": "|// Press )(?:(?:Shift|Alt)\+){0,2}(?:\\u[0-9a-f]{4}|\\.|[^"\\])(?="|\s*$)''', re.M)
-HIDDEN_KEYS = {"do": "type", "password": True}
-MAYBE = "a password, maybe"  # the focus, once text was typed into a field that may be a secret one
+MAYBE = "maybe"  # the focus, once text was typed into a field that may be a secret one
 # A page script that types: its code may hold what it typed, wherever that went.
 SCRIPT_TYPES = re.compile(r"\.(?:type|fill|press|pressSequentially|insertText)\s*\(")
 # The page's snapshot in a result (a file, or the text itself): its lines, and the roles that take text.
@@ -1041,25 +1077,36 @@ SNAPSHOT_LINE = re.compile(r'''^ *- ['"]?([a-z]+)(?: "((?:[^"\\]|\\.)*)")?((?: \
 FIELD_ROLES = ("textbox", "searchbox", "combobox", "spinbutton")
 
 
+# How a snapshot marks a field the page itself says is secret, and one that is not and has no name (lib/flowfields.js).
+SECRET_MARK = re.compile(r"\[(?:type=password|autocomplete=[a-z-]+)\]")
+# What a tester may call any field: no word on which one it is.
+JUST_A_FIELD = re.compile(r"\b(?:the|an?|text|box|textbox|input|field|element|form|first|second|third|last)\b", re.I)
+FIELD_REF = re.compile(r"\[ref=(\w+)\]")
+
+
+def _hidden_keys(rec):
+    """The key of what a record's one action typed by key and hid, or None."""
+    acts = rec.get("actions") or []
+    return acts[0].get("typed") if len(acts) == 1 and not acts[0].get("target") else None
+
+
 def _secret_name(words):
     """Whether a field called `words` is one for a password or a one-time code."""
     return bool(PASSWORDISH.search(words) or SECRET_NAME.search(PLAIN_CODE.sub("", words)))
 
 
-def _field(target):
+def _field_name(target):
     """What the field a target is, is called; None when the target may be no field, or doesn't say."""
-    words = _target_words(target)
-    if PASSWORDISH.search(words):
-        return words
     seg = next((s for s in reversed(target or []) if s.get("by") not in ("first", "last", "nth", "filter")), {})
     named = seg.get("by") in ("label", "placeholder") or seg.get("by") == "role" and seg.get("role") in FIELD_ROLES
     return _target_words([seg]).strip() or None if named else None
 
 
 def page_fields(snapshot):
-    """(what the field that has the focus is called, or None; what each field on the page is called) in the browser's
-    snapshot of a page. A field with no name is "", as is a frame the snapshot doesn't look into: it may hold one. The
-    fields are None for a text that is no snapshot."""
+    """(whether the field that has the focus is a secret one: True, False, or None when nothing says; the page's fields)
+    in the browser's snapshot of a page. A field is {ref, name, secret}: for a password or a one-time code (True) as the
+    page says (SECRET_MARK) or its name does. One with no name that nothing is said of may be one (None), and so may what
+    a frame holds that the snapshot doesn't look into. The fields are None for a text that is no snapshot."""
     focus, fields = None, None
     for line in snapshot.splitlines():
         m = SNAPSHOT_LINE.match(line)
@@ -1067,12 +1114,14 @@ def page_fields(snapshot):
             continue
         fields = fields or []
         role, name, marks, rest = m.groups()
+        name, ref = (name or "").strip(), FIELD_REF.search(marks)
         if role in FIELD_ROLES:
-            fields.append((name or "").strip())
+            secret = True if SECRET_MARK.search(marks) or _secret_name(name) else False if name or "[type=" in marks else None
+            fields.append({"ref": ref and ref.group(1), "name": name, "secret": secret})
             if "[active]" in marks:
-                focus = fields[-1] or None
+                focus = secret
         elif role == "iframe" and not rest.lstrip("'\"").startswith(":"):
-            fields.append("")
+            fields.append({"ref": None, "name": "", "secret": None})
     return focus, fields
 
 
@@ -1086,8 +1135,8 @@ def _target_words(target):
 
 
 def _password_fill(a):
-    """Whether an action types a password: into a field called one (`password`: typed by key into a field that is one,
-    or may be, as Capture saw it; its characters were never kept)."""
+    """Whether an action types a password: into a field called one, or that is or may be one as Capture saw it
+    (`password`; its characters were never kept)."""
     return a.get("do") in ("fill", "type") and ("secret" in a or a.get("password") is True or bool(
         PASSWORDISH.search(_target_words(a.get("target")))))
 
@@ -1099,8 +1148,32 @@ def _own_passwords(actions, passwords):
 
 
 def _plain(actions):
-    """The actions as a recording holds them, without Capture's own mark (`password`)."""
-    return [{k: v for k, v in a.items() if k != "password"} for a in actions]
+    """The actions as a recording holds them, without Capture's own marks."""
+    return [{k: v for k, v in a.items() if k not in ("password", "typed")} for a in actions]
+
+
+def _with_accounts(records, typed, report, secrets):
+    """The records with what the capture hid put back where it is no secret after all, or is one a replay may type: the
+    login file's password as its reference, and the test's own accounts' (the report's `logins`) and the values the report
+    lists as they were typed. `typed` ({key: text}) is what the pass that captured them holds in memory; what only an
+    earlier process saw stays hidden."""
+    logins = [e for e in report.get("logins") or [] if isinstance(e, dict)]
+    passwords = {e.get("password") for e in logins}
+    plain = {e.get("user") for e in logins} | {v.get("value") for v in report.get("values") or [] if isinstance(v, dict)
+                                               and not _secret_name(str(v.get("label") or ""))}
+
+    def back(a):
+        text = (typed or {}).get(a.get("typed"))
+        if not text:
+            return a
+        rest = {k: v for k, v in a.items() if k != "typed"}
+        name = next((n for n, v in (secrets or {}).items() if v == text), None)
+        if name:
+            return dict(rest, secret=name)
+        if text in passwords:
+            return dict(rest, text=text)
+        return dict({k: v for k, v in rest.items() if k != "password"}, text=text) if text in plain else a
+    return [dict(r, actions=[back(a) for a in r["actions"]]) if r.get("actions") else r for r in records]
 
 
 def _signin(actions):
@@ -1349,11 +1422,12 @@ def _grouped(items, marks):
     return [(name, acts) for name, acts in out if acts]
 
 
-def build(records, report, secrets=None, recorded=None, slot=None):
+def build(records, report, secrets=None, recorded=None, slot=None, typed=None):
     """{scenario id: recording} for the scenarios of `report` (a test report's JSON block) that used the browser in
     this pass, as app/docs/shapes-replay.md gives it. `secrets` ({name: value}): the stack's login password,
     never kept (a fill of it becomes a reference, a setup request names it `{{login_password}}`). `slot`: where the
-    app ran ({url, api}), kept as `app` and `api` so a replay moves the addresses to where it runs then."""
+    app ran ({url, api}), kept as `app` and `api` so a replay moves the addresses to where it runs then. `typed`: the
+    Capture's, what it typed into secret fields (_with_accounts)."""
     where = {k: re.match(r"^https?://[^/?#\s]+", (slot or {}).get(src) or "") for k, src in (("app", "url"),
                                                                                          ("api", "api"))}
     where = {k: m.group(0) for k, m in where.items() if m}
@@ -1363,7 +1437,7 @@ def build(records, report, secrets=None, recorded=None, slot=None):
                     if isinstance(v, dict) and v.get("fresh") is True and isinstance(v.get("label"), str)
                     and isinstance(v.get("value"), str) and v["value"].strip()]
     out = {}
-    for rec in segment(records):
+    for rec in segment(_with_accounts(records, typed, report, secrets)):
         sc = scenarios.get(rec["id"])
         if sc is None or not (rec["looked"] or sc.get("via") == "ui"):
             continue  # not of the report, or a test of something else during which the tester read the page

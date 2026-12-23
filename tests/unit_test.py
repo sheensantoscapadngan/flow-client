@@ -60,7 +60,7 @@ def browser_test():
         args = flow.browser_args(t)
         cfg = json.loads(Path(args[1]).read_text()) if args[:1] == ["--mcp-config"] else {}
         server = (cfg.get("mcpServers") or {}).get("browser") or {}
-        check(server.get("args", [])[:2] == ["-y", "@playwright/mcp@1.2.3"]
+        check([server.get("command")] + server.get("args", [])[:3] == flow.npx("@playwright/mcp@1.2.3")
               and "http://127.0.0.1:9222" in server.get("args", []) and str(t.p("browser-output")) in server["args"],
               "%s attaches the Playwright MCP to the local debugging port, saving under the task" % mode)
         check("own tab" in flow.browser_prompt_line(t), "%s tells the agent to keep to its own tab" % mode)
@@ -70,6 +70,12 @@ def browser_test():
               and "--no-chrome" not in args and "own tab" in flow.test_browser_prompt_line(t),
               "%s: the test pass records in the shared Chrome" % mode)
     flow = load_flow()
+    package = flow.CONFIG["playwright_mcp"]
+    server = json.loads(Path(flow.test_browser_args(t)[1]).read_text())["mcpServers"]["browser"]["args"]
+    check("--prefer-offline" in flow.npx() and server[server.index("--") + 1:][:4] == flow.npx(package)
+          and flow.replay_player_cmd()[:5] == flow.npx("-p", package)
+          and (Path(HERE).parent / "bin" / "flow").read_text().count('["npx"') == 1,
+          "every npx start goes through one helper, which uses the package this machine has before asking the registry")
     args = flow.test_browser_args(t)
     server = json.loads(Path(args[1]).read_text())["mcpServers"]["browser"]["args"]
     check(args[-1] == "--no-chrome" and "--headless" in server and "--isolated" in server and "--caps=devtools" in server
@@ -839,6 +845,23 @@ class Page extends EventEmitter {
 
 
 def video_address_test():
+    if shutil.which("node"):
+        print("== a snapshot says which fields are secret (lib/flowfields.js)")
+        shot = '- textbox "Lozinka [ref=e9]" [active] [ref=e1]: x\n- textbox [ref=e2]\n- textbox "Mail" [ref=e3]\n' \
+               "- 'textbox \"A: b\" [ref=e4]'\n- textbox [ref=e5]\n- button \"Save\" [ref=e6]"
+        script = """
+const said = { e1: ['password', ''], e2: ['text', 'section-a one-time-code'], e3: ['email', 'email'], e4: ['text', 'new-password'] }
+const page = { ariaSnapshot: async () => process.argv[2], locator: (s) => ({ evaluate: async (fn) => {
+  const f = said[s.replace('aria-ref=', '')]; if (!f) throw new Error('gone')
+  return fn({ type: f[0], getAttribute: () => f[1] }) } }) }
+require(process.argv[1])({ page }).then(() => page.ariaSnapshot({ mode: 'ai' })).then((t) => console.log(t))"""
+        r = subprocess.run(["node", "-e", script, os.path.join(os.path.dirname(HERE), "lib", "flowfields.js"), shot],
+                           capture_output=True, text=True)
+        check(r.stdout.rstrip("\n").split("\n") == [
+            '- textbox "Lozinka [ref=e9]" [active] [ref=e1] [type=password]: x',
+            "- textbox [ref=e2] [autocomplete=one-time-code]", '- textbox "Mail" [ref=e3]',
+            "- 'textbox \"A: b\" [ref=e4] [autocomplete=new-password]'", "- textbox [ref=e5]", '- button "Save" [ref=e6]'],
+              "by the input's type or autocomplete; one it can't ask is left as it was (%s)" % (r.stdout + r.stderr[-300:]))
     print("== the page's address in test videos (lib/flowvideo-url.js)")
     if not shutil.which("node"):
         print("SKIP the address strip: node is not installed")
