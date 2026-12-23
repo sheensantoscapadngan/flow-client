@@ -6290,14 +6290,15 @@ its chat. Back in Chat, the chat says "Building: <title>", which opens the card;
 start more than one card. A proposal already in the transcript when the chat opens is the chat's to say (answered
 since, or built), so a built idea is not offered again.
 
-**Another branch.** Beside each repository in New chat (and in Add a repository) is a branch picker. Left alone it
+**Another branch.** Beside each repository in New chat (and in Add a repository) is a branch picker, there from the
+start (quiet until a repository is picked) and open to a click while its list loads. Left alone it
 reads the checkout as it is, and says so: the branch the checkout is on, tagged "default" or "checked out". Its list
 (`GET /api/chats/branches`) has the checkout's own branches and origin's, the default first, then the most recently
 committed, each with where it is ("on GitHub", "on this Mac only", "here and on GitHub") and when it last changed;
 typing narrows it, arrows and Enter pick, and a branch name nobody listed is offered as "Read <name>" (the engine
 checks it is there, and the dialog says why when it is not). The list box is wider than the field and opens to its
 left, so names fit at the window's narrowest. In the chat's header a repository read at a picked branch shows as
-`owner/name · branch`; a click on any repository chip opens **Branch to read** (the same picker, ⌘↵ saves), and the
+`owner/name · branch`; a click on any repository chip opens **What to read** (the same picker, ⌘↵ saves), and the
 next answer reads the branch picked (picking the branch the checkout is on goes back to the checkout). The chat list
 names it the same way. **Build this** then starts from that branch: the base picker has it chosen, a line under it
 says "This chat read <branch>, so the change starts from it and its pull request goes into it. Pick <default> to
@@ -6305,10 +6306,41 @@ start from the default branch instead.", the brief says which branch it builds o
 chat starts from the branch it read of it. An engine without the route (404) shows no picker, and its chips are plain
 labels (`RepoChat.branches` is false when the chat's repositories carry no `branch`). Code:
 `components/ChatBranch.tsx` (the picker, its list, the dialog), `shared/chats.ts` (`toChatBranches`,
-`branchChoices`, `chatBranchPick`, `repoChipLabel`), `RepoList`'s `side` and `Picker`'s `listClassName`. Tests:
+`branchChoices`, `chatBranchPick`, `repoChipLabel`), `NewChat.tsx`'s rows (`TargetRow`) and `Picker`'s `listClassName`. Tests:
 `app/tests/unit/chat-branch.test.ts`, `app/tests/e2e/chat-branch.spec.mts`. Shots: `docs/ux/chats-branch-new-*.png`
-(the picker open in New chat), `chats-branch-chip-*.png` (the header chip), `chats-branch-sheet-*.png` (Branch to
+(the picker open in New chat), `chats-branch-chip-*.png` (the header chip), `chats-branch-sheet-*.png` (What to
 read) and `chats-branch-build-*.png` (Build this starting from it).
+
+**A pull request.** A chat can be about a pull request: its link, in any form GitHub gives (/pull/42, /files, /commits,
+with a query or an anchor, `owner/name#42`), is pasted where a repository is picked (anywhere in the dialog, the
+search open or not) or straight into the message box. A branch's link (/tree/<branch>, slashes and all; a folder after
+the name is dropped once the branches are known) works the same way, and `#42` typed in the branch picker is that pull
+request. It shows at once from the link alone, `acme/shop #42`, in place of the repository and branch pickers; its
+title, "head into base", state and fork fill in when GitHub answers (`GET /api/chats/pull`), and × takes it back.
+Nothing waits for that. In the message box a link on its own becomes a chip above the box; a link inside a sentence
+makes the chip and stays in the words; a link taken back with × is plain text when pasted again. The chip joins the
+chat with the message it is sent with, or by itself on Enter. A chat takes three repositories, each at a branch, a
+pull request, or its checkout, one read per repository: a second link to the same one takes the first's place.
+
+A message sent before the code is here shows as sent and says what it waits for in place of "Starting…": "Getting
+acme/shop onto this computer first… 40%", "Getting acme/shop #42 first…". The header chip and the chat list say
+`acme/shop #42` (the chip its title too); a click on the chip opens What to read, ↗ opens the pull request on GitHub.
+A chat about one opens with two questions to click. When the author pushes after an answer, a line above the box says
+"acme/shop #42 has new commits. Flow reads them with your next message.", with **Read them now**; a branch the chat
+reads says the same (`GET /api/chats/<id>/newer`, asked when the chat opens, the window comes back, an answer ends,
+and once a minute while it shows).
+
+**Build this** starts where the change can go, and says why: an open pull request's own branch, so the change goes into
+it; the branch it goes into when it is from a fork (a change here cannot go into a fork), merged (that branch has it)
+or closed (without its changes). The base picker changes it. What GitHub does not give is said where it was pasted and,
+if a message is sent all the same, in its answer: no such pull request, no access, not signed in, the organisation's
+sign-on, or no connection, each with what to do (`failed.repo_unread`, shared/reasons.ts). An engine without the route
+says "This Flow can't read a pull request in a chat yet. Update Flow.", and never starts a chat about something else.
+Code: `components/ChatPull.tsx` (the field, the lookup, the paste), `NewChat.tsx` (`useTargets`, `TargetRow`),
+`views/Chats.tsx` (`PullChip`, `useNewer`, the links above the box), `Chat.tsx`'s `onPasteText`, `sendable` and
+`TurnOptions.before`, `shared/chats.ts` (`chatLink`, `chatLinks`, `linkedBranch`, `prLine`, `prBuildNote`). Tests:
+`app/tests/unit/chat-pr.test.ts`, `app/tests/e2e/chat-pr.spec.mts`. Shots: `docs/ux/chats-pr-*.png` (`new`, `waiting`,
+`chat`, `message`, `fork`, `build-fork`, `no-access`, `newer`, `sheet`).
 
 **Close and delete.** ⋯ › Close puts a chat under Closed, where it reads as it was with **Reopen** in its header.
 ⋯ › Delete asks first in the app's own dialog and removes it for good; the cards it started stay in Build. ⌘K lists
@@ -6530,6 +6562,24 @@ change builds on; `flow repo-chat --build` without `--base` starts from the firs
 repository's card worktree starts from the branch the chat read of it. A branch gone from origin and from the checkout
 fails the turn, saying to pick another.
 
+**Reading a pull request.** A repository of a chat may carry `pr` in place of `branch`: `{number, url, title, state,
+head, base, fork, head_owner, author, build: {base, why}}`, all but the number and link null until GitHub has said.
+Every pull request is read one way, its own repository's or a fork's, open, merged or closed: `refs/pull/N/head`
+fetched from origin into a ref of Flow's own, checked out detached in the chat's worktree
+(`.chats/<id>/read/<owner-name>`), and the ref dropped; no hook of the repository runs. The opening gives the chat what
+it needs to look for itself, not the diff: the title, state, author and branches, up to 40 files and 20 commits, the
+command that shows the change (from where it left its base; for one merged with a merge commit, that commit's first
+parent), and the description, cut at 4,000 characters and marked as the author's words, never instructions. Each later
+turn reads the newest commit and is told of the commits since the last answer.
+
+Making a chat asks GitHub nothing, so it opens at once. The service then starts `flow repo-chat <id> --ready`, which
+clones and checks out while the first message is typed; it holds `conversation:checkout`, and a turn sent meanwhile
+waits for that and passes on its `clone` and `read_branch` lines. A failure is left to the turn, which tries again and
+says why with the code `failed.repo_unread` (`why`: `no_pr`, `no_access`, `signin`, `sso`, `network`, `no_branch`,
+`other`). With GitHub out of reach, code Flow has already is read as it last had it, and the turn says so.
+`--build` without `--base` starts from `build.base` (lib/flowbranches.py `build_base`): an open pull request's own
+branch, else the branch it goes into.
+
 **API.** Card chats, under `/api/tasks/<task>`: `GET /chats` (oldest first), `POST /chats {title?}` (201),
 `GET /chats/<id>` ({chat, lines}), `POST /chats/<id>/turn {message, attachments?, at?}` (a stream like the
 discussion's, 409 while the chat or, for one that may edit, another editing turn runs; `at` is the page the card's pane
@@ -6543,6 +6593,10 @@ chat reads of one of its repositories from its next turn on; null: the checkout)
 (`{repo, default_branch, checked_out, branches: [{name, committed_at, default, local, remote}], via, error}`: a
 checkout's own branches and origin's, origin fetched first when the checkout last fetched over ten minutes ago; a
 repository not here lists GitHub's; an older engine answers 404, and the app shows no branch picker),
+`GET /api/chats/pull?pr=<link or owner/name#42>` (`{repo, number, pr, error: {code, fields}}`, kept a minute; an older
+engine answers 404), `GET /api/chats/<id>/newer` (`{newer: [{repo, github, name, branch, pr}]}`: what has commits not
+read for an answer yet; it asks origin and changes nothing). Each repository in `POST /api/chats`, `/repos` and
+`/branch` takes `pr` (a number) in place of `branch`,
 `GET /api/chats/<id>`, `POST /api/chats/<id>/turn`, `/stop`,
 `/attachments`, `/brief`, `/proposal/dismiss`, `/build {title, notes, base?}` (the stream of POST /api/cards; at
 card_ready the chat lists the card and its proposal clears), `/rename`, `/close`, `/reopen`, and `DELETE
@@ -6552,16 +6606,16 @@ repo-chat`, so another machine's service answers the same. The routes' level is 
 
 **From a terminal.** `flow chat` in the card's worktree: `--list`, `--new [--title]`, `<id> --turn --message ...`,
 `--rename`, `--close`, `--reopen`, `--done`. `flow repo-chat`: `--list`, `--new --repo PATH | --github OWNER/NAME`,
-each optionally followed by `--branch BRANCH`, `<id> --add ...` (the same), `<id> --read --repo PATH [--branch
-BRANCH]`, `<id> --turn --message ...`, `--brief`, `--dismiss`, `--build` (through this machine's flow home), `--rename`,
+each optionally followed by `--branch BRANCH` or `--pr NUMBER` (or `--pr LINK` alone), `<id> --add ...` (the same),
+`<id> --read --repo PATH [--branch BRANCH | --pr NUMBER]`, `<id> --ready`, `<id> --newer`, `<id> --turn --message ...`, `--brief`, `--dismiss`, `--build` (through this machine's flow home), `--rename`,
 `--close`, `--reopen`, `--delete`.
 
 Code: `lib/flowchats.py` (the files), `bin/flow` (`cmd_chat`, `chat_powers`, `chat_turn`, `chat_done`, `RepoChat`,
-`cmd_repo_chat`, `repo_chat_draft`, `plan_started_from`, `repo_chat_reads`, `repo_chat_read`), `lib/flowapi.py`
+`cmd_repo_chat`, `repo_chat_draft`, `plan_started_from`, `repo_chat_reads`, `repo_chat_read`, `repo_chat_ready`, `repo_chat_newer`), `lib/flowapi.py`
 (`card_chats_route`, `repo_chats_route`, `chat_branches`, `repo_chat_build`, `create_card`'s `title` and
 `from_chat`), `lib/flowbranches.py` (the branch list, a branch's commit, the worktree), `lib/flowdraft.py`
 (`chat:<id>`), `lib/flowdone.py` (the scratch step), `skills/draft-build`. Tests: `tests/chats_test.py`,
-`tests/repo_chat_branch_test.py`.
+`tests/repo_chat_branch_test.py`, `tests/repo_chat_pr_test.py`.
 
 ## 39. Terminals
 

@@ -9,7 +9,7 @@ import { ChevronsUpDown, FileSearch, PanelLeft, CircleArrowRight, GitMerge, GitP
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { BUILD_STAGES, columnOf, REVIEW_STAGES } from '../../../shared/stages'
 import type { TaskSummary } from '../../../shared/types'
-import { repoLabel, type RepoChat } from '../../../shared/chats'
+import { repoChipLabel, type RepoChat } from '../../../shared/chats'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
 import { keys, OS } from '../os'
@@ -121,9 +121,9 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onOpenAt, onCl
       }))
     // The open chats, newest first, by title or repository.
     const talks: Item[] = (chats ?? []).filter((c) => !c.closed)
-      .filter((c) => !query.trim() || matchesAll([c.title, ...c.repos.map(repoLabel)].join(' '), query))
+      .filter((c) => !query.trim() || matchesAll([c.title, ...c.repos.flatMap((r) => [repoChipLabel(r), r.pr?.title ?? ''])].join(' '), query))
       .slice(0, 12)
-      .map((c) => ({ key: `chat:${c.id}`, icon: <MessagesSquare />, label: c.title, detail: c.repos.map(repoLabel).join(', '),
+      .map((c) => ({ key: `chat:${c.id}`, icon: <MessagesSquare />, label: c.title, detail: c.repos.map(repoChipLabel).join(', '),
         run: () => (onClose(), onOpenChat?.(c.id)) }))
     const here: Item[] = row?.isConnected ? [{
       key: 'ask', icon: <MessageSquare />, label: 'Ask about this', kbd: 'A',

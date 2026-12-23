@@ -16,6 +16,8 @@ const CHAT = { id: 'c2', title: 'Will it time out?', created: '2026-12-15T09:00:
 const REPO_CHAT = { id: 'rc-1a2b3c', title: 'PDF invoices', repos: [{ name: 'app', repo: '/src/app', github: 'acme/app' }], created: '2026-12-15T09:00:00Z',
   updated: null, turns: 1, running: false, closed: false, cards: [], proposal: null }
 
+const PULL = { number: 42, url: 'https://github.com/acme/app/pull/42', title: 'Refund an order', state: 'open', head: 'feature/refunds', base: 'main', fork: false }
+
 const body = (req: IncomingMessage) => new Promise<unknown>((ok) => {
   let raw = ''
   req.on('data', (c) => (raw += c))
@@ -52,6 +54,9 @@ beforeAll(async () => {
     if (u === '/api/chats/rc-1a2b3c/brief') return json({ title: 'PDF invoices', notes: 'One button per row.' })
     if (u === '/api/chats/rc-1a2b3c/proposal/dismiss') return json(REPO_CHAT)
     if (u === '/api/chats/rc-1a2b3c/attachments') return json({ id: 'f1', name: 'shot.png', kind: 'image', size: 3 })
+    if (u === `/api/chats/pull?pr=${encodeURIComponent('acme/app#42')}`) return json({ repo: 'acme/app', number: 42, pr: PULL, error: null })
+    if (u === '/api/chats/rc-1a2b3c/newer') return json({ newer: [{ github: 'acme/app', name: 'app', branch: null, pr: 42 }] })
+    if (u === '/api/chats/rc-1a2b3c/repos') return json({ ...REPO_CHAT, repos: [{ ...REPO_CHAT.repos[0], branch: null, pr: PULL }] })
     return res.writeHead(404).end('{"error":"no such endpoint"}')
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
@@ -99,6 +104,26 @@ describe('chats about a repository', () => {
     expect(await svc.repoChatBuild('rc-1a2b3c', { title: 'PDF invoices', notes: 'n' }, (l) => lines.push(l))).toBe('pdf')
     expect(seen.at(-1)).toMatchObject({ url: '/api/chats/rc-1a2b3c/build', body: { title: 'PDF invoices', notes: 'n' } })
     expect(lines.map((l) => l.event)).toEqual(['card_created', 'card_ready'])
+  })
+
+  it('reads a pull request, and says which have new commits', async () => {
+    expect((await svc.repoChatPull('acme/app#42'))?.pr).toMatchObject({ number: 42, title: 'Refund an order', head: 'feature/refunds' })
+    expect((await svc.repoChatNewer('rc-1a2b3c')).map((n) => n.what)).toEqual(['acme/app #42'])
+    expect((await svc.repoChatAddRepos('rc-1a2b3c', [{ github: 'acme/app', pr: 42 }])).repos[0].pr?.number).toBe(42)
+    expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/api/chats/rc-1a2b3c/repos', body: { repos: [{ github: 'acme/app', pr: 42 }] } })
+  })
+
+  it('never starts a chat about something else on a flow that leaves the pull request out', async () => {
+    // This stand-in's POST /api/chats answers as one from before: no `pr` on its repositories.
+    await expect(svc.repoChatNew([{ github: 'acme/app', pr: 42 }])).rejects.toThrow(/can't read a pull request in a chat yet. Update Flow/)
+    expect(seen.at(-1)).toMatchObject({ method: 'DELETE', url: '/api/chats/rc-1a2b3c' })
+    old = true
+    try {
+      expect(await svc.repoChatPull('acme/app#42')).toBeNull()
+      expect(await svc.repoChatNewer('rc-1a2b3c')).toEqual([])
+    } finally {
+      old = false
+    }
   })
 
   it('answers null from a flow without chats, so the app hides them', async () => {

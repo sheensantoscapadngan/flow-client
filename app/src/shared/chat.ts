@@ -74,6 +74,8 @@ export interface ChatTurn {
   user: { text: string; attachments: Attachment[] } | null
   steps: Step[]
   notes: Note[]
+  /** What the message waits for before its reply starts: a chat's code coming from GitHub. */
+  getting?: string
   state: 'running' | 'done' | 'stopped' | 'failed'
   /** Why the turn failed, in the app's words (failedWords): never flow's or the agent's own text. */
   error?: string
@@ -434,7 +436,12 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
         userTurn(String(line.text ?? ''), attachmentsOf(line.attachments), at)
         break
       case 'flow':
-        if (line.event === 'turn_start') {
+        if (line.event === 'clone' || line.event === 'read_branch') {
+          // Before its reply, a chat's code comes first: the turn says what it waits for (gettingLine).
+          const t = current()
+          if (t.state === 'running') t.getting = gettingLine(line)
+        } else if (line.event === 'turn_start') {
+          if (turn) delete turn.getting
           // What the message waited for is over: it no longer says so.
           const last = turns[turns.length - 1]
           if (last) last.notes = last.notes.filter((x) => x.kind !== 'waiting')
@@ -680,10 +687,21 @@ const LIVE: Record<ToolKind, string> = {
   browser: 'Using the browser', other: 'Using'
 }
 
+/** What a chat's message waits for before Flow answers it: its repository coming onto this computer, or the branch or
+ * pull request it reads (bin/flow repo_chat_checkout). */
+function gettingLine(line: Raw): string {
+  const repo = typeof line.repo === 'string' && line.repo ? line.repo : 'the repository'
+  if (line.event === 'clone') {
+    const pct = typeof line.percent === 'number' && line.percent > 0 && line.percent < 100 ? ` ${line.percent}%` : ''
+    return `Getting ${repo} onto this computer first…${pct}`
+  }
+  return typeof line.pr === 'number' ? `Getting ${repo} #${line.pr} first…` : `Getting ${String(line.branch ?? 'the branch')} of ${repo} first…`
+}
+
 /** One line while the agent works: what it is doing now. */
 export function liveStatus(t: ChatTurn): string {
   const last = t.steps[t.steps.length - 1]
-  if (!last) return 'Starting…'
+  if (!last) return t.getting ?? 'Starting…'
   if (last.type === 'reasoning') return last.streaming ? 'Thinking…' : 'Working…'
   if (last.type === 'text') return last.streaming ? 'Writing…' : 'Working…'
   const c = last.call

@@ -598,9 +598,10 @@ app.whenReady().then(() => {
   })
   const chatRepoList = (repos: unknown) => (Array.isArray(repos) ? repos : []).flatMap((r): ChatRepoRequest[] => {
     const o = r && typeof r === 'object' ? (r as Record<string, unknown>) : {}
-    // `branch`: the branch the chat reads of it (design.md section 38, "Reading a branch").
-    const branch = typeof o.branch === 'string' && o.branch.trim() ? { branch: o.branch.trim() } : {}
-    return typeof o.repo === 'string' && o.repo ? [{ repo: o.repo, ...branch }] : typeof o.github === 'string' && o.github ? [{ github: o.github, ...branch }] : []
+    // `pr` or `branch`: what the chat reads of it (design.md section 38, "Reading a branch", "Reading a pull request").
+    const read = Number.isInteger(o.pr) && Number(o.pr) > 0 ? { pr: Number(o.pr) }
+      : typeof o.branch === 'string' && o.branch.trim() ? { branch: o.branch.trim() } : {}
+    return typeof o.repo === 'string' && o.repo ? [{ repo: o.repo, ...read }] : typeof o.github === 'string' && o.github ? [{ github: o.github, ...read }] : []
   }).slice(0, 3)
   // The repositories picked come first next time, in Chat and in New change.
   const rememberRepos = (list: ChatRepoRequest[]) => {
@@ -633,6 +634,15 @@ app.whenReady().then(() => {
     const [one] = chatRepoList([repo])
     if (!one) throw new Error('Name the repository whose branch to read.')
     return d.repoChatSetBranch(String(id), one)
+  }))
+  // What GitHub says of a pasted pull request; null where this Flow cannot read one in a chat.
+  ipcMain.handle('repo-chat-pull', (_e, pr: unknown) => result(async () => {
+    const d = await ds()
+    return d.repoChatPull && typeof pr === 'string' && pr ? d.repoChatPull(pr) : null
+  }))
+  ipcMain.handle('repo-chat-newer', (_e, id: string) => result(async () => {
+    const d = await ds()
+    return d.repoChatNewer ? d.repoChatNewer(String(id)) : []
   }))
   ipcMain.handle('repo-chat-upload', (_e, id: string, file: { name?: unknown; type?: unknown; bytes?: unknown }) =>
     result(async () => (await repoChats()).repoChatUpload(String(id), toUpload(file))))
