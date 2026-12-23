@@ -6,9 +6,17 @@
 
 export type ToolId = 'claude' | 'codex' | 'gemini'
 
-/** A group's or a step's setting: the tool, and its model and effort (null: the tool's own default). */
+/** What runs a step: the tool, and its model and effort (null: the tool's own default). */
 export interface ModelSpec {
   runner: ToolId
+  model?: string | null
+  effort?: string | null
+}
+
+/** A group's or a step's setting: a tool and model, an effort, or both. The effort is a choice of its own: with no
+ * `runner`, the model stays what it is without the setting. */
+export interface ModelSetting {
+  runner?: ToolId | null
   model?: string | null
   effort?: string | null
 }
@@ -17,7 +25,7 @@ export interface ModelSpec {
 export const OFF = { runner: 'off' } as const
 
 /** What a change sets one to: a setting, null for back to what it follows, or off (the second look alone). */
-export type ModelChoice = ModelSpec | null | typeof OFF
+export type ModelChoice = ModelSetting | null | typeof OFF
 
 /** One group or one of its steps, as the engine gives it. */
 export interface ModelsRole {
@@ -27,7 +35,7 @@ export interface ModelsRole {
   label: string
   hint: string
   /** What this machine's settings say, or null: a step follows its group, a group what the engine chooses for it. */
-  set: ModelSpec | null
+  set: ModelSetting | null
   /** What runs today: `source` stage | role (the step is set) | group (its group is) | flow. Null for the second look
    * where it is off, or where no other model than the checker's is set up. */
   effective: (ModelSpec & { source: string }) | null
@@ -116,15 +124,20 @@ export function wholeModels(view: ModelsView, api?: number | null): ModelsPatch 
     return { roles: Object.fromEntries(view.roles.map((r) => [r.id, r.off ? OFF : r.set])), ...tools }
   const row = (id: string) => view.roles.find((r) => r.id === id)
   const plain = (e: ModelSpec | null | undefined): ModelSpec | null => (e ? { runner: e.runner, model: e.model ?? null, effort: e.effort ?? null } : null)
+  // An effort alone means nothing there: with the tool and model it is for.
+  const setting = (id: string): ModelSpec | null => {
+    const r = row(id)
+    return r?.set?.runner ? plain(r.set as ModelSpec) : r?.set ? plain(r.effective) : null
+  }
   const small = row('writeups')
   const given: Record<string, ModelSpec | null> = {
-    code_review: row('review_lanes')?.set ?? row('code_review')?.set ?? null,
-    plan_review: row('plan_review')?.set ?? row('code_review')?.set ?? null,
-    writeups: small?.set ?? (row('default')?.set && small?.effective ? { ...plain(small.effective)!, effort: null } : null)
+    code_review: setting('review_lanes') ?? setting('code_review'),
+    plan_review: setting('plan_review') ?? setting('code_review'),
+    writeups: setting('writeups') ?? (setting('default') && small?.effective ? { ...plain(small.effective)!, effort: null } : null)
   }
   return {
     roles: Object.fromEntries(Object.entries(OLD_ROLES).filter(([id, since]) => api >= since && row(id))
-      .map(([id]) => [id, id in given ? given[id] : row(id)!.set])),
+      .map(([id]) => [id, id in given ? given[id] : setting(id)])),
     ...tools
   }
 }
@@ -162,13 +175,17 @@ export function modelName(id: string, tool: ModelsTool | undefined): string {
   return offer?.name || id
 }
 
-/** "Claude Code · Opus"; the tool alone where the model is its own choice. */
+/** "Claude Code · Opus"; the tool alone where the model is its own choice, as a sentence says it. */
 export function modelWords(spec: ModelSpec, view: ModelsView): string {
   const tool = view.tools.find((t) => t.id === spec.runner)
   return [titleOf(view, spec.runner), spec.model && modelName(spec.model, tool)].filter(Boolean).join(' · ')
 }
 
-const sameModel = (a: ModelSpec | null | undefined, b: ModelSpec | null | undefined) =>
+/** The same where a model is chosen: "Claude Code (default)" is its own default model. */
+const choiceWords = (spec: ModelSpec, view: ModelsView) => (spec.model ? modelWords(spec, view) : defaultName(titleOf(view, spec.runner)))
+const defaultName = (title: string) => `${title} (default)`
+
+const sameModel = (a: ModelSetting | null | undefined, b: ModelSetting | null | undefined) =>
   Boolean(a && b) && a!.runner === b!.runner && (a!.model || null) === (b!.model || null)
 
 /** Whether a row with nothing set on it runs on what its group runs on. */
@@ -188,14 +205,17 @@ export interface ModelRow {
   words: string
   /** What runs: the tool and model; null where nothing does. */
   runs: ModelSpec | null
-  /** Set here, rather than what it runs on by itself. */
+  /** Set here (a model, an effort or both), rather than what it runs on by itself. */
   chosen: boolean
+  /** The model is set here. */
+  own: boolean
   /** For a step that follows its group: the first choice in its list, "Same as Checks the work", and what that is. Null on
    * a group, and on a step that runs on another model than its group's by itself: there the list ticks what runs, and
    * picking what it runs on by itself puts it back (patchFor). */
   back: { label: string; words: string } | null
   second: boolean
-  /** The efforts the tool takes, and the one set ('' for auto; `auto`: what that is today, when Flow says). */
+  /** The efforts the tool takes, and the one set ('' for auto; `auto`: what that is today, when Flow says; on a group,
+   * only where it is the same for every step that follows it). */
   efforts: string[]
   effort: string
   auto: string | null
@@ -212,29 +232,40 @@ export interface ModelRow {
 export function modelRow(r: ModelsRole, view: ModelsView): ModelRow {
   const group = r.group ? view.roles.find((x) => x.id === r.group) ?? null : null
   // Set to a model that can't run (the second look on what already checks), another one runs: the row says what runs.
-  const runs = r.off ? null : r.effective ?? r.set
+  const runs = r.off ? null : r.effective ?? (r.set?.runner ? (r.set as ModelSpec) : null)
   const tool = view.tools.find((t) => t.id === runs?.runner)
   const pick = r.pick ?? null
-  const chosen = Boolean(r.off || r.set)
-  const kept = Boolean(r.set) && sameModel(r.set, runs)
+  const own = Boolean(r.off || r.set?.runner)
+  const kept = Boolean(r.set?.runner) && sameModel(r.set, runs)
+  const efforts = runs ? tool?.efforts ?? [] : []
+  const effort = r.set?.effort && efforts.includes(r.set.effort) ? r.set.effort : ''
   return {
     id: r.id,
     label: r.label,
     hint: r.hint,
     group: group?.label ?? null,
-    words: r.off ? 'Off' : runs ? modelWords(runs, view) : 'Needs a second AI tool',
+    words: r.off ? 'Off' : runs ? choiceWords(runs, view) : 'Needs a second AI tool',
     runs: runs ? { runner: runs.runner, model: runs.model ?? null, effort: runs.effort ?? null } : null,
-    chosen,
-    back: followsGroup(r, view) ? { label: `Same as ${group!.label}`, words: pick ? modelWords(pick, view) : '' } : null,
+    chosen: Boolean(r.off || r.set),
+    own,
+    back: followsGroup(r, view) ? { label: `Same as ${group!.label}`, words: pick ? choiceWords(pick, view) : '' } : null,
     second: Boolean(r.second),
-    efforts: runs ? tool?.efforts ?? [] : [],
-    effort: kept ? r.set?.effort ?? '' : '',
-    auto: kept && r.set?.effort ? null : runs?.effort ?? null,
+    efforts,
+    effort,
+    auto: effort ? null : autoEffort(r, view),
     ran: r.ran?.model && r.ran.model !== runs?.model ? `Last ran on ${r.ran.model}` : null,
-    newer: r.set && r.newer && kept ? { says: `${tool?.title ?? r.set.runner} now offers ${r.newer.name}.`, spec: { ...r.set, model: r.newer.model } } : null,
+    newer: r.newer && kept ? { says: `${tool?.title ?? runs!.runner} now offers ${r.newer.name}.`, spec: { ...r.set, runner: runs!.runner, model: r.newer.model } } : null,
     warnings: kept && runs ? r.warnings[runs.runner] ?? [] : [],
-    notSetUp: runs && (r.set || !group) && !ready(tool) ? runs.runner : null
+    notSetUp: runs && (r.set?.runner || !group) && !ready(tool) ? runs.runner : null
   }
+}
+
+/** The effort a row runs at with none set on it, when Flow says; for a group, only where every step that follows it
+ * runs at the same (the small jobs don't, and testing never runs above medium, which its own row says). */
+function autoEffort(r: ModelsRole, view: ModelsView): string | null {
+  if (r.group || !r.effective) return r.effective?.effort ?? null
+  const steps = view.roles.filter((x) => x.group === r.id && !x.second && !x.set?.effort && x.id !== 'testing')
+  return steps.every((x) => (x.effective?.effort ?? null) === (r.effective!.effort ?? null)) ? r.effective.effort ?? null : null
 }
 
 /** The section's rows: each group, with its steps under it. An older engine's seven roles are seven groups. */
@@ -262,10 +293,10 @@ export interface ModelOption {
 export function modelOptions(row: ModelRow, view: ModelsView, query = ''): { title: string; options: ModelOption[]; setUp: ToolId | null }[] {
   const q = query.trim().toLowerCase()
   const hit = (...words: (string | null | undefined)[]) => !q || words.some((w) => w?.toLowerCase().includes(q))
-  const now = row.chosen || !row.back ? row.runs : null
+  const now = row.own || !row.back ? row.runs : null
   const first: ModelOption[] = [
-    ...(row.back ? [{ key: 'back', label: row.back.label, ...(row.back.words ? { detail: row.back.words } : {}), current: !row.chosen }] : []),
-    ...(row.second ? [{ key: 'off', label: 'Off', detail: 'Bugs get one look', current: row.chosen && !row.runs }] : [])
+    ...(row.back ? [{ key: 'back', label: row.back.label, ...(row.back.words ? { detail: row.back.words } : {}), current: !row.own }] : []),
+    ...(row.second ? [{ key: 'off', label: 'Off', detail: 'Bugs get one look', current: row.own && !row.runs }] : [])
   ].filter((o) => hit(o.label))
   const known = view.tools.some((t) => ready(t) && (t.offers ?? []).some((m) => m.id.toLowerCase() === q || m.name?.toLowerCase() === q))
   return [
@@ -276,7 +307,7 @@ export function modelOptions(row: ModelRow, view: ModelsView, query = ''): { tit
       const here = now?.runner === t.id
       const own = here && now?.model && !offers.some((m) => m.id === now.model) ? [{ id: now.model } as ModelOffer] : []
       const options = [
-        ...(hit(t.title, 'default') ? [{ key: t.id, label: t.title, detail: 'Its own default model', current: here && !now?.model }] : []),
+        ...(hit(t.title, 'default') ? [{ key: t.id, label: defaultName(t.title), detail: `The model ${t.title} is set to`, current: here && !now?.model }] : []),
         ...[...offers, ...own].filter((m) => hit(t.title, m.id, m.name, m.resolves)).map((m) => ({ key: `${t.id}:${m.id}`, label: modelName(m.id, t),
           ...(offerNote(m) ? { detail: offerNote(m) } : {}), current: here && now?.model === m.id }))
       ]
@@ -287,18 +318,21 @@ export function modelOptions(row: ModelRow, view: ModelsView, query = ''): { tit
   ].filter((s) => s.options.length || s.setUp)
 }
 
-/** What picking an option sets: `check` where the tool is asked about a typed model first. The effort set stays where
- * the tool does, and never moves to another. */
-export function chosenBy(key: string, r: ModelsRole): { choice: ModelChoice; check: boolean } {
-  if (key === 'back') return { choice: null, check: false }
+/** What picking a model sets: `check` where the tool is asked about a typed one first. The effort set stays, unless the
+ * tool picked doesn't take it. */
+export function chosenBy(key: string, r: ModelsRole, view: ModelsView): { choice: ModelChoice; check: boolean } {
+  const effort = r.set?.effort ?? null
+  if (key === 'back') return { choice: effort ? { effort } : null, check: false }
   if (key === 'off') return { choice: OFF, check: false }
   const [, tried, runner, model] = /^(try:)?(claude|codex|gemini)(?::(.*))?$/.exec(key)!
-  return { choice: { runner: runner as ToolId, model: model || null, effort: r.set?.runner === runner ? r.set.effort ?? null : null }, check: Boolean(tried) }
+  const takes = view.tools.find((t) => t.id === runner)?.efforts ?? []
+  return { choice: { runner: runner as ToolId, model: model || null, effort: effort && takes.includes(effort) ? effort : null }, check: Boolean(tried) }
 }
 
-/** A row's setting with another effort ('' for auto), on what it runs on now. */
-export function withEffort(row: ModelRow, effort: string): ModelSpec | null {
-  return row.runs ? { runner: row.runs.runner, model: row.runs.model ?? null, effort: row.efforts.includes(effort) ? effort : null } : null
+/** A row's setting with another effort ('' for auto): the model stays as it is, set here or not. */
+export function withEffort(r: ModelsRole, effort: string): ModelSetting | null {
+  if (r.set?.runner) return { runner: r.set.runner, model: r.set.model ?? null, effort: effort || null }
+  return effort ? { effort } : null
 }
 
 /** The view with a change laid over it, shown at once while it is saved: the row set, and the steps that follow it.
@@ -308,16 +342,37 @@ export function withChoices(view: ModelsView, roles: Record<string, ModelChoice>
   for (const [id, choice] of Object.entries(roles)) {
     const r = next.roles.find((x) => x.id === id)
     if (!r) continue
+    const before = r.set
     r.set = choice && choice.runner !== 'off' ? choice : null
     if (r.second) r.off = choice?.runner === 'off'
-    r.ran = r.newer = null
-    r.effective = r.off ? null : r.set ? { ...r.set, source: r.group ? 'role' : 'group' } : r.pick ?? r.effective
-    for (const step of next.roles.filter((x) => x.group === id && !x.second && r.set)) {
-      step.pick = { ...r.set!, source: 'group' }
-      if (!step.set) Object.assign(step, { effective: step.pick, ran: null })
+    if (!sameModel(before, r.set)) r.ran = r.newer = null
+    r.effective = r.off ? null : runsOn(r.set, r.pick ?? r.effective, r.group ? 'role' : 'group')
+    const effort = r.set?.effort ?? null
+    const moved = effort !== (before?.effort ?? null)
+    for (const step of next.roles.filter((x) => x.group === id && (r.set || moved))) {
+      // The model reaches every step but the second look, which runs on another by its nature; the effort reaches all.
+      const pick = runsOn(step.second ? null : r.set, step.pick ?? step.effective, 'group')
+      step.pick = pick && { ...pick, effort: stepEffort(step.id, moved || effort ? effort : pick.effort ?? null, next.tools.find((t) => t.id === pick.runner)?.efforts ?? []) }
+      const was = step.effective
+      step.effective = step.off ? null : runsOn(step.set, step.pick, 'role')
+      if (!sameModel(was, step.effective)) step.ran = null
     }
   }
   return next
+}
+
+/** What runs with `set` laid over what runs without it. */
+function runsOn(set: ModelSetting | null, without: (ModelSpec & { source: string }) | null, source: string): (ModelSpec & { source: string }) | null {
+  if (set?.runner) return { runner: set.runner, model: set.model ?? null, effort: set.effort ?? without?.effort ?? null, source }
+  return without && { ...without, effort: set?.effort ?? without.effort ?? null }
+}
+
+/** The effort a step has from its group, on a tool that takes `efforts` (in its order): testing runs at medium at the
+ * most (lib/flowrunners.py lower). */
+export function stepEffort(id: string, effort: string | null, efforts: string[]): string | null {
+  const most = efforts.indexOf('medium')
+  if (id !== 'testing' || most < 0) return effort
+  return effort && efforts.includes(effort) && efforts.indexOf(effort) < most ? effort : 'medium'
 }
 
 /** Beside a model in the list: "Follows the newest, now Opus 5.5" for a moving name, else its id where the tool also
@@ -335,14 +390,17 @@ export function checkLine(c: ModelCheck): { text: string; tone: 'muted' | 'needs
 
 /** What a change to one row sends: its new setting (null: back to what it follows), and, when it names a tool this
  * machine doesn't use yet, that tool added to the ones it uses (so its checks ask for it). A row that follows no group
- * says only what runs, so set to what it runs on by itself it is no setting at all: what looks the same is the same.
+ * says only what runs, so set to the model it runs on by itself that is no setting at all: what looks the same is the same.
  * `settled` false while another row's change is still being saved: what this one runs on by itself may move with it, so
  * the choice is sent as it was made. */
 export function patchFor(view: ModelsView, id: string, choice: ModelChoice, settled = true): ModelsPatch {
   if (!choice || choice.runner === 'off') return { roles: { [id]: choice } }
-  const clean = { runner: choice.runner, model: choice.model?.trim() || null, effort: choice.effort || null }
+  const effort = choice.effort || null
+  const alone = effort ? { effort } : null
+  if (!choice.runner) return { roles: { [id]: alone } }
+  const clean = { runner: choice.runner, model: choice.model?.trim() || null, effort }
   const r = view.roles.find((x) => x.id === id)
-  if (settled && r?.pick && !clean.effort && !followsGroup(r, view) && sameModel(clean, r.pick)) return { roles: { [id]: null } }
+  if (settled && r?.pick && !followsGroup(r, view) && sameModel(clean, r.pick)) return { roles: { [id]: alone } }
   return { roles: { [id]: clean }, ...(view.used.includes(clean.runner) ? {} : { tools: [...view.used, clean.runner] }) }
 }
 

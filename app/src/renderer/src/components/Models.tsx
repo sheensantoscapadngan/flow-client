@@ -134,10 +134,8 @@ export function ModelsSection({ machine, where, onSetUp, onSaved, toolsOnly, onS
         {steps && <DisclosureRow open={open} onToggle={() => setOpen(!open)} label="Change a single step" detail={setOnTheirOwn(groups)} testid="models-steps" />}
         {steps && open && groups.map((g) => (
           <li key={g.row.id} className="min-w-0 pt-3 pb-1.5" data-testid="models-group" data-group={g.row.id}>
-            <div className="flex min-h-7 min-w-0 items-center gap-3 px-4 text-[12px] text-muted">
-              <span className="min-w-0 flex-1 truncate font-medium">{g.row.label}</span>
-              {/* For all of its steps, once a model is set for it: until then each step has the effort Flow picks for it. */}
-              {g.row.chosen && <Effort row={g.row} label="Effort" onChange={(effort) => void save(g.row.id, patchFor(view, g.row.id, withEffort(g.row, effort)))} />}
+            <div className="flex min-h-7 min-w-0 items-center px-4 text-[12px] text-muted">
+              <span className="min-w-0 truncate font-medium">{g.row.label}</span>
             </div>
             <ul className="m-0 list-none p-0">{g.steps.map((s) => item(s, true))}</ul>
           </li>
@@ -183,8 +181,9 @@ function ModelItem({ row, step, view, where, error, onChange, onCheck, onSetUp }
       if (!result || result.outcome === 'accepted') onChange(spec)
     })
   }
+  const role = view.roles.find((r) => r.id === row.id)!
   const pick = (key: string) => {
-    const { choice, check } = chosenBy(key, view.roles.find((r) => r.id === row.id)!)
+    const { choice, check } = chosenBy(key, role, view)
     if (check) return ask(choice as ModelSpec)
     asked.current++
     setChecked(null)
@@ -200,13 +199,13 @@ function ModelItem({ row, step, view, where, error, onChange, onCheck, onSetUp }
           <span className="flex min-w-0 items-baseline gap-2">
             <span className="font-medium">{row.label}</span>
             {step && row.chosen && row.back && (
-              <Button variant="link" className="h-auto p-0 text-[12px] text-muted" onClick={() => pick('back')} data-testid="models-back">{row.back.label}</Button>
+              <Button variant="link" className="h-auto p-0 text-[12px] text-muted" onClick={() => onChange(null)} data-testid="models-back">{row.back.label}</Button>
             )}
           </span>
           <span className="text-[12px] text-muted">{row.hint}</span>
         </div>
         <ModelPicker row={row} view={view} onPick={pick} onSetUp={onSetUp} />
-        {step && <Effort row={row} onChange={(effort) => onChange(withEffort(row, effort))} />}
+        <Effort row={row} onChange={(effort) => onChange(withEffort(role, effort))} />
       </div>
       {row.notSetUp && (
         <span className={cn(note, 'text-needs')} data-testid="models-not-set-up">
@@ -248,7 +247,7 @@ function ModelPicker({ row, view, onPick, onSetUp }: { row: ModelRow; view: Mode
   const [query, setQuery] = useState('')
   return (
     <Picker label={`${row.label}: model`} testid="models-pick" className="w-60 max-w-full flex-none" listWidth={320}
-      value={<span className={cn('truncate', row.group && !row.chosen && 'text-muted')} data-testid="models-words" data-code>{row.words}</span>}
+      value={<span className={cn('truncate', row.group && !row.own && 'text-muted')} data-testid="models-words" data-code>{row.words}</span>}
       placeholder="Search, or type a model" query={query} onQuery={setQuery} onPick={onPick}
       sections={modelOptions(row, view, query).map((s) => ({
         title: s.title,
@@ -264,17 +263,14 @@ function ModelPicker({ row, view, onPick, onSetUp }: { row: ModelRow; view: Mode
   )
 }
 
-/** The effort: what is set, or auto, with what that is today. */
-function Effort({ row, label, onChange }: { row: ModelRow; label?: string; onChange: (effort: string) => void }) {
-  if (!row.efforts.length) return label ? null : <span className="w-36 flex-none" aria-hidden />
+/** The effort beside the model, as tall as its field: what is set, or auto, with what that is today. A tool that takes
+ * none leaves its place empty, so the fields stay in line. */
+function Effort({ row, onChange }: { row: ModelRow; onChange: (effort: string) => void }) {
+  if (!row.efforts.length) return <span className="w-36 flex-none" aria-hidden />
   return (
-    <span className="flex flex-none items-center gap-2">
-      {label}
-      {/* Beside a step's model field, as tall as it. */}
-      <Select className={cn('w-36', !label && 'h-9 text-[13px]')} value={row.effort} aria-label={`${row.label}: effort`} onChange={(e) => onChange(e.target.value)} data-testid="models-effort">
-        <option value="">{row.auto ? `Auto · ${row.auto}` : 'Auto'}</option>
-        {row.efforts.map((x) => <option key={x} value={x}>{x}</option>)}
-      </Select>
-    </span>
+    <Select className="h-9 w-36 flex-none text-[13px]" value={row.effort} aria-label={`${row.label}: effort`} onChange={(e) => onChange(e.target.value)} data-testid="models-effort">
+      <option value="">{row.auto ? `Auto effort · ${row.auto}` : 'Auto effort'}</option>
+      {row.efforts.map((x) => <option key={x} value={x}>{x}</option>)}
+    </Select>
   )
 }

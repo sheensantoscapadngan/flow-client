@@ -1,17 +1,21 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { nextView } from '@shared/stages'
 import type { TaskStatus } from '@shared/types'
 import { failedSays, failedSwitch } from '@shared/failed'
-import { checkLine, chosenBy, modelGroups, modelName, modelOptions, modelRow, offerNote, OFF, patchFor, preChecked, refusedModelStop, secondLook, setOnTheirOwn, toolLine, toolPart, wholeModels, withChoices, withEffort, type ModelSpec, type ModelsView } from '@shared/models'
+import { DemoModels } from '../../src/main/fixtures-models'
+import { checkLine, chosenBy, modelGroups, modelName, modelOptions, modelRow, offerNote, OFF, patchFor, preChecked, refusedModelStop, secondLook, setOnTheirOwn, toolLine, toolPart, wholeModels, withChoices, withEffort, type ModelChoice, type ModelsView, type ToolId } from '@shared/models'
 
 // The engine's own answer (lib/flowmodels.py view()) for a Mac with Claude Code and Codex set up, Gemini not installed.
 const engine = (): ModelsView => JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'models.json'), 'utf8'))
 const role = (v: ModelsView, id: string) => v.roles.find((r) => r.id === id)!
 const row = (v: ModelsView, id: string) => modelRow(role(v, id), v)
+/** What picking a line of a row's list sets. */
+const pick = (v: ModelsView, id: string, key: string) => chosenBy(key, role(v, id), v)
 /** Sets one as the engine answers: what runs is what is set, and the steps of a group follow it. */
-const set = (v: ModelsView, id: string, spec: ModelSpec | null) => withChoices(v, { [id]: spec })
+const set = (v: ModelsView, id: string, spec: ModelChoice) => withChoices(v, { [id]: spec })
 const keys = (v: ModelsView, id: string, query = '') => modelOptions(row(v, id), v, query).flatMap((s) => s.options.map((o) => o.key))
 /** What a row's list ticks. */
 const ticked = (v: ModelsView, id: string) => modelOptions(row(v, id), v).flatMap((s) => s.options.filter((o) => o.current).map((o) => o.key))
@@ -21,8 +25,8 @@ describe('the Models section (design.md section 33)', () => {
     const v = engine()
     const groups = modelGroups(v)
     expect(groups.map((g) => [g.row.label, g.row.words, g.row.hint])).toEqual([
-      ['Does the work', 'Claude Code', 'Plans, builds, fixes, tests, and chats with you.'],
-      ['Checks the work', 'Codex', 'Reviews the plan, the code, and what Flow writes up.'],
+      ['Does the work', 'Claude Code (default)', 'Plans, builds, fixes, tests, and chats with you.'],
+      ['Checks the work', 'Codex (default)', 'Reviews the plan, the code, and what Flow writes up.'],
       ['Small jobs', 'Claude Code · Sonnet', 'Write-ups, summaries and wording.']
     ])
     expect(groups.map((g) => g.steps.map((s) => s.label))).toEqual([
@@ -32,9 +36,9 @@ describe('the Models section (design.md section 33)', () => {
     ])
     expect(setOnTheirOwn(groups)).toBe('')
     // Nothing is set: every step says what it runs on, and its effort is auto, with what Flow uses today.
-    expect(row(v, 'testing')).toMatchObject({ words: 'Claude Code', chosen: false, effort: '', auto: 'medium', group: 'Does the work' })
+    expect(row(v, 'testing')).toMatchObject({ words: 'Claude Code (default)', chosen: false, effort: '', auto: 'medium', group: 'Does the work' })
     expect(row(v, 'small_checks')).toMatchObject({ words: 'Claude Code · Sonnet', auto: 'low' })
-    expect(row(v, 'second_look')).toMatchObject({ words: 'Claude Code', second: true, back: null })
+    expect(row(v, 'second_look')).toMatchObject({ words: 'Claude Code (default)', second: true, back: null })
     // Only a step that follows its group has something to go back to; no row is said to be Flow's choice.
     expect(groups.map((g) => g.row.back)).toEqual([null, null, null])
     expect(JSON.stringify(v.roles.map((r) => [modelRow(r, v), modelOptions(modelRow(r, v), v)]))).not.toMatch(/Flow's pick/i)
@@ -42,14 +46,14 @@ describe('the Models section (design.md section 33)', () => {
   it('one step set on its own: the plan review on Fable, every other check where it was, and one click back', () => {
     let v = set(engine(), 'code_review', { runner: 'codex', model: 'gpt-5.5', effort: null })
     expect(row(v, 'plan_review')).toMatchObject({ words: 'Codex · GPT-5.5', chosen: false, back: { label: 'Same as Checks the work', words: 'Codex · GPT-5.5' } })
-    const { choice } = chosenBy('claude:fable', role(v, 'plan_review'))
+    const { choice } = pick(v, 'plan_review', 'claude:fable')
     expect(choice).toEqual({ runner: 'claude', model: 'fable', effort: null })
-    v = set(v, 'plan_review', choice as ModelSpec)
+    v = set(v, 'plan_review', choice)
     expect(row(v, 'plan_review')).toMatchObject({ words: 'Claude Code · Fable', chosen: true, back: { label: 'Same as Checks the work' } })
     expect(row(v, 'review_lanes').words).toBe('Codex · GPT-5.5')
     expect(setOnTheirOwn(modelGroups(v))).toBe('1 set on its own')
     expect(setOnTheirOwn(modelGroups(set(v, 'testing', { runner: 'codex' })))).toBe('2 set on their own')
-    expect(chosenBy('back', role(v, 'plan_review'))).toEqual({ choice: null, check: false })
+    expect(pick(v, 'plan_review', 'back')).toEqual({ choice: null, check: false })
     expect(row(set(v, 'plan_review', null), 'plan_review')).toMatchObject({ words: 'Codex · GPT-5.5', chosen: false })
   })
   it('a step that runs on another model than its group by itself never says "Same as": its list ticks what runs', () => {
@@ -67,10 +71,10 @@ describe('the Models section (design.md section 33)', () => {
     expect(ticked(v, 'writeups')).toEqual(['claude:sonnet'])
     expect(claude.title).toBe('Claude Code')
     expect(claude.options.map((o) => [o.key, o.label, o.detail])).toEqual([
-      ['claude', 'Claude Code', 'Its own default model'], ['claude:opus', 'Opus', 'Follows the newest, now Opus 5.5'], ['claude:sonnet', 'Sonnet', 'Follows the newest, now Sonnet 5.5'],
+      ['claude', 'Claude Code (default)', 'The model Claude Code is set to'], ['claude:opus', 'Opus', 'Follows the newest, now Opus 5.5'], ['claude:sonnet', 'Sonnet', 'Follows the newest, now Sonnet 5.5'],
       ['claude:haiku', 'Haiku', 'Follows the newest, now Haiku 5.5'], ['claude:fable', 'Fable', 'Follows the newest, now Fable 5.2'],
       ['claude:claude-opus-5', 'Opus 5', 'claude-opus-5'], ['claude:claude-sonnet-5', 'Sonnet 5', 'claude-sonnet-5']])
-    expect(codex.options.map((o) => o.label)).toEqual(['Codex', 'GPT-5.5', 'GPT-5.5 mini'])
+    expect(codex.options.map((o) => o.label)).toEqual(['Codex (default)', 'GPT-5.5', 'GPT-5.5 mini'])
     expect(gemini).toEqual({ title: 'Gemini CLI', options: [], setUp: 'gemini' })
     // What is set is marked, a typed one too.
     const own = set(v, 'default', { runner: 'claude', model: 'claude-opus-4-9' })
@@ -89,17 +93,56 @@ describe('the Models section (design.md section 33)', () => {
     expect(keys(v, 'default', 'codex')).toEqual(['codex', 'codex:gpt-5.5', 'codex:gpt-5.5-mini', 'try:claude:codex', 'try:codex:codex'])
     expect(keys(v, 'default', ' gpt-9 ')).toEqual(['try:claude:gpt-9', 'try:codex:gpt-9'])
     expect(modelOptions(row(v, 'default'), v, 'gpt-9')).toMatchObject([{ title: 'Not in the list', options: [{}, { label: 'Try gpt-9 on Codex', detail: 'Checked with Codex first' }] }])
-    expect(chosenBy('try:codex:gpt-9', role(v, 'default'))).toEqual({ choice: { runner: 'codex', model: 'gpt-9', effort: null }, check: true })
+    expect(pick(v, 'default', 'try:codex:gpt-9')).toEqual({ choice: { runner: 'codex', model: 'gpt-9', effort: null }, check: true })
   })
-  it('the effort set stays with its tool: another model there keeps it, another tool does not, and auto puts it back', () => {
-    const v = set(engine(), 'default', { runner: 'claude', model: 'opus', effort: 'high' })
-    expect(row(v, 'default')).toMatchObject({ effort: 'high', auto: null })
-    expect(chosenBy('claude:sonnet', role(v, 'default')).choice).toEqual({ runner: 'claude', model: 'sonnet', effort: 'high' })
-    expect(chosenBy('codex:gpt-5.5', role(v, 'default')).choice).toEqual({ runner: 'codex', model: 'gpt-5.5', effort: null })
-    expect(withEffort(row(v, 'default'), '')).toEqual({ runner: 'claude', model: 'opus', effort: null })
+  it('an effort is a choice of its own: any row has one, it stays with another model, and it never changes the model', () => {
+    let v = set(engine(), 'default', { runner: 'claude', model: 'opus', effort: 'high' })
+    expect(row(v, 'default')).toMatchObject({ words: 'Claude Code · Opus', effort: 'high', auto: null })
+    expect(pick(v, 'default', 'claude:sonnet').choice).toEqual({ runner: 'claude', model: 'sonnet', effort: 'high' })
+    // Another tool keeps it where it takes it, and only there.
+    expect(pick(v, 'default', 'codex:gpt-5.5').choice).toEqual({ runner: 'codex', model: 'gpt-5.5', effort: 'high' })
+    expect(pick(v, 'default', 'gemini').choice).toEqual({ runner: 'gemini', model: null, effort: null })
+    expect(withEffort(role(v, 'default'), '')).toEqual({ runner: 'claude', model: 'opus', effort: null })
+    // Every step runs at it, testing at medium at the most.
+    expect(row(v, 'build')).toMatchObject({ words: 'Claude Code · Opus', effort: '', auto: 'high', chosen: false })
+    expect(row(v, 'testing')).toMatchObject({ effort: '', auto: 'medium' })
+    // Set alone, the model stays what it was, and the row still follows its group.
+    v = set(v, 'build', withEffort(role(v, 'build'), 'low'))
+    expect(role(v, 'build').set).toEqual({ effort: 'low' })
+    expect(row(v, 'build')).toMatchObject({ words: 'Claude Code · Opus', effort: 'low', chosen: true, own: false })
+    expect(ticked(v, 'build')).toEqual(['back'])
+    expect(setOnTheirOwn(modelGroups(v))).toBe('1 set on its own')
+    expect(pick(v, 'build', 'claude:fable').choice).toEqual({ runner: 'claude', model: 'fable', effort: 'low' })
+    expect(withEffort(role(v, 'build'), '')).toBeNull()
+    expect(role(set(v, 'default', { runner: 'claude', model: 'opus' }), 'chat').effective).toMatchObject({ model: 'opus', effort: null })
     // Flow's own effort for a step never becomes the person's by picking a model.
-    expect(chosenBy('claude:haiku', role(engine(), 'writeups')).choice).toEqual({ runner: 'claude', model: 'haiku', effort: null })
-    expect(withEffort(row(engine(), 'testing'), 'high')).toEqual({ runner: 'claude', model: null, effort: 'high' })
+    expect(pick(engine(), 'writeups', 'claude:haiku').choice).toEqual({ runner: 'claude', model: 'haiku', effort: null })
+    expect(withEffort(role(engine(), 'testing'), 'high')).toEqual({ effort: 'high' })
+  })
+  it("a group's auto names an effort only where every step that follows it runs at that one", () => {
+    expect(row(engine(), 'default')).toMatchObject({ effort: '', auto: null })
+    // The walkthrough and the drafts run extra high, the small checks low.
+    expect(row(engine(), 'writeups')).toMatchObject({ effort: '', auto: null })
+    expect(row(set(engine(), 'small_checks', { effort: 'medium' }), 'writeups').auto).toBe('xhigh')
+  })
+  it("the demo follows the engine's own rule, whatever is set and whichever tools are used", () => {
+    const demo = (roles: Record<string, ModelChoice>, tools: ToolId[]) => new DemoModels(join(import.meta.dirname, '..', '..', 'fixtures')).set('local', { roles, tools }).roles
+    const cases: { roles: Record<string, ModelChoice>; tools: ToolId[] }[] = [
+      {}, { default: { runner: 'claude', model: 'opus', effort: 'high' } }, { default: { effort: 'high' } }, { default: { runner: 'codex', effort: 'high' } },
+      { default: { runner: 'codex', model: 'gpt-5.5' }, build: { runner: 'claude' } }, { code_review: { effort: 'low' } }, { code_review: { runner: 'claude', model: 'fable', effort: 'max' } },
+      { code_review: { runner: 'claude' }, plan_review: { runner: 'claude', model: 'fable' }, second_look: { runner: 'claude', model: 'opus', effort: 'high' } },
+      { writeups: { effort: 'low' }, drafts: { effort: 'high' } }, { writeups: { runner: 'codex', effort: 'xhigh' }, small_checks: { runner: 'claude', model: 'haiku' } },
+      { testing: { effort: 'max' }, default: { effort: 'low' } }, { default: { effort: 'max' }, second_look: OFF }, { second_look: { effort: 'high' } }
+    ].flatMap((roles) => ([['claude', 'codex'], ['claude'], ['codex']] as ToolId[][]).map((tools) => ({ roles: roles as Record<string, ModelChoice>, tools })))
+    const root = join(import.meta.dirname, '..', '..', '..')
+    const engineSays = JSON.parse(execFileSync('python3', ['-c', [
+      'import json, sys', 'sys.path.insert(0, "lib")', 'import flowrunners as fr', 'defaults = json.load(open("config.defaults.json"))',
+      'status = {t: {"installed": t != "gemini", "signed_in": True} for t in fr.TOOLS}',
+      'print(json.dumps([fr.view(dict(defaults, agents=fr.apply_patch({}, c["roles"]), agent_tools=c["tools"]), status)["roles"] for c in json.load(sys.stdin)]))'
+    ].join('\n')], { cwd: root, input: JSON.stringify(cases), encoding: 'utf8' })) as ModelsView['roles'][]
+    const runs = (e: ModelsView['roles'][number]['effective']) => (e ? `${e.runner} ${e.model} ${e.effort} (${e.source})` : 'nothing')
+    const said = (roles: ModelsView['roles']) => roles.map((r) => `${r.id}: ${runs(r.effective)}, unset ${runs(r.pick ?? null)}, set ${JSON.stringify(r.set)}${r.off ? ', off' : ''}`)
+    cases.forEach((c, i) => expect(said(demo(c.roles, c.tools)), JSON.stringify(c)).toEqual(said(engineSays[i])))
   })
   it('says where a tool is missing: on what is set to it, never again on each step that follows', () => {
     const v = set(engine(), 'code_review', { runner: 'gemini' })
@@ -123,13 +166,14 @@ describe('the Models section (design.md section 33)', () => {
   })
   it('picking what a row runs on by itself puts it back, so what looks the same is the same; a step that follows its group can still be set to it', () => {
     const v = set(engine(), 'code_review', { runner: 'claude', model: 'opus' })
-    expect(patchFor(v, 'code_review', chosenBy('codex', role(v, 'code_review')).choice)).toEqual({ roles: { code_review: null } })
-    expect(patchFor(v, 'writeups', chosenBy('claude:sonnet', role(v, 'writeups')).choice)).toEqual({ roles: { writeups: null } })
+    expect(patchFor(v, 'code_review', pick(v, 'code_review', 'codex').choice)).toEqual({ roles: { code_review: null } })
+    expect(patchFor(v, 'writeups', pick(v, 'writeups', 'claude:sonnet').choice)).toEqual({ roles: { writeups: null } })
     expect(patchFor(withChoices(v, { second_look: OFF }), 'second_look', { runner: 'claude' })).toEqual({ roles: { second_look: null } })
     // While another row's change is on its way, what this one runs on by itself may move: sent as chosen.
     expect(patchFor(v, 'code_review', { runner: 'codex' }, false).roles).toEqual({ code_review: { runner: 'codex', model: null, effort: null } })
     // An effort is a choice of its own, and stays one.
-    expect(patchFor(v, 'default', { runner: 'claude', effort: 'high' }).roles).toEqual({ default: { runner: 'claude', model: null, effort: 'high' } })
+    expect(patchFor(v, 'default', { runner: 'claude', effort: 'high' }).roles).toEqual({ default: { effort: 'high' } })
+    expect(patchFor(v, 'plan_review', { effort: 'high' }).roles).toEqual({ plan_review: { effort: 'high' } })
     expect(patchFor(v, 'plan_review', { runner: 'claude', model: 'opus' }).roles).toEqual({ plan_review: { runner: 'claude', model: 'opus', effort: null } })
   })
   it("lists the machine's tools: the ones it uses and any other installed there", () => {
@@ -160,7 +204,7 @@ describe('the Models section (design.md section 33)', () => {
     expect(row(off, 'second_look')).toMatchObject({ words: 'Off', runs: null, chosen: true, efforts: [], notSetUp: null, back: null })
     expect(ticked(off, 'second_look')).toEqual(['off'])
     expect(secondLook(off)).toEqual({ ready: true, off: true, on: null, main: 'Codex', setUp: null })
-    expect(row(withChoices(off, { second_look: null }), 'second_look')).toMatchObject({ words: 'Claude Code', chosen: false })
+    expect(row(withChoices(off, { second_look: null }), 'second_look')).toMatchObject({ words: 'Claude Code (default)', chosen: false })
     // Codex alone has no other model to look with: the row says so, and the lanes that need it offer a second tool.
     const one = engine()
     Object.assign(role(one, 'second_look'), { effective: null, pick: null })
@@ -175,7 +219,7 @@ describe('the Models section (design.md section 33)', () => {
     expect(all).toMatchObject({ plan_review: { runner: 'claude', model: 'fable' }, second_look: { runner: 'off' }, review_lanes: null })
     expect(wholeModels(v, null)).toEqual(wholeModels(v, 33))
     // There the second look can't be off, and the steps have no place: neither is sent.
-    expect(wholeModels(v, 32).roles).toEqual({ default: null, build: null, testing: null, plan_review: { runner: 'claude', model: 'fable' }, code_review: null, second_look: null, writeups: null })
+    expect(wholeModels(v, 32).roles).toEqual({ default: null, build: null, testing: null, plan_review: { runner: 'claude', model: 'fable', effort: null }, code_review: null, second_look: null, writeups: null })
     expect(Object.keys(wholeModels(v, 27).roles!)).toEqual(['default', 'build', 'testing', 'plan_review', 'code_review', 'writeups'])
     expect(Object.keys(wholeModels(v, 25).roles!)).toEqual(['default', 'build', 'plan_review', 'code_review', 'writeups'])
     // There a plan review and write-ups left alone would follow the work: they are given what they run on here.
@@ -184,13 +228,16 @@ describe('the Models section (design.md section 33)', () => {
       plan_review: { runner: 'codex', model: null, effort: null }, code_review: { runner: 'codex', model: null, effort: null }, second_look: null,
       writeups: { runner: 'claude', model: 'sonnet', effort: null } })
     // The lanes set on their own are what Code review was there.
-    expect(wholeModels(withChoices(v, { review_lanes: { runner: 'claude', model: 'fable' } }), 32).roles!.code_review).toEqual({ runner: 'claude', model: 'fable' })
+    expect(wholeModels(withChoices(v, { review_lanes: { runner: 'claude', model: 'fable' } }), 32).roles!.code_review).toEqual({ runner: 'claude', model: 'fable', effort: null })
+    // An effort alone means nothing there: it goes with the model it is for.
+    expect(wholeModels(withChoices(engine(), { build: { effort: 'high' } }), 32).roles!.build).toEqual({ runner: 'claude', model: null, effort: 'high' })
+    expect(wholeModels(withChoices(engine(), { build: { effort: 'high' } }), 33).roles!.build).toEqual({ effort: 'high' })
   })
   it('a change shows at once, with the steps that follow it, before the engine answers', () => {
     const v = withChoices(engine(), { code_review: { runner: 'claude', model: 'fable', effort: 'high' } })
     expect([row(v, 'code_review'), row(v, 'plan_review'), row(v, 'review_lanes')].map((r) => [r.words, r.chosen])).toEqual([
       ['Claude Code · Fable', true], ['Claude Code · Fable', false], ['Claude Code · Fable', false]])
-    expect(row(v, 'default').words).toBe('Claude Code')
+    expect(row(v, 'default').words).toBe('Claude Code (default)')
     expect(engine().roles.every((r) => r.set === null)).toBe(true)
   })
   it('says the exact model a step last ran on, unless it is the one set', () => {
