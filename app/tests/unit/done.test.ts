@@ -115,11 +115,24 @@ describe('deleting a card', () => {
 
   it('reads what flow delete --check says, keeping only what it knows', () => {
     expect(toDeleteCheck(planning)).toEqual({ kind: 'build', worktrees: [{ worktree: '~/src/acme-app-worktrees/abc-1', branch: 'abc-1' }],
-      kept: [], pending: null, prs: [], running: [] })
-    expect(toDeleteCheck(null)).toEqual({ kind: 'build', worktrees: [], kept: [], pending: null, prs: [], running: [] })
+      kept: [], shared: [], pending: null, prs: [], running: [] })
+    expect(toDeleteCheck(null)).toEqual({ kind: 'build', worktrees: [], kept: [], shared: [], pending: null, prs: [], running: [] })
     // A checkout Flow didn't make is not one of the worktrees that go.
     expect(toDeleteCheck({ ...planning, kind: 'review', repos: [{ worktree: '/x', made: false }, { name: 'y' }], kept: ['/x', 7] }))
       .toMatchObject({ kind: 'review', worktrees: [], kept: ['/x'] })
+  })
+
+  it('says a worktree another card still uses stays, and its stack with it', () => {
+    const used = { ...planning.repos[0], used_by: 'Sort the orders list' }
+    const only = toDeleteCheck({ ...planning, repos: [used] })
+    expect(only).toMatchObject({ worktrees: [], kept: [], shared: ['Sort the orders list'] })
+    expect(deleteWords(only).goes).toBe('Deletes the card, its chats and its record on this machine.')
+    expect(deleteWords(only).stays).toBe('Nothing changes on GitHub. Its worktree stays, as another card still uses it: Sort the orders list.')
+    const lib = { ...used, name: 'lib', worktree: '~/src/lib-worktrees/abc-1' }
+    const one = deleteWords(toDeleteCheck({ ...planning, repos: [...planning.repos, lib] }))
+    expect(one.goes).toBe('Deletes the card, its chats and its record on this machine, its worktree and the local branch abc-1, and its app’s stack and data.')
+    expect(one.stays).toMatch(/One of its worktrees stays, as another card still uses it: Sort the orders list\.$/)
+    expect(deleteWords(toDeleteCheck({ ...planning, repos: [used, lib] })).stays).toMatch(/2 of its worktrees stay, as other cards still use them: Sort the orders list\.$/)
   })
 
   it('says what goes, that GitHub stays as it is, and what would be lost', () => {

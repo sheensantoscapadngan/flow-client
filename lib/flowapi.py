@@ -1604,7 +1604,8 @@ class Api:
     def done_later(self, name):
         """Starts `flow done` detached for a card whose PRs are all merged (lib/flowdone.py auto_due), once: it stops
         what still runs on the card, then cleans up. Never for one closed without merging, nor again after it was
-        reopened for the same state. True when it started."""
+        reopened for the same state; again for a done card whose worktree no other card uses any more. True when it
+        started."""
         import flowdone
         d = self.task_dir(name)
         try:
@@ -1616,7 +1617,7 @@ class Api:
         # Its log outlives the card's folder, which it removes.
         proc = self.start_command("done", ["done", name, "--json"], self.work, "upkeep", name, log=self.work / ".app-logs" / (
             "done-%s-%s.log" % (name, time.strftime("%Y%m%d-%H%M%S"))))
-        print("flow home: %s is %s on GitHub; cleaning up after it (pid %d)" % (name, due, proc.pid), file=sys.stderr,
+        print("flow home: %s is done (%s); cleaning up after it (pid %d)" % (name, due, proc.pid), file=sys.stderr,
               flush=True)
         return True
 
@@ -5039,7 +5040,7 @@ class Api:
         <ID>`), started detached: its steps arrive as `replay` events. A replay playing in the browser, on this card or
         another, is stopped first. Beside a test pass or a chat turn using the browser it waits for that, said once
         (bin/flow replay_play). Refused with why as a reason code (cant_replay.*, the one the view gives the test): 404
-        when it has no recording (Flow didn't keep its steps, or it isn't a browser test), 409 when its recording
+        when it has no recording (Flow didn't keep its steps, or its commands need a terminal: replay_terminal), 409 when its recording
         can't be replayed or this Flow has no browser of its own."""
         import flowplay
         import flowreplay

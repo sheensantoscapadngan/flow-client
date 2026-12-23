@@ -4329,7 +4329,8 @@ lock lets only one run at a time.
    that status once its worktree is gone.
 2. **Removing the stack.** `flow stack teardown --holder <worktree>`, per repository. It removes the slot's
    containers, networks, named volumes and images by exact name, never by prune or filters (what belongs to no card is
-   the storage clean-up's, section 13). It also removes seeded data, mocks' state, router entries, the https domain
+   the storage clean-up's, section 13). A slot is held by its worktree, so it stays while another card uses that
+   worktree (below). It also removes seeded data, mocks' state, router entries, the https domain
    and the holder line, and what it removes is counted inside this step ("3 of 5 containers").
    The browser pane's profile for that slot (`persist:slot-<stack>-<slot>`) is cleared by the app, which then
    tells the engine (`POST …/done/browser`).
@@ -4340,6 +4341,15 @@ lock lets only one run at a time.
    commits not on the remote, keep the worktree, and the card says why: "Kept the worktree: 2 commits not
    pushed". **Delete anyway** (`--force`, behind a second confirm) removes it. The rest of the cleanup runs either
    way.
+
+**A worktree another card still uses stays**, with its branch and its app's slot, whatever is asked: Mark done, a
+merge, Delete anyway or Delete card. Another card uses it when it records it, as its own or as a linked repository's,
+and its own cleanup hasn't got that far. The card's own other task folders (a review's later rounds, a change's address
+and fixes tasks) are not another card. The card says so, "Kept the worktree: another card still uses it: Sort the
+orders list", with no Delete anyway for that alone. The last card that uses it removes it, also when two end at the
+same moment, and the first then says its worktree is removed. When the other card lets go of it without that (it is
+unlinked, or that card ended and kept it for work not pushed), the service runs the finished card's cleanup again, which
+removes it or says what it is kept for now. Delete anyway never covers work in a worktree the card had left to another.
 
 The card's record stays: behaviours, decisions, findings, the walkthrough, the chat, and the evidence with its
 screenshots. While the cleanup runs, the confirm and the tile show its step ("Removing the stack… 2 of 4"). Then
@@ -4374,7 +4384,8 @@ first, as Stop does, and the confirm says so. Focus starts on Cancel, since it c
   the first button reads "Delete…", then "Delete work not pushed?" says what is lost and offers **Delete anyway**
   (`--force`). The engine refuses without it, so nothing is lost by a race.
 - The steps are the cleanup's own, with its progress: the stack's teardown, then each worktree Flow made and its local
-  branch (a checkout Flow didn't make stays, and the confirm names it), then the card: its record leaves the
+  branch (a checkout Flow didn't make stays, and so does a worktree another card still uses; the confirm names both, and
+  work in them doesn't count as lost), then the card: its record leaves the
   repository's store and its task folder goes, with a review's later rounds and a change's address and fixes tasks on
   the same worktree and branch. A card that holds no slot (one still planning, a review whose app never started)
   deletes without asking Docker anything. Nothing is removed until a slot it holds is given back: when that fails,
@@ -6995,8 +7006,9 @@ Tests: `tests/replay_test.py`, `tests/run.py` `test_replay_record_test`, `suite_
 
 ## 41. Replay a test: the replay itself (0.4.2, step 2 of 4)
 
-`flow replay [<task>] <ID>` plays one recorded browser test (section 40) again in Flow's own browser, live, in a tab of
-its own, so the person can watch it and take over where it is. It is not testing: a replay that plays to the end
+`flow replay [<task>] <ID>` plays one test again from what was recorded of it, live, so the person can watch it and
+take over where it is: what it did in a page (section 40) in Flow's own browser, in a tab of its own, and, since 0.5.12,
+the commands it ran in a real terminal (below). Every test of a card can be replayed or says why not. It is not testing: a replay that plays to the end
 changes no result and proves nothing. No other command changes. Step 2 built the engine, the routes and the outcome
 step 4 will read; step 3 the app's part ("In the app", at the end of this section).
 
@@ -7031,6 +7043,30 @@ It opens its own tab in the browser's default context (so the browser's sign-ins
 stdout, and never closes the tab: when it ends, or is killed, the page stays as it was. Its own tab is the only one it
 waits for (0.5.12): connecting looks into every open tab, and one that doesn't answer (a stuck page, a machine short of
 memory) ended the replay as "Flow's browser didn't answer".
+
+**A test's commands, in a real terminal (0.5.12).** A test of a command line, a library or a script is replayed as a
+browser test is: its commands run again, for real, in a terminal the person watches and can take over
+(`lib/flowcommands.py`). Before, only browser tests had a replay, and a test of commands showed their recordings with
+no word about it. What runs is read from the card's own recordings (`flow rec` keeps with each command its arguments,
+its folder, what the test had set in the environment and what was on its input; docs/shapes-replay.md), never from the
+window or a request.
+- **One session.** Each command shows after a prompt and runs with that terminal as its own, in the folder it was
+  tested in, about a second after the one before, with this replay's fresh values, the app where it runs now and the
+  login file's sign-in filled in as it starts. `flow replay` in a terminal of the person's own does the same.
+- **How a command ends** is compared with the recording. One that worked then and fails now ends the replay there
+  ("it failed (exit 1), and it worked when the test ran"); one that failed then and ends otherwise is said, and the
+  replay goes on, as the test did. Neither marks the test nor is called out on the card: how a command ends hangs on
+  what earlier runs left behind as much as on the change. One the recording cut runs as long as it did then.
+- **Take over** stops nothing: the command in front stays there and takes the person's keys, no other starts, and once
+  it ends (at once, when none runs) the terminal is the person's own shell, in the test's folder and environment. It
+  can be taken over after its end too, for as long as it is open. Stop, or closing the tab, ends the command with
+  everything it started.
+- **A test with a page and commands** plays both, in the order they ran (the recording's `times` against each
+  command's), going back to the page it left. A part that can't be replayed is left out and said, never the whole test.
+- **It takes its turn** like any work on the card's code and app (section 43): its terminal opens at once, says what it
+  waits for, and nothing runs before.
+- **Ending the card ends it** (Done, a merge, a delete), taken over or not: a replay's terminal is beside the card's
+  work for as long as its process lives (lib/flowres.py `beside`), and a page the person took over is given back.
 
 **A step that can't be done** ends the replay there, the page left as it is, with the step and why in plain words:
 "Couldn't do step 4, Save the invoice: no Save button on the page". Why comes from Playwright's error by kind
@@ -7073,9 +7109,11 @@ start ends the replay as a setup that didn't work ("the app didn't start. Try it
 **Why it can't be replayed** is a reason code, never words to read (0.5.8): a test whose recording has a step Flow
 can't repeat (its recording's own code, above), a browser test with no kept steps (`cant_replay.not_kept`: one with a
 video recorded by an older Flow, or one last run in the browser by a pass that keeps no recordings, in the terminal or
-verify mode, whose result took the earlier video and steps with it; `flowplay.no_recording`), one that only looked
-(`no_steps`), one that isn't a browser test (`not_browser`), and a machine with no Flow browser to play in
-(`no_browser`; `chrome_extension` in the terminal). The view sends each test's code with the engine's words for older
+verify mode, whose result took the earlier video and steps with it; `flowplay.no_recording`), one that looked at a page
+Flow doesn't know (`no_steps`), one whose commands Flow didn't keep or can't run again (`no_commands`, `hidden`: a
+credential it doesn't keep, `input`, `folder_gone`, `script_gone`), one that only sends requests (`requests`), one with
+no result yet (`not_run`), one that needs a terminal where there is none (`not_browser`), and a machine with no Flow
+browser to play in (`no_browser`; `chrome_extension` in the terminal), which still replays a test's commands. The view sends each test's code with the engine's words for older
 apps (`reason`, `why`), and the view's own when this machine can't replay at all; a refused start says the code
 (the request's reason, flowowner `reason_of`), and the terminal says lib/flowreasons.json's sentence. Test again is the
 fix where there is one: the pass that tests such a test again is told which of its tests couldn't be replayed and why
@@ -7087,7 +7125,8 @@ the pane shows that browser through the card's proxy.
 
 | Route | Does |
 |---|---|
-| `GET /api/tasks/<t>/replay` | `{offered, why_not, reason, now, tests}`: each browser test with its last replay, or why it can't be replayed, and the card's replay in Flow's browser now |
+| `GET /api/tasks/<t>/replay?terminal=1` | `{offered, why_not, reason, every, now, tests}`: every test with its last replay, or why it can't be replayed, and the card's replay now; `terminal` says the app can open one |
+| `POST /api/tasks/<t>/replay/terminal` `{scenario}` | how the app starts a test with commands in the terminal it opened: `{argv, cwd}`; 409 with why as a code |
 | `POST /api/tasks/<t>/replay` `{scenario}` | starts `flow replay <t> <ID>` detached (opening Flow's browser first); 202, or refused with why as a code: 404 for a test with no recording (`cant_replay.not_kept`, `not_browser`), 409 for one that can't be replayed (its code) or no browser (`no_browser`) |
 | `POST /api/tasks/<t>/replay/stop` `{take_over?, scenario?}` | `flow replay <t> [<ID>] --stop [--take-over]`: `{result: taken_over \| stopped \| closed \| not running}` |
 
@@ -7096,19 +7135,28 @@ the first lines of each result, where a typed password could be. `Capture.mask` 
 the earlier report's logins, and from the moment it sees one, each password typed into a password field, filled in a
 form's password field, shown filled in the MCP's code, or sent as a password by a command.
 
-Code: `lib/flowplay.py`, `lib/flowplay.js`, bin/flow `cmd_replay` and `replay_*`, `browser_claim` (in `run_test` and
+Code: `lib/flowplay.py`, `lib/flowplay.js`, `lib/flowcommands.py`, bin/flow `cmd_replay` and `replay_*`, `browser_claim` (in `run_test` and
 `run_turn`), `pump_stream`'s mask, lib/flowapi.py `replay_view`, `replay_start`, `replay_stop`, `replay_holds`;
 lib/flowrunners.py (replay-setup under Testing). Tests: `tests/play_test.py` (fresh values, setup, the browser's
 users, states, and the player in a real headless Chrome on a stand-in page: a full replay, a step whose button
 changed, a stop mid-replay; skipped where there is no Chrome), `tests/run.py replay_play_test` (`flow replay` with a
 stand-in player and agent: the whole replay, fresh values, setup failing to the agent, the agent failing, a step that
-can't be done, Stop, take over, busy, Claude in Chrome, the routes),
+can't be done, Stop, take over, busy, Claude in Chrome, the routes), `tests/commands_test.py` and `tests/run.py
+replay_terminal_test` (commands in a real terminal: taking over at each moment, Stop, waiting, a login), `tests/run.py
+suite_replay_test` and `suite_page_test` (a pass with no stack, from its test to its replay, and one with a page and a
+command), `tests/ended_test.py` (the card's end),
 `tests/replay_test.py mask_test`, `tests/run.py test_replay_record_test` (the pass's claim, the log).
 
 ### In the app (0.4.2, step 3 of 4)
 
-**Replay, beside the recording.** Every browser test with a recording that can be replayed gets Replay beside it,
-wherever the card shows that test: a behaviour's detail (its test, and the journeys of a behaviour row) and Your step.
+**Replay, beside the recording.** Every test that can be replayed gets Replay beside it, wherever the card shows that
+test: a behaviour's detail (its test, and the journeys of a behaviour row) and Your step, and since 0.5.12, quietly,
+each row and tile of Behaviour that shows it, each line of a checklist and each recording among several. A quiet one
+is small and muted, in the top corner of the picture, so a page of many rows still reads as the behaviours; it replays
+the test that shows the row's failure, else the one whose picture it is. An item with more than three tests to
+replay shows the first and "Replay another of its 7 tests". Its hover says what it does ("Runs this test again in front
+of you, step by step. Take over at any point to use it yourself."), and what came of a press is said once, beside the
+control pressed. A recording is watched (Watch, section 47); a test is replayed.
 A test that can't be replayed says why there instead, in words on the page (never only on hover), and what the person
 can do, with the button where Flow has one (0.5.8; it said only "Can't replay this test", why on hover). The words are
 the app's, one entry per reason code (shared/replay.ts `CANT_REPLAY`): what it is, what to do, and its fix:
@@ -7117,15 +7165,24 @@ the app's, one entry per reason code (shared/replay.ts `CANT_REPLAY`): what it i
   or a password from outside the test's, one Flow keeps private, anything else);
 - no kept steps: "Can't replay this test: Flow didn't keep its steps when it last tested it." then "Test again keeps
   them.";
-- it only looked: "Nothing to replay: this test only looked at the page." then "Its recording shows all it did.";
+- a page Flow doesn't know: "Can't replay this test: Flow didn't keep which page it looked at." then "Test again keeps
+  it.";
+- its commands: "Can't replay this test: Flow didn't keep the commands it ran." then "Test again keeps them." (the same
+  for what was piped in, a folder or a file that is gone, a password or token Flow doesn't keep);
+- it only sends requests: "Nothing to replay: this test only sends requests to the app." then "Its requests and answers
+  show what it checked.", with no fix;
+- no result yet: "Nothing to replay yet: this test hasn't run to its end." then "Once it has, it can be replayed here.";
 - this machine can't replay (`offered: false`, with the view's code): "Replay needs Flow's own browser, which this
   machine's Flow doesn't run." then "Nothing on this machine can change that."
 Test again is the row's own where the reason sits beside it (a behaviour's detail), else its own button: it waits its
 turn with Cancel like every Test again, never refused. A card that can't test any more says only why. A refused Replay
 says the same sentence (shared/reasons.ts takes its words from `CANT_REPLAY`). An older Flow sends words without a
-code, which show as they are, with no fix. A test that isn't a browser test shows nothing. `app/tests/unit/replay.test.ts`
-fails when the engine can send a reason without words and a fix (none, or Test again), so a new reason can't arrive
-unexplained. Proof shown from another card (History, Followed) has no Replay: the replay is the card's own. While the
+code, which show as they are, with no fix. **No test is ever silent** (0.5.12): `replayOffer` answers for every test,
+whatever its kind and whatever came of asking Flow (it is being asked, it couldn't be, with Try again, or this Flow
+replays browser tests only). It said nothing for a test the engine didn't list, or when asking failed, so a person could
+not tell a test that can't be replayed from a fault. `app/tests/unit/replay.test.ts` fails when the engine can send a
+reason without words and a fix (none, or Test again), so a new reason can't arrive unexplained, and `tests/play_test.py`
+when any kind of test, result or exchange has neither its steps nor a reason. Proof shown from another card (History, Followed) has no Replay: the replay is the card's own. While the
 card's replay of that test plays, the same button says "Show the replay".
 
 **Its own tab.** Replay opens the pane's replay tab ("Replay" in the tab strip; one per card, a second Replay replaces
@@ -7138,7 +7195,16 @@ from `GET …/replay` every second while the tab is open (`shared/poll.ts`, as a
 every 15 seconds while a test is on screen; events.jsonl's `replay` events are the engine's record and the terminal's,
 not what the pane reads, since the view already holds the step, the tab and how it ended.
 
-**Pause and take over** is the one control while it sets up or plays. It sends `{take_over: true}`; from then the
+**A replay with commands** is the same tab with a terminal in the page's place (0.5.12): the step list beside it, the
+same words and controls, "Waiting its turn: <test>" with what for and Cancel while other work goes first. The terminal
+is read-only until it is taken over; then the keys are the person's, and closing the tab ends it. A test with both shows
+the page or the terminal, whichever its step is in, with a switch between them once nothing plays. A part that isn't played is said under the toolbar ("This plays the
+test's commands only. What it did in the page can't be replayed: …"), and a command that ended otherwise than when the
+test ran is said once the replay is over ("Step 2 ended differently: it works now, and it failed when the test ran."),
+with "A replay changes no result. Test again to check it." A replay whose terminal has ended has nothing to take over.
+
+**Pause and take over** is the one control while it sets up or plays (while it waits its turn nothing runs yet, so
+there is only Cancel). It sends `{take_over: true}`; from then the
 toolbar says "Yours now" with Back, Forward, Reload and the address, the page takes the person's mouse and keys
 through the same path as Try it's take-over, and there is no Hand back or Continue: it is theirs for good (Shift+Esc,
 Try it's hand-back key, goes to the page). The step list stays, the step it was on marked as where they took over.
@@ -7162,7 +7228,9 @@ that machine's browser, and the pane shows that browser's tab through the card's
 
 **The demo** (`FLOW_APP_DEMO`) has a recorded test with a scripted replay on the Export members card and one that
 can't be replayed (it answers a dialog, `cant_replay.dialog`). Nothing real plays: a stand-in page (an offscreen window of the app's own, invented pages) stands
-in for Flow's browser, and the replay advances on a timer, or one step at a time for the e2e tests.
+in for Flow's browser, and the replay advances on a timer, or one step at a time for the e2e tests. The terminal
+recordings of FLOW_APP_DEMO_CLI and FLOW_APP_DEMO_MANY replay in a real terminal, playing invented commands
+(`main/fixtures-replay-cli.ts`).
 
 Found by the real check: two replays of one test started in the same second looked alike (`started` is to the
 second), so the second one's end read as the first's and the tab kept saying it was starting; each replay's state now
@@ -7176,8 +7244,9 @@ Code: `app/src/shared/replay.ts` (what each state says and which control it has)
 per card), `components/Replay.tsx` (the button and the tab), BrowserPane (the replay tab, closing it), `main/cdp.ts`
 (`pin`), `main/standin-browser.ts` and `main/fixtures-replay.ts` (the demo), `main/service.ts`; engine: bin/flow
 `replay_stop`, `flowplay.last_ended`. Tests: `app/tests/unit/replay.test.ts`, `app/tests/unit/cdp.test.ts` (a pinned
-tab), `app/tests/e2e/replay.spec.mts` (screens: docs/ux/replay-playing, -yours, -finished, -broke), `tests/run.py
-replay_play_test` (take over after the end).
+tab), `app/tests/e2e/replay.spec.mts` (screens: docs/ux/replay-playing, -yours, -finished, -broke),
+`app/tests/e2e/replay-cli.spec.mts` (a terminal's replay, the quiet Replays; screens: docs/ux/replay-terminal-*,
+-rows, -recording, -both-*), `tests/run.py replay_play_test` (take over after the end).
 
 ### A replay that broke (0.4.2, step 4 of 4)
 
@@ -8120,7 +8189,7 @@ Never seen running is never a fault or a finding: what was only read in the code
   however many there are; once made it stays. Until its turn it is its box, at its size, shaded. One helper does this
   for every frame on the page and in the detail, for `Recording` and for a played terminal (`ui/near.tsx`: `Near`,
   `useNear`; `CastPlayer.tsx` `NearScreen`). A terminal at rest is its commands as text, with no recording read, so it
-  never waits for a turn; Play shows Pause at once and its screen is made in its turn. A tile holds its thing in a
+  never waits for a turn; Watch shows Pause at once and its screen is made in its turn. A tile holds its thing in a
   contained box (`contain: strict`), so what it lays out or measures lays out that box alone, never the page.
   Coming back draws nothing again: Back from an item shows the page that stayed, hidden, while the item was open, at
   its scroll, with no frame made or file read again; a tab or a card left and come back to shows the page from what
@@ -8195,12 +8264,13 @@ Never seen running is never a fault or a finding: what was only read in the code
 - **A command shows its own recording, as a terminal session.** The commands one test ran (each recorded by `flow rec`,
   or written down) are one terminal, each after its own `$` prompt in the order run, never one box per command nor one
   stacked on another (`shared/session.ts`, `CastPlayer.tsx` `TerminalRunView`). The window is dark in both themes, with
-  a thin title bar. At rest, on the tile and in the detail, it is its prompt lines as plain text and Play: no xterm, no
-  recording read, no font waited on, so a page of many runs opens at once. Play answers in the same frame (it turns to
-  Pause) and the session plays as a person would see it: each command typed at a natural pace, Enter, then its real
+  a thin title bar. At rest, on the tile and in the detail, it is its prompt lines as plain text and Watch: no xterm, no
+  recording read, no font waited on, so a page of many runs opens at once. The film's controls are Watch, Pause, Resume
+  and Watch again (0.5.12), never Replay, which runs the test anew (section 41). Watch answers in the same frame (it
+  turns to Pause) and the session plays as a person would see it: each command typed at a natural pace, Enter, then its real
   output at its real times, long pauses shortened, the window growing as it fills; at the end the whole session stays,
-  with Replay. Space or Enter on the focused terminal plays and pauses; the arrows and Esc stay the page's. With reduced
-  motion, Play shows the last screen at once. The facts are not printed into the terminal: how each command ended, how
+  with Watch again. Space or Enter on the focused terminal plays and pauses; the arrows and Esc stay the page's. With reduced
+  motion, Watch shows the last screen at once. The facts are not printed into the terminal: how each command ended, how
   long they took and whether Flow cut one sit in a quiet line under the window ("Exited 0 · 1.2 s"), the one place a
   run's time is said: the check's step line ("Run the export · 1.2 s") is left out under a run or a call that says how
   long it took (`shared/checklist.ts` `stepLine`). A run of the same
@@ -8231,6 +8301,9 @@ Never seen running is never a fault or a finding: what was only read in the code
   every command with the list as chapters, which mixed every output in one window and lost each test's own result, exit
   code and Before. Tests: `app/tests/unit/checklist.test.ts`, `app/tests/e2e/evidence-page.spec.mts` (screenshot
   `docs/ux/evidence-checklist-*.png`), `app/tests/e2e/page-speed.spec.mts` (kept as left).
+- **What was seen is said once** (0.5.12). A sentence shows in one place of an item: a row whose title is what a test
+  saw has no "Saw" repeating it, and a check says only what the item's title, its Saw and Expected and the check's own
+  line don't already (`shared/page.ts` `rowSaid`, `isSaid`, `checkSays`). Tests: `app/tests/unit/page.test.ts`.
 - **One behaviour is one row, with every check.** A test that failed one check, and a test whose every behaviour a
   failure is about, are in that failure's Doesn't work row: its failures first, then the checks that passed. Nothing
   of it is also Seen working, which would say it works while Next says it fails. The row stays where its findings are

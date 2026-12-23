@@ -1,7 +1,7 @@
 // A command-line test as the terminal session it was (shared/session.ts; recorded by `flow rec`, lib/flowcast.py): a
 // dark terminal window with each command after its prompt, in the order run. At rest it is plain text, the prompt
 // lines and nothing else: no terminal is made, no recording fetched and no font waited on, so a page of them costs what
-// a page of text does. Play makes the app's own xterm (as Terminal.tsx draws a shell), read-only, in its turn as every
+// a page of text does. Watch makes the app's own xterm (as Terminal.tsx draws a shell), read-only, in its turn as every
 // heavy thing on a page is made (ui/near.tsx), and plays the session: each command typed out, then its output with its
 // real timing, long pauses shortened; at the end the whole session stays, with Replay. Before and After are a toggle
 // over the same terminal. How each command ended and how long it took are a quiet line under the window, never printed
@@ -21,7 +21,7 @@ import { monoFont } from '../../Terminal'
 import { useTermLinks } from '../../TermLinks'
 
 // Each recording is fetched and read once, however many terminals show it, until a retest writes it again (`seen`,
-// when its check was seen). One that could not be read is not kept: the next Play tries again.
+// when its check was seen). One that could not be read is not kept: the next Watch tries again.
 const loaded = new Map<string, Promise<Cast | null>>()
 const castKey = (task: string, file: PageCastFile) => `${fileUrl(task, file.src, file.seen)}#${file.seen ?? ''}#${file.duration}#${file.exit}`
 function loadCast(task: string, file: PageCastFile): Promise<Cast | null> {
@@ -235,7 +235,7 @@ export interface Again {
 
 /**
  * The commands one test ran, as one terminal (shared/session.ts TerminalRun). `cell`: the window at rest filling its
- * box, nothing to press (a tile is a button of its own). `full`: Play, Pause and Play again, Before and After, and the quiet
+ * box, nothing to press (a tile is a button of its own). `full`: Watch, Pause and Watch again, Before and After, and the quiet
  * line of facts under it; Space or Enter on the focused terminal plays and pauses. `autoPlay`: playing from the start,
  * for a session opened to be watched (a checklist's line, Checklist.tsx). `again`: running the test itself again, live,
  * from the bar, beside playing its recording (RunReplay.tsx).
@@ -262,10 +262,10 @@ function RunView({ task, run, size, className, autoPlay = false, again }: { task
       </div>
     )
   }
-  // Play: shown at once (the button is Pause from this frame); the recordings load and the terminal opens behind it.
+  // Watch: shown at once (the button is Pause from this frame); the recordings load and the terminal opens behind it.
   const start = (whole = reducedMotion()) => setP((x) => ({ mode: 'playing', n: x.n + 1, whole }))
   const toggle = () => (p.mode === 'rest' || p.mode === 'ended' ? start() : setP((x) => ({ ...x, mode: x.mode === 'playing' ? 'paused' : 'playing' })))
-  // The other side over the same terminal: once it has been played, shown whole at once, to compare; Play again plays it.
+  // The other side over the same terminal: once it has been played, shown whole at once, to compare; Watch again plays it.
   const choose = (s: 'after' | 'before') => {
     if (s === side) return
     setSide(s)
@@ -279,7 +279,7 @@ function RunView({ task, run, size, className, autoPlay = false, again }: { task
     toggle()
   }
   const facts = runFacts(cmds)
-  const label = p.mode === 'playing' ? 'Pause' : p.mode === 'paused' ? 'Resume' : p.mode === 'ended' ? 'Play again' : 'Play'
+  const label = p.mode === 'playing' ? 'Pause' : p.mode === 'paused' ? 'Resume' : p.mode === 'ended' ? 'Watch again' : 'Watch'
   return (
     <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
       <div role="group" aria-label={`Terminal: ${cmds.map((c) => c.command).join(', ')}`} tabIndex={0} onKeyDown={keys}
@@ -296,7 +296,7 @@ function RunView({ task, run, size, className, autoPlay = false, again }: { task
           )}
           {again?.press}
           <button type="button" onClick={toggle} className={BAR_BUTTON} data-testid="terminal-play" data-playing={p.mode === 'playing' || undefined}
-            aria-label={`${label} ${cmds.length > 1 ? 'the commands' : 'the command'}`}>
+            aria-label={`${p.mode === 'ended' ? 'Watch' : label} the recording of ${cmds.length > 1 ? 'the commands' : 'the command'}${p.mode === 'ended' ? ' again' : ''}`}>
             {p.mode === 'playing' ? <Pause aria-hidden /> : p.mode === 'ended' ? <RotateCcw aria-hidden /> : <Play aria-hidden />}{label}
           </button>
         </Bar>

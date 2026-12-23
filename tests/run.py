@@ -3005,6 +3005,22 @@ def suite_page_test():
           "each page is kept with what it needs to be there again, in words (%s, %r)" % (kept, t2))
     cast = task + "/test-casts/T2-run.cast"
     check(os.path.isfile(cast) and "the average is 3" in open(cast).read(), "beside the command the same test ran")
+    # Replayed, that test plays both, in the order they ran: its page in Flow's browser, its command in the terminal.
+    from pty_term import Term
+    stand = ReplayStandIn()
+    env = dict(e.env, FLOW_BROWSER="cdp-local", FLOW_CDP_ENDPOINT=stand.url, FLOW_CACHE_DIR=cache, FLOW_REPLAY_PACE="0",
+               FLOW_REPLAY_PLAYER=json.dumps(["/usr/bin/python3", os.path.join(HERE, "fake_agent.py"), "player"]))
+    term = Term([FLOW, "replay", "review-feature", "T2"], e.repo, env)
+    try:
+        last = lambda: json.load(open(task + "/replays/T2.json")) if os.path.exists(task + "/replays/T2.json") else {}  # noqa: E731
+        term.until(lambda: last().get("state") not in (None, "playing"), 60)
+        asked = open(os.path.join(e.count, "replay-setup-prompt.txt")).read()
+        check(last().get("state") == "done" and e.n("player") == 1 and "the average is 3" in term.text() and needs in asked,
+              "a replay of it sets up what its page needs, plays the page, then the command (%s, %r)"
+              % (last(), term.text()[-200:]))
+    finally:
+        term.close()
+        stand.close()
     first, earlier = open(task + "/test-replays/T1.json").read(), open(cast).read()
     e.flow("test", "--only", "T2", env={"FAKE_TEST_STREAM": stream("again.jsonl", [("T2", docs + "/none")]),
                                         "FAKE_REC": "python3 calc.py again", "FAKE_SUITE_PAGE": needs})
@@ -17550,7 +17566,7 @@ def replay_terminal_test():
         term.close()
         # Not a terminal (an app from before these, a script): never run where nobody sees it.
         out = e.flow("replay", task, "T1", expect=1)
-        check("Can't replay this test: it isn't a browser test" in out, "with no terminal it doesn't run (%s)"
+        check("Can't replay this test here: it runs commands, which need a terminal" in out, "with no terminal it doesn't run (%s)"
               % out.strip()[-160:])
         try:
             api.replay_start(task, {"scenario": "T1"})

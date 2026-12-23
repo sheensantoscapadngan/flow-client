@@ -8,7 +8,7 @@
 // says how many it waits on. Before and after boxes wrap their long lines, mark the words that differ, and put a condition
 // comment on its own line; a changed contract toggles Before and After, the words marked. Saved in light and dark to docs/ux/evidence-page-*.png. A command-line test (FLOW_APP_DEMO_CLI, "Export
 // orders as JSON from the command line", recorded by `flow rec`) is a terminal session: its prompt lines at rest, on its
-// tile and in its detail, played on Play, Before and After over the same window (docs/ux/evidence-terminal-*.png).
+// tile and in its detail, played on Watch, Before and After over the same window (docs/ux/evidence-terminal-*.png).
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -646,7 +646,7 @@ test('a check the Before pass saw on the old app shows Before beside After: a sc
 })
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`${theme}: a command-line test is a terminal session: its commands at rest, played on Play, Before and After over the same window`, async () => {
+  test(`${theme}: a command-line test is a terminal session: its commands at rest, played on Watch, Before and After over the same window`, async () => {
     await setTheme(theme)
     await openCard('build', 'Export orders as JSON from the command line')
     await page.getByTestId('tab-behaviour').click()
@@ -674,19 +674,19 @@ for (const theme of ['light', 'dark'] as const) {
     await item('scenario:T1').scrollIntoViewIfNeeded()
     await expect(tile.getByTestId('terminal-command')).toHaveText('$ ./bin/shop orders export --format json')
     await expect(tile.locator('button, .xterm')).toHaveCount(0)
-    // The pane: the command after its prompt, Play, and the facts in a quiet line under the window, not in it.
+    // The pane: the command after its prompt, Watch, and the facts in a quiet line under the window, not in it.
     await item('scenario:T1').click()
     const term = pane().locator('[data-testid="terminal"][data-size="full"]').first()
     await expect(term).toHaveAttribute('data-state', 'rest')
     await expect(term.getByTestId('terminal-command')).toHaveText('$ ./bin/shop orders export --format json')
-    await expect(term.getByTestId('terminal-play')).toHaveAccessibleName('Play the command')
+    await expect(term.getByTestId('terminal-play')).toHaveAccessibleName('Watch the recording of the command')
     const facts = pane().getByTestId('terminal-facts').first()
     await expect(facts).toHaveText(/^Exited 0 · \d+\.\d s$/)
     await expect(pane().locator('.xterm')).toHaveCount(0)
     await settled()
     await screenshot(page, join(shots, `evidence-terminal-rest-${theme}.png`))
     expect(await sideways('[data-testid="item-pane"]')).toEqual([])
-    // Play answers at once: Pause in the same frame, the session typing and printing behind it.
+    // Watch answers at once: Pause in the same frame, the session typing and printing behind it.
     await term.getByTestId('terminal-play').click()
     await expect(term).toHaveAttribute('data-state', 'playing', { timeout: 300 })
     await expect(term.getByTestId('terminal-play')).toHaveText('Pause')
@@ -801,7 +801,7 @@ test('a terminal keeps the keys for the page: Enter plays it, the arrows still m
   await expect(pane()).toHaveCount(0)
 })
 
-test('with reduced motion, Play shows the whole session at once, nothing typed', async () => {
+test('with reduced motion, Watch shows the whole session at once, nothing typed', async () => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   try {
     await openCard('build', 'Export orders as JSON from the command line')

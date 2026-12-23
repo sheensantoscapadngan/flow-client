@@ -631,11 +631,11 @@ def last_ended(task_dir, sid=None):
 
 
 # Why a test has no recording to replay (lib/flowreasons.json): Flow didn't keep the steps of a browser test, or the
-# commands of one that ran some (lib/flowcommands.py NO_COMMANDS), the test only sends requests, Flow hasn't run it, or it
-# has neither a page nor anything else to play.
+# commands of one that ran some (lib/flowcommands.py NO_COMMANDS), the test only sends requests, or Flow hasn't run it.
 NOT_KEPT = "cant_replay.not_kept"
 REQUESTS = "cant_replay.requests"
 NOT_RUN = "cant_replay.not_run"
+# One whose commands can be replayed, asked for where there is no terminal to run them in.
 NOT_BROWSER = "cant_replay.not_browser"
 
 
@@ -646,7 +646,7 @@ def no_recording(task_dir, sc, reg=None):
     one whose steps Flow didn't keep (NOT_KEPT): tested by a Flow from before recordings, or last by a pass that keeps
     none (in a terminal, the hand-off of a step, verify mode), whose result took the recordings of earlier passes with
     it (bin/flow land_test_media). One Flow has not run (no result yet, or it waits on something) is NOT_RUN; one that
-    sent requests, REQUESTS; one that ran commands, NO_COMMANDS; any other has nothing to play (NOT_BROWSER)."""
+    sent requests, REQUESTS; one that ran commands, NO_COMMANDS; any other is NOT_KEPT too: Flow has nothing of how it ran."""
     import flowproof
     import flowscenarios
 
@@ -663,7 +663,7 @@ def no_recording(task_dir, sc, reg=None):
              if isinstance(x, dict)}
     if "cli" in kinds or sc.get("via") in ("cli", "suite"):
         return NO_COMMANDS
-    return REQUESTS if "http" in kinds or sc.get("via") == "api" else NOT_BROWSER
+    return REQUESTS if "http" in kinds or sc.get("via") == "api" else NOT_KEPT
 
 
 def scenario_of(record, sid):

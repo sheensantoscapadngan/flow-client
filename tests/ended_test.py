@@ -104,7 +104,9 @@ def stop_test():
                                    "Stopping the review's test pass and the review"),
               "and it says what it stops, in plain words (%r)" % said)
         late, until = worker(d, {"code": "read"}, "running.review", wait=False)
-        time.sleep(1.2)
+        # In line, seen by the registry: from then on only the block keeps it from starting.
+        rt.wait_for(lambda: [c for c in flowres.holders(d) if c.get("pid") == late.pid], 60)
+        time.sleep(0.5)
         check(late.poll() is None and not os.path.exists(until + ".holds"),
               "a command started meanwhile waits: nothing runs on the card while it is cleaned up")
     check(rt.wait_for(lambda: os.path.exists(until + ".holds"), 20), "and goes on once the cleanup is over")
@@ -127,7 +129,9 @@ def stop_test():
     post, until = worker(d, {"post": "x"}, "running.post")
     chat, _ = worker(d, {"conversation:c1": "turn"}, "running.chat")
     said = []
-    threading.Timer(2.5, lambda: open(until, "w").close()).start()
+    # The post ends once it is all that is left, however long the chat takes to go.
+    threading.Thread(target=lambda: (rt.wait_for(lambda: len(said) > 1, 60), open(until, "w").close()),
+                     daemon=True).start()
     with ended(d, said):
         check(gone(post.pid) and os.path.exists(until + ".finished"), "the post was finished, never cut off")
         check(gone(chat.pid), "the chat stopped")

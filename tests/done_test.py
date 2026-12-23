@@ -760,15 +760,152 @@ def delete_test():
         "n": 3, "of": 4, "label": "Removing the worktree", "name": "worktrees"}}))
     lock = open(str(d / flowdone.LOCK), "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
-    was_there = []
-    threading.Timer(1.0, lambda: (was_there.append(d.is_dir()), lock.close())).start()
-    r = flow("delete", "DEL-4", "--yes", "--json")
-    out, lines = deleted_line(r)
-    check(r.returncode == 0 and was_there == [True] and not d.exists() and lines[0].get("label") == "Removing the worktree",
-          "it is deleted once the cleanup is over (%r %s)" % (lines[:1], r.stderr[-200:]))
+    # The cleanup ends once the delete has said it waits for it, however long it took to start.
+    p = subprocess.Popen(FLOW + ["delete", "DEL-4", "--yes", "--json"], cwd=str(WORK), stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+    stuck = threading.Timer(120, p.kill)
+    stuck.start()
+    first = p.stdout.readline()
+    was_there = d.is_dir() and wt.is_dir()
+    lock.close()
+    rest = p.stdout.read()
+    p.wait()
+    stuck.cancel()
+    check('"label": "Removing the worktree"' in first and was_there, "it says the cleanup's step and waits (%r)" % first)
+    check(p.returncode == 0 and '"event": "deleted"' in rest and not d.exists(),
+          "it is deleted once the cleanup is over (%s)" % rest[-300:])
 
 
-for suite in (readiness_test, merge_test, cleanup_test, reopen_test, auto_test, working_card_test, delete_test):
+def beside(name, wt, branch, title, kind="build", linked=()):
+    """Another card on this machine, with no PR, that works in `wt` and has the worktrees `linked` linked."""
+    d = WORK / name
+    d.mkdir()
+    (d / "state.json").write_text(json.dumps({
+        "kind": kind, "worktree": str(wt), "branch": branch, "title": title, "stages": {},
+        "linked": [{"name": Path(w).parent.name.replace("-worktrees", ""), "worktree": str(w), "branch": Path(w).name,
+                    "base_ref": "origin/main"} for w in linked]}))
+    return d
+
+
+def ended_line(r):
+    return (json.loads(r.stdout.splitlines()[-1]).get("done") or {}) if r.stdout.strip() else {}
+
+
+def given_back(wt):
+    return [c for c in stack_calls() if c["args"][:1] == ["teardown"] and c["args"][2] == str(wt)]
+
+
+def shared_worktree_test():
+    says = "another card still uses it: Sort the orders list"
+    print("== a worktree another card still uses stays, with its branch and its slot, whatever is asked")
+    d, main, wt, url = card("SHR-1", 111)
+    beside("SHR-1-orders", wt, "SHR-1", "Sort the orders list")
+    (STACK / "holder-11").write_text(str(wt))
+    r = flow("done", "SHR-1", "--json")
+    done = ended_line(r)
+    check(r.returncode == 0 and wt.is_dir() and branch_exists(main, "SHR-1") and done.get("state") == "done"
+          and done.get("kept") == "Kept the worktree: " + says and not done.get("worktree_removed"),
+          "the cleanup keeps it and says whose it is (%r %s)" % (done.get("kept"), r.stderr[-300:]))
+    check(done.get("can_force") is False, "and offers no Delete anyway for it")
+    check((STACK / "holder-11").exists() and not given_back(wt), "the slot, which its worktree holds, stays too")
+    check(flowdone.auto_due(d, json.loads((d / "state.json").read_text())) is None, "nothing is due while it is used")
+    (wt / "notes.txt").write_text("draft\n")
+    r = flow("done", "SHR-1", "--force", "--json")
+    check(r.returncode == 0 and (wt / "notes.txt").is_file() and branch_exists(main, "SHR-1")
+          and ended_line(r).get("kept") == "Kept the worktree: " + says, "--force does not take it from the other card")
+
+    print("== deleting a card leaves what another one uses, and asks nothing about work that is not lost")
+    third = beside("SHR-1-totals", wt, "SHR-1", "Show the totals")
+    r = flow("delete", "SHR-1-totals", "--check", "--json")
+    got = json.loads(r.stdout) if r.returncode == 0 else {}
+    check(got.get("pending") is None and [x.get("used_by") for x in got.get("repos") or []] == ["Sort the orders list"],
+          "--check says who uses it, and that nothing would be lost (%r)" % got)
+    for force in ([], ["--force"]):
+        if force:
+            third = beside("SHR-1-totals", wt, "SHR-1", "Show the totals")
+        r = flow("delete", "SHR-1-totals", "--yes", "--json", *force)
+        out, _ = deleted_line(r)
+        check(r.returncode == 0 and not third.exists() and (wt / "notes.txt").is_file() and branch_exists(main, "SHR-1")
+              and (out or {}).get("kept") == ["%s: %s" % (wt, says)] and not given_back(wt),
+              "delete%s: the card goes, the worktree, its branch and slot stay (%r %s)" % (
+                  " --force" if force else "", out, r.stderr[-200:]))
+
+    print("== a finished card does not count: the last one that uses it removes it")
+    (wt / "notes.txt").unlink()
+    r = flow("done", "SHR-1-orders", "--json")
+    check(r.returncode == 0 and not wt.exists() and not branch_exists(main, "SHR-1")
+          and ended_line(r).get("worktree_removed") and not (STACK / "holder-11").exists(),
+          "the last card's end removes the worktree, its branch and its slot (%r %s)" % (ended_line(r), r.stderr[-300:]))
+    seen = flowdone.view(d)
+    check(seen["kept"] is None and seen["worktree_removed"] and not seen["can_force"],
+          "and the first one no longer says it was kept (%r)" % seen)
+
+    print("== a linked repository's worktree counts both ways")
+    d, main, wt, url = card("SHL-1", 112)
+    side, side_main, side_wt, _ = card("SHL-lib", 113)
+    state = json.loads((d / "state.json").read_text())
+    state["linked"] = [{"name": "lib", "worktree": str(side_wt), "branch": "SHL-lib", "base_ref": "origin/main"}]
+    (d / "state.json").write_text(json.dumps(state))
+    r = flow("done", "SHL-lib", "--json")
+    check(side_wt.is_dir() and branch_exists(side_main, "SHL-lib")
+          and ended_line(r).get("kept") == "Kept the worktree: another card still uses it: Change SHL-1",
+          "a card's own worktree stays while another has it linked (%r)" % ended_line(r).get("kept"))
+    beside("SHL-2", side_wt, "SHL-lib", "Sort the orders list")
+    r = flow("done", "SHL-1", "--json")
+    check(not wt.exists() and not branch_exists(main, "SHL-1") and side_wt.is_dir()
+          and ended_line(r).get("kept") == "Kept the lib worktree: " + says and not ended_line(r).get("can_force"),
+          "one linked stays while it is another card's own; the card's own goes (%r)" % ended_line(r).get("kept"))
+
+    print("== \"Delete anyway\" is about the work the card named, not about one that was another card's then")
+    (side_wt / "notes.txt").write_text("draft\n")
+    flow("done", "SHL-2", "--json")
+    r = flow("done", "SHL-1", "--force", "--json")
+    check((side_wt / "notes.txt").is_file() and ended_line(r).get("can_force")
+          and ended_line(r).get("kept") == "Kept the lib worktree: 1 file not committed",
+          "the other card ended and left work in it: that is said first (%r)" % ended_line(r).get("kept"))
+
+    print("== let go of without ending (unlinked): the finished card's cleanup is due again, by itself")
+    d, main, wt, url = card("SHU-1", 114)
+    (STACK / "holder-12").write_text(str(wt))
+    own_main = repo("SHU-app")[0]
+    (TMP / "by-another-path").symlink_to(wt.parent)
+    user = beside("SHU-2", own_main, "main", "Sort the orders list", linked=[TMP / "by-another-path" / wt.name])
+    flow("done", "SHU-1", "--json")
+    check(wt.is_dir() and not API.done_later("SHU-1"), "kept while it is linked, by whatever path")
+    state = json.loads((user / "state.json").read_text())
+    (user / "state.json").write_text(json.dumps(dict(state, linked=[])))
+    check(API.done_later("SHU-1"), "due once it is not")
+    deadline = time.time() + 120
+    while time.time() < deadline and (wt.exists() or (flowdone.view(d) or {}).get("state") != "done"):
+        time.sleep(0.3)
+    check(not wt.exists() and not branch_exists(main, "SHU-1") and not (STACK / "holder-12").exists()
+          and not API.done_later("SHU-1"), "and what it kept is gone, once (%r)" % flowdone.view(d))
+
+    print("== the card's own other task folders are not another card")
+    d, main, wt, url = card("SHS-1", 115)
+    beside("address-SHS-1", wt, "SHS-1", "Address the comments", kind="address")
+    r = flow("done", "SHS-1", "--json")
+    check(r.returncode == 0 and not wt.exists() and not branch_exists(main, "SHS-1"),
+          "its worktree goes as before (%r %s)" % (ended_line(r).get("kept"), r.stderr[-200:]))
+
+    print("== two cards that share a worktree and end at the same moment: it is removed, once")
+    for n, (one, two) in enumerate([(["done"], ["done"]), (["done"], ["delete", "--yes"]),
+                                    (["delete", "--yes"], ["delete", "--yes"])]):
+        name = "SHT-%d" % n
+        d, main, wt, url = card(name, 120 + n)
+        beside(name + "-b", wt, name, "Sort the orders list")
+        (STACK / ("holder-%d" % (13 + n))).write_text(str(wt))
+        runs = [subprocess.Popen(FLOW + [how[0], card_, "--json"] + how[1:], cwd=str(WORK), stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+                for how, card_ in ((one, name), (two, name + "-b"))]
+        said = [p.communicate(timeout=300)[1][-200:] for p in runs]
+        check([p.returncode for p in runs] == [0, 0] and not wt.exists() and not branch_exists(main, name)
+              and not (STACK / ("holder-%d" % (13 + n))).exists(),
+              "%s and %s together leave nothing behind (%r)" % (one[0], two[0], said))
+
+
+for suite in (readiness_test, merge_test, cleanup_test, reopen_test, auto_test, working_card_test, delete_test,
+              shared_worktree_test):
     suite()
 
 shutil.rmtree(str(TMP), ignore_errors=True)
