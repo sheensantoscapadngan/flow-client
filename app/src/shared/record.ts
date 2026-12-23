@@ -1076,7 +1076,7 @@ export function behaviourCount(r: Pick<CardRecord, 'behaviours' | 'evidence'>): 
  * `untested`: Flow had no way to run the app, so what has no proof was not tested rather than not proven: "8 behaviours
  * · not tested by Flow (no way to run it)".
  */
-export function countLine(c: BehaviourCount, word = 'behaviours', untested = false): string {
+export function countLine(c: BehaviourCount, word = 'behaviors', untested = false): string {
   if (!c.behaviours) return ''
   const gaps = c.notProven - c.failing
   const noun = word ? ` ${c.behaviours === 1 ? word.replace(/s$/, '') : word}` : ''
@@ -1143,7 +1143,7 @@ export function summaryParts(sum: RecordSummary): SummaryPart[] {
   if (sum.open) parts.push({ text: `${sum.open} open`, view: 'decisions', tone: 'needs', testid: 'summary-open' })
   if (sum.conflicts) parts.push({ text: plural(sum.conflicts, 'conflict'), view: 'decisions', tone: 'needs', testid: 'summary-conflicts' })
   if (sum.followed?.not_followed) parts.push({ text: `${sum.followed.not_followed} not followed`, view: 'decisions', tone: 'needs', testid: 'summary-not-followed', focus: sum.followed.first })
-  if (sum.behaviours) parts.push({ text: `${sum.proven} of ${plural(sum.behaviours, 'behaviour')} proven`, view: 'behaviour', tone: null, testid: 'summary-proven' })
+  if (sum.behaviours) parts.push({ text: `${sum.proven} of ${plural(sum.behaviours, 'behavior')} proven`, view: 'behaviour', tone: null, testid: 'summary-proven' })
   return parts
 }
 
@@ -1703,7 +1703,7 @@ export interface EvidenceRequest {
 export function evidenceRequest(input: { task: string; proves: string[]; result: EvidenceResult; observed: string; screenshot?: string | null }): EvidenceRequest | { error: string } {
   const observed = input.observed.trim()
   if (!observed) return { error: 'Say what you saw.' }
-  if (!input.proves.length) return { error: 'Pick the behaviour it shows.' }
+  if (!input.proves.length) return { error: 'Pick the behavior it shows.' }
   return { task: input.task, proves: [...new Set(input.proves)], result: input.result, observed, screenshot: input.screenshot ?? null }
 }
 
@@ -2250,8 +2250,8 @@ export function recordFeed(r: RepoRecord, filter: { question?: Question | null; 
       const old = behaviours.get(l.uid)
       const now = quoted(behaviourTitle(b))
       const head = l.relation === 'replaces'
-        ? old ? `Replaced ${quoted(behaviourTitle(old))} with ${now}` : `${now} replaced an earlier behaviour`
-        : old ? `Changed ${quoted(behaviourTitle(old))} to ${now}` : `${now} changed an earlier behaviour`
+        ? old ? `Replaced ${quoted(behaviourTitle(old))} with ${now}` : `${now} replaced an earlier behavior`
+        : old ? `Changed ${quoted(behaviourTitle(old))} to ${now}` : `${now} changed an earlier behavior`
       out.push({ kind: 'change', id: b.id, at: l.at ?? b.at, text: `${head}${because(l.why)}`, sub: old?.card && old.card.task !== b.card?.task ? `Was on ${quoted(old.card.title)}` : null,
         question: b.question, card: b.card, settles: named([b.id]), who: null })
     }

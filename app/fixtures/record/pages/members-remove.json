@@ -1,0 +1,631 @@
+{
+ "v": 1,
+ "headline": {
+  "text": "Let admins remove a member",
+  "from": "plan"
+ },
+ "change": {
+  "shifts": [
+   {
+    "id": "SH1",
+    "was": "Admins asked support to remove someone who had left.",
+    "now": "An admin removes a member from the Members page, and is told first what that member owns.",
+    "was_from": "code",
+    "seen": null,
+    "rows": [
+     "scenario:T1"
+    ]
+   },
+   {
+    "id": "SH2",
+    "was": "A report went when its owner did, and its emails stopped.",
+    "now": "The member's reports move to the admin and keep going out on schedule.",
+    "was_from": "code",
+    "seen": null,
+    "rows": [
+     "scenario:T1",
+     "scenario:T2"
+    ]
+   },
+   {
+    "id": "SH3",
+    "was": "Someone removed stayed signed in until their session ended.",
+    "now": "The person removed is signed out everywhere at once.",
+    "was_from": "code",
+    "seen": null,
+    "rows": [
+     "scenario:T3"
+    ]
+   }
+  ]
+ },
+ "counts": {
+  "working": 5,
+  "broken": 0,
+  "unseen": 0,
+  "unchanged": 2
+ },
+ "action": {
+  "row": "scenario:T1",
+  "frames": [
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-1-dialog.png",
+    "caption": "Before removing Kim, the dialog says their 3 scheduled reports will move",
+    "obs": "T1/c1"
+   },
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-2-removed.png",
+    "caption": "Kim is gone from the members list",
+    "obs": "T1/c2"
+   },
+   {
+    "kind": "shot",
+    "src": "test-shots/T1-3-reports.png",
+    "caption": "Kim's 3 reports are now Sam's, on the same schedules",
+    "obs": "T1/c3"
+   }
+  ],
+  "video": "test-videos/T1.webm",
+  "from": "main"
+ },
+ "working": [
+  {
+   "key": "scenario:T1",
+   "group": "working",
+   "title": "An admin removes a member, and their reports carry on",
+   "seen": "Before removing Kim, the dialog says their 3 scheduled reports will move",
+   "expected": null,
+   "obs": [
+    "T1/c1",
+    "T1/c2",
+    "T1/c3"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-dialog.png",
+     "caption": "Before removing Kim, the dialog says their 3 scheduled reports will move",
+     "obs": "T1/c1"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-removed.png",
+     "caption": "Kim is gone from the members list",
+     "obs": "T1/c2"
+    },
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-3-reports.png",
+     "caption": "Kim's 3 reports are now Sam's, on the same schedules",
+     "obs": "T1/c3"
+    }
+   ],
+   "items": [
+    "A1",
+    "A2",
+    "A5"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [],
+   "shifts": [
+    "SH1",
+    "SH2"
+   ]
+  },
+  {
+   "key": "scenario:T2",
+   "group": "working",
+   "title": "Monday's report goes out as usual, and no longer to Kim",
+   "seen": "Monday's report goes out as usual, and no longer to Kim",
+   "expected": null,
+   "obs": [
+    "T2/c1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-mail.png",
+     "caption": "Monday's report goes out as usual, and no longer to Kim",
+     "obs": "T2/c1"
+    }
+   ],
+   "items": [
+    "A2",
+    "A4"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [],
+   "shifts": [
+    "SH2"
+   ]
+  },
+  {
+   "key": "scenario:T3",
+   "group": "working",
+   "title": "Kim's next click leads to the sign-in page, which says why",
+   "seen": "Kim's next click leads to the sign-in page, which says why",
+   "expected": null,
+   "obs": [
+    "T3/c1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-signed-out.png",
+     "caption": "Kim's next click leads to the sign-in page, which says why",
+     "obs": "T3/c1"
+    }
+   ],
+   "items": [
+    "A3"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [],
+   "shifts": [
+    "SH3"
+   ]
+  },
+  {
+   "key": "scenario:T4",
+   "group": "working",
+   "title": "A member sees the same list, with no Remove button",
+   "seen": "A member sees the same list, with no Remove button",
+   "expected": null,
+   "obs": [
+    "T4/c1"
+   ],
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-1-member.png",
+     "caption": "A member sees the same list, with no Remove button",
+     "obs": "T4/c1"
+    }
+   ],
+   "items": [
+    "A6"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [],
+   "shifts": []
+  },
+  {
+   "key": "scenario:T5",
+   "group": "working",
+   "title": "An admin who tries to remove another admin is refused, and told why",
+   "seen": "An admin who tries to remove another admin is refused, and told why",
+   "expected": null,
+   "obs": [
+    "T5/c1"
+   ],
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "DELETE /api/members/mbr_noor\nCookie: <hidden>",
+      "response": "HTTP/1.1 403 Forbidden\nContent-Type: application/json\n\n{\"error\": \"forbidden\", \"message\": \"Only the owner can remove an admin\"}",
+      "status": 403
+     },
+     "caption": "An admin who tries to remove another admin is refused, and told why",
+     "obs": "T5/c1"
+    }
+   ],
+   "items": [
+    "A7"
+   ],
+   "findings": [],
+   "decisions": [],
+   "fresh": true,
+   "parts": [],
+   "shifts": []
+  }
+ ],
+ "broken": [],
+ "unseen": {
+  "count": 0,
+  "items": []
+ },
+ "gone": {
+  "count": 0,
+  "items": []
+ },
+ "unchanged": {
+  "count": 2,
+  "works": 2,
+  "broken": 0,
+  "items": [
+   "T6/c1",
+   "T7/c1"
+  ]
+ },
+ "parts": null,
+ "observations": {
+  "T1/c1": {
+   "id": "T1/c1",
+   "scenario": "T1",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The dialog says how many reports will move",
+   "caption": "Before removing Kim, the dialog says their 3 scheduled reports will move",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-1-dialog.png",
+     "caption": "Before removing Kim, the dialog says their 3 scheduled reports will move",
+     "obs": "T1/c1"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A1",
+    "A2",
+    "A5"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T1/c2": {
+   "id": "T1/c2",
+   "scenario": "T1",
+   "case": "c2",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The person leaves the list",
+   "caption": "Kim is gone from the members list",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-2-removed.png",
+     "caption": "Kim is gone from the members list",
+     "obs": "T1/c2"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A1",
+    "A2",
+    "A5"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T1/c3": {
+   "id": "T1/c3",
+   "scenario": "T1",
+   "case": "c3",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Their reports belong to the admin, schedules kept",
+   "caption": "Kim's 3 reports are now Sam's, on the same schedules",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T1-3-reports.png",
+     "caption": "Kim's 3 reports are now Sam's, on the same schedules",
+     "obs": "T1/c3"
+    }
+   ],
+   "video": "test-videos/T1.webm",
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A1",
+    "A2",
+    "A5"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T2/c1": {
+   "id": "T2/c1",
+   "scenario": "T2",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "The report goes out on time, without the person removed",
+   "caption": "Monday's report goes out as usual, and no longer to Kim",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T2-1-mail.png",
+     "caption": "Monday's report goes out as usual, and no longer to Kim",
+     "obs": "T2/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A2",
+    "A4"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T3/c1": {
+   "id": "T3/c1",
+   "scenario": "T3",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Their next click leads to the sign-in page",
+   "caption": "Kim's next click leads to the sign-in page, which says why",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T3-1-signed-out.png",
+     "caption": "Kim's next click leads to the sign-in page, which says why",
+     "obs": "T3/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A3"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T4/c1": {
+   "id": "T4/c1",
+   "scenario": "T4",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "No Remove button for a member",
+   "caption": "A member sees the same list, with no Remove button",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T4-1-member.png",
+     "caption": "A member sees the same list, with no Remove button",
+     "obs": "T4/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A6"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T5/c1": {
+   "id": "T5/c1",
+   "scenario": "T5",
+   "case": "c1",
+   "source": "test",
+   "kind": "change",
+   "result": "works",
+   "what": "Removing an admin is refused, with the reason",
+   "caption": "An admin who tries to remove another admin is refused, and told why",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "DELETE /api/members/mbr_noor\nCookie: <hidden>",
+      "response": "HTTP/1.1 403 Forbidden\nContent-Type: application/json\n\n{\"error\": \"forbidden\", \"message\": \"Only the owner can remove an admin\"}",
+      "status": 403
+     },
+     "caption": "An admin who tries to remove another admin is refused, and told why",
+     "obs": "T5/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A7"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T6/c1": {
+   "id": "T6/c1",
+   "scenario": "T6",
+   "case": "c1",
+   "source": "test",
+   "kind": "existing",
+   "result": "works",
+   "what": "A new member can still be invited",
+   "caption": "A new member can still be invited",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "shot",
+     "src": "test-shots/T6-1-invited.png",
+     "caption": "A new member can still be invited",
+     "obs": "T6/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A6"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  },
+  "T7/c1": {
+   "id": "T7/c1",
+   "scenario": "T7",
+   "case": "c1",
+   "source": "test",
+   "kind": "existing",
+   "result": "works",
+   "what": "Nobody else's reports change",
+   "caption": "Everyone else's reports keep their owner and schedule",
+   "expected": null,
+   "frames": [
+    {
+     "kind": "exchange",
+     "exchange": {
+      "kind": "http",
+      "request": "GET /api/reports?owner=ada\nCookie: <hidden>",
+      "response": "HTTP/1.1 200 OK\nContent-Type: application/json\n\n[{\"name\": \"Monthly revenue\", \"owner\": \"Ada\", \"schedule\": \"1st, 8:00\"}]",
+      "status": 200
+     },
+     "caption": "Everyone else's reports keep their owner and schedule",
+     "obs": "T7/c1"
+    }
+   ],
+   "video": null,
+   "before": null,
+   "step": null,
+   "input": null,
+   "items": [
+    "A2"
+   ],
+   "parts": [],
+   "parts_how": null,
+   "finding": null,
+   "related": true,
+   "at": "2026-12-12T00:28:32",
+   "fresh": true
+  }
+ },
+ "detail": {
+  "A1": {
+   "kind": "criterion",
+   "title": "An admin can remove a member, who disappears from the list.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A2": {
+   "kind": "criterion",
+   "title": "Reports they owned move to the admin who removes them, and keep going out on schedule.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A5": {
+   "kind": "criterion",
+   "title": "Before anyone is removed, the dialog says how many of their reports will move.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A4": {
+   "kind": "criterion",
+   "title": "They stop getting report emails.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A3": {
+   "kind": "criterion",
+   "title": "The person removed is signed out everywhere at once.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A6": {
+   "kind": "criterion",
+   "title": "Members see the list as before, with no Remove button.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  },
+  "A7": {
+   "kind": "criterion",
+   "title": "Only the owner can remove an admin, and nobody can remove the owner.",
+   "before": null,
+   "after": null,
+   "why": null,
+   "refs": [],
+   "decisions": []
+  }
+ },
+ "claimed_findings": [],
+ "sections": [],
+ "from": {
+  "report": "d047245081f0769b",
+  "walkthrough": null
+ }
+}

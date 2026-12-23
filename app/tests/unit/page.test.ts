@@ -210,10 +210,10 @@ describe('the change', () => {
   })
 
   it('is what ⌘F finds at the top, in the headline’s place', () => {
-    const docs = pageDocs(page, 'Behaviour')
+    const docs = pageDocs(page, 'Behavior')
     expect(docs[0]).toMatchObject({ key: 'page:change', label: 'The change' })
     expect(docs.some((d) => d.key === 'page:headline')).toBe(false)
-    expect(pageDocs(toPage({ ...raw, change: null })!, 'Behaviour')[0]).toMatchObject({ key: 'page:headline' })
+    expect(pageDocs(toPage({ ...raw, change: null })!, 'Behavior')[0]).toMatchObject({ key: 'page:headline' })
   })
 })
 
@@ -234,9 +234,9 @@ describe('the order and the strip', () => {
     const p = toPage({ ...raw, counts: { working: 99, broken: 0, unseen: 0, unchanged: 0 } })!
     expect(strip(p).map((x) => [x.group, x.count])).toEqual([['working', p.working.length], ['broken', p.broken.length], ['unseen', p.unseen.length], ['unchanged', p.unchanged.items.length]])
     expect(strip(page).map((x) => x.text)).toEqual(['6 seen working', "1 doesn't work", '5 never seen running', 'nothing else changed (5 checks)'])
-    expect(strip(toPage({ v: 1 })!).map((x) => x.text)).toEqual(['nothing seen working', 'nothing broken', 'everything seen running', 'no checks on existing behaviour'])
-    expect(unchangedLine(page.unchanged)).toBe('Nothing else changed: 5 checks on existing behaviour, all work')
-    expect(unchangedLine({ works: 1, broken: 1, items: ['a', 'b'] })).toBe("1 check on existing behaviour doesn't work, 1 does")
+    expect(strip(toPage({ v: 1 })!).map((x) => x.text)).toEqual(['nothing seen working', 'nothing broken', 'everything seen running', 'no checks on existing behavior'])
+    expect(unchangedLine(page.unchanged)).toBe('Nothing else changed: 5 checks on existing behavior, all work')
+    expect(unchangedLine({ works: 1, broken: 1, items: ['a', 'b'] })).toBe("1 check on existing behavior doesn't work, 1 does")
   })
 })
 
@@ -289,7 +289,7 @@ describe('asking about an item', () => {
 
   it('quotes everything the pane shows of it, so its thread knows what it is about', () => {
     const q = itemAsk(page, at(`problem:${BUG}`))
-    expect(q.where).toBe("Behaviour · Doesn't work")
+    expect(q.where).toBe("Behavior · Doesn't work")
     expect(q.text.split('\n')[0]).toBe(page.broken[0].title)
     expect(q.text).toContain('Saw: Older was still there on page 2 and opened an empty page 3')
     expect(q.text).toContain('Expected: Older is hidden on the last full page')

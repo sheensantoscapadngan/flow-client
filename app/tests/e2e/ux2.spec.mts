@@ -89,7 +89,7 @@ test('a card opens on its first tab while Flow works on it, and keeps the tab pi
   // A tab the person picks holds while the card stays where it is.
   await page.getByTestId('tab-behaviour').click()
   await page.waitForTimeout(1600)
-  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behaviour/)
+  await expect(page.locator('.tabs .tab.active')).toHaveText(/^Behavior/)
 })
 
 test('the empty Review board lists the PRs waiting on you; Review starts from one', async () => {

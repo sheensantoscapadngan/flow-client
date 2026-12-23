@@ -78,7 +78,7 @@ export class DemoShow {
     if (this.runs.has(name)) return this.queue(name, ids)
     const rows = cardRows(s)
     const unknown = ids.filter((id) => !rows.some((b) => b.id === id))
-    if (unknown.length) throw new Error(`--show takes the ids of the card's behaviours; not ${unknown.join(', ')}`)
+    if (unknown.length) throw new Error(`--show takes the ids of the card's behaviors; not ${unknown.join(', ')}`)
     const had = this.shown.get(name) ?? []
     let n = had.length
     const groups: string[][] = []

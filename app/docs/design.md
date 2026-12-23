@@ -4,6 +4,9 @@ How the app drives flow. `engine.md` describes what exists; this file describes 
 are also listed in `../PLAN.md`'s decisions table. Change this file when the design changes, so it stays
 true.
 
+What people read, in the app, the docs and what agents write, says "behavior". This file, the code and the stored
+keys say "behaviour", the older spelling, since renaming them would break the records people already have.
+
 ## Principles
 
 - **flow stays the engine.** All prompts, stage logic, freshness and decisions stay in `bin/flow` and the

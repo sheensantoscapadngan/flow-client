@@ -100,6 +100,7 @@ import { cardDocs, chatTurns, searchCards } from '../shared/search'
 import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
 import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fixtures-retest'
+import { REMOVE_CARD, removeStage, removeStatus } from './fixtures-remove'
 import { DemoReplay } from './fixtures-replay'
 import { DemoCommandReplay } from './fixtures-replay-cli'
 import { DemoDue } from './fixtures-due'
@@ -453,7 +454,7 @@ export class FixtureSource implements DataSource {
   readonly feed?: DataSource['feed']
 
   constructor(private dir: string, private speed = 1) {
-    this.replayDemo = new DemoReplay(speed)
+    this.replayDemo = new DemoReplay(speed, dir)
     if (demoFeedOn()) {
       const demo = new DemoFeed()
       this.feed = (cards, board, onLine, signal) => demo.feed(cards, board, onLine, signal)
@@ -493,6 +494,12 @@ export class FixtureSource implements DataSource {
       this.cards.set(CHANGE_CARD.name, { kind: 'build', name: CHANGE_CARD.name, title: CHANGE_CARD.title, at: AT['6-ready-to-test'], transcript: {}, decided: [] })
     // A built "Export orders as CSV" for acme, its reviews still running, to open its PR now (FLOW_APP_DEMO_PR_NOW=1,
     // fixtures-prnow.ts).
+    // "Let admins remove a member", the change the README follows, at the stage asked for (FLOW_APP_DEMO_REMOVE,
+    // fixtures-remove.ts).
+    const removing = removeStage()
+    if (removing)
+      this.cards.set(REMOVE_CARD.name, { kind: 'build', name: REMOVE_CARD.name, title: REMOVE_CARD.title, transcript: {}, decided: [],
+        at: AT[removing === 'deciding' ? '1-planning-open-decision' : removing === 'planned' ? '2-plan-ready' : '6-ready-to-test'] })
     if (prNowCardOn())
       this.cards.set(PR_NOW_CARD.name, { kind: 'build', name: PR_NOW_CARD.name, title: PR_NOW_CARD.title, at: AT['6-ready-to-test'], transcript: {}, decided: [] })
     if (process.env.FLOW_APP_DEMO_PROOF === '1')
@@ -604,7 +611,7 @@ export class FixtureSource implements DataSource {
 
   private statusOf(c: Card): TaskStatus {
     const s = c.kind === 'review' ? this.stoppedDemo.over(c.name, this.failedReviews.over(c.name, this.trust.over(c.name, c.author ?? 'priya', this.withRecord(c, this.overlay(c, this.reviewStatus(c))))))
-      : this.withRecord(c, this.changeDemo.over(c.name, this.planReview.over(c.name, this.planning(c, this.overlay(c, this.buildStatus(c))))))
+      : this.withRecord(c, this.changeDemo.over(c.name, this.planReview.over(c.name, this.planning(c, removeStatus(c.name, this.overlay(c, this.buildStatus(c)))))))
     // Each thread's turns, as `flow status` counts them from threads/*.json.
     const threads = Object.fromEntries(Object.entries(c.transcript).filter(([k]) => k.startsWith('thread:'))
       .map(([k, lines]) => [k.slice('thread:'.length), lines.filter((l) => l.type === 'flow' && (l as { event?: string }).event === 'turn_start').length] as const)
@@ -654,7 +661,7 @@ export class FixtureSource implements DataSource {
   private demoPage(name: string): unknown {
     const none = process.env.FLOW_APP_DEMO_NO_PAGE?.split(',') ?? []
     if (none.includes('newer')) return { v: 99 }
-    if (none.includes(name)) return null
+    if (none.includes(name) || (name === REMOVE_CARD.name && removeStage() !== 'built')) return null
     if (!this.pages.has(name) && name === MANY_CARD.name) this.pages.set(name, manyPage())
     if (!this.pages.has(name)) {
       const path = name === 'review-shop-orders' ? join(this.dir, 'record', 'shop-orders-page.json') : join(this.dir, 'record', 'pages', `${name}.json`)
@@ -1296,7 +1303,7 @@ export class FixtureSource implements DataSource {
     if (d) return `This chose **${String(d.chosen ?? 'nothing yet')}**${d.why ? ` because ${String(d.why).replace(/\.$/, '')}` : ''}. ` +
       `The other options were ${((d.options as string[] | undefined) ?? []).filter((o) => o !== d.chosen).join(', ') || 'not written down'}. (Demo data: the stand-in answers from the record.)`
     const e = rec.evidence?.find((x) => x.id === id)
-    if (e) return `It shows: ${String(e.observed || e.name || e.title || 'what the check saw')}. It covers ${((e.proves as string[] | undefined) ?? []).length || 'no'} behaviours, and it is ${e.fresh === false ? 'out of date' : 'current'} for this code. (Demo data: the stand-in answers from the record.)`
+    if (e) return `It shows: ${String(e.observed || e.name || e.title || 'what the check saw')}. It covers ${((e.proves as string[] | undefined) ?? []).length || 'no'} behaviors, and it is ${e.fresh === false ? 'out of date' : 'current'} for this code. (Demo data: the stand-in answers from the record.)`
     // A plan question of the demo's (fixtures-answers.ts), asked about before or after it is answered.
     const q = this.status(c).plan?.open_decisions?.find((x) => `plan:${x.id}` === id)
     if (q) return `${q.answer ? `You chose **${q.answer}**.` : 'This is still open.'} The options are ${(q.options ?? []).join(' or ') || 'not written down'}; the plan recommends ${q.recommended ?? 'none of them'}. (Demo data: the stand-in answers from the plan.)`
@@ -2199,7 +2206,7 @@ export class FixtureSource implements DataSource {
   /** As GET /api/record/behaviour: the behaviour's line across the demo record's cards. */
   async recordBehaviour(repo: string | null, uid: string) {
     const found = historyOf(await this.record(repo, ''), uid)
-    if (!found) throw new Error('That behaviour is not in the record.')
+    if (!found) throw new Error('That behavior is not in the record.')
     return found
   }
 

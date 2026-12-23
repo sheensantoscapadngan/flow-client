@@ -308,7 +308,7 @@ describe('the plan, before and after the build', () => {
   })
 
   it('names questions the way the engine might', () => {
-    expect(['Behaviour', 'looks', 'Feel', 'rules', 'other'].map(toQuestion)).toEqual(['behaves', 'looks', 'feels', 'rules', null])
+    expect(['Behavior', 'looks', 'Feel', 'rules', 'other'].map(toQuestion)).toEqual(['behaves', 'looks', 'feels', 'rules', null])
   })
 })
 

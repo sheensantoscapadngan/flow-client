@@ -1,0 +1,40 @@
+{
+ "walkthrough": {
+  "sections": [
+   {
+    "id": "surface",
+    "data": {
+     "part": "surface",
+     "change": [
+      {
+       "id": "SH1",
+       "was": "Admins asked support to remove someone who had left.",
+       "now": "An admin removes a member from the Members page, and is told first what that member owns.",
+       "proves": [
+        "A1",
+        "A5"
+       ]
+      },
+      {
+       "id": "SH2",
+       "was": "A report went when its owner did, and its emails stopped.",
+       "now": "The member's reports move to the admin and keep going out on schedule.",
+       "proves": [
+        "A2",
+        "A4"
+       ]
+      },
+      {
+       "id": "SH3",
+       "was": "Someone removed stayed signed in until their session ended.",
+       "now": "The person removed is signed out everywhere at once.",
+       "proves": [
+        "A3"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

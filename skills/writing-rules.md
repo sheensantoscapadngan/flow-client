@@ -1,7 +1,7 @@
 # Writing rules
 
 These rules apply to everything Flow writes for a person to read. That includes the walkthrough, plans, findings,
-review comments, PR drafts, decisions, behaviours, record entries and every reply in a chat. They come from the writing rules of
+review comments, PR drafts, decisions, behaviors, record entries and every reply in a chat. They come from the writing rules of
 ASD-STE100 Simplified Technical English. They do not use its aerospace dictionary, which is too narrow for software.
 
 `lib/flowwriting.py` checks the rules it can count. After a writer finishes, Flow gives the writer one revision pass
@@ -40,14 +40,14 @@ labels and placeholders.
 - **Write numbers and names exactly as the screen shows them.** Use "Organization name is required", not "a
   required-field message". Use "24 hours", not "a day". Use **Export CSV** for a button. Give the label exactly as
   shown.
-- **Keep code out of prose that the app shows as plain text.** A behaviour, a title, a finding's sentence, a chip or
+- **Keep code out of prose that the app shows as plain text.** A behavior, a title, a finding's sentence, a chip or
   a reason renders without code formatting. Do not put backticks, file paths, function names or engine ids (`A1`,
   `T3`, `FS13`, `DC5`, `Q1:`, `test:T1`) in it. Say what the code does instead. A walkthrough paragraph renders
   code formatting, so a path or a name in backticks is fine there.
 
-## Behaviours
+## Behaviors
 
-The app lists a change's behaviours one row each, and a reviewer reads each row alone, without the code. A behaviour
+The app lists a change's behaviors one row each, and a reviewer reads each row alone, without the code. A behavior
 is a plan's acceptance criterion, or a walkthrough's journey, rule or existing-users row (its `statement`, or its
 `situation`). Write each one as one plain sentence.
 
@@ -56,13 +56,13 @@ is a plan's acceptance criterion, or a walkthrough's journey, rule or existing-u
 - **Put no label in front.** Do not open with a screen, a version or a role and a colon. The role is the person who
   acts. The screen goes into the sentence as words ("on the Invite dialog"). When two versions of a screen differ,
   name the version inside the sentence, as the product names it.
-- **A message is not a behaviour.** Do not make a message from the screen, quoted or not, the whole behaviour. Say
+- **A message is not a behavior.** Do not make a message from the screen, quoted or not, the whole behavior. Say
   who meets it and when. The exact words go where they belong: a criterion's `copy`, a scenario's Expected, or a
   rule's `after`.
 - **Leave out internal names.** Do not name a component, a flag, a permission or a state from the code, unless the
   people reading the PR use that name too. Say what a person sees instead.
 - **Say what the product does, not what a test saw.** A test result, a scenario's name or "passes" is evidence. The
-  app shows evidence beside the behaviour, so leave it out of the behaviour's words.
+  app shows evidence beside the behavior, so leave it out of the behavior's words.
 
 | Not | Write |
 |---|---|
@@ -70,12 +70,12 @@ is a plan's acceptance criterion, or a walkthrough's journey, rule or existing-u
 | Same screens, admin: the Invite link, no ask-an-admin line | An admin sees the Invite link, not the message about asking an admin |
 | v2 dialog and list: until roles load, an admin could see the ask-an-admin line | An admin never sees the message about asking an admin while the page loads their role |
 
-The check flags a behaviour that opens with a short label and a colon, or that is mostly a quoted message.
+The check flags a behavior that opens with a short label and a colon, or that is mostly a quoted message.
 
 ## Lines that stand alone
 
 A reviewer may know nothing about the change. They have not read the code, the plan or the ticket. The app shows
-each line on its own: a behaviour, its before and after, a test's name, its checks and what it saw, a finding. So
+each line on its own: a behavior, its before and after, a test's name, its checks and what it saw, a finding. So
 every line a reviewer reads must make sense by itself.
 
 - **Name the subject.** Say who or what acts: "the nightly sync", "an admin", "the export". Not "it", and not a
@@ -99,14 +99,14 @@ every line a reviewer reads must make sense by itself.
 | 2 fetches over 6 ticks, next run now+1h; all pass | The sync fetched new orders twice in six runs and set its next run for an hour later |
 | an overdue item is retried within min(10s, interval) | The sync tries an order that missed its check again within 10 seconds |
 
-A timing is a behaviour only when a person or a caller waits for it. How often a background job runs, or how long
+A timing is a behavior only when a person or a caller waits for it. How often a background job runs, or how long
 it waits between runs, is a rule of the job: write what happens ("The sync runs once an hour"). The check flags
 formulas, test shorthand, times written as code writes them ("10s"), long times in seconds, and a bare "Nothing" or
 "No output". It does not count names from the code, so leave those out yourself.
 
 ## Titles that say what changes
 
-The app lists behaviours collapsed, one title each. A reviewer opens a row only when its title tells them it
+The app lists behaviors collapsed, one title each. A reviewer opens a row only when its title tells them it
 matters. So a title says what changes, not only who it is about.
 
 - **Say who, what changes for them, and what they notice.** "Someone who picks their own sync interval" says
@@ -132,7 +132,7 @@ or calls.
 
 ## Ids stay in Flow's files
 
-Flow gives each of its things an id: a behaviour (`A1`), a question or a decision (`Q3`, `plan:Q1`), a test
+Flow gives each of its things an id: a behavior (`A1`), a question or a decision (`Q3`, `plan:Q1`), a test
 scenario (`T1`), a finding (`CDX-1`, `SEC-2@abc123`), a plan review finding (`PLAN-4`), a step. The ids are for the
 files Flow keeps for itself: plan.md's JSON block, notes and the record. The app shows none of them. A person who
 reads "A23" or "Q3" cannot tell what it means.
@@ -179,10 +179,10 @@ and one of its other words together.
 | Term | Means | Not |
 |---|---|---|
 | card | One piece of work in Flow, from the plan to the PR, or one PR you review. | task |
-| behaviour | One thing the change makes the product do, that a person can see or check. | criterion, behavior |
+| behavior | One thing the change makes the product do, that a person can see or check. | criterion, behaviour |
 | decision | A choice a person made, with its reason. | |
-| evidence | What shows that a behaviour holds: a test, a check against the code, CI, or what you saw. | |
-| proven | Every piece of evidence for the behaviour holds and is current. | verified |
+| evidence | What shows that a behavior holds: a test, a check against the code, CI, or what you saw. | |
+| proven | Every piece of evidence for the behavior holds and is current. | verified |
 | out of date | Evidence from before the code last changed. | stale |
 | finding | A problem that a review found in a change. | candidate |
 | review | Flow's check of a change, or a card for someone else's PR. | |

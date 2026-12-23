@@ -44,12 +44,12 @@ describe('what is left to decide', () => {
 
   it('Findings never says "All decided" while one is left on Behaviour: it says how many, over the links to their rows', () => {
     expect(noneLeftLine(m.left)).toBeNull()
-    expect(behaviourLeftLine(m.left, false)).toBe("2 findings still to decide on Behaviour, under Doesn't work:")
+    expect(behaviourLeftLine(m.left, false)).toBe("2 findings still to decide on Behavior, under Doesn't work:")
     // Under rows still to decide here, it says what is left there too.
     const { 'IMP-1': _undecided, ...butOne } = allHere
     const some = findingsModel({ v: decided(butOne), page })
     expect(findingSections(some).needs.map((r) => r.key)).toEqual([keyOf('IMP-1')])
-    expect(behaviourLeftLine(some.left, true)).toBe("And 2 on Behaviour, under Doesn't work:")
+    expect(behaviourLeftLine(some.left, true)).toBe("And 2 on Behavior, under Doesn't work:")
     // The tally counts your whole review, wherever each finding is decided.
     expect(tallyLine(m.tally)).toBe('Your review so far: 2 comments · 4 dropped · 2 to go')
   })

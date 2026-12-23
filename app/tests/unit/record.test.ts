@@ -132,9 +132,9 @@ describe('reading the engine record', () => {
     // R2 rests on a code check alone, so it is not proven; A6 and R5 have a current test, so the code check the code
     // outran changes nothing.
     expect(r.summary).toEqual({ decisions: 5, open: 1, behaviours: 10, proven: 7, stale: 1, threatened: 0, conflicts: 1, followed: { followed: 3, not_followed: 0, stale: 1, unseen: 1, first: null } })
-    expect(summaryParts(r.summary).map((p) => p.text)).toEqual(['5 decisions', '1 open', '1 conflict', '7 of 10 behaviours proven'])
+    expect(summaryParts(r.summary).map((p) => p.text)).toEqual(['5 decisions', '1 open', '1 conflict', '7 of 10 behaviors proven'])
     expect(summaryParts(r.summary).map((p) => p.view)).toEqual(['decisions', 'decisions', 'decisions', 'behaviour'])
-    expect(summaryParts({ decisions: 1, open: 0, behaviours: 1, proven: 1, stale: 0, threatened: 0, conflicts: 0 }).map((p) => p.text)).toEqual(['1 decision', '1 of 1 behaviour proven'])
+    expect(summaryParts({ decisions: 1, open: 0, behaviours: 1, proven: 1, stale: 0, threatened: 0, conflicts: 0 }).map((p) => p.text)).toEqual(['1 decision', '1 of 1 behavior proven'])
   })
 })
 
@@ -181,7 +181,7 @@ describe('the one behaviour count', () => {
     const sum = (k: keyof BehaviourCount) => Object.values(c.byQuestion).reduce((n, q) => n + q[k], 0)
     expect([sum('behaviours'), sum('proven'), sum('outOfDate'), sum('notProven')]).toEqual([c.behaviours, c.proven, c.outOfDate, c.notProven])
     expect(c.byQuestion.rules).toEqual({ behaviours: 5, proven: 2, outOfDate: 1, notProven: 2, failing: 0 })
-    expect(countLine(c.byQuestion.rules)).toBe('2 of 5 behaviours proven · 1 out of date · 2 not proven')
+    expect(countLine(c.byQuestion.rules)).toBe('2 of 5 behaviors proven · 1 out of date · 2 not proven')
   })
 
   it('does not care how the record splits behaviours', () => {
@@ -221,12 +221,12 @@ describe('one behaviour per fact (the proof card, as lib/flowrecord.py builds it
     // A valid name in v2 could not be submitted (X1, untestable), so that behaviour is not proven.
     expect([c.behaviours, c.proven, c.states.get('A1')]).toEqual([6, 5, 'unproven'])
     expect(proof.summary).toMatchObject({ behaviours: 6 })
-    expect(summaryParts(proof.summary).find((p) => p.view === 'behaviour')!.text).toBe('5 of 6 behaviours proven')
-    expect(countLine(c)).toBe('5 of 6 behaviours proven · 1 not proven')
+    expect(summaryParts(proof.summary).find((p) => p.view === 'behaviour')!.text).toBe('5 of 6 behaviors proven')
+    expect(countLine(c)).toBe('5 of 6 behaviors proven · 1 not proven')
     // With no way to run the app, what has no proof was not tested, not unproven.
-    expect(countLine({ behaviours: 8, proven: 6, outOfDate: 0, notProven: 2, failing: 0 }, 'behaviours', true)).toBe('6 of 8 behaviours proven · 2 not tested by Flow')
+    expect(countLine({ behaviours: 8, proven: 6, outOfDate: 0, notProven: 2, failing: 0 }, 'behaviors', true)).toBe('6 of 8 behaviors proven · 2 not tested by Flow')
     const none = { behaviours: 8, proven: 0, outOfDate: 0, notProven: 8, failing: 0 }
-    expect(countLine(none, 'behaviours', true)).toBe('8 behaviours · not tested by Flow (no way to run it)')
+    expect(countLine(none, 'behaviors', true)).toBe('8 behaviors · not tested by Flow (no way to run it)')
     expect(countLine(none, '', true)).toBe('8 not tested by Flow (no way to run it)')
   })
 
@@ -619,7 +619,7 @@ describe('recording', () => {
   it('builds an observation', () => {
     expect(evidenceRequest({ task: 't', proves: ['A3'], result: 'holds', observed: ' Saw it ', screenshot: 'attachments/a.png' }))
       .toEqual({ task: 't', proves: ['A3'], result: 'holds', observed: 'Saw it', screenshot: 'attachments/a.png' })
-    expect(evidenceRequest({ task: 't', proves: [], result: 'holds', observed: 'x' })).toEqual({ error: 'Pick the behaviour it shows.' })
+    expect(evidenceRequest({ task: 't', proves: [], result: 'holds', observed: 'x' })).toEqual({ error: 'Pick the behavior it shows.' })
     expect(evidenceRequest({ task: 't', proves: ['A'], result: 'holds', observed: '' })).toEqual({ error: 'Say what you saw.' })
   })
 })

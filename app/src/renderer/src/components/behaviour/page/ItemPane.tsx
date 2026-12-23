@@ -111,9 +111,9 @@ export function ItemPane({ task, view, page, items, at, record, watch, ended, on
       {/* In view as the detail scrolls: the way back, what this is and where it is among the items. The item's place for
           a link to it (Card.tsx cursorTo) is its head, so going there shows it from the top. */}
       <header className="sticky top-0 z-10 -mt-4 flex flex-col gap-1 border-b border-border bg-bg pt-4 pb-3" data-entity={pageEntity(at)}>
-        <button type="button" onClick={onClose} title="Back to Behaviour (Esc)" data-testid="item-back"
+        <button type="button" onClick={onClose} title="Back to Behavior (Esc)" data-testid="item-back"
           className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-md text-[12px] text-muted underline-offset-2 outline-none transition-colors duration-150 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
-          <ArrowLeft className="size-3" aria-hidden />Behaviour
+          <ArrowLeft className="size-3" aria-hidden />Behavior
         </button>
         <div className="flex min-w-0 items-start gap-3">
           <div className="min-w-0 flex-1">
@@ -162,7 +162,7 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
   // The choices about the row, who made them and why; one the row goes against leads (W1's one place, 0.5.1).
   const choices = useMemo(() => (record ? rowChoices(record, row) : []), [record, row])
   const c = useBehaviour()
-  const askChoice = (d: RecDecision) => c.ask({ text: [d.title, d.chosen].filter(Boolean).join(': ') + (d.why ? `\n\nWhy: ${d.why}` : ''), where: 'Behaviour' }, 'ask')
+  const askChoice = (d: RecDecision) => c.ask({ text: [d.title, d.chosen].filter(Boolean).join(': ') + (d.why ? `\n\nWhy: ${d.why}` : ''), where: 'Behavior' }, 'ask')
   return (
     <div className="flex flex-col" data-testid="pane-row" data-group={row.group}>
       {row.group === 'broken' && (rowSaw(row) || row.expected) && (

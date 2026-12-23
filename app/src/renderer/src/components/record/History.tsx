@@ -32,7 +32,7 @@ export function useHistory(repo: string | null, uid: string) {
     setState({ steps: null, error: null })
     void flow().recordBehaviour(repo, uid).then((r) => {
       if (!live) return
-      setState(r.ok ? { steps: toHistory(r.value), error: null } : { steps: null, error: couldnt('read this behaviour’s history', r.error) })
+      setState(r.ok ? { steps: toHistory(r.value), error: null } : { steps: null, error: couldnt('read this behavior’s history', r.error) })
     })
     return () => {
       live = false
@@ -149,9 +149,9 @@ function Step({ s, current, onZoom }: { s: HistoryStep; current: boolean; onZoom
 }
 
 const CHIP_WORD: Record<Relation, string> = {
-  continues: 'Continues an earlier behaviour',
-  changes: 'Changes an earlier behaviour',
-  replaces: 'Replaces an earlier behaviour'
+  continues: 'Continues an earlier behavior',
+  changes: 'Changes an earlier behavior',
+  replaces: 'Replaces an earlier behavior'
 }
 
 /** On a card's behaviour row: it carries on, changes or replaces one from an earlier card; opens the history. */
@@ -177,7 +177,7 @@ export function LineageChip({ uid, lineage, short }: { uid: string; lineage: Lin
 /** A behaviour's history in a slide-over: from a card's chip, or a row on the Record page. */
 export function HistorySheet({ repo, uid, onClose }: { repo: string | null; uid: string; onClose: () => void }) {
   return createPortal(
-    <Sheet title="Its history" sub="This behaviour on each change, oldest first" onClose={onClose} testid="history-sheet" dismiss wide>
+    <Sheet title="Its history" sub="This behavior on each change, oldest first" onClose={onClose} testid="history-sheet" dismiss wide>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4"><HistoryFor repo={repo} uid={uid} /></div>
     </Sheet>,
     document.body

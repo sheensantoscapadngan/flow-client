@@ -548,9 +548,9 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` :
 /** "Nothing else changed: 6 checks on existing behaviour, all work": the unchanged line, in words. */
 export function unchangedLine(u: Page['unchanged']): string {
   const n = u.items.length
-  if (!n) return 'No checks on existing behaviour'
-  if (!u.broken) return `Nothing else changed: ${plural(n, 'check', 'checks')} on existing behaviour, ${n === 1 ? 'it works' : 'all work'}`
-  return `${plural(u.broken, 'check', 'checks')} on existing behaviour ${u.broken === 1 ? "doesn't" : "don't"} work, ${u.works} ${u.works === 1 ? 'does' : 'do'}`
+  if (!n) return 'No checks on existing behavior'
+  if (!u.broken) return `Nothing else changed: ${plural(n, 'check', 'checks')} on existing behavior, ${n === 1 ? 'it works' : 'all work'}`
+  return `${plural(u.broken, 'check', 'checks')} on existing behavior ${u.broken === 1 ? "doesn't" : "don't"} work, ${u.works} ${u.works === 1 ? 'does' : 'do'}`
 }
 
 /**
@@ -564,7 +564,7 @@ export function strip(p: Page): StripPart[] {
     { group: 'working', count: p.working.length, text: p.working.length ? `${p.working.length} seen working` : 'nothing seen working' },
     { group: 'broken', count: p.broken.length, text: p.broken.length ? `${p.broken.length} ${p.broken.length === 1 ? "doesn't" : "don't"} work` : 'nothing broken' },
     { group: 'unseen', count: p.unseen.length, text: p.unseen.length ? `${p.unseen.length} never seen running` : 'everything seen running' },
-    { group: 'unchanged', count: u, text: !u ? 'no checks on existing behaviour' : p.unchanged.broken ? `${p.unchanged.broken} of ${u} existing ${u === 1 ? 'check' : 'checks'} broken` : `nothing else changed (${plural(u, 'check', 'checks')})` }
+    { group: 'unchanged', count: u, text: !u ? 'no checks on existing behavior' : p.unchanged.broken ? `${p.unchanged.broken} of ${u} existing ${u === 1 ? 'check' : 'checks'} broken` : `nothing else changed (${plural(u, 'check', 'checks')})` }
   ]
 }
 
@@ -733,7 +733,7 @@ export const RESULT_WORD: Record<ObsResult, string> = {
 }
 
 /** The group an item is in, as the pane's heading says it. */
-export const GROUP_LABEL = { working: 'Seen working', broken: "Doesn't work", unseen: 'Never seen running', unchanged: 'Existing behaviour, unchanged', gone: 'No longer in this change' } as const
+export const GROUP_LABEL = { working: 'Seen working', broken: "Doesn't work", unseen: 'Never seen running', unchanged: 'Existing behavior, unchanged', gone: 'No longer in this change' } as const
 
 /** Why a line was never seen running, in a sentence, under its tag. */
 export const UNSEEN_WHY: Record<UnseenWhy, string> = {
@@ -836,7 +836,7 @@ export function itemAsk(p: Page, item: PageItem): { text: string; where: string;
   const about: BehaviourRef | null = id ? { id, kind: ROW_KIND[d?.kind ?? ''] ?? 'criterion', question: 'behaves', statement: displayText(d?.title || title) } : null
   return {
     text: [title, ...itemLines(p, item)].join('\n'),
-    where: `Behaviour · ${itemGroup(item)}`,
+    where: `Behavior · ${itemGroup(item)}`,
     about,
     thread: about ? passageKey(`behaviour ${about.id}`, '') : passageKey(`page ${item.key}`, '')
   }

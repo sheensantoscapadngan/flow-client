@@ -830,7 +830,7 @@ export class ServiceSource implements DataSource {
     drop(r)
     // An engine from before behaviours were linked (or an unknown uid): the line the repository's record gives.
     const found = historyOf(toRepoRecord(await this.record(repo, '')), uid)
-    if (!found) throw new Error('That behaviour is not in the record.')
+    if (!found) throw new Error('That behavior is not in the record.')
     return found
   }
 

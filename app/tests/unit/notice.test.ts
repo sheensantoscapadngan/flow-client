@@ -89,7 +89,7 @@ describe('where a click leads', () => {
     for (const action of ['approve', 'run', 'review', 'finish'] as const)
       expect(placeOfNext({ state: 'needs_you', primary: { kind: 'action', label: 'Go', action }, notes: [] })).toBeNull()
     // Ready, with a line that needs them beside it: there, unless the line's button starts something.
-    const line = { text: '1 behaviour needs you to try it', tab: 'behaviour', needs: true } as const
+    const line = { text: '1 behavior needs you to try it', tab: 'behaviour', needs: true } as const
     expect(placeOfNext({ state: 'ready', primary: { kind: 'action', label: 'Open the pull request', action: 'finish' }, notes: [line] })).toEqual({ note: line })
     expect(placeOfNext({ state: 'ready', primary: null, notes: [{ ...line, act: { kind: 'action', label: 'Check the merge', action: 'merge-check' } }] })).toBeNull()
   })

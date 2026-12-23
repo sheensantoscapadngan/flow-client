@@ -210,6 +210,7 @@ def other_cards(only=()):
 DEMO_CARDS = [
     ("average-empty-lists", "build", "5-needs-you", "Make average handle empty lists", None),
     ("members-csv", "build", "6-ready-to-test", "Export members as CSV", None),
+    ("members-remove", "build", "6-ready-to-test", "Let admins remove a member", None),  # FLOW_APP_DEMO_REMOVE=built
     ("report-timezones", "build", "7-finished", "Show reports in the viewer’s timezone", None),
     ("orders-csv", "build", "6-ready-to-test", "Export orders as CSV", None),  # FLOW_APP_DEMO_CHANGE=1
     ("proof", "build", "7-finished", "Say “Organization name is required” at sign-up", None),  # FLOW_APP_DEMO_PROOF=1

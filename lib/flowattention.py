@@ -877,7 +877,7 @@ def text(record, items=()):
     if att["notes"]:
         lines += ["", "Notes about the work (%d)" % len(att["notes"])] + ["  - %s" % said(i) for i in att["notes"]]
     if att["off_page"]:
-        lines += ["", "Faults the Behaviour page does not show (%d)" % len(att["off_page"])]
+        lines += ["", "Faults the Behavior page does not show (%d)" % len(att["off_page"])]
         # Needs you only while it is unanswered (its key, or that of the item it is under, is in `needs`).
         def of(o):
             lead = o["fault_of"]

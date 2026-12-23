@@ -116,11 +116,11 @@ test('How it’s built: its own tab after Decisions, one line saying what it is,
     // on while Flow works).
     const labels = (await page.locator('[data-testid^="tab-"]').allInnerTexts()).map((l) => l.replace(/\s*\d+$/, ''))
     expect(labels.indexOf('How it’s built')).toBe(labels.indexOf('Decisions') + 1)
-    expect(labels.slice(0, 4)).toEqual(['Chat', 'Behaviour', 'Decisions', 'How it’s built'])
+    expect(labels.slice(0, 4)).toEqual(['Chat', 'Behavior', 'Decisions', 'How it’s built'])
     expect(labels).not.toContain('Evidence')
     await page.getByTestId('tab-built').click()
     const view = page.getByTestId('how-built')
-    await expect(view.getByTestId('how-built-lead')).toHaveText('How the code does it: what it touches underneath, the choices made while building and why, and how the parts fit together. What people see is on Behaviour.')
+    await expect(view.getByTestId('how-built-lead')).toHaveText('How the code does it: what it touches underneath, the choices made while building and why, and how the parts fit together. What people see is on Behavior.')
     // It starts with What it touches: one line, as nothing underneath changes, opening to each area said explicitly.
     await expect(view.locator('section > h3').first()).toHaveText('What it touches')
     const under = view.getByTestId('underneath-fold')

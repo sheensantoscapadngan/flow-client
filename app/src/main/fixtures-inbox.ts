@@ -73,7 +73,7 @@ const PRS: DemoPr[] = [
     checks: 'passing', labels: ['dependencies'], hours: 30,
     body: 'Updates stripe from 13.11.0 to 14.2.0.',
     paths: [['package.json', 1, 1], ['package-lock.json', 13, 13]], checkRuns: [['unit', 'success']], reviewers: [], conversation: 0,
-    glance: ['No behaviour changes: it upgrades the Stripe client to version 14.'], under: { dependencies: ['stripe 13.11.0 → 14.2.0'] } },
+    glance: ['No behavior changes: it upgrades the Stripe client to version 14.'], under: { dependencies: ['stripe 13.11.0 → 14.2.0'] } },
   { repo: 'acme/app', number: 33, title: 'Retry failed exports', author: 'priya', why: 'asked you', files: 3, additions: 41, deletions: 7,
     checks: 'none', labels: [], hours: 52,
     body: 'An export that fails is tried again once before the person is told.',
