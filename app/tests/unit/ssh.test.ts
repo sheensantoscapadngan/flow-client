@@ -94,6 +94,13 @@ async function flowHomeOn(host: string, extra: Partial<ConstructorParameters<typ
 }
 
 const get = async (port: number, path = '/') => (await fetch(`http://127.0.0.1:${port}${path}`)).text()
+const alive = (pid: number) => {
+  try {
+    return process.kill(pid, 0)
+  } catch {
+    return false
+  }
+}
 const masterPid = (host: string) => Number(readFileSync(join(state, `master-${host}`), 'utf8'))
 
 beforeAll(() => {
@@ -174,27 +181,41 @@ describe('the SSH connection', () => {
     expect(waiting).toHaveLength(0)
   })
 
-  it('after a sleep, wake() drops a connection that no longer answers and makes it again now', async () => {
+  it('after a sleep, wake() ends a connection that no longer answers and makes it again now', async () => {
     const { m, cards, remote, local } = await flowHomeOn('box')
-    const moved: { local: number; was: number }[] = []
-    m.on('forward', (f) => moved.push(f))
-    // A master frozen as if the laptop slept: it still exists and holds its forward's port, but answers nothing.
+    // A master frozen as if the laptop slept: it still exists and holds its forward's port, but answers nothing, not
+    // even being told to end.
     const frozen = masterPid('box')
     process.kill(frozen, 'SIGSTOP')
     try {
       await m.wake()
-      await until(() => m.status('box')?.state === 'up' && masterPid('box') !== frozen, 15000)
-      // The old port is still held by the frozen one: the forward moved, and said so.
-      await until(() => moved.length > 0, 10000)
-      const now = m.localPort('box', remote)!
-      expect(now).not.toBe(local)
-      expect(moved[0]).toMatchObject({ host: 'box', remotePort: remote, local: now, was: local })
-      // Its flow home is asked there now, not at the old port, which takes a connection and never answers.
+      await until(() => m.status('box')?.state === 'up', 15000)
+      expect(alive(frozen)).toBe(false)
+      expect(masterPid('box')).not.toBe(frozen)
+      expect(m.localPort('box', remote)).toBe(local)
       expect(await cards()).toEqual(['export-csv'])
     } finally {
-      process.kill(frozen, 'SIGKILL')
+      if (alive(frozen)) process.kill(frozen, 'SIGKILL')
     }
   }, 30000)
+
+  it('a forward whose local port something else took meanwhile moves, and says so', async () => {
+    const { m, cards, remote, local } = await flowHomeOn('box')
+    const moved: { local: number; was: number }[] = []
+    m.on('forward', (f) => moved.push(f))
+    writeFileSync(join(state, 'down-box'), '')
+    await until(() => m.status('box')?.state === 'down')
+    const other = createServer((_, res) => res.end('something else'))
+    servers.push(other)
+    await new Promise<void>((ok) => other.listen(local, '127.0.0.1', ok))
+    unlinkSync(join(state, 'down-box'))
+    await until(() => moved.length > 0)
+    const now = m.localPort('box', remote)!
+    expect(now).not.toBe(local)
+    expect(moved).toEqual([{ host: 'box', remotePort: remote, local: now, was: local }])
+    // Its flow home is asked there now, not at the old port.
+    expect(await cards()).toEqual(['export-csv'])
+  })
 
   it('reads the flow home from `flow machine home <host> --json` and forwards it', async () => {
     const token = 'tok-123'
@@ -345,6 +366,34 @@ describe('a forward lost while its connection stays up', () => {
     await until(async () => (await cards().catch(() => [])).length === 1, 15000)
     expect(masterPid('gonebox')).not.toBe(master)
   }, 30000)
+
+  it('a connection made again waits for the old one to be gone, which takes the control socket with it', async () => {
+    const m = manager()
+    const app = await serve()
+    await m.forward('slowbox', app)
+    const old = masterPid('slowbox')
+    writeFileSync(join(state, 'slow-slowbox'), '1')
+    unlinkSync(join(dir, 'cm', 'slowbox'))
+    await m.wake()
+    expect(await get(await m.forward('slowbox', app))).toContain('"path":"/"')
+    unlinkSync(join(state, 'slow-slowbox'))
+    await until(() => !alive(old))
+    expect(masterPid('slowbox')).not.toBe(old)
+    expect((await m.run('slowbox', 'echo still here')).stdout).toBe('still here\n')
+  }, 15000)
+
+  it('whoever waits for a connection gets the one that replaces it, or hears that it was closed', async () => {
+    const m = manager()
+    const asked = (host: string) => m.run(host, 'echo hi').then((r) => r.stdout, (e: Error) => e.message)
+    const connecting = (host: string) => readFileSync(join(state, 'calls.log'), 'utf8').split('\n').some((l) => l.startsWith('-N ') && l.endsWith(` ${host}`))
+    const woken = asked('wokenbox')
+    const closed = asked('closedbox')
+    await until(() => connecting('wokenbox') && connecting('closedbox'))
+    m.close('closedbox')
+    await m.wake()
+    expect(await woken).toBe('hi\n')
+    expect(await closed).toContain('closedbox')
+  }, 15000)
 
   it('unforward takes one away for good: a wake does not put it back', async () => {
     const m = manager()

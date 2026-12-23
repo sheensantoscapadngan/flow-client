@@ -18,6 +18,8 @@ $FAKE_SSH_DIR (when set) holds:
   master-<host>   the pid of the host's master while it runs
   deaf-<host>     written by a test: the master stops listening on every forward it has, still lists them (so placing
                   one again says yes and does nothing, as OpenSSH's), keeps its connection, and removes the file
+  slow-<host>     written by a test: a master told to end takes this many seconds over it, then removes its control
+                  socket's path, whoever's socket is there by then (as OpenSSH does)
   env-<host>      KEY=VALUE lines: the machine's own environment (its HOME, a PATH of stand-ins), which a command
                   there runs in instead of this one's, from its HOME, as sshd would
   password-<host> the machine takes this password, or a key (-i K) whose K.pub is in its HOME's
@@ -302,6 +304,11 @@ def master(host, path, forwards):
         for f in active.values():
             f.close()
         srv.close()
+        try:
+            with open(os.path.join(STATE, "slow-" + host)) as f:
+                time.sleep(float(f.read()))
+        except OSError:
+            pass
         try:
             os.unlink(path)
         except OSError:

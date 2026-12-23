@@ -11354,6 +11354,11 @@ def tickets_test():
                 check(code == 200 and snap["ticket"]["title"] == "Fix the login" and snap["task"]["title"] == "Fix the login"
                       and os.path.exists(os.path.join(e.work, task, "ticket.md")) and "one minute" in turn,
                       "its title is the ticket's, and its first planning turn reads ticket.md")
+                # The status answers at once; the ticket is read behind it, and the status after carries it.
+                until = time.time() + 20
+                while not snap["ticket"]["details"] and time.time() < until:
+                    time.sleep(0.2)
+                    snap = api_call(base, token, "/api/tasks/%s" % task)[1]
                 details = snap["ticket"]["details"] or {}
                 check(details.get("key") == "ENG-123" and "one minute" in details["body"]
                       and details["assignee"] == "Ada Lovelace" and "priority" in details and "state_color" in details

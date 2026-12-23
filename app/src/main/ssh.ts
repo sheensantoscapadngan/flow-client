@@ -212,6 +212,20 @@ export function runProcess(cmd: string, args: string[], env: NodeJS.ProcessEnv, 
   })
 }
 
+/** Ends `p`, an ssh; resolves once it has exited. One that won't end within 2 s is killed: left to exit later, it would
+ * take the control socket of the connection that replaced it. */
+function ended(p: ChildProcess): Promise<void> {
+  if (p.pid === undefined || p.exitCode !== null || p.signalCode !== null) return Promise.resolve()
+  return new Promise((ok) => {
+    const t = setTimeout(() => p.kill('SIGKILL'), 2000)
+    p.once('exit', () => {
+      clearTimeout(t)
+      ok()
+    })
+    p.kill('SIGTERM')
+  })
+}
+
 /** One machine: its connection, its forwards, its flow home. */
 class Machine {
   status: MachineStatus
@@ -224,6 +238,10 @@ class Machine {
   /** The machine's time zone, asked once per connection (machinetime.ts). */
   private zone: Promise<MachineZone | null> | null = null
   private closed = false
+  /** Counts the starts: one that waited while another began leaves the connecting to it. */
+  private starts = 0
+  /** Resolves once the connection dropped last has exited. */
+  private leaving: Promise<void> = Promise.resolve()
   private stderr = ''
 
   constructor(readonly host: string, private mgr: SshManager) {
@@ -258,9 +276,16 @@ class Machine {
     if (this.retry) this.mgr.timer.clear(this.retry)
     this.retry = null
     this.set({ state: 'connecting', retryAt: null })
-    // A connection to this host closed a moment ago may still be exiting: joining it would end with it.
-    await this.mgr.exited(this.host)
+    const turn = ++this.starts
+    // A connection to this host dropped or closed a moment ago may still be exiting: joining it would end with it, and
+    // as it exits it removes the control socket, which by then would be this one's.
+    await Promise.all([this.leaving, this.mgr.exited(this.host)])
     const env = await this.mgr.environment()
+    // Closed, or begun again, meanwhile: only the last start makes a connection.
+    if (this.closed || this.starts !== turn) {
+      if (!this.closed && this.ready) return this.ready
+      throw unreachable(this.host, 'The connection closed.')
+    }
     this.stderr = ''
     const args = [
       '-N', ...this.base(),
@@ -339,18 +364,21 @@ class Machine {
   private remake() {
     if (this.closed) return
     const p = this.master
+    // Whoever waits for the one being dropped gets the new one.
+    const waiting = this.settle
+    this.settle = null
     if (p) {
       this.master = null
       this.ready = null
       this.zone = null
-      p.kill('SIGTERM')
+      this.leaving = ended(p)
       this.forwardsGone()
     }
     if (this.retry) this.mgr.timer.clear(this.retry)
     this.retry = null
     this.status = { ...this.status, attempt: 0 }
     this.ready = this.start()
-    this.ready.catch(() => {})
+    this.ready.then(waiting?.ok, waiting?.fail ?? (() => {}))
   }
 
   /** The connection went, and every forward with it; one being put in place was for that connection. */
@@ -503,16 +531,9 @@ class Machine {
     const p = this.master
     this.master = null
     this.ready = null
-    const gone = p && p.exitCode === null && p.signalCode === null
-      ? new Promise<void>((ok) => {
-          const t = setTimeout(ok, 5000)
-          p.once('exit', () => {
-            clearTimeout(t)
-            ok()
-          })
-        })
-      : Promise.resolve()
-    p?.kill('SIGTERM')
+    const gone = Promise.all([this.leaving, p && ended(p)]).then(() => {})
+    this.settle?.fail(unreachable(this.host, 'The connection closed.'))
+    this.settle = null
     this.set({ state: 'closed', retryAt: null })
     return gone
   }

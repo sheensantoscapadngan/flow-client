@@ -1376,14 +1376,9 @@ class Api:
         `flow repo-chat <id> --ready`) while the person writes their message; answers the chat at once."""
         repos = chat.get("repos") or []
         if any(x.get("branch") or x.get("pr") or not x.get("repo") for x in repos):
-            log = self.app_log(self.repo_chat_dir(chat["id"]), "chat-ready")
-            log.parent.mkdir(parents=True, exist_ok=True)
             try:
-                with open(str(log), "w") as err:
-                    proc = subprocess.Popen(self.flow_cmd + ["repo-chat", chat["id"], "--ready"], env=self.command_env(),
-                                            cwd=str(self.repo_chat_cwd()), stdin=subprocess.DEVNULL, stdout=err,
-                                            stderr=err, start_new_session=True)
-                threading.Thread(target=proc.wait, daemon=True).start()
+                self.start_command("chat-ready", ["repo-chat", chat["id"], "--ready"], self.repo_chat_cwd(), "prepare",
+                                   log=self.app_log(self.repo_chat_dir(chat["id"]), "chat-ready"))
             except OSError as e:  # only ever a head start: the turn gets the code itself
                 print("flow home: the chat's code was not got ready: %s" % e, file=sys.stderr, flush=True)
         return chat
