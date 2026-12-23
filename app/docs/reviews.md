@@ -1,8 +1,8 @@
 # How Flow reviews and tests a change
 
 What happens between "build this" and "ready to try": which reviews run, how a finding is checked before you see it,
-how fixes are made and reviewed, and how the change is tested. It is the same in the app and in a
-[terminal](command-line.md). You need none of it to use Flow; read it to know why Flow says what it says.
+how fixes are made and reviewed, and how the change is tested. For people who work on Flow: what someone who uses it
+needs is in [How Flow works](../../docs/how-it-works.md).
 
 - [The reviews](#the-reviews)
 - [Checking the findings](#checking-the-findings)

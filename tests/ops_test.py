@@ -100,7 +100,7 @@ def doctor_test():
     flowops.check_private_folder(r, ctx(cfg))
     text = "\n".join("%s %s" % x for x in levels(r))
     check("warn config.json has keys flow does not use: exlcude" in text, "a misspelled setting is reported by name")
-    doc = (Path(flowops.__file__).resolve().parent.parent / "STACK.md").read_text()
+    doc = (Path(flowops.__file__).resolve().parent.parent / "shared" / "STACK.md").read_text()
     table = doc.split("## stack.json", 1)[1].strip().split("\n\n", 1)[0]
     documented = {k for row in re.findall(r"(?m)^\| (`[^|]+)\|", table) for k in re.findall(r"`([a-z_]+)`", row)}
     check(documented and documented <= flowops.KNOWN_STACK_KEYS,

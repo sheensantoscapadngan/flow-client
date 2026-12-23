@@ -190,8 +190,7 @@ def walkthrough_skill_test():
             shutil.copytree(d, root / "skills" / d.name)
         else:
             os.symlink(d, root / "skills" / d.name)
-    for name in ("lib", "shared", "hooks", "browser", "scripts", "examples", "config.defaults.json",
-                 "config.example.json", "REFERENCE.md", "STACK.md"):
+    for name in ("lib", "shared", "hooks", "browser", "scripts", "config.defaults.json", "config.example.json"):
         if (src / name).exists():
             os.symlink(src / name, root / name)
     skill = root / "skills" / "walkthrough-doc" / "SKILL.md"
