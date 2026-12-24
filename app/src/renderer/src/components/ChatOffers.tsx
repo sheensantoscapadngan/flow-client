@@ -1,4 +1,4 @@
-// What a chat on the person's own change puts in front of them (design.md section 53): under its last reply, the change it
+// What a chat on the person's own change puts in front of them (design.md section 52): under its last reply, the change it
 // worked out (Make this change), and each step of Flow's own it was asked for as that step's real button; over its box, the
 // edits it keeps until the code is free, with Cancel. The rules are in shared/chatsteps.ts.
 import { Clock } from 'lucide-react'

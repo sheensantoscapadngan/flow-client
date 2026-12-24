@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """PreToolUse guard for the agents Flow starts.
 
-Two rules (app/docs/design.md section 53):
+Two rules (app/docs/design.md section 52):
 
   Flow's records change only through Flow. For every agent: the files Flow keeps of a card (its state, decisions,
   findings, plan, conversations), other cards' folders and Flow's own settings are never edited directly, by a file

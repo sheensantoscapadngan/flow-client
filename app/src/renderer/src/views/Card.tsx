@@ -678,7 +678,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     </>
   )
   const finishedLine = ended ? 'This change is finished.' : undefined
-  // Under a chat's last reply (design.md section 53): the change it worked out, and Flow's own steps it was asked for.
+  // Under a chat's last reply (design.md section 52): the change it worked out, and Flow's own steps it was asked for.
   const offers = (session: string) => ended ? undefined : (
     <ChatOffers task={name} s={s} session={session} base={baseName(base)} waiting={updateWaiting(base)} onChanged={refresh}
       onStep={(step) => (step === 'questions' ? pick('decisions') : void act(step))} />

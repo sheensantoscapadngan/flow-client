@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Tests what a chat on the person's own change hands Flow through its tools (app/docs/design.md section 53):
+"""Tests what a chat on the person's own change hands Flow through its tools (app/docs/design.md section 52):
 python3 tests/chat_tools_test.py [unit|cli|kept]
 
 The unit part calls the tools (lib/flowdecidemcp.py, noun "chat") as an agent would; the cli part runs chat turns with

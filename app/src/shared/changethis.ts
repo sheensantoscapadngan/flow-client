@@ -94,7 +94,7 @@ export function offerOf(p: { change: ProposedChange; last: boolean } | null, all
 export const threadKey = (q: { text: string; where: string; about?: BehaviourRef | null; thread?: string | null }): string =>
   q.thread ?? (q.about ? passageKey(`behaviour ${q.about.id}`, '') : passageKey(q.where, q.text))
 
-/** The session a change's conversation is (`key`): an item's own thread, or a chat on the change (design.md section 53),
+/** The session a change's conversation is (`key`): an item's own thread, or a chat on the change (design.md section 52),
  * whose key is the session itself. */
 export const changeSession = (key: string): string => (key === 'discuss' || key === PLAN_CHAT || isChatSession(key) ? key : `thread:${key}`)
 

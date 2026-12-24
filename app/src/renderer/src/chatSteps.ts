@@ -1,4 +1,4 @@
-// The steps of Flow's own a chat's last reply offers (shared/chatsteps.ts, design.md section 53), without the ones the
+// The steps of Flow's own a chat's last reply offers (shared/chatsteps.ts, design.md section 52), without the ones the
 // person answered already: one clicked or put away is not offered again, also after a restart.
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { offeredSteps, type OfferedStep } from '../../shared/chatsteps'

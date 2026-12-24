@@ -1,4 +1,4 @@
-// Flow's own ways, reached from a chat on the person's change (design.md section 53; shared/chatsteps.ts,
+// Flow's own ways, reached from a chat on the person's change (design.md section 52; shared/chatsteps.ts,
 // fixtures-chatsteps.ts), on demo data. Asked to push, open the pull request, test or approve the plan, the reply has that
 // step's own button under it, once, until something else is said or it is clicked. A change worked out in a chat is offered
 // there. A finding decided in a chat is decided on its row. An edit asked for while Flow works on the code waits over that

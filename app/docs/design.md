@@ -4548,7 +4548,7 @@ findings it names, as the stops do, so a command run later never asks again abou
 What keeps it from racing the code: it takes the code for reading (section 43), so it waits for whatever changes
 the code (a round of fixes, the build, a chat turn) once before it writes the PR text and again right before it
 commits, saying so once, and runs beside the reviews and tests; while it holds the code, a chat's or the main
-discussion's turn leaves the code alone, as while the build runs (section 53); and from the moment it is chosen nothing writes the build again by itself (the simplicity check's retry and a
+discussion's turn leaves the code alone, as while the build runs (section 52); and from the moment it is chosen nothing writes the build again by itself (the simplicity check's retry and a
 run whose build is not current stop with a quiet line, `build_after_pr`; `flow run --restart` is refused). It is not
 offered while `flow finish` runs, which opens the PR itself; asked for then, it says so and leaves it to the finish.
 `flow pr` and Open the PR now share `conversation:pr`, so one waits for the other. Whether the PR is open is read from the PR, never from how far the command got: `flow pr` keeps the stage the
@@ -6128,7 +6128,7 @@ A machine's own page keeps an *AI tools* section: its tools' state, a line for e
 Settings. Provider and model names appear on these sections only; everywhere else stays provider-neutral.
 
 **What the other tools can't do yet.** Codex: no Flow guard hook (it has hooks, but runs one only once the person has
-approved it in Codex itself). Its own sandbox keeps Flow's records out of its reach (section 53; network on), and nothing
+approved it in Codex itself). Its own sandbox keeps Flow's records out of its reach (section 52; network on), and nothing
 but its instructions keeps it from pushing, posting or switching the branch. No Terminal session Flow can come back to,
 no Claude in Chrome. Antigravity: no fork, no Claude in Chrome, no Terminal session. Gemini: no guard and no sandbox
 (edits run with `--approval-mode yolo`), so Flow's records are kept from it by its instructions alone; no fork (a fork continues the
@@ -6655,7 +6655,7 @@ What one may do follows where the card is, worked out on each turn (`chat_powers
 - **Busy, on a build card**: while other work holds the code (the build's implementing or fixing steps, the main
   discussion, another chat's editing turn, a check of fixes, Open the PR now; section 43), a chat that could edit
   answers at once and leaves the code alone; the rest of what it does goes on, and an edit asked for is kept and made by
-  itself once the code is free (section 53). It is told something else is changing the code (the build named first) and
+  itself once the code is free (section 52). It is told something else is changing the code (the build named first) and
   that the code and findings may still change, starts no confirmation of the findings, leaves `findings.md` to the
   command holding the card (`chat_findings`), and begins no check of edits. The first turn after that work ends may edit
   again (the chat is told it moved on, with the discussion's opening).
@@ -8710,7 +8710,7 @@ change before the fixes, none, no service, one not checked, one that fails, slow
 `app/tests/unit/early.test.ts`, `app/tests/unit/notices.test.ts`, `app/tests/e2e/first-tests.spec.mts`. Screenshots:
 `docs/ux/first-tests-{running,done,none}-{light,dark}.png`.
 
-## 53. What a chat may do, and Flow's records
+## 52. What a chat may do, and Flow's records
 
 A chat on your own change is you at work, so it does what you ask: commit, stash, edit another repository, use Docker,
 `gh` or `ssh`. The one thing kept from every agent, that chat included, is what Flow knows about a change. That moves

@@ -1,4 +1,4 @@
-// Flow's own ways reached from a chat (design.md section 53; src/shared/chatsteps.ts): the steps a reply offers and until
+// Flow's own ways reached from a chat (design.md section 52; src/shared/chatsteps.ts): the steps a reply offers and until
 // when, the button each is on the card as it is now, and the edits a chat keeps until the code is free.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'

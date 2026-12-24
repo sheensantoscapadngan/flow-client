@@ -1,4 +1,4 @@
-// Flow's own ways, reached from a chat on the person's own change (design.md section 53). The chat's agent never pushes,
+// Flow's own ways, reached from a chat on the person's own change (design.md section 52). The chat's agent never pushes,
 // opens the pull request, updates the branch, approves the plan or checks edits itself: asked for one of these, it offers
 // that step (lib/flowdecidemcp.py offer_step) and the reply's `step_offered` line puts the step's own button under it.
 // An edit asked for while Flow works on the code is kept as one request on the card (`chat.edit`), which its chat shows

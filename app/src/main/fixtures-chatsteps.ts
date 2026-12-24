@@ -1,4 +1,4 @@
-// What a chat on the demo's build cards reaches of Flow's own (design.md section 53), as its agent's tools give it
+// What a chat on the demo's build cards reaches of Flow's own (design.md section 52), as its agent's tools give it
 // (lib/flowdecidemcp.py): asked to push, open the pull request, update from the base, test or approve the plan, it offers
 // that step's button; told what to decide on a finding, it is recorded; "From now on, …" is a change to what it does,
 // proposed; and an edit asked for while Flow works on the code is kept (fixtures-busy.ts). All of it invented demo data.
