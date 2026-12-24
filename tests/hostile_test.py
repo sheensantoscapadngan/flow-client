@@ -496,6 +496,15 @@ def decide_call(m, s):
     return out
 
 
+def handled_turns(m, s):
+    """What a chat's tools did in its newest turn, from a transcript that holds the text raw and as an event's words."""
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "conversations"))
+        with open(os.path.join(d, "conversations", "c1.jsonl"), "w", errors="replace") as f:
+            f.write(s + "\n" + json.dumps({"type": "flow", "event": "step_offered", "step": s}) + "\n")
+        return m.handled(d, "c1")
+
+
 def chat_call(m, s):
     """A chat's tool calls (lib/flowdecidemcp.py chat_tools): every argument the agent's, against titles from the card."""
     spec = {"noun": "chat", "key": "discuss", "held": True, "steps": {"push": s}, "items": [
@@ -730,6 +739,7 @@ READERS = {
                                               [{"key": "b1", "kind": "behaviour", "was": s, "now": s}]),
     "flowexplain.clean_title": lambda m, s: m.clean_title(s, "T1"),
     "flowdraft.turns": transcript,
+    "flowdraft.handled": lambda m, s: handled_turns(m, s),
     "flowdraft._norm": lambda m, s: m._norm(s),
     "flowdraft._quoted": lambda m, s: m._quoted({"turns": [{"turn": 1, "person": s, "claude": s}]}, s[:200], 1),
     "flowdraft.plain_mentions": lambda m, s: m.plain_mentions(s, {"turns": [{"turn": 1, "person": s, "claude": s}]}),
