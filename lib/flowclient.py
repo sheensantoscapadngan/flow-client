@@ -79,6 +79,22 @@ class Client:
                                               "there, so look before asking again"})
             return None
 
+    def ask(self, card, kind, args, timeout=CALL_TIMEOUT_S):
+        """Asks the card's owner for work the person asked for in a conversation (bin/flow edits_kept): it is kept on the
+        card and starts once what it needs is free. Unlike `call`, also from a turn the service itself started: this is a
+        new request, not the one the turn carries out. Its answer, or None when the service could not be reached."""
+        try:
+            return self._request("POST", "/api/tasks/%s/intents" % card, {"kind": kind, "args": args, "from": "app"},
+                                 timeout=timeout)
+        except urllib.error.HTTPError as e:
+            try:
+                answer = json.loads(e.read().decode() or "{}")
+            except (OSError, ValueError):
+                answer = {}
+            raise Refused(e.code, answer if isinstance(answer, dict) else {})
+        except (OSError, ValueError, urllib.error.URLError):
+            return None
+
     def report(self, card, line):
         """Tells the owner what a command does now, without waiting."""
         self.lines.put((card, line))

@@ -97,6 +97,27 @@ def turns(task_dir, name):
     return out
 
 
+# What a chat's own tools did in a turn (bin/flow chat_said, chat_offers), as its transcript says it, and what the pass
+# then no longer proposes from it: the person has it under the reply already.
+HANDLED = {"recorded": ("decision",), "change_proposed": ("decision", "plan_change")}
+
+
+def handled(task_dir, name):
+    """The kinds the newest turn of a transcript settled through the chat's tools, so they are never offered twice."""
+    out = set()
+    if not name or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+        return out
+    for line in _lines(Path(task_dir) / "conversations" / ("%s.jsonl" % name)):
+        if line.get("type") != "flow":
+            continue
+        if line.get("event") == "turn_start":
+            out = set()
+        elif line.get("event") == "step_offered" and line.get("step") == "update_base":
+            out.add("update_base")
+        out.update(HANDLED.get(line.get("event"), ()))
+    return out
+
+
 def _clean(text, limit=400):
     return " ".join(str(text or "").split())[:limit]
 
@@ -140,7 +161,10 @@ def draft_input(task_dir, state, record, session, hint=None, proposal=None, said
     given = {
         "card": dict({"kind": kind, "title": (state or {}).get("title") or (state or {}).get("ticket") or ""},
                      **({"built": True} if built and kind != "review" else {})),
-        "kinds": ["decision", "finding", "evidence"] if kind == "review" else build_kinds(state, session, approved),
+        # Not what the chat's tools did in the newest turn; what the person typed or asked to change is theirs to record.
+        "kinds": ["decision", "finding", "evidence"] if kind == "review" else [
+            k for k in build_kinds(state, session, approved)
+            if said or hint or k not in handled(task_dir, name)],
         "pr": pr if kind != "review" else None,
         "conversation": name, "turns": said_turns[-TURNS:],
         "said": said.strip() if said else None,

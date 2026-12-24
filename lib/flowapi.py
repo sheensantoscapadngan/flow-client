@@ -134,6 +134,8 @@ def session_locks(kind):
 DECISIONS = ("fix", "drop", "note", "defer", "comment", "ask", "undecided")
 # What "Fix it" says to the discussion; the discussion's prompt already lists the fixes decided and not made.
 FIX_MESSAGE = "Make the fixes I decided now, then tell me in a few lines what you changed."
+# How the edits kept for when the code is free are asked for in their chat (Api.kept_edits); the app shows the turn as this.
+WAITED_MESSAGE = "The code is free now, so make what I asked for:"
 WAITING_MAX_AGE = 120
 # How long when a card's code last changed is kept, beside its stages (Api.doc_later).
 DOC_LAST_MAX_AGE = 15
@@ -1180,6 +1182,8 @@ class Api:
         cid = rest[0]
         if cid in flowchats.conversations(kind) and method == "POST" and rest[1:] in (["close"], ["reopen"]):
             return 200, self.flow_out(["chat", cid, "--json", "--" + rest[1]], self.worktree(d), name)
+        if rest[1:] == ["edits"] and method == "POST":
+            return 200, self.kept_edits(name, cid, body)
         chat = self.card_chat(d, cid)
         if len(rest) == 1 and method == "GET":
             return 200, {"chat": flowchats.card_public(d, chat), "lines": flowchats.lines(d, chat.get("session_id"))}
@@ -1212,6 +1216,19 @@ class Api:
         msg = self.message_file((body or {}).get("message"), allow_empty=bool(attached))
         rest = ["--message-file", msg] + (["--new"] if (body or {}).get("new") else []) + attached + pane
         return 200, self.turn_stream(name, ["chat", cid, "--turn"], rest, wt, self.app_log(d, "chat-turn"), [msg])
+
+    def kept_edits(self, name, cid, body):
+        """The edits asked for in a chat while Flow was working on the code, made there now that it is free (the request
+        chat.edit, lib/flowintent.py): one turn of that chat, which waits for the code should something take it first."""
+        edits = [e.strip() for e in (body or {}).get("edits") or [] if isinstance(e, str) and e.strip()]
+        if not edits:
+            raise ApiError(400, "edits is a list of what to change")
+        d = self.task_dir(name)
+        base = ["discuss", "--turn"] if cid == "discuss" else ["chat", self.card_chat(d, cid)["id"], "--turn"]
+        msg = self.message_file("%s %s" % (WAITED_MESSAGE, edits[0]) if len(edits) == 1 else
+                                "\n".join([WAITED_MESSAGE] + ["- " + e for e in edits]))
+        return self.turn_stream(name, base, ["--waited", "--message-file", msg], self.worktree(d),
+                                self.app_log(d, "%s-turn" % base[0]), [msg])
 
     def chat_browser_up(self, d, body, session=None):
         """Before a turn of a card's chat: Flow's browser opened for a turn that needs it, while the card's app runs and

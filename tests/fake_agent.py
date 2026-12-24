@@ -985,6 +985,26 @@ def fake_turn():
         # propose_change tool (bin/flow thread_tool). What the tool said is kept, a refusal included.
         said = mcp_call(args[args.index("--mcp-config") + 1], "decide", "propose_change", json.loads(proposed))
         open(os.path.join(C, "thread-propose-said"), "a").write(said + "\n")
+    # A chat on the change calls the tools Flow gave it (bin/flow chat_asking), as a real agent would: FAKE_CHAT_CALLS is
+    # [[tool, arguments], ...], or chat-calls.json in the counter dir for the next turn only. What each said is kept.
+    called = os.environ.get("FAKE_CHAT_CALLS")
+    if kind in ("chat", "discuss", "plan") and os.path.exists(os.path.join(C, "chat-calls.json")):
+        called = open(os.path.join(C, "chat-calls.json")).read()
+        os.unlink(os.path.join(C, "chat-calls.json"))
+    if kind in ("chat", "discuss", "plan") and called:
+        given = [args[i + 1] for i, a in enumerate(args) if a == "--mcp-config" and '"decide"' in args[i + 1]]
+        for tool, arguments in json.loads(called) if given else []:
+            open(os.path.join(C, "chat-said"), "a").write(
+                json.dumps([tool, mcp_call(given[0], "decide", tool, arguments)]) + "\n")
+    # FAKE_CHAT_POINT: the turn writes this point into its notes, as an agent that decides by writing would.
+    point = os.environ.get("FAKE_CHAT_POINT")
+    notes_at = re.search(r"The notes file for this reply is (\S+?\.md) ", prompt)
+    if kind in ("chat", "discuss") and point and notes_at:
+        text = open(notes_at.group(1)).read() if os.path.exists(notes_at.group(1)) else ""
+        found = re.search(r"```json\n(.*?)\n```", text, re.S)
+        notes = json.loads(found.group(1)) if found else {"discuss": "notes", "points": []}
+        notes["points"].append(json.loads(point))
+        open(notes_at.group(1), "w").write("# Notes\n\n```json\n%s\n```\n" % json.dumps(notes))
     # A blocked test's own chat (Let Flow set it up): a turn writes Flow's plan; the go ahead "sets it up" (a marker in
     # its folder) and says how it went (FAKE_SETUP=fail: not ready; =edit: it edits the change's code too), and may
     # propose keeping it for the repository (FAKE_SETUP_REMEMBER=1). FAKE_PLAN: fields of the plan to say instead (JSON,
@@ -1015,9 +1035,10 @@ def fake_turn():
                    "remember": "Run payments-worker in every slot" if os.environ.get("FAKE_SETUP_REMEMBER") else None},
                   open(setup_at.group(1), "w"))
         reply += " Set up payments-worker."
-    if kind in ("chat", "repochat"):
+    if kind in ("chat", "repochat", "discuss", "other"):
         open(os.path.join(C, "%s-turn-cwd" % kind), "w").write(json.dumps(
-            dict({k: os.environ.get(k) for k in ("FLOW_WORKTREE", "FLOW_TASK_DIR", "FLOW_EDIT_ONLY")}, cwd=os.getcwd())))
+            dict({k: os.environ.get(k) for k in ("FLOW_WORKTREE", "FLOW_TASK_DIR", "FLOW_EDIT_ONLY",
+                                                     "FLOW_CHAT", "FLOW_CODE_HELD", "FLOW_PLAN_TURN")}, cwd=os.getcwd())))
     if kind == "chat" and (os.environ.get("FAKE_CHAT_EDIT") or os.path.exists(os.path.join(C, "chat-edit"))):
         # A chat on the change that edits (after approval): its change, and its point in the discussion's notes.
         open("calc.js", "a").write("chat edit %d\n" % n)

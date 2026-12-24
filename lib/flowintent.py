@@ -176,6 +176,18 @@ def _merge_replies(saved, new):
     return out
 
 
+def _check_edits(args):
+    edits = args.get("edits")
+    if not isinstance(edits, list) or not edits or len(edits) > MAX_SAVED or \
+            not all(isinstance(e, str) and e.strip() for e in edits):
+        raise ValueError("edits is a list of what to change, each as text")
+
+
+def _merge_edits(saved, new):
+    """Edits asked for in one chat while the code is taken wait as one request, made in one turn."""
+    return dict(saved, edits=list(dict.fromkeys(saved["edits"] + new["edits"])))
+
+
 def _not_waiting(api, name, args):
     """A step the person was asked for that no longer waits on them (a pass since ran it, or it was marked)."""
     try:
@@ -388,6 +400,12 @@ kind("chat.send", ("POST", "/api/tasks/{card}/sessions/{session}/turn"), path_ar
 kind("chat.card_send", ("POST", "/api/tasks/{card}/chats/{chat}/turn"), path_args=("chat",),
      wants=lambda a: dict({"conversation:chat-" + str(a.get("chat")): "turn"},
                           **({"code": "write"} if a.get("edit") else {})))
+# An edit the person asked a chat for while Flow was working on the code (bin/flow edits_kept): made in that chat once the
+# code is free. `chat`: discuss, the main one, or a side chat's id.
+kind("chat.edit", ("POST", "/api/tasks/{card}/chats/{chat}/edits"), path_args=("chat",),
+     wants=lambda a: {"conversation:" + ("" if a.get("chat") == "discuss" else "chat-") + str(a.get("chat")): "turn",
+                      "code": "write"},
+     target=lambda a: "edits:" + str(a.get("chat")), merge=_merge_edits, check=_check_edits)
 kind("chat.card_done", ("POST", "/api/tasks/{card}/chats/{chat}/done"), path_args=("chat",),
      wants={"code": "read"}, target=lambda a: "check", merge=lambda saved, new: saved)
 kind("case.draft", ("POST", "/api/tasks/{card}/scenarios/draft"), wants={"conversation:case-draft": "turn"}, slow=True)

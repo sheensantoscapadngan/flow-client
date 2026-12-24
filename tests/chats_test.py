@@ -418,10 +418,11 @@ def card_test():
     code, lines = stream(api, "/api/tasks/TEST-80/chats/%s/turn" % out["id"], {"message": "what login can I use?"})
     res = events(lines, "result")[-1] if events(lines, "result") else {}
     busy_prompt = prompts(e, "chat")[-1]["prompt"]
-    check(code == 200 and res.get("can_edit") is False and "--disallowedTools" in open(e.count + "/chat-turn-args").read()
+    check(code == 200 and res.get("can_edit") is False and "--disallowedTools" not in open(e.count + "/chat-turn-args").read()
           and "Something else is changing this code right now" in busy_prompt
-          and "This changes what's built: ..." in busy_prompt,
-          "while something else holds the card's code, a chat still answers, reading only, and says why (flow#5)")
+          and "mcp__decide__edit_later" in busy_prompt and "Never ask them to ask again" in busy_prompt,
+          "while something else holds the card's code, a chat still answers, leaves the code alone, and keeps an edit "
+          "asked for (flow#5)")
     holder.end()
     r = e.run("discuss", "--done")
     done = events(ndjson(r.stdout), "done")
@@ -501,12 +502,13 @@ def build_test():
               "while the build holds the card, a chat answers at once, with no wait for a findings check")
         check(e.n("confirm-findings") == confirmations and open(findings).read() == kept,
               "it starts no confirmation of the findings and leaves findings.md to the build")
-        # A chat that reads only keeps its file tools for its own folder alone (the guard holds them there).
-        check("--disallowedTools NotebookEdit" in open(e.count + "/chat-turn-args").read()
-              and json.load(open(e.count + "/chat-turn-cwd"))["FLOW_EDIT_ONLY"] == os.path.join(task, "chat-files", out["id"])
+        # Everything but the change's code is open to it: the guard keeps it off that (hooks/guard.py held_code).
+        marks = json.load(open(e.count + "/chat-turn-cwd"))
+        check("--disallowedTools" not in open(e.count + "/chat-turn-args").read()
+              and (marks["FLOW_EDIT_ONLY"], marks["FLOW_CHAT"], marks["FLOW_CODE_HELD"]) == (None, "1", "1")
               and "Flow building the change or fixing what its reviews found" in told
               and "discuss-change/SKILL.md" not in told,
-              "it runs without the editing tools, told the build is changing the code")
+              "it is kept off the change's code, told the build is changing it")
         check(open(os.path.join(e.repo, "calc.js")).read() == calc and state().get("fix_check") == owed
               and not os.path.exists(os.path.join(task, ".lock-discuss")),
               "it makes no edits, owes no check, and leaves the discussion free")
@@ -517,10 +519,11 @@ def build_test():
         check(r.returncode == 0 and any(x.get("type") == "assistant" for x in lines) and events(lines, "result")
               and not events(lines, "warning") and e.n("confirm-findings") == confirmations,
               "the main chat answers at once too, starting no confirmation")
-        check("--disallowedTools NotebookEdit" in open(e.count + "/other-turn-args").read()
-              and "Right now that is `flow run`" in main and "discuss-change/SKILL.md" not in main
+        marks = json.load(open(e.count + "/other-turn-cwd"))
+        check("--disallowedTools" not in open(e.count + "/other-turn-args").read()
+              and (marks["FLOW_CHAT"], marks["FLOW_CODE_HELD"]) == ("1", "1") and "Right now that is `flow run`" in main and "discuss-change/SKILL.md" not in main
               and main.rstrip().endswith("Is the empty list case covered?"),
-              "it reads only, told which command holds the card")
+              "it is kept off the code too, told which command holds the card")
         check(open(os.path.join(e.repo, "calc.js")).read() == calc and open(findings).read() == kept
               and state().get("fix_check") == owed, "and it makes no edits and leaves findings.md alone")
     finally:
