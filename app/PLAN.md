@@ -69,7 +69,7 @@ together.
 | Nothing is read with AI on an inbox PR until the person asks (Read what it changes) or starts its review (design.md section 6) | Glance the newest PRs ahead and when a preview opens | Owner's choice (2026-12-14): a PR that is not for them should cost no tokens |
 | Show it working clicked while the card is busy waits its turn in the card's queue and starts once the card is free; a test run on a review does not move it back to Reviewing (design.md section 19) | Disable the button while anything runs | Requested 2026-12-14: nothing should block the person completely, and the page jumped to Behaviour |
 | A read mark keeps what the person saw in words beside its hash, so a changed row says what changed (design.md section 28) | The hash alone ("Changed since you read it" with nothing more) | Requested 2026-12-14: a changed row did not say what had changed |
-| Which AI runs what is chosen per role (Default, Building, Plan review, Code review, Write-ups) on each machine, from one role table in `lib/flowrunners.py`; Claude Code, Codex and Gemini CLI are adapters behind one runner interface (design.md section 33) | One model setting per stage, or Claude only | Owner's choice (2026-12-14): people use different tools and models; unset is today's behaviour exactly, a step a tool can't do runs on another with a note, and setup asks which tools a person uses before installing any |
+| Which AI runs what is chosen per role (Default, Building, Plan review, Code review, Write-ups) on each machine, from one role table in `lib/flowrunners.py`; Claude Code, Codex, Antigravity and Gemini CLI are adapters behind one runner interface (design.md section 33) | One model setting per stage, or Claude only | Owner's choice (2026-12-14): people use different tools and models; unset is today's behaviour exactly, a step a tool can't do runs on another with a note, and setup asks which tools a person uses before installing any |
 | A review card keeps itself up to date: its stale walkthrough is written again after the settle window, and once the author's push has been quiet that long Flow runs a follow-up round (comments posted) or a fresh review (none), reading GitHub only (design.md section 18) | A Review what changed button the person presses; build cards only | Requested 2026-12-14: open Flow and get to work straight away, with no jobs to trigger by hand; the push's time is its newest commit's date, so an overnight push is reviewed as soon as Flow opens, and one try per push keeps it from looping |
 
 ## Milestone 1: one full vertical slice
@@ -132,8 +132,8 @@ Always the owner's step: pushing, opening PRs, writing to Linear or GitHub, and 
 ## Open questions
 
 - **The other AI tools, live** (design.md section 33): Codex's and Gemini's adapters are checked against stand-ins
-  that speak their documented output, not live runs; the first real Building on Codex or Code review on Gemini should
-  be watched. Neither has Flow's guard hook (Codex has its sandbox; Gemini has neither), and neither holds a Terminal
-  session, so interactive planning stays on the Claude Code adapter.
+  that speak their documented output, and Antigravity's against the real program with a stand-in for Google; the first
+  real build or review on each should be watched. Antigravity runs Flow's guard; Codex has its sandbox instead, and
+  Gemini has neither. None holds a Terminal session, so interactive planning stays on the Claude Code adapter.
 - The structured format for decisions and behaviors that the platform will read later (the decision list in
   `flow status --json` is a first draft of it).

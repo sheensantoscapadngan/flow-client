@@ -7,16 +7,20 @@ adapter (another CLI) must pass; NextRunner at the bottom is the skeleton to sta
 agents_test runs Flow's stages on the Codex and Gemini stand-ins end to end."""
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp(prefix="flow-runners-")
 os.environ["GEMINI_CLI_HOME"] = os.path.join(TMP, "person")
+os.environ["FLOW_CONFIG_DIR"] = os.path.join(TMP, "flow-config")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import flowrunners as fr  # noqa: E402
 
@@ -41,6 +45,7 @@ def pick(settings, label, second=False, here=BOTH, **kw):
 
 
 ALL = ("claude", "codex", "gemini")
+FOUR = ("claude", "codex", "antigravity", "gemini")
 CHECKS = ("plan-review", "gate", "review-bugs", "review-security", "review-impact", "review-robustness",
           "review-conventions", "review-maintainability", "review-usability", "review-integration", "review-writing",
           "review-cross-repo", "review-lane-rate-limits", "confirm-findings", "merge-check", "doc-check-G1",
@@ -436,10 +441,33 @@ GEMINI_SAMPLE = [json.dumps(x) for x in (
     {"type": "result", "status": "success", "stats": {"duration_ms": 5}})]
 
 
+def agy_step(n, state, **kw):
+    return {"event": "step_update", "step_update": dict({"conversation_id": "S1", "step_index": n, "state": state}, **kw)}
+
+
+# As its 1.6.4 prints them. A helper's own steps carry the helper's conversation.
+AGY_SAMPLE = [json.dumps(x) for x in (
+    {"event": "init", "conversation_id": "S1", "init": {"cwd": "/w", "tools": ["run_command"], "permission_mode": "request-review"}},
+    agy_step(0, "DONE", step_type="user_input"),
+    agy_step(1, "DONE", step_type="agent_response", text_delta="Looking first.\n"),
+    agy_step(2, "ACTIVE", step_type="tool", tool_name="run_command", tool_info={
+        "name": "run_command", "parameters": {"CommandLine": "ls"}}),
+    {"event": "step_update", "step_update": {"conversation_id": "H1", "step_index": 1, "state": "DONE",
+                                             "step_type": "agent_response", "text_delta": "a helper's words"}},
+    agy_step(2, "DONE", step_type="tool", tool_name="run_command", tool_info={
+        "name": "run_command", "parameters": {"CommandLine": "ls"},
+        "output": "Command exited with code 0.\n\nCommand output:\na\n"}),
+    agy_step(3, "ACTIVE", step_type="agent_response", text_delta="do"),
+    agy_step(3, "DONE", step_type="agent_response", text_delta="ne"),
+    {"event": "result", "result": {"conversation_id": "S1", "status": "SUCCESS", "response": "Looking first.\ndone",
+                                   "duration_seconds": 0.5}})]
+
+
 def adapters_test():
-    print("== adapters: Claude Code, Codex and Gemini CLI keep the contract")
+    print("== adapters: Claude Code, Codex, Antigravity and Gemini CLI keep the contract")
     RunnerContract(fr.runner("claude"), CLAUDE_SAMPLE).run()
     RunnerContract(fr.runner("codex"), CODEX_SAMPLE, "ERROR: This content was flagged for possible cybersecurity risk").run()
+    RunnerContract(fr.runner("antigravity"), AGY_SAMPLE, "Response was blocked due to SAFETY").run()
     RunnerContract(fr.runner("gemini"), GEMINI_SAMPLE, "Response was blocked due to SAFETY").run()
     claude = fr.runner("claude")
     cmd = claude.command(fr.Run("p", TMP, model="opus", effort="high", mode="result", session="s", guard="/g.json",
@@ -677,8 +705,208 @@ def gemini_test():
           "its tools go by the names Flow knows, an MCP server's in the others' shape (%r)" % p)
 
 
+# Antigravity as Flow's process sees it: writes down what it was given, asks Flow's guard about each tool call in
+# FLOW_TEST_CALLS as its hook, then does as its message says.
+AGY_STAND_IN = '''#!%s
+import json, os, subprocess, sys, time
+a = sys.argv[1:]
+get = lambda f: a[a.index(f) + 1] if f in a else None
+if a[-1:] == ["models"]:
+    print("gemini-9-high\\tGemini 9 (High)\\ngemini-9-low\\tGemini 9 (Low)\\ngemini-9-lab\\tGemini 9 Lab"); sys.exit()
+own = get("--add-dir") or os.getcwd()
+said = json.loads(sys.stdin.readline())["message"]["content"]
+hook = json.load(open(os.path.join(own, ".agents", "hooks.json")))["flow"]["PreToolUse"][0]
+mcp = os.path.join(own, ".agents", "mcp_config.json")
+long = os.path.join(own, "message.md")
+ask = lambda c: json.loads(subprocess.run(["sh", "-c", hook["hooks"][0]["command"]], stdout=subprocess.PIPE, input=json.dumps(
+    {"toolCall": c, "cwd": os.getcwd(), "artifactDirectoryPath": own + "/plans"}).encode()).stdout)
+runs = json.load(open(%r)) if os.path.exists(%r) else []
+runs.append({"cwd": os.getcwd(), "own": own, "args": a, "said": said, "settings": json.loads(get("--settings") or "{}"),
+             "key": os.environ.get("GEMINI_API_KEY"), "matcher": hook["matcher"], "mcp": json.load(open(mcp)) if os.path.exists(mcp) else None,
+             "long": open(long).read() if os.path.exists(long) else None,
+             "asked": [ask(c) for c in json.loads((os.environ.get("FLOW_TEST_CALLS") or "[]").replace("PLANS", own + "/plans/plan.md"))]})
+json.dump(runs, open(%r, "w"))
+say = lambda **e: print(json.dumps(e), flush=True)
+if get("--effort") == "xhigh":
+    say(event="result", result={"status": "ERROR", "error": 'x (--model "m" --effort "xhigh"): m has no "xhigh" effort (available: low, medium, high)'})
+    sys.exit(1)
+mode = "always-proceed" if "--dangerously-skip-permissions" in a or "newer version" in said else "request-review"
+say(event="init", conversation_id="S1", init={"permission_mode": mode})
+if "newer version" in said or "wait" in said:
+    time.sleep(60)
+step = lambda n, t: say(event="step_update", step_update={"conversation_id": "S1", "step_index": n, "state": "DONE", "step_type": "agent_response", "text_delta": t})
+step(1, "Looking first.")
+step(2, "all good")
+say(event="result", result={"conversation_id": "S1", "status": "ERROR" if "fail" in said else "SUCCESS", "response": "Looking first.all good", "error": "no such model\\nAvailable models:\\n  One\\n  Two"})
+sys.stderr.write("error: no such model\\nAvailable models:\\n  One\\n  Two\\nlast words\\n" if "fail" in said else "")
+sys.exit(7 if "fail" in said else 0)
+'''
+
+
+def antigravity_test():
+    print("== Antigravity: what a run is started with, Flow's guard on every call, and a review that can't write")
+    agy, code = fr.runner("antigravity"), os.path.join(os.path.realpath(TMP), "agy-code")
+    task, tool, seen = (os.path.join(os.path.realpath(TMP), n) for n in ("agy-task", "agy", "agy-seen.json"))
+    for d in (code, task, os.environ["FLOW_CONFIG_DIR"]):
+        os.makedirs(d)
+    with open(tool, "w") as f:
+        f.write(AGY_STAND_IN % (sys.executable, seen, seen, seen))
+    os.chmod(tool, 0o755)
+    out = os.path.join(TMP, "agy-final.md")
+
+    def run(says, calls=(), **kw):
+        if os.path.exists(seen):
+            os.unlink(seen)
+        cmd = agy.command(fr.Run(says, code, **dict({"mode": "log", "writable": [code, task]}, **kw)))
+        cmd.argv[cmd.argv.index("--") + 1] = tool
+        r = subprocess.run(cmd.argv, cwd=code, env=dict(os.environ, TMPDIR=TMP, FLOW_WORKTREE=code, FLOW_TASK_DIR=task,
+                                                        FLOW_TEST_CALLS=json.dumps(calls), **cmd.env),
+                           input=cmd.stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        runs = json.load(open(seen))
+        return dict(runs[-1], code=r.returncode, out=r.stdout, err=r.stderr, runs=runs,
+                    gone=not os.path.exists(runs[-1]["own"]), saved=open(out).read() if os.path.exists(out) else None)
+
+    shell = lambda c: {"name": "run_command", "args": {"CommandLine": c}}  # noqa: E731
+    write = lambda p: {"name": "write_file", "args": {"Path": p, "Content": "x"}}  # noqa: E731
+    no = lambda got: [a.get("decision") == "deny" for a in got["asked"]]  # noqa: E731
+    server = {"browser": {"command": "npx", "args": ["x"], "disabled_tools": ["browser_run_code_unsafe"]}}
+    may = [write(code + "/a.js"), write(task + "/n.md"), shell("npm test > out.txt"), shell("git diff")]
+    not_ = [write("/Users/tester/a.txt"), {"name": "edit_file", "args": {}}, shell("git push"), shell("gh pr comment 1 -b hi"),
+            shell("agy login"), {"name": "run_workflow", "args": {"Script": "open('a', 'w')"}},
+            {"name": "manage_task", "args": {"Action": "send_input", "Input": "git push\n"}},
+            {"name": "invoke_subagent", "args": {"Workspace": "branch"}}, {"name": "write_file", "args": "not a call"}]
+    got = run("hello", may + [write("PLANS")] + not_, model="m1", effort="high", mcp=server, resume="S0")
+    a = got["args"]
+    check(a[:5] == ["--no-server", "--input-format", "stream-json", "--output-format", "stream-json"] and got["said"] == "hello"
+          and a[a.index("--model") + 1] == "m1" and a[a.index("--effort") + 1] == "high" and a[a.index("--conversation") + 1] == "S0"
+          and "--dangerously-skip-permissions" in a and got["cwd"] == code and got["settings"] == {} and got["key"] is None,
+          "a step that builds: its message on stdin, the model, the effort and the conversation (%r)" % a)
+    check(got["mcp"] == {"mcpServers": {"browser": {"command": "npx", "args": ["x"], "disabledTools": ["browser_run_code_unsafe"]}}}
+          and got["gone"] and got["matcher"] == "*", "its MCP servers and Flow's guard in a folder of its own, gone afterwards")
+    check(no(got) == [False] * (len(may) + 1) + [True] * len(not_),
+          "the guard: it edits the change, the task folder and its own plans, and doesn't push, post, sign in, write elsewhere or run what "
+          "Flow can't read (%r)" % no(got))
+    log = open(os.path.join(task, "logs", "guard.log")).read()
+    check("reserved for you" in log and "outside Flow's checks" in log, "what it refused is in the card's guard log")
+
+    reads = [shell(c) for c in ("git log --oneline -5 | head -3", "git -C %s diff HEAD~1 -- a.js && git --no-pager show --stat" % code,
+                                "grep -rn 'a > b' . ; ls -la; cat a.js", "rg --pretty foo", "cd src && git status", "git diff --exit-code",
+                                "git log 'a # b'", "grep 'foo$' a.js; grep \"foo$\" a.js", "git show HEAD@{1} 'HEAD^{tree}' HEAD^{tree}",
+                                "cat *.ts src/*.ts", "git diff -- '*.ts' src/*.ts", "git log \\\n  --oneline\n\ngit diff",
+                                'git -C "$FLOW_WORKTREE" log; cat $FLOW_TASK_DIR/plan.md', "rg -n 'a{1,3}$' src")] \
+        + [{"name": "read_file", "args": {"Path": code + "/a.js"}}, {"name": "search_web", "args": {}},
+           {"name": "invoke_subagent", "args": {"Prompt": "x"}}, {"name": "call_mcp_tool", "args": {"ServerName": "browser"}}]
+    writes = [write(code + "/a.js"), write(task + "/n.md"), {"name": "edit_file", "args": {"Path": code + "/a.js"}},
+              {"name": "call_mcp_tool", "args": {"ServerName": "tickets"}}, {"name": "a_new_tool", "args": {}}, {"name": "run_workflow", "args": {}}, {"name": "generate_image", "args": {}}] + [
+        shell(c) for c in ("rm a.js", "echo x > a.js", "echo x >> a.js", "git log; rm a.js", "git log && npm test", "cat $(rm a.js)",
+                           "cat `rm a.js`", "git log --output=a.js", "git log --outp a.js", "git diff --ext-diff", "git grep -O x",
+                           "git grep -nO x", "git -c diff.external=x diff", "git commit -m x", "git checkout -- a.js", "git stash",
+                           "rg --pre rm x", "sort -o a.js a.js", "find . -delete", "sed -i s/a/b/ a.js", "tee a.js", "node -e 1",
+                           "bash -c 'git log'", "X=1 git log", "git log\nrm a.js", "cat <(rm a.js)", "(rm a.js)", "", "cat 'a", "ls & rm a.js",
+                           # What a shell makes of these is not what they read as.
+                           "git log # x\nrm a.js", "git log --{output=a.js,stat}", 'git log --{"output=a b",stat}', "git log $IFS--output=a.js",
+                           "git log $'--output=a.js'", 'git log "${X:---output=a.js}"', 'git log "$X--output=a.js"', "git log *", 'git log "-"*',
+                           "rg foo *", "git log \\\\\nrm a.js", "git log --out\\\nput=a.js", "git log -\\-output=a.js", "git log {{a},b}")]
+    got = run("look", reads + writes, read_only=True, mode="result", out_file=out, mcp=server, images=[TMP + "/shots/i.png"])
+    rules = got["settings"]["permissions"]
+    refused = no(got)
+    check(refused[:len(reads)] == [False] * len(reads), "a review reads, searches and looks at the history (%r)" % [
+        r["args"] for r, x in zip(reads, refused) if x])
+    check(all(refused[len(reads):]), "and nothing it tries changes anything (%r got through)" % [
+        w for w, x in zip(writes, refused[len(reads):]) if not x])
+    check("--dangerously-skip-permissions" not in got["args"] and got["settings"]["toolPermission"] == "request-review"
+          and "write_file(*)" in rules["deny"] and not [r for r in rules["allow"] if r.startswith(("write_file", "unsandboxed"))]
+          and "command(git log)" in rules["allow"] and "command(git -C %s log)" % code in rules["allow"]
+          and "read_file(%s)" % code in rules["allow"] and "mcp(browser/*)" in rules["allow"]
+          and not [r for r in rules["allow"] if re.search(r"\\(\\*\\)|commit|push|checkout|find|sed|sort|npm", r) and r != "read_url(*)"],
+          "Antigravity's own rules say the same, in place of whatever the person allows: two locks, not one (%r)" % rules)
+    check(got["saved"] == "all good\n" and got["code"] == 0 and "git log" not in got["said"].split("\n\n", 1)[1]
+          and got["said"].startswith("This step only reads.") and TMP + "/shots/i.png" in got["said"],
+          "it is told so, and its last words are the report: not all it said on the way (%r)" % got["saved"])
+    os.unlink(out)
+    got = run("from a newer version", read_only=True, mode="result", out_file=out)
+    check(got["code"] == 1 and "read-only" in got["err"] and got["out"] == "" and got["saved"] is None,
+          "an Antigravity that takes the rules another way is stopped before it does anything (%r)" % got["err"])
+
+    got = run("review it", [{"name": "search_web", "args": {}}, shell("git -C %s log" % code)], read_only=True, untrusted=True)
+    check(got["cwd"] == got["own"] and "--add-dir" not in got["args"] and code in got["said"] and no(got) == [True, False],
+          "someone else's code: it starts in the run's own folder, so nothing in the code's runs, and it has no web")
+    check(no(run("search", [{"name": "search_web", "args": {}}], read_only=True, untrusted=True, web=True)) == [False],
+          "but for a review that searches")
+    big = "é%s the end" % ("word " * 50000)
+    got = run(big)
+    check(got["long"] == big and got["own"] in got["said"] and len(got["said"]) < 400, "a message it would cut goes in a file, whole")
+    got = run("hello", model="m", effort="xhigh")
+    check([r["args"][r["args"].index("--effort") + 1] for r in got["runs"]] == ["xhigh", "high"] and got["code"] == 0
+          and "ERROR" not in got["out"], "an effort its model lacks becomes the nearest one it has, and nobody sees the first try")
+    got = run("fail", mode="result", out_file=out)
+    st, evs = {}, []
+    for line in got["out"].splitlines():
+        evs += agy.events(line, st)
+    check(got["code"] == 7 and got["saved"] is None and got["err"] == "error: no such model\nlast words\n"
+          and evs[-1]["is_error"] and evs[-1]["result"] == "no such model", "one that fails saves no report, and says why in a line (%r)" % got["err"])
+
+    key = os.path.join(os.environ["FLOW_CONFIG_DIR"], "antigravity-key")
+    with open(key, "w") as f:
+        f.write("not-a-real-key\n")
+    got = run("hello")
+    check(got["key"] == "not-a-real-key" and got["settings"] == {"modelProvider": "gemini"} and "not-a-real-key" not in got["out"] + got["err"]
+          and "not-a-real-key" not in " ".join(got["args"]), "a key Flow keeps goes in the run's environment, never on a command line")
+    os.unlink(key)
+    os.environ["FLOW_ANTIGRAVITY_BIN"] = tool
+    check([(m["id"], m["name"]) for m in agy.ask_models(20)] == [("gemini-9", "Gemini 9"), ("gemini-9-lab", "Gemini 9 Lab")],
+          "its models, each once: the effort is a choice of its own")
+    del os.environ["FLOW_ANTIGRAVITY_BIN"]
+
+    cmd = agy.command(fr.Run("wait", code, mode="result", out_file=out))
+    cmd.argv[cmd.argv.index("--") + 1] = tool
+    for sig, want in ((signal.SIGTERM, 143), (signal.SIGHUP, 129)):
+        os.unlink(seen)
+        p = subprocess.Popen(cmd.argv, cwd=code, env=dict(os.environ, TMPDIR=TMP), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, universal_newlines=True)
+        p.stdin.write(cmd.stdin)
+        p.stdin.close()
+        p.stdout.readline()
+        p.send_signal(sig)
+        ended = p.wait(20)
+        p.stdout.close()
+        check(ended == want and not os.path.exists(json.load(open(seen))[0]["own"]),
+              "stopped (%s): Antigravity goes with it, and so does its folder (%s)" % (sig, ended))
+    refusal = agy.events(json.dumps(agy_step(4, "ERROR", step_type="tool", tool_info={
+        "name": "write_file", "parameters": {"Path": "/w/a.js"}, "error": {"message": "denied"}})), {"session": "S1"})
+    check(refusal[0]["message"]["content"][0]["name"] == "Write" and refusal[0]["message"]["content"][0]["input"]["file_path"] == "/w/a.js"
+          and refusal[1]["message"]["content"][0]["is_error"] and refusal[1]["message"]["content"][0]["content"] == "denied",
+          "a call that is refused shows as one that failed")
+    check(fr.agy_call("call_mcp_tool", {"ServerName": "browser", "ToolName": "browser_click", "Arguments": {"a": 1}})
+          == ("mcp__browser__browser_click", {"a": 1}), "an MCP server's tool has the others' shape")
+    order = {"agents": {}}
+    check(pick(order, "review-security", here=FOUR)[0] == "codex" and pick(order, "review-security", here=("claude", "antigravity", "gemini"))[0]
+          == "antigravity" and pick(order, "implement", here=("antigravity", "gemini"))[0] == "antigravity",
+          "with Claude Code it checks the work; ahead of Gemini CLI everywhere")
+
+
+def stop_heard_test():
+    print("== a Stop is heard however it lands")
+    r, w = os.pipe()
+    old = signal.signal(signal.SIGUSR1, lambda *a: os.write(w, b"x"))
+    try:
+        # Taken by another thread, as one is that lands just before this one starts to wait: nothing wakes this one up.
+        threading.Timer(0.2, lambda: signal.pthread_kill(threading.get_ident(), signal.SIGUSR1)).start()
+        threading.Timer(8, lambda: os.write(w, b"late")).start()
+        start = time.time()
+        got = fr.hearing_stops(lambda: os.read(r, 9))
+        check(got == b"x" and time.time() - start < 4, "while the tool says nothing, too (%r)" % got)
+    finally:
+        signal.signal(signal.SIGUSR1, old)
+    try:
+        fr.hearing_stops(lambda: 1 / 0)
+        check(False, "what goes wrong meanwhile is raised")
+    except ZeroDivisionError:
+        check(True, "what goes wrong meanwhile is raised")
+
+
 class NextRunner(fr.Runner):
-    """The skeleton of a fourth adapter: fill in command, events and session for the CLI, set its capabilities
+    """The skeleton of a fifth adapter: fill in command, events and session for the CLI, set its capabilities
     honestly, add its sign-in errors to lib/flowsignin.py AUTH_FAILURES, put it in fr.RUNNERS and fr.TOOLS, and
     give RunnerContract a sample of what it prints."""
     name, title, env, binary = "next", "Next CLI", "FLOW_NEXT_BIN", "next"
@@ -725,7 +953,7 @@ def root_env_test():
 try:
     for suite in (roles_test, nothing_set_test, groups_test, steps_test, effort_test, at_test, tools_test, one_tool_test,
                   second_look_test, explicit_tools_test, view_test, patch_test, existing_machine_test, adapters_test,
-                  gemini_test, skeleton_test, root_env_test):
+                  gemini_test, antigravity_test, stop_heard_test, skeleton_test, root_env_test):
         suite()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

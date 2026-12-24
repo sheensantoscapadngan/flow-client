@@ -196,8 +196,8 @@ notification).
   `codex exec ... -o <file> -` with the prompt on stdin; its reviews without `--json` (its words on stderr, read
   through `flowactivity.codex_text`), other steps with `--json` (its events, kept in the log as they come).
 - Every run but a chat turn also writes its activity file, `logs/<label>-<time>.activity.jsonl` beside its log: each
-  action in plain words as it happens (lib/flowactivity.py, the one mapping from Claude-shaped events; Codex's and
-  Gemini's events go through their adapters' `events()` first). Shape: app/docs/shapes-progress.md, Status. A run
+  action in plain words as it happens (lib/flowactivity.py, the one mapping from Claude-shaped events; the
+  other tools' events go through their adapters' `events()` first). Shape: app/docs/shapes-progress.md, Status. A run
   Flow reads as it comes is an `AgentProc`: once it has exited, `poll()` and `wait()` first let the reader write its
   final message (5 s at most), so a caller that sees the run end finds its out_file complete.
 - Interactive Claude (`interactive()`): `claude --session-id <uuid> <prompt>` or `claude --resume <id>

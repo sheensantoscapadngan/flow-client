@@ -31,6 +31,28 @@ async function bareMac() {
   return { S, env }
 }
 
+test('someone who opens Settings while the first check still runs stays there', async () => {
+  test.skip(OS !== 'mac', 'a Mac\'s own setup')
+  const { S, env } = await bareMac()
+  // The check's first question, answered only once the test says so.
+  const asked = join(S, 'bin', 'xcode-select')
+  writeFileSync(asked, readFileSync(asked, 'utf8').replace('case "$1" in', 'while [ ! -f "$FLOW_SETUP_STATE/answer" ]; do sleep 0.1; done\ncase "$1" in'))
+  const app: ElectronApplication = await electron.launch({ args: [process.env.FLOW_APP_E2E_APP || root], cwd: root, env })
+  try {
+    const page: Page = await app.firstWindow()
+    await page.getByTestId('nav-settings').click()
+    await expect(page.getByTestId('nav-settings')).toHaveClass(/active/)
+    writeFileSync(join(S, 'state', 'answer'), '')
+    // The check is in once the sidebar says what is missing on this machine.
+    await expect(page.getByTestId('nav-machine')).not.toHaveText(/^\s*Machines\s*$/, { timeout: 20_000 })
+    await page.waitForTimeout(300)
+    await expect(page.getByTestId('nav-settings')).toHaveClass(/active/)
+  } finally {
+    await closeApp(app)
+    rmSync(S, { recursive: true, force: true })
+  }
+})
+
 for (const theme of ['light', 'dark'] as const) {
   test(`${theme}: a bare Mac set up step by step, from the Command Line Tools to ready`, async () => {
     // The Mac's own checklist (Command Line Tools, Homebrew); this computer's on Linux is linux.test.ts's.
@@ -103,8 +125,10 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(step('agents').locator('input[type=checkbox]')).toHaveCount(3)
       await expect(page.getByTestId('agent-tool-claude').locator('input')).toBeChecked()
       await expect(page.getByTestId('agent-tool-codex').locator('input')).toBeChecked()
-      await expect(page.getByTestId('agent-tool-gemini').locator('input')).not.toBeChecked()
-      await expect(page.getByTestId('agent-tool-gemini')).toContainText('Not installed yet')
+      // Google's is Antigravity; Gemini CLI, which isn't here, is not offered.
+      await expect(page.getByTestId('agent-tool-antigravity').locator('input')).not.toBeChecked()
+      await expect(page.getByTestId('agent-tool-antigravity')).toContainText('Antigravity· Google account · Not installed yet')
+      await expect(page.getByTestId('agent-tool-gemini')).toHaveCount(0)
       await expect(go('agents')).toHaveText('Use these 2')
       await shot('01c-ai-tools')
       await go('agents').click()

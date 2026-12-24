@@ -1792,7 +1792,7 @@ asked: "click through checkout and tell me what breaks", and the person watches 
   rest. It is not a security boundary (redirects are not checked), and an app that needs an outside page (a CDN, an
   identity provider outside the stack) cannot load it in this chat. Every tool goes without `browser_run_code_unsafe`
   (`CHAT_BROWSER_OFF`), which runs code past `--allowed-origins`: the pinned 0.0.86 has no switch for one of its core
-  tools, so Claude gets it in `--disallowedTools`, Codex in the server's `disabled_tools`, and Gemini in its
+  tools, so Claude gets it in `--disallowedTools`, Codex and Antigravity in the server's disabled tools, and Gemini in its
   `excludeTools` (bin/flow `mcp_servers`, lib/flowrunners.py).
 - *Signing in.* With test accounts only, named to the agent in this order: the logins saved for the change, the
   `logins` of its test report, then the stack's login file or accounts (`chat_login_lines`). Never a password in the
@@ -1801,7 +1801,7 @@ asked: "click through checkout and tell me what breaks", and the person watches 
   (the app stopped or started, the code became runnable); when only the pane's page changed, one line says where it
   is now. Kept with the chat (`browser` on a chat's record and on the plan's and the discussion's state).
 - *Only when the turn needs it.* Starting the browser's MCP server costs every turn time, so a turn gets it only when
-  it needs it, on every tool alike (Claude's `--mcp-config`, Codex's `-c mcp_servers.*`, Gemini's settings file;
+  it needs it, on every tool alike (Claude's `--mcp-config`, Codex's `-c mcp_servers.*`, a file of the run's own for Antigravity and Gemini;
   lib/flowchatbrowser.py `wanted`, which the service asks too before it opens Chrome): the message asks to try,
   check, click, open or look at something in the app (the
   browser, the app or the page named, "try it", a click, a screenshot, an address; or a verb of doing or looking
@@ -1813,7 +1813,7 @@ asked: "click through checkout and tell me what breaks", and the person watches 
   has to ask again: Flow reads that line when the agent finishes, says `browser_continue` in the stream, and runs
   one more turn of the same session with the browser ("You have the browser now; carry on with what they asked.",
   bin/flow `run_turn` `browser_later`, `browser_follow`), opening Flow's browser itself when it isn't open, on
-  Claude, Codex and Gemini alike. It is one turn: no `turn_start` of its own, one `turn_end`, never carried on
+  whatever the tool. It is one turn: no `turn_start` of its own, one `turn_end`, never carried on
   twice. The app reads it as one answer (`shared/chat.ts`, `browser_continue`): the ask line is dropped, the turn
   runs on, and its time is both parts'. When the browser can't be had after all (the app stopped, the code may not
   run), the carried-on turn is told why and says so instead. The heuristic only decides how fast a turn starts: a
@@ -5909,7 +5909,7 @@ skills and the chats' prompts).
 
 ## 33. Models: which AI does what
 
-People use Claude, Codex or Gemini, each with their own models, and want to say which does what. What a step needs
+People use Claude, Codex, Antigravity or Gemini, each with their own models, and want to say which does what. What a step needs
 follows from the kind of work it is, and there are three. So a person picks three things, one field each (the tool and
 the model together) with its effort beside it, and may change a single step on its own. One table (`lib/flowrunners.py` ROLES) that both the
 engine and the app read:
@@ -5941,13 +5941,14 @@ they see); and the second look runs with one tool too, on another of its models.
 
 **Flow follows the tool** (`lib/flowmodels.py`). Flow names a family, never a version: its own picks
 (`claude_models`, `second_models`) use Claude Code's own moving names (`opus`, `sonnet`, `fable`: "an alias for the
-latest model", its `--model` help), and for Codex and Gemini the CLI's own default. A newer model is used the day
+latest model", its `--model` help), and for the others the CLI's own default. A newer model is used the day
 the tool has it, with no Flow release. What follows from that:
 
 - **The choices come from the tool.** Each adapter is asked what it offers (`ask_models`): Claude Code through the
   Agent SDK's `initialize` request (what `supportedModels()` reads: each `--model` value with its name and the exact
   model a moving name stands for today; no model is called), Codex through `codex debug models` (its catalog, the
-  hidden ones kept hidden, a retiring one with the model Codex says replaces it). Gemini CLI has no way to list. The
+  hidden ones kept hidden, a retiring one with the model Codex says replaces it). Antigravity's
+  `agy models` names a model once for each effort; Flow shows it once. Gemini CLI has no way to list. The
   answers are kept in the state folder (`models.json`) and asked again behind the page once six hours old
   (`flow models refresh`), so the Models section never waits for a tool. A tool that can't be asked uses its adapter's
   `fallback_models` (Claude's and Gemini's moving names; a short Codex list), the only lists Flow holds, plus the
@@ -6006,12 +6007,12 @@ Codex) is offered, never required.
 group is set to, else what Flow runs it on by itself (an `agents.stages` prefix, for power users, wins over all three).
 What was chosen is what runs: a choice with no model is the tool's own default. The effort is its own choice, by the
 same rule: a step set to a model with no effort takes the effort its group is set to, where its tool has that one.
-- **Checks the work, unset,** is the first of Codex, Gemini CLI, Claude Code that is used and isn't the building one's
+- **Checks the work, unset,** is the first of Codex, Antigravity, Gemini CLI, Claude Code that is used and isn't the building one's
   tool, else that same tool (a second tool catches what the one that built it misses).
 - **The second look** is always another model than the one that checks the code: its own setting, else another tool set
-  up here (Claude, Codex, Gemini), since one provider's models share their blind spots; with one tool, another of its
+  up here (Claude, Codex, Antigravity, Gemini), since one provider's models share their blind spots; with one tool, another of its
   models by its moving name (`second_models`: Claude's Fable, or Opus where Fable already checks). Set to what already
-  checks, it isn't another look, so what Flow would run by itself does. A tool that names no other model (Codex, Gemini CLI alone) has
+  checks, it isn't another look, so what Flow would run by itself does. A tool that names no other model (Codex, Antigravity, Gemini CLI alone) has
   nothing to run it: its row and Settings' lane list say "Needs a second AI tool", with Set up under the presets
   (section 34); and a review lists those lanes as not run, with why (the stage's `skipped_code` "second_tool"), in its
   progress and in the terminal. Such a lane is owed nothing until another model is set up, then runs at the next review.
@@ -6027,7 +6028,8 @@ GET/POST `/api/machine/models` (400 for an unknown step, an effort the tool does
 
 **An older Flow on another machine** (API level below 33) has the seven roles. Settings gives it the same choice in the
 roles it has (`shared/models.ts` wholeModels): a plan review and write-ups nobody set would follow the work there, so
-they are sent as what they run on here; steps it doesn't know, and an off second look, are left out.
+they are sent as what they run on here; steps it doesn't know, and an off second look, are left out. One below level 34 doesn't know Antigravity: what is set to
+it here is left to that machine there, its effort kept, and it isn't named among the tools.
 
 **Other machines decide from their own tools.** Settings gives each linked machine This Mac's choices as set (what is
 left to Flow goes as unset) and its tools only when This Mac's person named them, so with nothing chosen a server
@@ -6035,7 +6037,7 @@ with only Claude Code runs every check on Claude Code, whatever This Mac has. On
 lacks is not moved: the server's page lists "Checks the work · Codex isn't set up on build-box · Set up", and a run
 there stops saying Codex isn't installed.
 
-**Runners.** Each tool is an adapter (`lib/flowrunners.py` Runner: Claude, Codex, Gemini) that builds the command for
+**Runners.** Each tool is an adapter (`lib/flowrunners.py` Runner: Claude, Codex, Antigravity, Gemini) that builds the command for
 one run, turns its output into Claude-shaped events (what the app and the terminal already read), names the session
 it started, says when the provider refused, and declares what it can do (CAPS: resume, fork, stream, guard, sandbox,
 browser, chrome, images, terminal, web, read_only). To add one: subclass Runner (the module docstring lists the
@@ -6057,10 +6059,12 @@ Flow says so before anything is saved, with what runs the same step in the app.
 another (`one_tool_test` runs both with each tool as the only one on PATH, and fails on any run of another).
 
 **Setup asks first.** On every machine, This Mac and any linked server alike, the checklist's first step after the
-system's own is *AI tools: Which AI tools do you use?* (Claude Code, Codex, Gemini CLI), pre-checked with the ones
+system's own is *AI tools: Which AI tools do you use?* (Claude Code, Codex, Antigravity), pre-checked with the ones
 installed and signed in there (none: Claude Code and Codex). Doctor's `agents.chosen` item carries the tools' state
 and the answer (`used`); it is answered once `agent_tools` is set, and a machine that already has Claude Code and Codex
-counts as answered, so nobody already set up is sent back. The question says what a second tool adds in words true
+counts as answered, so nobody already set up is sent back. **Gemini CLI is offered only where it is installed or already
+used** (`offered`, app/src/shared/models.ts), here and in Settings and its lists of models: Google's accounts work in
+Antigravity now, so nobody new is sent to Gemini CLI, and nobody who uses it loses it. The question says what a second tool adds in words true
 whatever is chosen ("With two or more, one checks what another built"), and each
 sign-in says what that tool does, from the item's `roles` (lib/flowrunners.py roles_by_tool: the groups and steps each
 used tool runs once set up, by the rule above; app/src/shared/models.ts toolPart): "Codex checks every plan and change"
@@ -6070,7 +6074,7 @@ builds and checks every plan and change" with Codex alone; a tool nothing reache
 sign-ins wait for the answer; only
 the chosen tools' installs and sign-ins are required, the other tools' steps are not listed, and doctor never fails
 for a tool not in use (installed but unused shows as fine; its sign-in, at most a warning). The boards' sign-in banner
-and a card's stop cover all three tools.
+and a card's stop cover every tool.
 
 **Signing in to Gemini.** Gemini CLI has no sign-in command, so `lib/flowsignin.py` is one, run here and over SSH
 alike: `gemini status`, `gemini key` and `gemini google [project]`. A personal Google account can't use Gemini CLI since
@@ -6081,11 +6085,18 @@ account**, with its Google Cloud project where it has one, which opens Google's 
 wrong code opens a new page and says so. The sign-in is read from the method Gemini would use and whether that method's
 credential is there, and from what its runs print.
 
+In the app, Google's page opens by itself once a tool asks for its code, and the code is pasted in the tool's own row or
+step (`Login`). Antigravity goes straight there after its install, with *Use an API key instead* beside it and beside a
+failure (`AntigravityKey`, which has the way back to Google); there is no project to give. A code is good for one try,
+so a wrong one says so with Try again. The app runs it without a terminal, so the code isn't printed back into Details.
+
 **Installing needs no administrator.** `scripts/setup-machine.sh` installs Codex and Gemini CLI with npm, into
 `~/.local` where npm's own folder isn't the person's to write; Gemini needs Node 20, and an older one is said before
-anything is installed. A tool installed while the app is open is found at once, with no restart.
+anything is installed. Antigravity needs no Node: Google's own installer puts `agy` in `~/.local/bin`, where Claude Code
+is, run with a home folder of its own because it writes to every shell profile it finds, and the person's stay as they
+are. A tool installed while the app is open is found at once, with no restart.
 
-**AI tools in Settings** (`components/AiTools.tsx`). One row for each tool Flow can work with, there or not, and what
+**AI tools in Settings** (`components/AiTools.tsx`). One row for each tool Flow offers, there or not, and what
 is going on underneath in words: "Flow runs these on this Mac, with your own accounts. One is enough. With two or
 more, one checks what another built." A row says what the tool does now, in the Models section's names ("Does the
 work · Small jobs"), or what it needs, with one button that gets it ready right there: installed, signed in to, then
@@ -6119,8 +6130,34 @@ Settings. Provider and model names appear on these sections only; everywhere els
 **What the other tools can't do yet.** Codex: no Flow guard hook (its workspace sandbox keeps writes to the change's
 folders, the task folder and the repository's git folder; network on), no Terminal session Flow can come back to, no
 Claude in Chrome; its `exec --json` events were checked against a stand-in that speaks the documented format, not a
-live run. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`), no fork (a fork continues the
+live run. Antigravity: no fork, no Claude in Chrome, no Terminal session. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`), no fork (a fork continues the
 session itself), no effort setting, no Terminal session.
+
+**How Flow runs Antigravity** (`Antigravity.job`, `run_antigravity`). Google's `agy`, run as it is and signed in by
+itself: Flow never touches its sign-in token. Like Gemini it takes MCP servers and hooks only from a folder, so Flow
+starts it through a small process of its own, which gives it a folder made for that run and gone after it: the servers,
+and Flow's guard as a hook on every call it or a helper of its makes (`hooks/guard.py --antigravity`; what the guard
+can't read is refused). A step that writes keeps to the change's folders and the task folder, and never pushes, posts
+or signs in. Its message goes on stdin; one longer than it takes (it cuts them without a word) goes in a file it is told to read.
+An effort the model doesn't have becomes the nearest one it does.
+
+**A review on it changes nothing, though it has no read-only mode** (its plan mode edits files). Two locks, each enough
+alone, on every step that only reads (`locks_reviews`): Antigravity's own rules for that run, in place of whatever the
+person allows it (commands that read, no writing, no skipping of permissions), and Flow's guard, which lets through the
+tools that read, the MCP servers Flow gave it, and commands made only of reading ones (`READ_COMMANDS`, `READ_GIT`, no
+flag that writes a file or starts a program), read as they are written (`as_written`): anything the shell would turn
+into something else, a redirect, a variable, braces, a comment, is refused, and it tries again. One that says it took other rules is stopped before it does anything. So such a
+review can't run a test to prove a point; it reads. Someone else's code never starts it: it starts in the run's own
+folder and reads the code by path, because it runs the hooks and MCP servers of a folder it starts in or is given.
+
+**Signing in to Antigravity** (`flowsignin.py antigravity status | key | google`), here and over SSH alike: Google's
+page and the code it shows, given to `agy login`, with any Google account; or a Gemini API key, checked with Google and
+kept in Flow's private folder for Flow's own runs (`antigravity-key`, readable by the person alone, passed in the run's
+environment), so the person's own Antigravity stays as it is.
+
+What was checked, with the published program and a stand-in for Google's side, not with a Google account: every way
+above to run and stop it, both sign-ins, and 49 tries to change something in a step that only reads (edits, shell
+writes, commits, a push, a script, a helper, commands that hide what they do), with the person's own settings allowing everything: none did.
 
 **How Flow runs Gemini** (`Gemini.job`, `run_gemini`). It has no flags for MCP servers, a folder it doesn't trust, or
 its last message in a file, so Flow starts it through a small process of its own that does those. The settings of one
@@ -6132,15 +6169,16 @@ package against a stand-in for Google's side, not with a Google account.
 
 Code: `lib/flowrunners.py` (groups and steps, resolution, adapters, the Models view), `lib/flowmodels.py` (what the tools offer,
 the check, what ran, a refused model), `bin/flow` (`start_agent`, `choose_runner`, `note_fallback`, `note_models`,
-`model_stop_view`, `flow models`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Gemini),
+`model_stop_view`, `flow models`), `lib/flowops.py` (`check_agents_chosen`, tools in use), `lib/flowsignin.py` (Antigravity, Gemini), `hooks/guard.py` (`--antigravity`),
 `lib/flowinbox.py` (the glance), `lib/flowapi.py`; app `shared/models.ts`, `components/Models.tsx`, `shared/setup.ts`
-(`agents`, `gemini` steps), `views/Setup.tsx` (AgentsStep), `main/setup.ts`/`setup-remote.ts` (`flow models set`),
+(`agents`, `antigravity`, `gemini` steps), `views/Setup.tsx` (AgentsStep, AntigravityStep), `main/setup.ts`/`setup-remote.ts`
+(`flow models set`, `signInGoogle`),
 `shared/signins.ts`. Demo: `main/fixtures-models.ts` from `fixtures/models.json`
 (the engine's own answer). Tests: `tests/runners_test.py`, `tests/models_test.py`, `tests/run.py agents_test` and
 `model_stop_test`, `lanes_run_test` (the second look with no other model, one tool, two, and off), `tests/lanes_test.py` (`runs_on`),
 `app/tests/unit/models.test.ts`, `progress.test.ts` (a lane not run),
 `setup.test.ts`, `app/tests/e2e/settings.spec.mts` (docs/ux/models-*.png, ai-tools-*.png), `setup.spec.mts` (the AI
-tools step), `setup-gemini.spec.mts`, and `app/tests/live/ai-tools-live.spec.mts`: the built app with the real engine
+tools step), `setup-antigravity.spec.mts`, `setup-gemini.spec.mts`, and `app/tests/live/ai-tools-live.spec.mts`: the built app with the real engine
 and setup script, from no tool to three set up in Settings, and what each pick puts on the tool's command line.
 
 ## 34. Settings, and review lanes

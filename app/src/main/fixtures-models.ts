@@ -5,15 +5,16 @@
 // is any other but a name with "typo" in it (the tool doesn't offer it) or ending "-lab" (not on the plan).
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { stepEffort, type ModelCheck, type ModelSetting, type ModelSpec, type ModelsPatch, type ModelsRole, type ModelsView, type ToolId } from '../shared/models'
+import { stepEffort, TOOL_IDS, type ModelCheck, type ModelSetting, type ModelSpec, type ModelsPatch, type ModelsRole, type ModelsView, type ToolId } from '../shared/models'
 
-const TOOLS: ToolId[] = ['claude', 'codex', 'gemini']
-/** The engine's orders (lib/flowrunners.py): the primary tool, and the reviewer of what another tool built. */
-const SECOND: ToolId[] = ['codex', 'gemini', 'claude']
+/** The engine's orders (lib/flowrunners.py): the primary tool (TOOL_IDS), and the reviewer of what another tool built. */
+const SECOND: ToolId[] = ['codex', 'antigravity', 'gemini', 'claude']
 
-/** Each demo machine's tools: This Mac has Claude Code and Codex; mini has Gemini too, signed in; inference-2 only Codex. */
+/** Each demo machine's tools: This Mac has Claude Code and Codex (FLOW_APP_DEMO_GEMINI=1: and Gemini CLI, not signed in);
+ * mini has Gemini CLI too, signed in; inference-2 only Codex. */
 const MACHINE_TOOLS: Record<string, Partial<Record<ToolId, { installed: boolean; signed_in: boolean }>>> = {
-  local: { claude: { installed: true, signed_in: true }, codex: { installed: true, signed_in: true } },
+  local: { claude: { installed: true, signed_in: true }, codex: { installed: true, signed_in: true },
+    ...(process.env.FLOW_APP_DEMO_GEMINI ? { gemini: { installed: true, signed_in: false } } : {}) },
   mini: { claude: { installed: true, signed_in: true }, codex: { installed: true, signed_in: false }, gemini: { installed: true, signed_in: true } },
   'inference-2': { codex: { installed: true, signed_in: true } }
 }
@@ -33,7 +34,7 @@ const ON_CLAUDE: Record<string, { model: string; effort?: string }> = {
 function settle(view: ModelsView) {
   const role = (id: string) => view.roles.find((r) => r.id === id)!
   const efforts = (runner: ToolId) => view.tools.find((t) => t.id === runner)?.efforts ?? []
-  const here = TOOLS.filter((t) => view.used.includes(t) && view.tools.find((x) => x.id === t)?.installed)
+  const here = TOOL_IDS.filter((t) => view.used.includes(t) && view.tools.find((x) => x.id === t)?.installed)
   const main = here[0] ?? view.used[0] ?? 'claude'
   const model = (r: ModelsRole): ModelSpec | null => (r.set?.runner ? { runner: r.set.runner, model: r.set.model ?? null } : null)
   const said = (r: ModelsRole, runner: ToolId) => (r.set?.effort && efforts(runner).includes(r.set.effort) ? r.set.effort : null)
@@ -91,8 +92,10 @@ export class DemoModels {
   private base(machine: string): ModelsView {
     const view = JSON.parse(readFileSync(join(this.dir, 'models.json'), 'utf8')) as ModelsView
     const tools = MACHINE_TOOLS[machine] ?? MACHINE_TOOLS.local
-    const used = TOOLS.filter((t) => tools[t]?.installed)
+    const used = TOOL_IDS.filter((t) => tools[t]?.installed)
     view.used = machine === 'mini' ? ['claude', 'gemini'] : used
+    // This Mac's Gemini CLI is there and not one of the tools chosen.
+    if (machine === 'local' && tools.gemini) Object.assign(view, { used: ['claude', 'codex'], used_set: true })
     view.tools = view.tools.map((t) => ({ ...t, installed: false, signed_in: false, ...tools[t.id], used: view.used.includes(t.id) }))
     if (machine === 'mini') {
       // The work was set to Codex, whose sign-in there has since gone: the page says so, with Set up.

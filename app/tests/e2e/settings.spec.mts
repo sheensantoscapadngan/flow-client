@@ -1,7 +1,7 @@
 // Settings (design.md sections 33 and 34): one setup for every machine. AI tools (what Flow works with here, set up in
 // place), Models (which of them does what: three kinds of work, from the engine's one table) and Review lanes (which reviews run, for every repository or one, and lanes of one's
 // own). Demo data with the demo machines (FLOW_APP_DEMO_MACHINES=1): This Mac has Claude Code and Codex; mini has Gemini
-// too, and a step there was set to Codex, whose sign-in there has gone. A machine's page keeps only its AI tools and
+// CLI too, and a step there was set to Codex, whose sign-in there has gone. A machine's page keeps only its AI tools and
 // what isn't set up there. Views go to docs/ux/models-*.png and docs/ux/lanes-*.png in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -15,13 +15,13 @@ import { expectLineWhole, expectWhole } from '../helpers/whole.mts'
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
 
-async function launch(speed = '20') {
+async function launch(speed = '20', demo: Record<string, string> = {}) {
   const userData = mkdtempSync(join(tmpdir(), 'flow-app-models-'))
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
   const app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
     env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: speed,
-      FLOW_APP_DEMO_DOCTOR: 'fine', FLOW_APP_DEMO_MACHINES: '1' } as Record<string, string>
+      FLOW_APP_DEMO_DOCTOR: 'fine', FLOW_APP_DEMO_MACHINES: '1', ...demo } as Record<string, string>
   })
   const page = await app.firstWindow()
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 900))
@@ -109,7 +109,7 @@ test("Settings' Models: one field for each kind of work, and a single step on it
 
     // The list: each tool's own models by name, what runs ticked, and the tool that isn't set up here.
     let list = await open('default')
-    await expect(list.getByTestId('models-pick-section').locator('> div:first-child')).toHaveText(['Claude Code', 'Codex', 'Gemini CLI'])
+    await expect(list.getByTestId('models-pick-section').locator('> div:first-child')).toHaveText(['Claude Code', 'Codex', 'Antigravity'])
     await expect(list.getByTestId('models-pick-option')).toHaveText(['Claude Code (default)The model Claude Code is set to',
       'OpusFollows the newest, now Opus 5.5', 'SonnetFollows the newest, now Sonnet 5.5', 'HaikuFollows the newest, now Haiku 5.5', 'FableFollows the newest, now Fable 5.2',
       'Opus 5claude-opus-5', 'Sonnet 5claude-sonnet-5', 'Codex (default)The model Codex is set to', 'GPT-5.5gpt-5.5', 'GPT-5.5 minigpt-5.5-mini'])
@@ -251,60 +251,80 @@ test("Settings' AI tools: what each one does, any of them set up right there, an
   // At its real pace: each wait shows, as it does for a person.
   const { app, page, userData } = await launch('1')
   try {
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async () => {}
+    })
     await expect(page.getByTestId('nav-build')).toBeVisible()
     await page.getByTestId('nav-settings').click()
     const { tools, tool, line, use } = toolsOf(page)
     const { words, open, row } = modelsOf(page)
-    // Every tool Flow works with, on this computer or not, and what it does now in the words of the rows under it.
-    await expect(tools.getByTestId('ai-tool').locator('span.font-medium')).toHaveText(['Claude Code', 'Codex', 'Gemini CLI'])
+    // Every tool Flow works with, on this computer or not, and what it does now in the words of the rows under it. Gemini
+    // CLI isn't here, so nobody is sent to it.
+    await expect(tools.getByTestId('ai-tool').locator('span.font-medium')).toHaveText(['Claude Code', 'Codex', 'Antigravity'])
     await expect(line('claude')).toHaveText('Does the work · Second look at bugs · Small jobs')
     await expect(line('codex')).toHaveText('Checks the work')
-    await expect(line('gemini')).toHaveText('Not set up. Uses your Gemini API key')
+    await expect(line('antigravity')).toHaveText('Not set up. Uses your Google account')
     await expect(tools.getByTestId('ai-tool-ready')).toHaveCount(2)
     for (const id of ['claude', 'codex']) await expect(use(id)).toBeChecked()
-    await expect(use('gemini')).not.toBeChecked()
+    await expect(use('antigravity')).not.toBeChecked()
     await shot(app, page, 'start', 'ai-tools')
 
-    // Set up: said at once, installed, and then what only the person can give. Cancel leaves it unused, installed.
-    await tool('gemini').getByTestId('ai-tool-set-up').click()
-    await expect(tool('gemini').getByTestId('ai-tool-doing')).toHaveText('Installing Gemini CLI…')
-    await expect(use('gemini')).toBeChecked()
-    await expect(tool('gemini').getByTestId('gemini-key')).toBeVisible()
-    await shot(app, page, 'gemini-key', 'ai-tools')
-    await tool('gemini').getByTestId('gemini-cancel').click()
-    await expect(line('gemini')).toHaveText('Not signed in. Uses your Gemini API key')
-    await expect(use('gemini')).not.toBeChecked()
+    // Set up: said at once, installed, then straight to Google's sign-in, whose page shows a code to paste here. Cancel
+    // leaves it unused, installed.
+    const agy = tool('antigravity')
+    await agy.getByTestId('ai-tool-set-up').click()
+    await expect(agy.getByTestId('ai-tool-doing')).toHaveText('Installing Antigravity…')
+    await expect(use('antigravity')).toBeChecked()
+    await expect(agy.getByTestId('login-line')).toContainText('Sign in in your browser, then paste the code it shows here.')
+    await shot(app, page, 'antigravity-code', 'ai-tools')
+    await agy.getByTestId('ai-tool-cancel').click()
+    await expect(line('antigravity')).toHaveText('Not signed in. Uses your Google account')
+    await expect(use('antigravity')).not.toBeChecked()
 
-    // A key Google refuses: said in words, with the field still there. One it takes: the tool is in use.
-    await use('gemini').click()
-    const key = tool('gemini').getByTestId('gemini-key-field')
+    // A code Google refuses: said in words, with both ways to go on.
+    await use('antigravity').click()
+    await agy.getByTestId('login-paste').fill('wrong-code')
+    await agy.getByRole('button', { name: 'Send' }).click()
+    await expect(agy.getByTestId('ai-tool-error')).toHaveText("Google didn't accept that code. Start the sign-in again, and paste the whole code it shows.Try againUse an API key instead")
+    // An API key instead: one Google refuses is said in words, with the field still there, and there is a way back.
+    await agy.getByTestId('antigravity-use-key').click()
+    const key = agy.getByTestId('antigravity-key-field')
+    await expect(agy.getByTestId('ai-tool-error')).toHaveCount(0)
+    await expect(agy.getByTestId('antigravity-key')).not.toContainText('Google Cloud')
+    await shot(app, page, 'antigravity-key', 'ai-tools')
     await key.fill('wrong-key')
     await key.press('Enter')
-    await expect(tool('gemini').getByTestId('ai-tool-doing')).toHaveText('Checking the key with Google…')
-    await expect(tool('gemini').getByTestId('ai-tool-error')).toHaveText("Google didn't accept this key. Check that you copied all of it, and that it can use the Gemini API.")
-    await shot(app, page, 'gemini-refused', 'ai-tools')
+    await expect(agy.getByTestId('ai-tool-doing')).toHaveText('Checking the key with Google…')
+    await expect(agy.getByTestId('ai-tool-error')).toHaveText("Google didn't accept this key. Check that you copied all of it, and that it can use the Gemini API.")
+    await shot(app, page, 'antigravity-refused', 'ai-tools')
+    await agy.getByTestId('antigravity-google').click()
+    await expect(agy.getByTestId('login-paste')).toBeVisible()
+    await expect(key).toHaveCount(0)
+    // While Google's page waits too; one it takes: the tool is in use.
+    await agy.getByTestId('antigravity-use-key').click()
+    await expect(agy.getByTestId('login')).toHaveCount(0)
     await key.fill('demo-key')
-    await tool('gemini').getByTestId('gemini-key-save').click()
-    await expect(tool('gemini').getByTestId('ai-tool-ready')).toBeVisible()
-    await expect(use('gemini')).toBeChecked()
-    await expect(line('gemini')).toHaveText('Nothing runs on it yet: pick it below, under Models')
-    // Its models are in every list now.
+    await agy.getByTestId('antigravity-key-save').click()
+    await expect(agy.getByTestId('ai-tool-ready')).toBeVisible()
+    await expect(use('antigravity')).toBeChecked()
+    await expect(line('antigravity')).toHaveText('Nothing runs on it yet: pick it below, under Models')
+    // Its models are in every list now, by name.
     const list = await open('writeups')
-    await expect(list.locator('[data-testid=models-pick-option][data-key=gemini]')).toHaveText('Gemini CLI (default)The model Gemini CLI is set to')
-    await list.locator('[data-testid=models-pick-option][data-key=gemini]').click()
-    await expect(words('writeups')).toHaveText('Gemini CLI (default)')
-    await expect(line('gemini')).toHaveText('Small jobs')
+    await expect(list.locator('[data-testid=models-pick-option][data-key=antigravity]')).toHaveText('Antigravity (default)The model Antigravity is set to')
+    await list.locator('[data-testid=models-pick-option][data-key="antigravity:gemini-4-neon"]').click()
+    await expect(words('writeups')).toHaveText('Antigravity · Gemini 4 Neon')
+    await expect(line('antigravity')).toHaveText('Small jobs')
     await expect(line('claude')).toHaveText('Does the work · Second look at bugs')
-    await expect(row('writeups').getByTestId('models-effort')).toHaveCount(0)
+    await expect(row('writeups').getByTestId('models-effort').locator('option')).toHaveText(['Auto effort', 'low', 'medium', 'high', 'xhigh', 'max'])
     await shot(app, page, 'three', 'ai-tools')
 
     // One stopped: its box goes at once, and its work moves to the tools still used.
     await use('codex').click()
     await expect(use('codex')).not.toBeChecked()
     await expect(line('codex')).toHaveText('Set up, not used')
-    await expect(words('code_review')).toHaveText('Gemini CLI (default)')
-    await expect(line('gemini')).toHaveText('Checks the work · Small jobs')
-    await use('gemini').click()
+    await expect(words('code_review')).toHaveText('Antigravity (default)')
+    await expect(line('antigravity')).toHaveText('Checks the work · Small jobs')
+    await use('antigravity').click()
     await expect(words('writeups')).toHaveText('Claude Code · Sonnet')
     await expect(line('claude')).toHaveText('Does the work · Checks the work · Small jobs')
     // The last one stays, and says why; the box is never greyed out.
@@ -322,7 +342,7 @@ test("Settings' AI tools: what each one does, any of them set up right there, an
   }
 })
 
-test("Settings' AI tools: a company account signs in in the browser and pastes its code, and a setup goes on while another page shows", async () => {
+test("Settings' AI tools: a setup begun from a list of models goes on while another page shows, and waits there for its code", async () => {
   const { app, page, userData } = await launch('1')
   try {
     await app.evaluate(({ shell }) => {
@@ -334,21 +354,59 @@ test("Settings' AI tools: a company account signs in in the browser and pastes i
     const { open } = modelsOf(page)
     // From the list of a model: the same setup, in the tool's own row.
     await (await open('writeups')).getByTestId('models-pick-set-up').click()
-    await expect(tool('gemini')).toHaveAttribute('data-setup', 'install')
+    await expect(tool('antigravity')).toHaveAttribute('data-setup', 'install')
     await page.getByTestId('nav-build').click()
     await expect(page.getByTestId('settings')).toHaveCount(0)
     await page.waitForTimeout(2200)
     await page.getByTestId('nav-settings').click()
+    await tool('antigravity').getByTestId('login-paste').fill('demo-code')
+    await tool('antigravity').getByRole('button', { name: 'Send' }).click()
+    await expect(tool('antigravity').getByTestId('ai-tool-ready')).toBeVisible()
+    await expect(line('antigravity')).toHaveText('Nothing runs on it yet: pick it below, under Models')
+  } finally {
+    await closeApp(app)
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test("Settings' AI tools: Gemini CLI keeps its row where it is installed, with its key and its company sign-in", async () => {
+  const { app, page, userData } = await launch('1', { FLOW_APP_DEMO_GEMINI: '1' })
+  try {
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async () => {}
+    })
+    await expect(page.getByTestId('nav-build')).toBeVisible()
+    await page.getByTestId('nav-settings').click()
+    const { tools, tool, line, use } = toolsOf(page)
+    const { open, words, row } = modelsOf(page)
+    await expect(tools.getByTestId('ai-tool').locator('span.font-medium')).toHaveText(['Claude Code', 'Codex', 'Antigravity', 'Gemini CLI'])
+    await expect(line('gemini')).toHaveText('Not signed in. Uses your Gemini API key')
+    await expect((await open('writeups')).getByTestId('models-pick-section').locator('> div:first-child')).toHaveText(['Claude Code', 'Codex', 'Antigravity', 'Gemini CLI'])
+    await page.keyboard.press('Escape')
+
+    // It asks how first: a key, or a company account with its project, whose page shows a code.
+    await tool('gemini').getByTestId('ai-tool-set-up').click()
+    await shot(app, page, 'gemini-key', 'ai-tools')
+    await tool('gemini').getByTestId('gemini-cancel').click()
+    await expect(use('gemini')).not.toBeChecked()
+    await use('gemini').click()
+    await tool('gemini').getByTestId('gemini-key-field').fill('wrong-key')
+    await tool('gemini').getByTestId('gemini-key-field').press('Enter')
+    await expect(tool('gemini').getByTestId('ai-tool-error')).toHaveText("Google didn't accept this key. Check that you copied all of it, and that it can use the Gemini API.")
     await tool('gemini').getByTestId('gemini-company').click()
     await shot(app, page, 'gemini-company', 'ai-tools')
     await tool('gemini').getByTestId('gemini-project-field').fill('acme-tools-123')
     await tool('gemini').getByTestId('gemini-sign-in').click()
     await expect(tool('gemini').getByTestId('login-line')).toContainText('Sign in in your browser, then paste the code it shows here.')
-    await shot(app, page, 'gemini-code', 'ai-tools')
+    await expect(tool('gemini').getByTestId('antigravity-use-key')).toHaveCount(0)
     await tool('gemini').getByTestId('login-paste').fill('demo-code')
     await tool('gemini').getByRole('button', { name: 'Send' }).click()
     await expect(tool('gemini').getByTestId('ai-tool-ready')).toBeVisible()
     await expect(line('gemini')).toHaveText('Nothing runs on it yet: pick it below, under Models')
+    // It takes no effort, so its row offers none.
+    await (await open('writeups')).locator('[data-testid=models-pick-option][data-key=gemini]').click()
+    await expect(words('writeups')).toHaveText('Gemini CLI (default)')
+    await expect(row('writeups').getByTestId('models-effort')).toHaveCount(0)
   } finally {
     await closeApp(app)
     rmSync(userData, { recursive: true, force: true })

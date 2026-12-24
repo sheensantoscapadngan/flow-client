@@ -93,8 +93,12 @@ os.environ["FLOW_AGENT_CHROME"] = os.path.join(BIN, "chrome")
 # Gemini's stand-in lives outside PATH: doctor looks for gemini on PATH, and only agents_test puts it there.
 GEMINI = os.path.join(TMP, "gemini-bin", "gemini")
 os.makedirs(os.path.dirname(GEMINI))
-open(GEMINI, "w").write('#!/bin/sh\nexec /usr/bin/python3 %s gemini "$@"\n' % os.path.join(HERE, "fake_agent.py"))
-os.chmod(GEMINI, 0o755)
+AGY = os.path.join(os.path.dirname(GEMINI), "agy")
+for path in (GEMINI, AGY):
+    open(path, "w").write('#!/bin/sh\nexec /usr/bin/python3 %s %s "$@"\n' % (os.path.join(HERE, "fake_agent.py"), os.path.basename(path)))
+    os.chmod(path, 0o755)
+# Each AI tool's stand-in.
+AI_TOOLS = {"claude": BIN + "/claude", "codex": BIN + "/codex", "antigravity": AGY, "gemini": GEMINI}
 failures = []
 
 
@@ -121,7 +125,7 @@ class Env:
         for d in (self.repo, self.count):
             os.makedirs(d)
         self.env = dict(os.environ, FLOW_CLAUDE_BIN=BIN + "/claude", FLOW_CODEX_BIN=BIN + "/codex",
-                        FLOW_GEMINI_BIN=GEMINI, FLOW_WORK_DIR=self.work,
+                        FLOW_GEMINI_BIN=GEMINI, FLOW_ANTIGRAVITY_BIN=AGY, FLOW_WORK_DIR=self.work,
                         FLOW_STACK_BIN=BIN + "/flow-stack",
                         FAKE_COUNTER_DIR=self.count, FLOW_SETUP="0",
                         PATH=BIN + ":" + os.environ["PATH"])
@@ -12812,7 +12816,8 @@ def agents_test():
               and rows["second_look"]["effective"]["runner"] == "claude" and rows["build"]["set"] is None
               and rows["plan_review"]["effective"]["runner"] == "codex" and tools["claude"]["signed_in"]
               and tools["gemini"]["installed"] and not tools["gemini"]["signed_in"]
-              and view["used"] == ["claude", "codex", "gemini"] and not view["used_set"],
+              and tools["antigravity"]["installed"] and tools["antigravity"]["signed_in"]
+              and view["used"] == ["claude", "codex", "antigravity", "gemini"] and not view["used_set"],
               "GET /api/machine/models: three groups and their steps as Flow runs them today, the checks on the tool "
               "that didn't build, the second look on the other, each tool's state, and the tools used the ones installed")
         code, view = api.route("POST", "/api/machine/models", {}, {"roles": {"writeups": {"runner": "claude",
@@ -12942,7 +12947,7 @@ def chosen_everywhere_test():
 
 def one_tool_test():
     print("== Models: with one AI tool on the machine, a whole build and a whole review run on it alone")
-    tools = ("claude", "codex", "gemini")
+    tools, programs = tuple(AI_TOOLS), {os.path.basename(p): t for t, p in AI_TOOLS.items()}
     said = {t: [] for t in tools}
 
     def env(tool, name):
@@ -12953,15 +12958,15 @@ def one_tool_test():
         os.makedirs(bin_dir)
         os.makedirs(config)
         for f in os.listdir(BIN):
-            if f not in tools:
+            if f not in programs:
                 os.symlink(os.path.join(BIN, f), os.path.join(bin_dir, f))
         json.dump({"agent_tools": [tool]}, open(os.path.join(config, "machine.json"), "w"))
         open(os.path.join(config, "config.json"), "w").write("{}\n")
         paths = [bin_dir] + [os.path.dirname(shutil.which(x)) for x in ("git", "python3")] + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         e.env.update(FLOW_CONFIG_DIR=config, PATH=":".join(p for p in paths if p in (bin_dir,) or not any(
-            os.path.exists(os.path.join(p, t)) for t in tools)))
+            os.path.exists(os.path.join(p, t)) for t in programs)))
         for t in tools:
-            e.env["FLOW_%s_BIN" % t.upper()] = (GEMINI if t == "gemini" else BIN + "/" + t) if t == tool else "/nonexistent/" + t
+            e.env["FLOW_%s_BIN" % t.upper()] = AI_TOOLS[t] if t == tool else "/nonexistent/" + t
         e.git("init", "-q", "-b", "main")
         open(e.repo + "/calc.js", "w").write("orig\n")
         open(e.repo + "/docker-compose.dev.yml", "w").write("services: {}\n")
@@ -12981,9 +12986,9 @@ def one_tool_test():
         for folder, _, files in os.walk(e.work):
             for f in files:
                 head = open(os.path.join(folder, f), errors="replace").readline() if f.endswith(".log") else ""
-                m = re.match(r"\$ .*?/(claude|codex|gemini)(?: |$)", head)
+                m = re.match(r"\$ .*?/(claude|codex|agy|gemini)(?: |$)", head)
                 if m:
-                    out.append((re.sub(r"-\d{8}.*|-2\d{3}.*", "", f[:-4]), m.group(1)))
+                    out.append((re.sub(r"-\d{8}.*|-2\d{3}.*", "", f[:-4]), programs[m.group(1)]))
         return out
 
     results = {}
@@ -12994,7 +12999,7 @@ def one_tool_test():
         if tool != "claude":
             out = flow(e, tool, "plan", "TEST-92")
             check("A session in the terminal runs on Claude Code, which isn't installed here. In the Flow app the same step "
-                  "runs on %s." % {"codex": "Codex", "gemini": "Gemini CLI"}[tool] in out and "Traceback" not in out,
+                  "runs on %s." % {"codex": "Codex", "antigravity": "Antigravity", "gemini": "Gemini CLI"}[tool] in out and "Traceback" not in out,
                   "%s alone: a session in the terminal says what it needs (%s)" % (tool, out[-300:]))
         # As the app starts one.
         flow(e, tool, "plan", "TEST-92", "--turn", "--message", "Make average handle empty lists", FAKE_PLAN_ANSWER="yes")
@@ -13043,7 +13048,7 @@ def one_tool_test():
 
 def tool_gone_test():
     print("== Models: a conversation whose tool is no longer on the machine carries on with the one there is")
-    names = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
+    names = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "gemini": "Gemini CLI"}
 
     def moves(was, now):
         e = Env("gone-%s-%s" % (was, now))
@@ -13055,7 +13060,7 @@ def tool_gone_test():
         e.git("add", ".")
         e.commit("init")
         e.git("checkout", "-qb", "TEST-93")
-        bins = {"claude": BIN + "/claude", "codex": BIN + "/codex", "gemini": GEMINI}
+        bins = AI_TOOLS
 
         def on(tool):
             json.dump({"agent_tools": [tool]}, open(os.path.join(config, "machine.json"), "w"))
@@ -13075,7 +13080,7 @@ def tool_gone_test():
         told = log.partition("--- prompt ---")[2]
         flows = [l for l in ndjson(r.stdout) if l.get("type") == "flow"]
         check(r.returncode == 0 and "Traceback" not in r.stderr and any(l["event"] == "turn_end" for l in flows)
-              and re.match(r"\$ .*?/%s[ -]" % now, log), "from %s to %s: the next message is answered there (%s)" % (was, now, r.stderr[-400:]))
+              and re.match(r"\$ .*?/%s[ -]" % os.path.basename(bins[now]), log), "from %s to %s: the next message is answered there (%s)" % (was, now, r.stderr[-400:]))
         check("this conversation was with another tool, %s, which is no longer on this machine" % names[was] in told
               and "The user: Round the average to a whole number" in told
               and told.index("What the user says now:") < told.index("And what about an empty list?"),
@@ -13084,13 +13089,14 @@ def tool_gone_test():
               "from %s to %s: the person sees their own words, not the note" % (was, now))
         time.sleep(1.1)
         r, log = turn("Thanks, go on")
-        check(r.returncode == 0 and "resume" in log.splitlines()[0] and "is no longer on this machine" not in log,
+        check(r.returncode == 0 and re.search("resume|--conversation", log.splitlines()[0]) and "is no longer on this machine" not in log,
               "from %s to %s: from then on it is one conversation there (%s)" % (was, now, log.splitlines()[0][:300]))
         events = open(os.path.join(e.work, "TEST-93", "events.jsonl")).read()
         check(events.count("%s isn't on this machine any more, so it carries on with %s." % (names[was], names[now])) == 1,
               "from %s to %s: the card says so once" % (was, now))
 
-    both = [threading.Thread(target=moves, args=p) for p in (("claude", "codex"), ("codex", "claude"), ("claude", "gemini"))]
+    both = [threading.Thread(target=moves, args=p) for p in (
+        ("claude", "codex"), ("codex", "claude"), ("claude", "gemini"), ("gemini", "antigravity"), ("antigravity", "claude"))]
     for x in both:
         x.start()
     for x in both:

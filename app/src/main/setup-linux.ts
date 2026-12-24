@@ -7,7 +7,7 @@
 import { realpathSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { packageWords, setupState, stripAnsi, type SetupLine, type SetupProbe, type SetupRunId } from '../shared/setup'
+import { isGoogle, packageWords, setupState, stripAnsi, type SetupLine, type SetupProbe, type SetupRunId } from '../shared/setup'
 import { AI_TOOLS } from '../shared/models'
 import type { DoctorItem } from '../shared/types'
 import { forgetDoctor } from './doctor'
@@ -98,7 +98,7 @@ export class LinuxSetupRunner extends SetupRunner {
     const { root, error } = this.opts.engine()
     if (!tool || !root) return { ok: false, error: error ?? 'Nothing to install.' }
     emit({ type: 'status', text: `Installing ${tool.title}…` })
-    const steps = tool.id === 'claude' ? ['claude'] : ['node', tool.id]
+    const steps = tool.npm ? ['node', tool.id] : [tool.id]
     return this.installed(tool.id, await this.runSteps(join(root, 'scripts', 'setup-machine.sh'), steps, emit, log, { key: 'install-ai', group: true }))
   }
 
@@ -108,7 +108,7 @@ export class LinuxSetupRunner extends SetupRunner {
       if (text.trim()) emit({ type: 'log', text })
     }
     const status = (text: string) => emit({ type: 'status', text })
-    if (step === 'install-ai' || step === 'gemini') return super.run(step, input, emit)
+    if (step === 'install-ai' || isGoogle(step)) return super.run(step, input, emit)
     const p = this.last ?? (await this.probe())
     const items = (p.engine && p.doctor ? setupState(p).steps.find((s) => s.id === step)?.items : []) ?? []
     const todo = items.filter((d) => d.level !== 'ok')

@@ -306,6 +306,15 @@ def guard_test():
         check(all(guard.check_command(c, cwd) for c in signs) and guard.check_command("gh auth status", cwd) is None
               and guard.check_command("codex --version", cwd) is None and guard.check_command("git log", cwd) is None,
               "no agent signs in for the user: a sign-in command is blocked, checking one is not")
+        note = "cat > n.md <<'EOF'\n# Title\nIt's\nEOF\n"
+        hidden = ["git status # x\ngit push", "# don't stop\ngit push\n# it's fine", "# a\ngh pr comment 1 -b hi", note + "git push",
+                  "bash <<EOF\n# a\ngit push\nEOF", "git log; # b\n(git push)", 'echo "a # b"; git push', "cat <<<'# x'\ngit push",
+                  "cat <<A <<B\n# x\nA\n# y\nB\ngit push", "echo \\# a; git push"]
+        plain = [note + "git log", "git status # then git push", "# don't git push\ngit status", "echo a#b",
+                 "cat > n.md <<EOF\n# Title\nThen:\ngit push\nEOF", "cat <<EOF > n\nIt's what git push does\nEOF"]
+        check(all(guard.check_command(c, cwd) for c in hidden) and not any(guard.check_command(c, cwd) for c in plain),
+              "a comment hides nothing after its own line (%r), and one that names a command, or a note that does, is no command (%r)"
+              % ([c for c in hidden if not guard.check_command(c, cwd)], [c for c in plain if guard.check_command(c, cwd)]))
         writes = ["gh api graphql -f query='mutation{x}'", "gh api graphql -fquery='mutation{x}'",
                   "gh api repos/a/b/issues/1/comments -Fbody=hi", "gh api -XPOST repos/a/b/issues/1/comments",
                   "gh api -iXPOST repos/a/b/issues", "gh api -X=DELETE repos/a/b", "gh api -iX PATCH repos/a/b",

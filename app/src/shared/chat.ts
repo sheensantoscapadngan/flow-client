@@ -5,6 +5,7 @@
 // agent adds its own reader beside `claudeLine` and the same model holds it.
 import { BROWSER_TOOL } from './pane-tabs'
 import { engineLine } from './display'
+import { isTool, type ToolId } from './models'
 import { isReason, reasonLine } from './reasons'
 
 export interface Attachment {
@@ -85,7 +86,7 @@ export interface ChatTurn {
   /** The turn's log (an absolute path on the card's machine) when flow kept one: Show log reads it. */
   log?: string
   /** The tool that refused the turn because it isn't signed in on the card's machine (flow's error `signin`). */
-  signin?: 'claude' | 'codex' | 'gemini'
+  signin?: ToolId
   /** Milliseconds since the epoch, when known. */
   startedAt: number | null
   endedAt: number | null
@@ -476,7 +477,7 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
           const log = typeof line.log === 'string' && line.log ? line.log : /; see (\S+\.log)$/.exec(String(line.message ?? ''))?.[1]
           if (log) t.log = log
           // Not signed in there: flow's own sentence says which tool, never the CLI's "run /login".
-          const signin = ['claude', 'codex', 'gemini'].includes(String(line.signin)) ? line.signin as ChatTurn['signin'] : undefined
+          const signin = isTool(line.signin) ? line.signin : undefined
           if (signin) Object.assign(t, { signin, error: String(line.message ?? '') })
           else failed(t, failedWords(line.reason))
           if (t === turn) t.state = 'failed'

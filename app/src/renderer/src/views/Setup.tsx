@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import type { SetupApi, SetupLine, SetupRunId, SetupState, SetupStep, SetupStepId, SignInStep } from '../../../shared/setup'
 import { describe } from '../../../shared/checks'
 import { CheckWords } from '../components/CheckWords'
-import { appName, isGreen, itemLabel } from '../../../shared/setup'
+import { appName, isGoogle, isGreen, itemLabel, type GoogleTool } from '../../../shared/setup'
 import type { DoctorItem } from '../../../shared/types'
 import { flow } from '../api'
 import { Button } from '../ui/button'
@@ -15,8 +15,8 @@ import { cn } from '../ui/cn'
 import { Dot } from '../ui/badge'
 import { Banner } from '../ui/feedback'
 import { plainError } from '../../../shared/errors'
-import { AI_TOOLS, preChecked, type ToolId } from '../../../shared/models'
-import { THIS_MACHINE } from '../os'
+import { AI_TOOLS, isTool, offered, preChecked, TOOL_IDS, type ToolId } from '../../../shared/models'
+import { THIS_MACHINE, thisMachine } from '../os'
 
 const BUTTON: Partial<Record<SetupStepId, string>> = {
   clt: 'Install the Command Line Tools',
@@ -24,7 +24,8 @@ const BUTTON: Partial<Record<SetupStepId, string>> = {
   link: 'Install',
   github: 'Sign in to GitHub',
   codex: 'Sign in to Codex',
-  claude: 'Sign in to Claude'
+  claude: 'Sign in to Claude',
+  antigravity: 'Sign in with Google'
 }
 
 export interface Run {
@@ -88,13 +89,17 @@ export function SetupChecklist({ state, refresh, onDone, onFailed, api, where }:
     const more = step === 'rest' && s.steps.find((x) => x.id === 'rest')?.items.some((d) => !isGreen(d))
     if (res.ok) setOpen(more ? 'rest' : s.current)
   }
-  // A sign-in whose code ran out, or that went wrong in the browser: stop it and begin again.
-  const startOver = async (step: SetupStepId) => {
+  // A sign-in left for another way in: its ending is not shown as a failure.
+  const stop = async (step: SetupStepId) => {
     const old = pending.current
     pending.current = null
-    setRun(null) // the old sign-in's ending is not shown as a failure
+    setRun(null)
     await steps.stop(step)
     await old?.catch(() => {})
+  }
+  // A sign-in whose code ran out, or that went wrong in the browser: stop it and begin again.
+  const startOver = async (step: SetupStepId) => {
+    await stop(step)
     void go(step)
   }
 
@@ -104,7 +109,7 @@ export function SetupChecklist({ state, refresh, onDone, onFailed, api, where }:
   const row = (s: SetupStep, i: number) => (
     <StepRow key={s.id} n={i + 1} step={s} state={state} expanded={shown === s.id} run={run?.step === s.id ? run : null}
       busy={Boolean(run?.busy)} onOpen={() => setOpen(shown === s.id ? null : s.id)} onGo={(input) => void go(s.id, input)}
-      onStartOver={() => void startOver(s.id)} />
+      onStartOver={() => void startOver(s.id)} onStop={() => void stop(s.id)} />
   )
 
   return (
@@ -169,11 +174,13 @@ function Mark({ mark, n }: { mark: string; n: number }) {
   return <span className={cn(base, mark, 'border', mark === 'todo' ? 'border-text text-text' : 'border-border text-muted')}>{n}</span>
 }
 
-function StepRow({ n, step, state, expanded, run, busy, onOpen, onGo, onStartOver }: {
+function StepRow({ n, step, state, expanded, run, busy, onOpen, onGo, onStartOver, onStop }: {
   /** Its number in the list; below 1 for the optional checks, which have none. */
   n: number; step: SetupStep; state: SetupState; expanded: boolean; run: Run | null; busy: boolean
-  onOpen: () => void; onGo: (input?: Record<string, unknown>) => void; onStartOver: () => void
+  onOpen: () => void; onGo: (input?: Record<string, unknown>) => void; onStartOver: () => void; onStop: () => void
 }) {
+  // A step that asks for something keeps its form, and what was chosen in it, under its failure.
+  const asks = step.id === 'identity' || isGoogle(step.id)
   // A failed step shows only its failure: a red X, "Failed", one line and Try again.
   const failed = Boolean(run && !run.busy && run.error)
   const mark = run?.busy ? 'running' : failed ? 'failed' : step.status
@@ -197,11 +204,11 @@ function StepRow({ n, step, state, expanded, run, busy, onOpen, onGo, onStartOve
           {run?.busy && run.status && !run.login && <div className="setup-status flex items-center gap-2 text-[12px]" data-testid="setup-status"><Loader2 className="size-3.5 animate-spin text-muted" />{run.status}</div>}
           {failed && run?.error ? (
             <Banner className="w-full" testid="setup-error"
-              action={step.id === 'identity' || step.id === 'gemini' ? undefined : <Button size="sm" onClick={() => onGo()} data-testid="setup-retry">Try again</Button>}>
+              action={asks ? undefined : <Button size="sm" onClick={() => onGo()} data-testid="setup-retry">Try again</Button>}>
               {plainError(run.error)}
             </Banner>
           ) : null}
-          {(!failed || step.id === 'identity' || step.id === 'gemini') && <StepBody step={step} state={state} run={run} busy={busy} onGo={onGo} onStartOver={onStartOver} />}
+          {(!failed || asks) && <StepBody step={step} state={state} run={run} busy={busy} onGo={onGo} onStartOver={onStartOver} onStop={onStop} />}
           {run && run.lines.some((l) => l.type !== 'status') && <Details run={run} />}
         </div>
       )}
@@ -224,7 +231,7 @@ function GoButton({ children, ...rest }: { children: React.ReactNode; disabled?:
   return <Button variant="default" type="button" data-testid="setup-go" {...rest}>{children}</Button>
 }
 
-function StepBody({ step, state, run, busy, onGo, onStartOver }: { step: SetupStep; state: SetupState; run: Run | null; busy: boolean; onGo: (input?: Record<string, unknown>) => void; onStartOver: () => void }) {
+function StepBody({ step, state, run, busy, onGo, onStartOver, onStop }: { step: SetupStep; state: SetupState; run: Run | null; busy: boolean; onGo: (input?: Record<string, unknown>) => void; onStartOver: () => void; onStop: () => void }) {
   const p = state.probe
   const open = step.items.filter((d) => !isGreen(d))
   if (step.status === 'done') return <p className="m-0 text-[12px] text-muted" data-testid="step-done-note">{step.note ?? 'All set.'}</p>
@@ -277,6 +284,8 @@ function StepBody({ step, state, run, busy, onGo, onStartOver }: { step: SetupSt
       return <IdentityStep busy={busy} onGo={onGo} />
     case 'agents':
       return <AgentsStep step={step} busy={busy} onGo={onGo} />
+    case 'antigravity':
+      return <AntigravityStep where={p.remote?.host} blocked={step.status === 'blocked'} run={run} busy={busy} onGo={onGo} onStartOver={onStartOver} onStop={onStop} />
     case 'gemini':
       return (
         <>
@@ -381,7 +390,7 @@ export function SignIn({ step, onDone, api, label = 'Sign in', autoStart = false
 }) {
   const steps = api ?? flow().setup
   const [run, setRun] = useState<Run | null>(null)
-  // Gemini asks how first: with an API key, or a company account.
+  // The form for an API key: Gemini CLI's starts with it, Antigravity's shows it when asked to.
   const [asking, setAsking] = useState(false)
   const pending = useRef<Promise<unknown> | null>(null)
   const go = async (input: Record<string, unknown> = {}) => {
@@ -400,28 +409,38 @@ export function SignIn({ step, onDone, api, label = 'Sign in', autoStart = false
     start()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoStart])
-  const startOver = async () => {
+  const stop = async () => {
     const old = pending.current
     pending.current = null
     setRun(null)
     await steps.stop(step)
     await old?.catch(() => {})
+  }
+  const startOver = async () => {
+    await stop()
     void go()
   }
+  const useKey = step === 'antigravity' ? () => (setAsking(true), void stop()) : undefined
   return (
     <ApiContext.Provider value={api ?? null}>
       {run?.busy ? (
         <span className="flex flex-none items-center gap-1.5 text-[12px] text-muted" data-testid="sign-in-waiting">
-          <Loader2 className="size-3.5 animate-spin" />{run.login ? (step === 'github' ? 'Waiting for GitHub…' : 'Waiting for your browser…') : step === 'gemini' && run.status ? run.status : 'Starting…'}
+          <Loader2 className="size-3.5 animate-spin" />{run.login ? (step === 'github' ? 'Waiting for GitHub…' : 'Waiting for your browser…') : asking && run.status ? run.status : 'Starting…'}
         </span>
       ) : !asking && (
         <Button size="sm" onClick={start} data-testid="sign-in">{run?.error ? 'Try again' : label}</Button>
       )}
-      {asking && !run?.busy && <div className="basis-full pt-1"><GeminiKey after={run} onGo={(input) => void go(input)} /></div>}
+      {asking && !run?.busy && (
+        <div className="basis-full pt-1">
+          {step === 'gemini' ? <GeminiKey after={run} onGo={(input) => void go(input)} />
+            : <AntigravityKey onGo={(input) => void go(input)} onGoogle={() => (setAsking(false), void go())} />}
+        </div>
+      )}
       {(run?.login || (run && !run.busy && run.error)) && (
         <div className="basis-full pt-1" data-testid="sign-in-body">
-          {run.login && run.busy && <Login n={run.n} step={step} login={run.login} busy={run.busy} onStartOver={() => void startOver()} />}
+          {run.login && run.busy && <Login n={run.n} step={step} login={run.login} busy={run.busy} onStartOver={() => void startOver()} onKey={useKey} />}
           {!run.busy && run.error && <p className="m-0 text-[12px] text-failed" data-testid="sign-in-error">{plainError(run.error)}</p>}
+          {!run.busy && run.error && !asking && useKey && <UseKey onClick={useKey} />}
         </div>
       )}
     </ApiContext.Provider>
@@ -430,13 +449,79 @@ export function SignIn({ step, onDone, api, label = 'Sign in', autoStart = false
 
 /** The setup step that signs in with a doctor item's tool (signin.gh is GitHub's). */
 export const signInStep = (tool: string | undefined): SignInStep | null =>
-  tool === 'gh' || tool === 'github' ? 'github' : tool === 'codex' || tool === 'claude' || tool === 'gemini' ? tool : null
+  tool === 'gh' || tool === 'github' ? 'github' : isTool(tool) ? tool : null
 
 /** Where a person makes a Gemini API key. */
 const GEMINI_KEYS = 'https://aistudio.google.com/apikey'
 
-/** What GeminiKey hands on: a key, or a company account with its Google Cloud project ('' for none). */
-export type GeminiWay = { key: string } | { project: string }
+/** How a Google tool signs in, handed on by its form: a key, or (Gemini CLI) a company account with its Google Cloud
+ * project ('' for none). */
+export type GoogleWay = { key: string } | { project: string }
+
+const SMALL_LINK = 'h-auto p-0 text-[12px]'
+
+/** A Gemini API key, for Antigravity or Gemini CLI: pasted here, checked with Google, then kept. `links`: the other way
+ * in, beside where to get one. */
+function KeyForm({ tool, note, links, onGo, onCancel }: { tool: GoogleTool; note: string; links: React.ReactNode; onGo: (key: string) => void; onCancel?: () => void }) {
+  const [text, setText] = useState('')
+  return (
+    <form className="setup-form flex w-full min-w-0 flex-col gap-2" data-testid={`${tool}-key`}
+      onSubmit={(e) => { e.preventDefault(); if (text.trim()) (onGo(text.trim()), setText('')) }}>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <input type="password" className="w-72 max-w-full" autoComplete="off" spellCheck={false} aria-label="Gemini API key" placeholder="Paste your Gemini API key"
+          value={text} onChange={(e) => setText(e.target.value)} data-testid={`${tool}-key-field`} />
+        <Button variant="default" size="sm" type="submit" data-testid={`${tool}-key-save`}>Use this key</Button>
+        {onCancel && <Button variant="ghost" size="sm" onClick={onCancel} data-testid={`${tool}-cancel`}>Cancel</Button>}
+      </div>
+      <p className="m-0 flex flex-wrap items-center gap-x-1.5 text-[12px] text-muted">
+        <Button variant="link" className={SMALL_LINK} onClick={() => void flow().openExternal(GEMINI_KEYS)} data-testid={`${tool}-get-key`}>Get a key from Google</Button>
+        <span aria-hidden>·</span>
+        {links}
+      </p>
+      <p className="m-0 text-[12px] text-muted">{note}</p>
+    </form>
+  )
+}
+
+const UseKey = ({ onClick }: { onClick: () => void }) => (
+  <Button variant="link" className={cn(SMALL_LINK, 'text-muted hover:text-text')} onClick={onClick} data-testid="antigravity-use-key">Use an API key instead</Button>
+)
+
+/** Antigravity's second way in: a Gemini API key, which Flow keeps for its own runs of it. */
+export function AntigravityKey({ where, onGo, onGoogle, onCancel }: {
+  /** The machine it is for; this one when left out. */
+  where?: string
+  onGo: (way: GoogleWay) => void
+  /** Back to the first way: signing in with a Google account. */
+  onGoogle: () => void
+  onCancel?: () => void
+}) {
+  return (
+    <KeyForm tool="antigravity" onGo={(key) => onGo({ key })} onCancel={onCancel}
+      links={<Button variant="link" className={SMALL_LINK} onClick={onGoogle} data-testid="antigravity-google">Sign in with Google instead</Button>}
+      note={`Flow checks the key with Google, then keeps it in Flow's settings on ${where ?? thisMachine}.`} />
+  )
+}
+
+/** Antigravity's sign-in in the checklist: with Google, or with a key when asked to, which stays through a wrong one. */
+function AntigravityStep({ where, blocked, run, busy, onGo, onStartOver, onStop }: {
+  where?: string; blocked: boolean; run: Run | null; busy: boolean; onGo: (input?: Record<string, unknown>) => void; onStartOver: () => void; onStop: () => void
+}) {
+  const [key, setKey] = useState(false)
+  const useKey = () => {
+    setKey(true)
+    if (run?.busy) onStop()
+  }
+  if (run?.login && run.busy) return <Login key={run.n} n={run.n} step="antigravity" login={run.login} busy onStartOver={onStartOver} onKey={useKey} />
+  if (blocked || run?.busy) return null
+  if (key) return <AntigravityKey where={where} onGo={onGo} onGoogle={() => (setKey(false), onGo())} />
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <GoButton disabled={busy} onClick={() => onGo()}>{run?.error ? 'Try again' : BUTTON.antigravity}</GoButton>
+      <UseKey onClick={useKey} />
+    </div>
+  )
+}
 
 /**
  * Gemini CLI's two ways in: an API key, pasted here, or a company account with Gemini Code Assist, signed in to in the
@@ -448,47 +533,35 @@ export function GeminiKey({ where, after, onGo, onCancel }: {
   where?: string
   /** The sign-in that just failed, whose way it comes back to (never to a personal account's). */
   after?: Run | null
-  onGo: (way: GeminiWay) => void
+  onGo: (way: GoogleWay) => void
   onCancel?: () => void
 }) {
   const [company, setCompany] = useState(Boolean(after?.company && !/personal account/.test(after.error ?? '')))
-  const [text, setText] = useState('')
-  const link = 'h-auto p-0 text-[12px]'
-  const way = (to: boolean) => (setCompany(to), setText(''))
-  const go = () => {
-    if (!company && !text.trim()) return
-    onGo(company ? { project: text.trim() } : { key: text.trim() })
-    setText('')
-  }
+  const [project, setProject] = useState('')
+  if (!company)
+    return (
+      <KeyForm tool="gemini" onGo={(key) => onGo({ key })} onCancel={onCancel}
+        links={
+          <>
+            <span>Your company has Gemini Code Assist?</span>
+            <Button variant="link" className={SMALL_LINK} onClick={() => setCompany(true)} data-testid="gemini-company">Sign in with its account</Button>
+          </>
+        }
+        note={`Flow checks the key with Google, then keeps it in Gemini CLI's own settings${where ? ` on ${where}` : ''}.`} />
+    )
   return (
-    <form className="setup-form flex w-full min-w-0 flex-col gap-2" data-testid="gemini-key" onSubmit={(e) => { e.preventDefault(); go() }}>
+    <form className="setup-form flex w-full min-w-0 flex-col gap-2" data-testid="gemini-key" onSubmit={(e) => { e.preventDefault(); onGo({ project: project.trim() }); setProject('') }}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {company ? (
-          <input key="project" type="text" className="w-72 max-w-full" autoComplete="off" spellCheck={false} aria-label="Google Cloud project ID (optional)" placeholder="Google Cloud project ID (optional)"
-            value={text} onChange={(e) => setText(e.target.value)} data-testid="gemini-project-field" />
-        ) : (
-          <input key="key" type="password" className="w-72 max-w-full" autoComplete="off" spellCheck={false} aria-label="Gemini API key" placeholder="Paste your Gemini API key"
-            value={text} onChange={(e) => setText(e.target.value)} data-testid="gemini-key-field" />
-        )}
-        <Button variant="default" size="sm" type="submit" data-testid={company ? 'gemini-sign-in' : 'gemini-key-save'}>{company ? 'Sign in with Google' : 'Use this key'}</Button>
+        <input type="text" className="w-72 max-w-full" autoComplete="off" spellCheck={false} aria-label="Google Cloud project ID (optional)" placeholder="Google Cloud project ID (optional)"
+          value={project} onChange={(e) => setProject(e.target.value)} data-testid="gemini-project-field" />
+        <Button variant="default" size="sm" type="submit" data-testid="gemini-sign-in">Sign in with Google</Button>
         {onCancel && <Button variant="ghost" size="sm" onClick={onCancel} data-testid="gemini-cancel">Cancel</Button>}
       </div>
-      <p className="m-0 flex flex-wrap items-center gap-x-1.5 text-[12px] text-muted">
-        {company ? (
-          <Button variant="link" className={link} onClick={() => way(false)} data-testid="gemini-use-key">Use an API key instead</Button>
-        ) : (
-          <>
-            <Button variant="link" className={link} onClick={() => void flow().openExternal(GEMINI_KEYS)} data-testid="gemini-get-key">Get a key from Google</Button>
-            <span aria-hidden>·</span>
-            <span>Your company has Gemini Code Assist?</span>
-            <Button variant="link" className={link} onClick={() => way(true)} data-testid="gemini-company">Sign in with its account</Button>
-          </>
-        )}
+      <p className="m-0 text-[12px]">
+        <Button variant="link" className={SMALL_LINK} onClick={() => (setCompany(false), setProject(''))} data-testid="gemini-use-key">Use an API key instead</Button>
       </p>
       <p className="m-0 text-[12px] text-muted">
-        {company
-          ? 'Most companies have a project for this: ask whoever set up Gemini Code Assist. Google no longer lets personal accounts sign in here.'
-          : `Flow checks the key with Google, then keeps it in Gemini CLI's own settings${where ? ` on ${where}` : ''}.`}
+        Most companies have a project for this: ask whoever set up Gemini Code Assist. Google no longer lets personal accounts sign in here.
       </p>
     </form>
   )
@@ -500,9 +573,10 @@ const CODE_MINUTES = 15
 /**
  * A sign-in in the browser. GitHub: the code with Copy inside its box, one line saying where it goes,
  * how long it lasts, and Reopen and Start over. Claude and Codex: one line, Reopen and Start over, and a field for a
- * code only when the page shows one.
+ * code only when the page shows one. Antigravity and Gemini CLI: the code their page shows is always pasted here; `onKey`
+ * leaves it for an API key.
  */
-export function Login({ n, step, login, busy, onStartOver }: { n: number; step: SetupStepId; login: Extract<SetupLine, { type: 'login' }>; busy: boolean; onStartOver: () => void }) {
+export function Login({ n, step, login, busy, onStartOver, onKey }: { n: number; step: SetupStepId; login: Extract<SetupLine, { type: 'login' }>; busy: boolean; onStartOver: () => void; onKey?: () => void }) {
   const api = useSetupApi()
   const [copied, setCopied] = useState(false)
   const [code, setCode] = useState('')
@@ -530,18 +604,20 @@ export function Login({ n, step, login, busy, onStartOver }: { n: number; step: 
       )}
       {busy && (
         <p className="m-0 flex flex-wrap items-center gap-x-1.5 text-[12px] text-muted" data-testid="login-line">
-          <span>{expired ? 'This code expired.' : step === 'github' ? 'Enter it on GitHub in your browser.' : step === 'gemini' ? (login.again ? "That code didn't work. Sign in again, then paste the new one." : 'Sign in in your browser, then paste the code it shows here.') : 'Finish signing in in your browser.'}</span>
+          <span>{expired ? 'This code expired.' : step === 'github' ? 'Enter it on GitHub in your browser.' : isGoogle(step) ? (login.again ? "That code didn't work. Sign in again, then paste the new one." : 'Sign in in your browser, then paste the code it shows here.') : 'Finish signing in in your browser.'}</span>
           {!expired && login.url && link(step === 'github' ? 'Reopen GitHub' : 'Reopen', () => void flow().openExternal(login.url!), 'login-open')}
           {left !== null && !expired && <span data-testid="login-expiry">· Expires in {left} min</span>}
           <span aria-hidden>·</span>
           {link('Start over', onStartOver, 'login-restart')}
+          {onKey && <span aria-hidden>·</span>}
+          {onKey && link('Use an API key instead', onKey, 'antigravity-use-key')}
         </p>
       )}
       {login.asksCode && busy && (
         <div className="login-paste flex flex-col gap-1.5">
-          {step !== 'gemini' && <label htmlFor={`login-paste-${step}`} className="text-[12px] text-muted">If the page shows a code, paste it here.</label>}
+          {!isGoogle(step) && <label htmlFor={`login-paste-${step}`} className="text-[12px] text-muted">If the page shows a code, paste it here.</label>}
           <div className="flex items-center gap-2">
-            <input id={`login-paste-${step}`} type="text" value={code} placeholder="Code" aria-label={step === 'gemini' ? 'The code the page shows' : undefined} onChange={(e) => setCode(e.target.value)} data-testid="login-paste" />
+            <input id={`login-paste-${step}`} type="text" value={code} placeholder="Code" aria-label={isGoogle(step) ? 'The code the page shows' : undefined} onChange={(e) => setCode(e.target.value)} data-testid="login-paste" />
             <Button disabled={!code.trim()} onClick={() => { void api.input(step, code.trim()); setCode('') }}>Send</Button>
           </div>
         </div>
@@ -555,13 +631,15 @@ export function Login({ n, step, login, busy, onStartOver }: { n: number; step: 
 function AgentsStep({ step, busy, onGo }: { step: SetupStep; busy: boolean; onGo: (input?: Record<string, unknown>) => void }) {
   const item = step.items.find((d) => d.id === 'agents.chosen')
   const [chosen, setChosen] = useState<ToolId[]>(() => preChecked(item?.tools))
+  // The Flow there says which tools it knows: one from before Antigravity isn't asked for it.
+  const tools = AI_TOOLS.filter((t) => (!item?.tools || item.tools[t.id]) && offered(t.id, { installed: item?.tools?.[t.id]?.installed, used: item?.used?.includes(t.id) }))
   const toggle = (id: ToolId) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))
   return (
     <form className="setup-form flex w-full flex-col gap-3" data-testid="agents-form"
-      onSubmit={(e) => { e.preventDefault(); if (chosen.length) onGo({ tools: AI_TOOLS.map((t) => t.id).filter((id) => chosen.includes(id)) }) }}>
+      onSubmit={(e) => { e.preventDefault(); if (chosen.length) onGo({ tools: TOOL_IDS.filter((id) => chosen.includes(id)) }) }}>
       <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0">
         <legend className="sr-only">Which AI tools do you use?</legend>
-        {AI_TOOLS.map((t) => {
+        {tools.map((t) => {
           const state = item?.tools?.[t.id]
           const note = state?.installed && state.signed_in ? 'Set up here' : state?.installed ? 'Installed, not signed in' : 'Not installed yet'
           return (

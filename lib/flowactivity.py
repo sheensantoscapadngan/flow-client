@@ -541,7 +541,7 @@ SAID_KINDS = {"running": "run", "rerunning": "run", "re-running": "run", "instal
 NOUN_TOO = {"test", "time", "record", "diff", "list", "review", "set", "trace", "view", "watch", "fix", "build",
             "update", "count", "print", "copy", "edit", "merge", "patch", "query", "scan", "search", "dump", "load"}
 INTERNAL = re.compile(r"\b(?:npm|npx|pnpm|yarn|node|git|pytest|vitest|jest|grep|sed|awk|cat|curl|jq|python3?|"
-                      r"skills?|origin|HEAD|candidates?|stages?|lanes?|subagents?|prompts?|codex|claude|gemini|"
+                      r"skills?|origin|HEAD|candidates?|stages?|lanes?|subagents?|prompts?|codex|claude|antigravity|gemini|"
                       r"flow|autofix|worktrees?|\.pending|repo-?root)\b|[`${}<>|]|\s--?\w|\w\.\.\.?\w|"
                       r"\b[\w-]+\.(?:md|json|jsonl)\b", re.I)
 SKILL_NAMES = re.compile(r"\b(?:walkthrough-doc|raise-pr|triage-findings|draft-[a-z]+|plain-words|explain-failure|"
@@ -660,7 +660,7 @@ def error_words(text, tool=None):
 # ------------------------------------------------------------------------------------------------ the mapping
 
 # The tools by name: an action never says which tool runs it.
-TOOL_NAME = re.compile(r"\b(?:codex|claude|gemini)\b", re.I)
+TOOL_NAME = re.compile(r"\b(?:codex|claude|antigravity|gemini)\b", re.I)
 
 
 def actions(ev, state=None):

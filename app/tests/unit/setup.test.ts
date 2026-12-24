@@ -196,6 +196,16 @@ describe('which AI tools a person uses (design.md section 33)', () => {
     const s = setupState(probe({ doctor: [chosen('ok', ['gemini']), S1('fail', 'tools', 'gemini is not installed', 'tool.gemini', true, install('gemini'))] }))
     expect(s.steps.find((x) => x.id === 'gemini')).toMatchObject({ status: 'blocked', note: 'Needs the Gemini CLI first (Developer tools).' })
   })
+  it('Antigravity has its own step after Claude and Codex, and waits for its install as they do', () => {
+    const s = setupState(probe({ doctor: [chosen('ok', ['claude', 'antigravity', 'gemini']), ...ready.filter((d) => d.id !== 'signin.codex'),
+      S1('fail', 'tools', 'antigravity is not signed in', 'signin.antigravity', true, { kind: 'signin', step: 'antigravity', argv: ['agy', 'login'] })] }))
+    expect(s.steps.map((x) => x.id).slice(5, 9)).toEqual(['github', 'claude', 'antigravity', 'gemini'])
+    expect(s.current).toBe('antigravity')
+    expect(s.steps.find((x) => x.id === 'agents')!.note).toBe('You use Claude Code, Antigravity and Gemini CLI.')
+    const bareMac = setupState(probe({ doctor: [chosen('ok', ['antigravity']), S1('fail', 'tools', 'antigravity is not installed', 'tool.antigravity', true, install('antigravity'))] }))
+    expect(bareMac.steps.find((x) => x.id === 'antigravity')).toMatchObject({ status: 'blocked', note: 'Needs Antigravity first (Developer tools).' })
+    expect(words(S1('fail', 'tools', 'antigravity is not installed', 'tool.antigravity', true))).toMatchObject({ title: 'Antigravity', text: 'Not installed yet.' })
+  })
   it('an older Flow, with no such item, keeps its usual pair of tools and asks nothing', () => {
     const s = setupState(probe({ doctor: ready }))
     expect(s.steps.map((x) => x.id)).toEqual(['clt', 'agents', 'tools', 'link', 'containers', 'github', 'codex', 'claude', 'identity', 'rest'])
@@ -286,6 +296,13 @@ describe('whether a sign-in holds', () => {
       .toEqual({ url: `${u}2`, code: undefined, asksCode: true, again: true })
     expect(parseLogin('Read https://geminicli.com/docs/get-started/authentication/', 'gemini')).toEqual({ url: undefined, code: undefined, asksCode: false })
   })
+  it("reads Antigravity's sign-in: Google's page once it asks for the code, and never before", () => {
+    const u = 'https://accounts.google.com/o/oauth2/auth?client_id=abc&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=x'
+    const asks = `Open this address in your browser to sign in:\n\n${u}\n\nPaste the authorization code (or full callback URL) and press Enter: `
+    expect(parseLogin(asks, 'antigravity')).toEqual({ url: u, code: undefined, asksCode: true })
+    expect(parseLogin(asks.slice(0, 90), 'antigravity')).toEqual({ url: undefined, code: undefined, asksCode: false })
+    expect(parseLogin('Read https://antigravity.google/docs/cli\nPaste the authorization code', 'antigravity')).toMatchObject({ url: undefined, asksCode: false })
+  })
   it('reads each status command as flow doctor does', () => {
     expect(signedIn('github', 0, 'github.com\n  ✓ Logged in to github.com account tess (keyring)')).toBe(true)
     expect(signedIn('github', 1, 'You are not logged into any GitHub hosts.')).toBe(false)
@@ -294,6 +311,8 @@ describe('whether a sign-in holds', () => {
     expect(signedIn('codex', 0, 'Not logged in')).toBe(false)
     expect(signedIn('claude', 0, '{"loggedIn": true, "authMethod": "claude.ai"}')).toBe(true)
     expect(signedIn('claude', 0, '{"loggedIn": false}')).toBe(false)
+    expect(signedIn('antigravity', 0, '{"signed_in": true, "method": "google"}')).toBe(true)
+    expect(signedIn('antigravity', 0, '{"signed_in": false, "method": null}')).toBe(false)
     expect(signedIn('gemini', 0, '{"signed_in": true, "method": "api-key"}')).toBe(true)
     expect(signedIn('gemini', 0, '{"signed_in": false, "method": null}')).toBe(false)
   })

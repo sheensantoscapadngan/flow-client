@@ -279,6 +279,30 @@ describe('a bare Ubuntu server, set up from the checklist over the stand-in ssh'
     expect(readFileSync(join(state, 'signin.gemini'), 'utf8')).toBe('google work-code in acme-tools-123')
   }, 30_000)
 
+  it('Antigravity signs in there with Google by the code its page shows, or with a key; the sudo password never answers it', async () => {
+    // Where Google's installer puts it, found there as Claude Code is.
+    mkdirSync(join(box, '.local', 'bin'), { recursive: true })
+    copyFileSync(join(standins, '..', 'setup-standins', 'later', 'agy'), join(box, '.local', 'bin', 'agy'))
+    const google = (code: string) => run('antigravity', {}, (l) => {
+      if (l.type === 'login' && l.asksCode) setTimeout(() => setup.input('antigravity', code), 50)
+    })
+    opened.length = 0
+    // One try a run, and why it didn't work is its last line, for the person.
+    expect(await google('mistyped')).toMatchObject({ ok: false, error: "Google didn't accept that code. Start the sign-in again, and paste the whole code it shows." })
+    const signed = await google('4/an-invented-code')
+    expect(signed.ok).toBe(true)
+    expect(opened).toHaveLength(2)
+    expect(opened[0]).toMatch(/^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?/)
+    // The code is not shown again in the step's output, and the sudo password this setup holds is not what it was given.
+    expect(JSON.stringify(signed.lines)).not.toContain('an-invented-code')
+    expect(readFileSync(join(state, 'signin.antigravity'), 'utf8')).toBe('google 4/an-invented-code')
+
+    expect(await run('antigravity', { key: 'a-wrong-key' })).toMatchObject({ ok: false, error: "Google didn't accept this key. Check that you copied all of it, and that it can use the Gemini API." })
+    expect((await run('antigravity', { key: 'an-invented-key' })).ok).toBe(true)
+    expect(readFileSync(join(state, 'signin.antigravity'), 'utf8')).toBe('key an-invented-key')
+    expect(readFileSync(join(sshDir, 'calls.log'), 'utf8')).not.toMatch(/a-wrong-key|an-invented-/)
+  }, 30_000)
+
   it('never writes the password anywhere: not in ssh calls, files there, or a command line', () => {
     const found: string[] = []
     const walk = (d: string) => {

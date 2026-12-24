@@ -44,7 +44,7 @@ export function fakeRemote(dir: string, sshDir: string, host: string, kind: 'bar
 }
 
 /** Tools the stand-ins play (remote-standins/later), and Node's, which a Linux host may have in its own /usr/bin. */
-const PLAYED = new Set(['claude', 'codex', 'gemini', 'gh', 'docker', 'node', 'npm', 'npx'])
+const PLAYED = new Set(['claude', 'codex', 'agy', 'gemini', 'gh', 'docker', 'node', 'npm', 'npx'])
 
 /** The machine's system folders: a Mac's /usr/bin has none of the tools the stand-ins play, so it is used as it is. A
  * Linux host's may (a CI runner has gh, Node and Docker there), so the machine gets a folder of links to the rest of

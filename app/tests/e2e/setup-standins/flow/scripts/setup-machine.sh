@@ -20,6 +20,7 @@ while [ $# -gt 0 ]; do
     --only) shift; step="$1"
       case "$step" in
         homebrew) tool=brew ;; node) tool=npx ;; orbstack) tool=docker; mkdir -p "$FLOW_APP_APPLICATIONS/OrbStack.app" ;;
+        antigravity) tool=agy ;;
         *) tool="$step" ;;
       esac
       echo "==> Installing $step" >&2

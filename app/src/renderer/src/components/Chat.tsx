@@ -18,7 +18,8 @@ import { DRAFT_SESSION } from '../../../shared/chats'
 import type { StreamLine } from '../../../shared/types'
 import { answerMessage, displayText, nameIds } from '../../../shared/display'
 import { queuedText } from '../../../shared/planquestions'
-import { signedOutText, type SignInTool } from '../../../shared/signins'
+import type { ToolId } from '../../../shared/models'
+import { signedOutText } from '../../../shared/signins'
 import { runsOn, useCardEngine, useOpenMachine } from './Machines'
 import { SignInAgain } from './SignInAgain'
 import { LogView } from './LogView'
@@ -917,7 +918,7 @@ const Turn = memo(function Turn({ t, index, task, links, onLink, last, onView, f
  * A refusal the app has words for (`refused`: what it is about went from the card's list) says why and what to do
  * under the line itself. flow's exit code, its own words and the log's path are never in the message.
  */
-function TurnError({ error, refused, log, task, signin, onRetry }: { error?: string; refused?: boolean; log?: string; task: string; signin?: SignInTool; onRetry?: () => void }) {
+function TurnError({ error, refused, log, task, signin, onRetry }: { error?: string; refused?: boolean; log?: string; task: string; signin?: ToolId; onRetry?: () => void }) {
   const [open, setOpen] = useState(false)
   if (signin) return <SignedOut tool={signin} task={task} onRetry={onRetry} />
   return (
@@ -943,7 +944,7 @@ function TurnError({ error, refused, log, task, signin, onRetry }: { error?: str
  * A turn refused because the AI tool isn't signed in on the card's machine: which tool and which machine, and the way
  * to sign in: on This Mac, the sign-in right here, then Try again; on another machine, its page, where its sign-ins are.
  */
-function SignedOut({ tool, task, onRetry }: { tool: SignInTool; task: string; onRetry?: () => void }) {
+function SignedOut({ tool, task, onRetry }: { tool: ToolId; task: string; onRetry?: () => void }) {
   const where = runsOn(task)
   const openMachine = useOpenMachine()
   const [signing, setSigning] = useState(false)

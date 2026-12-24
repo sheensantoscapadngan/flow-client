@@ -1,5 +1,6 @@
-// Setting up with one AI tool, Gemini CLI, on the bare stand-in Mac (setup.spec.mts has the rest of setup): choosing
-// only it, its install, and both of its sign-ins: an API key pasted into the app, and a company account in the browser.
+// Setting up with one AI tool, Gemini CLI, on a stand-in Mac that has it already (it is offered nowhere else;
+// setup.spec.mts has the rest of setup): choosing only it, and both of its sign-ins: an API key pasted into the app, and a
+// company account in the browser.
 import { _electron as electron, expect, test } from '@playwright/test'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,15 +13,15 @@ const root = join(import.meta.dirname, '..', '..')
 const standins = join(import.meta.dirname, 'setup-standins')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'setup')
 
-test('setting up with Gemini CLI alone: installed, a refused key said plainly, a company account, and a key kept', async () => {
+test('setting up with Gemini CLI alone where it is installed: a refused key said plainly, a company account, and a key kept', async () => {
   test.skip(OS !== 'mac', "a Mac's own setup")
   const S = mkdtempSync(join(tmpdir(), 'flow-app-setup-'))
   for (const d of ['home', 'state', 'Applications/OrbStack.app', 'user-data']) mkdirSync(join(S, d), { recursive: true })
   cpSync(join(standins, 'bin'), join(S, 'bin'), { recursive: true })
   cpSync(join(standins, 'flow'), join(S, 'bundle'), { recursive: true })
   cpSync(join(root, '..', 'lib', 'flowrunners.py'), join(S, 'bundle', 'lib', 'flowrunners.py'))
-  // Everything but the AI tool is there already: only its three steps are left.
-  for (const t of ['brew', 'gh', 'npx', 'docker']) {
+  // Everything is there already: only choosing it and its sign-in are left.
+  for (const t of ['brew', 'gh', 'npx', 'docker', 'gemini']) {
     cpSync(join(standins, 'later', t), join(S, 'bin', t))
     chmodSync(join(S, 'bin', t), 0o755)
   }
@@ -50,6 +51,7 @@ test('setting up with Gemini CLI alone: installed, a refused key said plainly, a
     const tool = (id: string) => page.getByTestId(`agent-tool-${id}`).locator('input')
 
     await expect(step('agents')).toHaveClass(/expanded/, { timeout: 20_000 })
+    await expect(page.getByTestId('agent-tool-gemini')).toContainText('Installed, not signed in')
     await tool('gemini').check()
     await tool('claude').uncheck()
     await tool('codex').uncheck()
@@ -58,9 +60,7 @@ test('setting up with Gemini CLI alone: installed, a refused key said plainly, a
     await expect(step('agents')).toHaveAttribute('data-status', 'done', { timeout: 20_000 })
     expect(JSON.parse(readFileSync(join(S, 'state', 'agent-tools'), 'utf8'))).toEqual(['gemini'])
 
-    // Only the tool chosen is installed, and only it asks for a sign-in.
-    await expect(step('tools').locator('.setup-items li')).toHaveText([/Gemini CLI/])
-    await go('tools').click()
+    // Only the tool chosen asks for a sign-in.
     await expect(step('tools')).toHaveAttribute('data-status', 'done', { timeout: 20_000 })
     await expect(step('claude')).toHaveCount(0)
     await expect(step('codex')).toHaveCount(0)

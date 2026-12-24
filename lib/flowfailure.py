@@ -15,7 +15,7 @@ import re
 import flowsignin
 
 # Each known cause: its code, the patterns that recognise it in what the tool printed, and what to tell the person.
-# `{tool}` is the tool that ran (Claude, Codex, Gemini). Only the tools' own words: a pattern must not match what an
+# `{tool}` is the tool that ran (Claude, Codex, Antigravity, Gemini). Only the tools' own words: a pattern must not match what an
 # agent's report could say about the code it reviews, so each one is a message a CLI prints when it stops.
 CAUSES = [
     # Claude Code's own refusal (its flag, so always Claude's). A newer Flow sets IS_SANDBOX=1 for it on a root Linux
@@ -30,11 +30,11 @@ CAUSES = [
     {"code": "limit", "patterns": [
         r"usage limit reached", r"(?:hit|reached) your (?:usage )?limit", r"\b(?:5-hour|weekly|session) limit reached",
         r"usage_limit_reached", r"rate_limit_error", r"\b429\b.{0,40}(?:rate limit|too many requests)",
-        r"credit balance is too low", r"insufficient_quota",
+        r"credit balance is too low", r"insufficient_quota", r"\bRESOURCE_EXHAUSTED\b",
     ], "says": "{tool} has reached its usage limit. Try again once it resets."},
     {"code": "model", "patterns": [
         r"model\b.{0,80}\b(?:not found|does not exist|is not available|isn't available|not supported|is not supported)",
-        r"(?:invalid|unknown|unsupported) model\b", r"model_not_found", r"\bmodels/\S+ is not found",
+        r"(?:invalid|unknown|unsupported) model\b", r"model_not_found", r"\bmodel \S+ is not recognized", r"\bmodels/\S+ is not found",
     ], "says": "{tool} can't use the model Flow asked for. Choose another one in Settings, under Models, then try "
                "again."},
     {"code": "overloaded", "patterns": [r"overloaded_error", r"\b529\b.{0,40}overloaded", r"^\W*overloaded\W*$"],
@@ -49,7 +49,7 @@ CAUSES = [
 LASTING = ("root", "signin", "limit", "model")
 _COMPILED = [(c, [re.compile(p, re.I | re.M) for p in c["patterns"]] if c["patterns"] else None) for c in CAUSES]
 
-TOOLS = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
+TOOLS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "gemini": "Gemini"}
 # Flow's own words for a run that ended without its report: they say nothing about why.
 GENERIC = re.compile(r"wrote no report|exited with code|did not write|\bexit(?:ed)? (?:status |code )?\d+\b|"
                      r"stopped early|^\s*$", re.I)

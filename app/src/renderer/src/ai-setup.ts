@@ -9,13 +9,15 @@ import { useSyncExternalStore } from 'react'
 import type { ModelsView, ToolId } from '../../shared/models'
 import { flow } from './api'
 import { models, THIS_MAC } from './settings-data'
-import { runStep, type GeminiWay, type Run } from './views/Setup'
+import { runStep, type GoogleWay, type Run } from './views/Setup'
 
 export interface AiSetup {
   tool: ToolId
-  /** `wait`: another tool is being installed first (npm takes one at a time). `sign-in`: Gemini's asks how, until its step
-   * runs. */
+  /** `wait`: another tool is being installed first (npm takes one at a time). `sign-in`: one that asks for a key does until
+   * its step runs. */
   phase: 'wait' | 'install' | 'sign-in' | 'save'
+  /** Its sign-in asks for an API key: Gemini CLI's from the start (or a company account), Antigravity's when chosen. */
+  asks: boolean
   run: Run | null
   /** What stopped it, outside a step (a step's own error is on its run). */
   error: string | null
@@ -30,7 +32,7 @@ let installs: Promise<unknown> = Promise.resolve()
 
 function put(tool: ToolId, patch: Partial<AiSetup> | null) {
   const next = new Map(going)
-  if (patch) next.set(tool, { ...(going.get(tool) ?? { tool, phase: 'install', run: null, error: null }), ...patch })
+  if (patch) next.set(tool, { ...(going.get(tool) ?? { tool, phase: 'install', asks: false, run: null, error: null }), ...patch })
   else next.delete(tool)
   going = next
   subs.forEach((l) => l())
@@ -79,7 +81,7 @@ const begin = (tool: ToolId) => {
 
 async function go(tool: ToolId) {
   const live = begin(tool)
-  put(tool, { phase: 'install', run: null, error: null })
+  put(tool, { phase: 'install', asks: tool === 'gemini', run: null, error: null })
   try {
     let view = models.get(THIS_MAC).value ?? await read()
     const has = (what: 'installed' | 'signed_in') => Boolean(view.tools.find((t) => t.id === tool)?.[what])
@@ -103,17 +105,17 @@ async function go(tool: ToolId) {
     }
     if (has('signed_in')) return await finish(tool, live)
     put(tool, { phase: 'sign-in', run: null })
-    // Gemini first asks how: signInTool carries on.
-    if (tool !== 'gemini' && (await step(tool, tool, {}, live))) await finish(tool, live)
+    // Gemini CLI first asks how: signInTool carries on.
+    if (!going.get(tool)?.asks && (await step(tool, tool, {}, live))) await finish(tool, live)
   } catch (e) {
     if (live()) put(tool, { error: String((e as Error)?.message ?? e) })
   }
 }
 
-/** Gemini's sign-in, once the person said how: with an API key, or a company account. */
-export async function signInTool(tool: ToolId, input: GeminiWay | Record<string, never>) {
+/** A Google tool's sign-in, once the person said how: with an API key, or in the browser. */
+export async function signInTool(tool: ToolId, input: GoogleWay | Record<string, never>) {
   const live = begin(tool)
-  put(tool, { phase: 'sign-in', error: null })
+  put(tool, { phase: 'sign-in', asks: tool === 'gemini' || 'key' in input, error: null })
   try {
     if (await step(tool, tool, input, live)) await finish(tool, live)
   } catch (e) {
@@ -135,6 +137,14 @@ async function finish(tool: ToolId, live: () => boolean) {
   if (!live()) return
   put(tool, null)
   done.forEach((l) => l(view))
+}
+
+/** Antigravity with an API key instead: its sign-in in the browser ends, and its row asks for the key. */
+export function askForKey(tool: ToolId) {
+  begin(tool)
+  const busy = going.get(tool)?.run?.busy
+  put(tool, { phase: 'sign-in', asks: true, run: null, error: null })
+  if (busy) void flow().setup.stop(tool)
 }
 
 /** Stops it where it is: what is installed stays installed, and the tool isn't used. */
