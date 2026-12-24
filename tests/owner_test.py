@@ -680,6 +680,52 @@ def due_fixes_test():
     owner.close()
 
 
+def due_late_build_test():
+    """What held the code lets go, and the status is read from what runs then, a moment before the watcher sees it. That
+    status is as good as a later one: with nothing else moving on the card, the fix it was due starts all the same."""
+    d = card("shop-due-late")
+    api = DueApi(TMP / "work")
+    owner = flowowner.Owner(api, poll=60, follow=60)  # looked at by hand only
+    api.owner = owner
+    api.set_status("shop-due-late", {"task": {"kind": "build"}, "findings": {"fixes_due": True},
+                                     "discuss": {"points": [{"id": "D-1", "decision": "change", "status": "pending"}]}})
+    other = hold(d, {"code": "read"}, "running.run.reviews")
+    slow, reading = threading.Event(), threading.Event()
+    plain = api.status_fns
+
+    def status_fns(name):
+        stamp, build = plain(name)
+
+        def held():
+            reading.set()
+            slow.wait(10)
+            return build()
+        return stamp, held
+    try:
+        c = owner.card("shop-due-late")
+        owner.rebuild(c)
+        check(wait_for(lambda: [i["state"] for i in c.items] == ["saved"] and not c.building, 5),
+              "the fix waits for what holds the code (%s)" % [i["state"] for i in c.items])
+        owner.tick(c)
+        check(wait_for(lambda: not c.building and c.status_read > c.moved_at, 5), "its status is up to date meanwhile")
+        other.stdin.close()
+        other.wait()
+        api.status_fns, c.status_fns = status_fns, None
+        owner.rebuild(c)
+        check(reading.wait(5), "the status is read once it let go")
+        owner.tick(c)
+        slow.set()
+        check(wait_for(lambda: not c.building, 5), "and is built after the watcher saw that")
+        for _ in range(3):
+            owner.tick(c)
+        check(wait_for(lambda: len(api.started("shop-due-late", "fix")) == 1, 3), "the fix starts, with nothing else moving")
+    finally:
+        slow.set()
+        if other.poll() is None:
+            other.kill()
+        owner.close()
+
+
 class StreamApi(FakeApi):
     """A route that answers a stream and does its work on a thread of its own (flowapi.Api.background), as Fix it does:
     its command takes what the request reserved."""
@@ -811,7 +857,7 @@ def due_upkeep_test():
 try:
     for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
                   failed_reason_test, cancel_running_test, ended_card_test, post_held_test, kinds_test, due_draft_test,
-                  due_failed_test, due_unheld_test, due_fixes_test, stream_intent_test,
+                  due_failed_test, due_unheld_test, due_fixes_test, due_late_build_test, stream_intent_test,
                   due_together_test, due_upkeep_test, cross_card_test):
         suite()
 finally:

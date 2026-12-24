@@ -815,10 +815,20 @@ class Owner:
         if fns is None:
             self.rebuild(c)
             return
+        moved = c.moved_at
         now = fns[0]()
         with c.lock:
             fresh, coming = self._current(c, now)
-        if not fresh and not coming:
+            # Built from what runs now, though read a moment before the watcher saw it change: as good as one read
+            # after. Its due work and what waits are looked at now, as nothing else may ever move on the card.
+            late = fresh and c.status_read < moved
+            if late:
+                c.status_read = moved
+        if late:
+            self.check_due(c)
+            if c.waiting:
+                self.drain(c.name)
+        elif not fresh and not coming:
             self.rebuild(c)
 
     def built(self, name):
@@ -1167,6 +1177,8 @@ class Owner:
             self.ensure(c)
             if c.waiting:
                 self.drain(c.name)
+        elif c.waiting and not c.building and c.status_read < c.moved_at:
+            self.ensure(c)  # the build it joined had read a moment too early to count
 
     def _outside(self, c):
         """The claims held in the shared places (flowres scopes) the card's saved requests want, other cards'
