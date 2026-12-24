@@ -734,15 +734,11 @@ def reads_only(source):
     to a stopwatch it leaves on the page (`window.__mark = performance.now()`)."""
     try:
         toks = tokens(source or "")
-        own = _own_names(toks)
+        pairs = _brackets(toks)
+        own = _own_names(toks, pairs)
     except _Bad:
         return None
-    open_ = 0
-    for k, v in toks:
-        open_ += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(v, 0) if k == "p" else 0
-        if open_ < 0:
-            return None
-    if open_ or not any(t == ("p", "=>") or t == ("id", "function") for t in toks):
+    if not any(t == ("p", "=>") or t == ("id", "function") for t in toks):
         return None
     ids = {v for k, v in toks if k == "id"}
     calls, scrolls, marks = set(), False, False
@@ -787,7 +783,7 @@ def reads_only(source):
                 return None  # it calls what an expression gives (`el['click']()`), which isn't known by its name
             if v == "(" and prev == ("p", "?.") and (i < 2 or toks[i - 2][0] != "id"):
                 return None
-            if v == "=" and not _assigns_own(toks, i, own) and not _stopwatch(toks, i):
+            if v == "=" and not _assigns_own(toks, i, own, pairs) and not _stopwatch(toks, i):
                 return None
             if v in ("+", "-") and nxt == ("p", v) and not (
                     prev[0] == "id" and prev[1] in own and (i < 2 or toks[i - 2] not in (("p", "."), ("p", "?.")))
@@ -800,44 +796,46 @@ def reads_only(source):
     return "scrolls" if scrolls else "reads"
 
 
-def _own_names(toks):
-    """The names a page script gives its own values: the parameters of its functions, and its const, let and var. Raises
-    _Bad where a name is given in a way this doesn't follow (a default value)."""
+def _brackets(toks):
+    """{position: the position of the bracket it goes with}, both ways, for every bracket. Raises _Bad when one is left
+    open or closes nothing."""
+    pairs, open_ = {}, []
+    for i, (k, v) in enumerate(toks):
+        if k == "p" and v in ("(", "[", "{"):
+            open_.append(i)
+        elif k == "p" and v in (")", "]", "}"):
+            if not open_:
+                raise _Bad("a bracket that closes nothing")
+            pairs[i] = open_.pop()
+            pairs[pairs[i]] = i
+    if open_:
+        raise _Bad("an open bracket")
+    return pairs
+
+
+def _own_names(toks, pairs):
+    """The names a page script gives its own values: the parameters of its functions, and its const, let and var. `pairs`:
+    its brackets (_brackets). Raises _Bad where a name is given in a way this doesn't follow (a default value)."""
     own = set()
 
     def pattern(i):
         """Takes the names a pattern gives (`{a, b: c}`, `[k, v]`, a parameter list) from its bracket at `i`; returns
         where it closes."""
-        depth = 0
-        for j in range(i, len(toks)):
+        for j in range(i, pairs[i]):
             k, v = toks[j]
-            if k == "p" and v in "([{":
-                depth += 1
-            elif k == "p" and v in ")]}":
-                depth -= 1
-                if not depth:
-                    return j
-            elif k == "id":
+            if k == "id":
                 if toks[j + 1:j + 2] != [("p", ":")]:
                     own.add(v)
-            elif (k, v) not in (("p", ","), ("p", ":"), ("p", "...")):
+            elif k != "p" or v not in ("(", "[", "{", ")", "]", "}", ",", ":", "..."):
                 raise _Bad("a pattern with more than names")
-        raise _Bad("an open bracket")
+        return pairs[i]
 
     for i, tok in enumerate(toks):
         if tok == ("p", "=>"):
             if i and toks[i - 1][0] == "id":
                 own.add(toks[i - 1][1])
             elif i and toks[i - 1] == ("p", ")"):
-                depth, j = 0, i - 1
-                while j >= 0:
-                    depth += {")": 1, "(": -1}.get(toks[j][1], 0) if toks[j][0] == "p" else 0
-                    if not depth:
-                        break
-                    j -= 1
-                if j < 0:
-                    raise _Bad("an open bracket")
-                pattern(j)
+                pattern(pairs[i - 1])
             else:
                 raise _Bad("an arrow with no parameters")
         elif tok[0] == "id" and tok[1] in ("const", "let", "var") and (not i or toks[i - 1] not in (("p", "."), ("p", "?."))):
@@ -850,11 +848,11 @@ def _own_names(toks):
                 else:
                     raise _Bad("a declaration of no name")
                 # The next one it declares, past this one's value: `const a = f(1, 2), b = 3`.
-                depth, j = 0, j + 1
-                while j < len(toks) and not (not depth and toks[j] in (("p", ","), ("p", ";"))) and depth >= 0:
-                    depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(toks[j][1], 0) if toks[j][0] == "p" else 0
-                    j += 1
-                if j >= len(toks) or depth < 0 or toks[j] != ("p", ","):
+                j += 1
+                while j < len(toks) and toks[j] not in (("p", ","), ("p", ";"), ("p", ")"), ("p", "]"), ("p", "}"),
+                                                        ("id", "const"), ("id", "let"), ("id", "var")):
+                    j = pairs.get(j, j) + 1
+                if toks[j:j + 1] != [("p", ",")]:
                     break
                 j += 1
         elif tok == ("id", "function"):
@@ -882,9 +880,9 @@ def _stopwatch(toks, i):
         and (after[5:] or [("p", ";")])[0] in (("p", ";"), ("p", "}"), ("p", ","), ("p", ")"))
 
 
-def _assigns_own(toks, i, own):
+def _assigns_own(toks, i, own, pairs):
     """Whether the `=` at `i` gives a value to a variable of the script's own (`const x =`, `x =`, `x +=`, `const {a} =`),
-    never to a part of something (`el.value =`)."""
+    never to a part of something (`el.value =`). `pairs`: its brackets (_brackets)."""
     j = i - 1
     if j >= 0 and toks[j][0] == "p" and toks[j][1] in ("+", "-", "*", "/", "%", "&&", "||", "??"):
         j -= 1
@@ -893,15 +891,8 @@ def _assigns_own(toks, i, own):
     if toks[j][0] == "id":
         before = toks[j - 1] if j else (None, None)
         return toks[j][1] in own and before not in (("p", "."), ("p", "?."))
-    if j != i - 1 or toks[j] not in (("p", "}"), ("p", "]")):
-        return False
-    depth = 0
-    while j >= 0:
-        depth += {"}": 1, "]": 1, ")": 1, "{": -1, "[": -1, "(": -1}.get(toks[j][1], 0) if toks[j][0] == "p" else 0
-        if not depth:
-            return j > 0 and toks[j - 1] in (("id", "const"), ("id", "let"), ("id", "var"))
-        j -= 1
-    return False
+    return j == i - 1 and toks[j] in (("p", "}"), ("p", "]")) and pairs[j] > 0 and toks[pairs[j] - 1] in (
+        ("id", "const"), ("id", "let"), ("id", "var"))
 
 
 # ----------------------------------------------------------------------------------------------- looking at a place

@@ -301,10 +301,14 @@ def reads_only_test():
     wrong = [w % s for s in ACTS if s.startswith("() => {") and s.endswith("}") for w in (
         "() => { const a = document.title; (%s); return a }",) if fr.reads_only(w % s) is not None]
     check(not wrong, "nor inside a longer one: %s" % wrong)
-    slow = "() => " + "(" * 4000 + "1" + ")" * 4000
-    began = time.time()
-    fr.reads_only(slow), fr.reads_only("() => { " + "const a = [" * 2000), fr.reads_only("(" + "a," * 9000 + ") => 1")
-    check(time.time() - began < 2, "a long one takes no time worth a word (%.2f s)" % (time.time() - began))
+    long = ["() => " + "(" * 4000 + "1" + ")" * 4000, "() => { " + "const a = [" * 4000,
+            "() => { " + "const a = [" * 4000 + "]" * 4000 + " }", "() => { " + "const a = 1\n" * 4000 + " }",
+            "(" + "a," * 9000 + ") => 1", "() => { " + "[a] = " * 4000 + "1 }"]
+    began = time.process_time()
+    for source in long:
+        fr.reads_only(source)
+    took = time.process_time() - began
+    check(took < 2, "a long one takes no time worth a word, however it is nested (%.2f s of work)" % took)
     print("== a page script that scrolls is a scroll of the replay's own, where it says where to")
     scrolls = [
         ("() => window.scrollTo(0, 800)", None, {"do": "scroll", "y": 800}),

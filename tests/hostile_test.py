@@ -544,8 +544,42 @@ def change_call(m, s):
     return out
 
 
+def selectors(m, s):
+    """A tester's selector, named in the role or text engine, with anything at all in it."""
+    out = []
+    for sel in ("role=" + s, "role=button[name=" + s, 'role=button[name="%s"]' % s, "role=button[name=/%s/i]" % s,
+                "role=button" + "[checked]" * (len(s) // 9) + s, "text=" + s, "text='%s'" % s, "text=/%s/" % s):
+        try:
+            out.append(m._engine(sel))
+        except m._Bad:
+            pass
+    return out
+
+
+def page_scripts(read):
+    """`read` ("reads_only", "scroll_action") on a page script of the tester's: hostile text as one, and in one."""
+    return lambda m, s: [getattr(m, read)(code) for code in (
+        s, "() => { const a = %s; return a }" % s, "() => window.scrollTo(0, %s)" % s)]
+
+
+def script_names(m, s):
+    """What a page script names and assigns, read token by token."""
+    toks = js_tokens(m, s)
+    try:
+        pairs = m._brackets(toks)
+        own = m._own_names(toks, pairs)
+        return [m._assigns_own(toks, i, own, pairs) for i, t in enumerate(toks) if i and t == ("p", "=")]
+    except m._Bad:
+        return None
+
+
 READERS = {
     "flowreplay.tokens": lambda m, s: m.tokens(s),
+    "flowreplay._regex_text": lambda m, s: (m._regex_text(s), m._regex_text("/" + s), m._regex_text("/%s/" % s)),
+    "flowreplay._engine": selectors,
+    "flowreplay.scroll_action": page_scripts("scroll_action"),
+    "flowreplay.reads_only": page_scripts("reads_only"),
+    "flowreplay._own_names": script_names,
     "flowreplay._Reader": js_reader,
     "flowreplay._statement": js_reader,
     "flowreplay._chain": js_reader,
