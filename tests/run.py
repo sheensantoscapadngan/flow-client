@@ -16830,8 +16830,9 @@ def before_build_test():
         check(saw == "True" and "plan.md" in choose and e.n("before-pass") == 1,
               "the old app is seen while the agent writes the code, its checks chosen from the approved plan")
         ups, overlapping = one_app_at_a_time(e, "TEST-7")
-        check([("base-checkout" in x["worktree"]) for x in ups] == [True, False] and not overlapping,
-              "the build's app starts only after the old one stopped, never beside it (%r)" % ups)
+        # The change's app starts for its first tests, when the reviews leave them the time, and for its test pass.
+        check([("base-checkout" in x["worktree"]) for x in ups] in ([True, False], [True, False, False]) and not overlapping,
+              "the build's app starts only after the old one stopped, never beside it (%r, together: %r)" % (ups, overlapping))
         check(not data_of_people_kept(e), "no app start replaced data a worktree owns")
         checkout = ups[0]["worktree"] if ups else ""
         check(checkout and open(os.path.join(checkout, "calc.js")).read() == "total\n"
