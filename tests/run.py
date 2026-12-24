@@ -19429,7 +19429,10 @@ def feed_latency_test():
             reader_app.start()
             for i in range(3):
                 wrote = time.time()
-                open(folder + "/notes.md", "w").write("the orders export, take %d\n" % i)
+                # Put in place whole: a file written in two moments is two changes, each rightly built.
+                with open(e.count + "/notes.md", "w") as f:
+                    f.write("the orders export, take %d\n" % i)
+                os.replace(e.count + "/notes.md", folder + "/notes.md")
                 wait_for(lambda l: l["type"] == "stale" and "status" in l["what"], wrote, 30)
                 time.sleep(1.5)
                 counts.append(sum(1 for at, l in list(lines)

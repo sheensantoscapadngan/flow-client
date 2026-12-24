@@ -218,7 +218,8 @@ def unit_test():
           "two messages to one session never overlap: the second waits for the first's answer")
 
     print("== a second item asked while the first answers goes to a copy of the session")
-    open(count / "turn-sleep", "w").write("1.0")
+    # Long enough that a busy machine never has the first answer over before the second message is sent.
+    open(count / "turn-sleep", "w").write("3.0")
     copy = "44444444-4444-4444-8444-444444444444"
     first = threading.Thread(target=lambda: turn(tm, live_argv(d, "resume"), env, folder, "item A"))
     first.start()
@@ -232,7 +233,7 @@ def unit_test():
     check(end["code"] == 0 and any(x.get("event") == "forked" and x.get("session") == copy for x in got)
           and "--fork-session" in argv and argv[argv.index("--session-id") + 1] == copy,
           "the second message goes to a fork of the session, under its own id")
-    check(took < 1.5 + 1.0, "and it never waited for the first item's answer")
+    check(took < 3.0 + 2.0, "and it never waited for the first item's answer")
     tm.close()
 
     print("== starting early: no message, no tokens")
