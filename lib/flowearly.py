@@ -12,6 +12,7 @@ only where not one file changed since (bin/flow early_standing).
     status(task_dir), set_status(...) how they stand; waiting or running only while their process lives
     running(task_dir)                 held by that process while it lives (a lock the kernel frees when it ends)
     results(task_dir)                 what is known of each: what the tester told Flow so far, then its report and media
+    board(view)                       what a card's tile carries of them, once they are in
     join(task_dir, pending, report, ids)   adds their results and media to the final pass's report
     spare(slots)                      whether starting the app leaves another change a slot
 
@@ -218,6 +219,17 @@ def results(task_dir):
                     "shots": ["%s/%s" % (FOLDER, p) for p in shots],
                     "video": "%s/%s" % (FOLDER, video) if _there(folder, video) else None})
     return out
+
+
+def board(view):
+    """What a card's tile carries of them, from the status's `early` (bin/flow early_view): {at, worked, failed} once
+    they are in and showed something, else None."""
+    view = view if isinstance(view, dict) else {}
+    got = [x.get("result") for x in view.get("tests") or [] if isinstance(x, dict)]
+    worked, failed = got.count("pass"), got.count("fail")
+    if view.get("status") != "done" or not view.get("finished") or not (worked or failed):
+        return None
+    return {"at": view["finished"], "worked": worked, "failed": failed}
 
 
 # ------------------------------------------------------------------------------------------------ joining the final pass

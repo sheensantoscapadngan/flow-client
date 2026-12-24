@@ -101,6 +101,22 @@ def alive_test():
     check(fe.status(card) == {} and not [n for n in os.listdir(card) if n.startswith("early") and not n.endswith(".lock")], "cleared, nothing is left")
 
 
+def tile_test():
+    """What a card's tile carries of them (GET /api/tasks), which the app tells the person once."""
+    import flowapi
+    tests = [{"id": "T1", "result": "pass"}, {"id": "T2", "result": "fail"}, {"id": "T3", "result": None}]
+    early = {"status": "done", "finished": "2026-01-02T10:00:00+00:00", "tests": tests}
+
+    def tile(view):
+        item = {"kind": "build"}
+        flowapi.Api.board_item(item, {"task": {"title": "Orders export"}, "early": view})
+        return item.get("first_tests")
+    check(tile(early) == {"at": early["finished"], "worked": 1, "failed": 1}, "a tile says when they were in and what they showed (%s)" % tile(early))
+    quiet = [None, dict(early, status="running", finished=None), dict(early, status="failed"), dict(early, status="skipped", tests=[]),
+             dict(early, tests=[{"id": "T1", "result": "untestable"}])]
+    check(all(tile(v) is None for v in quiet), "and nothing while they run, when they gave nothing, or could not tell")
+
+
 # ------------------------------------------------------------------------------------------------ whole builds
 
 TOOLS = ("claude", "codex", "gemini")
@@ -484,7 +500,7 @@ def tried_test():
         c.close()
 
 
-UNIT = (few_test, join_test, alive_test)
+UNIT = (few_test, join_test, alive_test, tile_test)
 BUILDS = (off_test, stands_test, fixed_test, broken_test, held_up_test, hangs_test, limit_test, cannot_test, stopped_test,
           person_test, tried_test, one_tool_test)
 

@@ -19,6 +19,7 @@ import { claimedFindings, pageEntity, pageOf } from './page'
 import { findingsStopSays, fixesWaiting } from './deciding'
 import { baseLine, lookWords, toBase } from './base'
 import { failedNames, failedReviews, failedSays, failedSwitch } from './failed'
+import { firstSays, firstTests } from './early'
 import { settingUp } from './unblock'
 import { planFindingKey, planReviewSection, planReviewWalk } from './planreview'
 import { onlyChangesPending } from './change'
@@ -593,6 +594,13 @@ function choseNote(ctx: NextContext): NextNote[] {
   return [{ text: chose.length === 1 ? `Flow made a choice worth a second look (${stripEnd(chose[0].title)})` : `Flow made ${chose.length} choices worth a second look`, tab: 'decisions', focus: chose[0].id }]
 }
 
+/** What the first tests showed, once they are in (early.ts): quiet too, as the build goes on whatever they saw. */
+function firstNote(s: TaskStatus): NextNote[] {
+  const first = firstTests(s)
+  const says = first?.state === 'done' ? firstSays(first) : null
+  return says ? [{ text: says, tab: 'behaviour' }] : []
+}
+
 /** The notes: what needs the person or would surprise them, never a routine count. */
 function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNote[] {
   const notes: NextNote[] = []
@@ -726,7 +734,7 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
       return { ...base, state, working: going, leads, says: `${doing}${step ? `: ${step}` : ''}.`, notes: then.notes.filter((n) => n.needs), secondary: stop }
     }
     return { ...base, state, working: going, leads, says: `${doing}${step ? `: ${step}` : ''}.${quietTail(s)}`, secondary: stop,
-      notes: ['run', 'next', 'approve'].includes(what) ? choseNote(ctx) : [] }
+      notes: ['run', 'next', 'approve'].includes(what) ? [...firstNote(s), ...choseNote(ctx)] : [] }
   }
 
   if (state === 'stopped') {

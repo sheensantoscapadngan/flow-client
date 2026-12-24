@@ -44,6 +44,7 @@ import { askChapter } from './DetailsByArea'
 import { cardEnded } from '../Done'
 import { useInlineAsk } from '../InlineAsk'
 import { IntendedView } from './Intended'
+import { FirstTests } from './FirstTests'
 import { Md } from './Md'
 import { AskSheet, CodeSheet, CommentSheet } from './Side'
 import { EvidencePage } from './page/EvidencePage'
@@ -99,7 +100,7 @@ export function Behaviour({ task, kind, s, session, proof = null }: BehaviourPro
   const page = useMemo(() => pageOf(s), [s])
   const first = behaviourShows(s, { walkthrough: false, proven: false, kind })
   const withProof = (n: ReactNode) => (proof ? <ProofProvider task={task} setup={proof}>{n}</ProofProvider> : n)
-  const shell = (n: ReactNode) => <Shell task={task} kind={kind} session={session} w={null} seen={testsSeen(s)} ended={cardEnded(s)} record={record}>{n}</Shell>
+  const shell = (n: ReactNode) => <Shell task={task} kind={kind} session={session} w={null} seen={testsSeen(s)} ended={cardEnded(s)} record={record}>{kind === 'build' && <FirstTests s={s} />}{n}</Shell>
   if (page) return withProof(shell(<EvidencePage task={task} page={page} record={record} ended={Boolean(cardEnded(s))} pr={kind === 'review' || Boolean(s.pr)} />))
   if (first === 'newer') return shell(<NoPage newer />)
   if (error && !read) return <Banner className="mt-2" testid="behaviour-error">{error}</Banner>
