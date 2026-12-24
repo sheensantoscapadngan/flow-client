@@ -790,6 +790,7 @@ class Screencast {
   async start() { this._started = true }
   async stop() { this._started = false }
   async showOverlay(html) { const id = ++this.n; this.overlays.set(id, html); return { dispose: async () => this.overlays.delete(id) } }
+  async showChapter(title) { this.overlays.set(++this.n, 'card: ' + title) }
   async hideOverlays() { this.hidden = true }
   async showOverlays() { this.hidden = false }
 }
@@ -829,6 +830,8 @@ class Page extends EventEmitter {
   out.before = strips(page)
   await page.screencast.start({ path: 'v.webm' }); await tick()
   out.started = strips(page)
+  await page.screencast.showChapter('T1: Create a team'); await tick()
+  out.chapter = strips(page)
   await page.goto('http://app/old/order/1'); await tick()
   out.server = strips(page)
   await page.goto('/spa'); now += 500; page.commit('http://app/spa/landed'); await tick()
@@ -886,6 +889,9 @@ require(process.argv[1])({ page }).then(() => page.ariaSnapshot({ mode: 'ai' }))
     check(out["before"] == [], "no strip before a video records")
     check(one(out["started"], "http://app/start") and "&rarr;" not in out["started"][0],
           "once a video records, a strip shows the page's address")
+    check(out["chapter"] == out["started"], "a title card asked for over the video draws nothing")
+    with open(os.path.join(os.path.dirname(HERE), "skills", "implement-plan", "SKILL.md")) as f:
+        check("Add no title or caption" in f.read(), "the test pass is told to put no title on its videos")
     check(one(out["server"], "/old/order/1", "&rarr;", "http://app/orders/list"),
           "an address the server redirects shows where it was opened and where it landed")
     check(one(out["client"], "/spa", "&rarr;", "http://app/spa/landed"),
