@@ -18,6 +18,7 @@ export const INTENT_COVERAGE: Record<IntentKind, 'button' | { why: string }> = {
   'chat.card_send': { why: 'A chat turn streams; the message shows at once from the composer' },
   'chat.card_stop': { why: 'The composer’s Stop, shared with chats that have no card' },
   'chat.close': 'button',
+  'chat.edit': { why: 'Asked in a chat’s message while Flow works on the code; the chat’s agent keeps it (lib/flowdecidemcp.py edit_later)' },
   'chat.new': 'button',
   'chat.rename': { why: 'Enter in the chat’s name, not a button' },
   'chat.reopen': { why: 'A menu item on a closed chat' },

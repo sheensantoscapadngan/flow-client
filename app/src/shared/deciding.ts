@@ -140,8 +140,8 @@ export const rowDraft = {
   clear: () => drafts.clear()
 }
 
-/** A finding decided in its own conversation, as the turn's `recorded` line says it (bin/flow finding_decided): the
- * decision as its row's button sends it (`decide`'s args), on a review or on the person's own change, and whether the
+/** A finding decided in its own conversation or in a chat on the change, as the turn's `recorded` line says it (bin/flow
+ * finding_decided, chat_said): the decision as its row's button sends it (`decide`'s args), on a review or on the person's own change, and whether the
  * fixes are due now. Null for any other line. */
 export interface ThreadDecision {
   key: string
@@ -150,6 +150,9 @@ export interface ThreadDecision {
   said?: string
   review: boolean
   fixesDue: boolean
+  /** Decided in the finding's own conversation, which its row says and opens; absent when a chat on the change recorded
+   * it, as a click's decision says nothing of where. */
+  decidedIn?: 'thread'
 }
 
 export function threadDecision(line: Record<string, unknown>): ThreadDecision | null {
@@ -160,5 +163,5 @@ export function threadDecision(line: Record<string, unknown>): ThreadDecision | 
   const allowed: readonly string[] = review ? ['comment', 'drop'] : ['fix', 'drop', 'note', 'defer']
   if (typeof f.key !== 'string' || !f.key || !allowed.includes(decision)) return null
   return { key: f.key, decision, note: typeof f.note === 'string' ? f.note : '', review, fixesDue: line.fixes_due === true,
-    ...(typeof f.said === 'string' && f.said ? { said: f.said } : {}) }
+    ...(typeof f.said === 'string' && f.said ? { said: f.said } : {}), ...(f.decided_in === 'thread' ? { decidedIn: 'thread' as const } : {}) }
 }

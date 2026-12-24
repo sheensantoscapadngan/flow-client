@@ -98,6 +98,22 @@ export class DemoBusy {
     return { id: body.id, state: 'saved', waits, rev: b.rev }
   }
 
+  /** Whether the test pass, which reads the code, holds it: an edit asked for in a chat is kept meanwhile. */
+  holdsCode(card: string): boolean {
+    return busyOn() && this.of(card).test
+  }
+
+  /** Edits a chat keeps until the code is free (lib/flowintent.py chat.edit): one request per chat, more of them added
+   * to it. The demo's lets go of it with the rest once the test pass ends. */
+  keepEdit(card: string, chat: string, edit: string) {
+    const b = this.of(card)
+    const was = b.saved.find((i) => i.kind === 'chat.edit' && i.args?.chat === chat)
+    if (was) was.args = { chat, edits: [...(was.args!.edits as string[]), edit] }
+    else b.saved.push({ id: `chat-edit-${card}-${chat}`, kind: 'chat.edit', args: { chat, edits: [edit] }, by: 'you', from: 'service', created: iso(Date.now()), state: 'saved',
+      waits: { res: 'code', behind: `w-${card}-test`, what: { code: 'running.test' }, eta_s: TEST_ETA_S } })
+    b.rev++
+  }
+
   /** A records-only request done at once on a busy card: the owner lists it as applied. */
   applied(card: string, id: string) {
     if (!busyOn()) return

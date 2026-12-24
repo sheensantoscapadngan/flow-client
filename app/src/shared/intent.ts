@@ -123,7 +123,7 @@ const START: Record<string, string> = {
 }
 const WORK: Partial<Record<IntentKind, string>> = {
   'test.again': 'running.test', 'test.show': 'running.test', 'step.unblock': 'running.test', go_ahead: 'running.setup',
-  'fix.make': 'running.chat', 'post.replies': 'running.post', 'post.comments': 'running.post',
+  'fix.make': 'running.chat', 'chat.edit': 'running.chat', 'post.replies': 'running.post', 'post.comments': 'running.post',
   'address.redraft': 'running.address_prepare', 'address.push_back': 'running.address_prepare', 'check.edits': 'running.fixes.check', 'chat.card_done': 'running.fixes.check',
   'replay.start': 'running.replay', 'repair.send': 'running.repair', 'done.mark': 'running.other', 'done.merge': 'running.other'
 }
@@ -159,7 +159,7 @@ const DOING: Partial<Record<IntentKind, string>> = {
   'step.mark': 'Saving', 'step.unblock': 'Testing it again', 'step.remember': 'Saving', go_ahead: 'Setting it up',
   'fix.make': 'Fixing', 'post.replies': 'Posting', 'post.comments': 'Posting', 'address.decide': 'Saving',
   'address.undo': 'Undoing', 'address.redraft': 'Writing it again', 'address.push_back': 'Drafting your reply', 'check.edits': 'Checking the edits',
-  'chat.card_done': 'Checking the edits', 'replay.start': 'Starting the replay', 'replay.stop': 'Stopping the replay',
+  'chat.card_done': 'Checking the edits', 'chat.edit': 'Making the edit you asked for in the chat', 'replay.start': 'Starting the replay', 'replay.stop': 'Stopping the replay',
   'done.mark': 'Marking it done', 'done.merge': 'Merging', 'done.reopen': 'Reopening', 'intent.cancel': 'Cancelling',
   'card.title': 'Renaming', 'stop.dismiss': 'Setting it aside', 'inbox.hide': 'Hiding it', 'inbox.start': 'Starting the review',
   'inbox.cancel': 'Cancelling'

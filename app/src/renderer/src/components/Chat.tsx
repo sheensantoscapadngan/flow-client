@@ -410,6 +410,18 @@ function reload(s: Session) {
     .finally(() => (s.reloading = false))
 }
 
+/** Follows a session's transcript closely while a turn runs there that nobody sent from here (a kept edit Flow makes once
+ * the code is free, shared/chatsteps.ts), and takes it once more when it ends. */
+export function useFollowed(task: string, session: string, on: boolean) {
+  useEffect(() => {
+    if (!on) return
+    const s = sessionOf(task, session)
+    reload(s)
+    const timer = setInterval(() => reload(s), 1000)
+    return () => (clearInterval(timer), reload(s))
+  }, [task, session, on])
+}
+
 /** A session's lines and state, for views that draw it their own way (setting up how a repo runs). */
 export function useChatSession(task: string, session: string) {
   return useSession(task, session)

@@ -20,6 +20,7 @@ import { Chat, sendTurn, useChatSession, type Pending } from '../components/Chat
 import { answerTurn, planAnswerRequest, planKey, withPlanAnswer } from '../../../shared/planquestions'
 import { savingAnswer, sendPlanAnswer } from '../planAnswer'
 import { ChatStrip, useCardChats } from '../components/CardChats'
+import { withoutEditsOf } from '../../../shared/chatsteps'
 import { cardChatEmpty, DRAFT_CHAT, DRAFT_EMPTY, DRAFT_SESSION, EARLIER_CHAT, flowRoundLine, flowsOwnTurn, personsTurn, PLAN_CHAT, type StripChat } from '../../../shared/chats'
 import { toChat } from '../../../shared/chat'
 import { Changes, ClaimedFindings, Findings, hasTests, PlanPanel } from '../components/panels'
@@ -50,6 +51,7 @@ import '../components/record/Slots'
 import { useCommentsNeed } from '../components/address/ReviewComments'
 import { Decisions } from '../components/record/Decisions'
 import { RecordDecision } from '../components/record/RecordDecision'
+import { ChatOffers, WaitingEdits } from '../components/ChatOffers'
 import { canChangePlan, ChatProposalCard, ChatTools, reopenPlan, useProposing } from '../components/ChatPlan'
 import { PlanUnapprovedAsk, ReplanBanner, ReplanStarts } from '../components/Replan'
 import { ChangeWhatItDoes, type ChangeRecorded } from '../components/ChangeWhatItDoes'
@@ -551,6 +553,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const stopCodes = new Set(stops.map((n) => n.code))
   // The chat takes the window below the tabs, its box pinned to the bottom; the rest of the card stays above it.
   const chat = tab === 'conversation'
+  // The chat on screen shows its own kept edits, so the Next panel leaves them to it (shared/chatsteps.ts).
+  const onScreen = !chat ? null : chats.supported ? chats.entry?.session ?? null : sess
 
   // Where it is (one mapping for the board and this page): the furthest stage it reached, which never goes back
   // (shared/stages.ts shownStage), the plan reopened included; the Next panel says what is redone inside it.
@@ -669,9 +673,15 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       )}
       {changeBox}
       <ChatTools task={name} s={s} session={session} edits={edits} onChanged={refresh} />
+      {session !== DRAFT_SESSION && <WaitingEdits task={name} s={s} session={session} />}
     </>
   )
   const finishedLine = ended ? 'This change is finished.' : undefined
+  // Under a chat's last reply (design.md section 53): the change it worked out, and Flow's own steps it was asked for.
+  const offers = (session: string) => ended ? undefined : (
+    <ChatOffers task={name} s={s} session={session} base={baseName(base)} waiting={updateWaiting(base)} onChanged={refresh}
+      onStep={(step) => (step === 'questions' ? pick('decisions') : void act(step))} />
+  )
   // The Chat tab (design.md section 37): the chat picked in the row over it. No Main chat: the Plan chat while the plan
   // is open (then to read), the person's own chats, an old card's Earlier discussion to read, and with none open the
   // box alone, where sending starts a chat. An engine without chats has the plan's conversation, then the discussion.
@@ -693,13 +703,13 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           closed={finishedLine ?? (e.readOnly ? `The plan is approved, so this chat is closed. To change what’s built, use ${CHANGE_LABEL} above.` : undefined)}
           marks={{ approved: Boolean(s.plan?.approved) && !s.replan?.open, approvedAt: timeOf(s.stages?.find((x) => x.name === 'approve')?.finished),
             replanOpen: Boolean(s.replan?.open), replanAt: timeOf(s.replan?.at) }}
-          aboveComposer={<>{above('plan')}<ReplanStarts s={s} onPick={(message) => setPending({ message, nonce: nonce++, send: false })} /></>}
+          atEnd={offers('plan')} aboveComposer={<>{above('plan')}<ReplanStarts s={s} onPick={(message) => setPending({ message, nonce: nonce++, send: false })} /></>}
           placeholder={replanning ? REPLAN_PLACEHOLDER : undefined}
           empty={s.replan?.open ? 'Say what to change in the plan.' : 'Ask about the change, or say how you want it built.'} />
       )
     return (
       <Chat key={e.id} task={name} session={e.session} pending={chats.supported ? null : pending} bare closed={finishedLine} links={refs} onLink={chatLink} choose={chooseHost}
-        aboveComposer={above(e.session, e.edits)} empty={cardChatEmpty('build', planOpen)} autoFocus={chats.supported} />
+        atEnd={offers(e.session)} aboveComposer={above(e.session, e.edits)} empty={cardChatEmpty('build', planOpen)} autoFocus={chats.supported} />
     )
   }
 
@@ -798,7 +808,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       ) : (
         // Fix it with Flow beside a stop of Flow's own running (design.md section 13): its panel opens over the card.
         <FixHost kind="build" task={name}>
-        <NextPanel view={shown} onAct={onAct} onNote={onNote} compact={chat} card={name} s={s} toast={toast}
+        <NextPanel view={shown} onAct={onAct} onNote={onNote} compact={chat} card={name} s={withoutEditsOf(s, onScreen)} toast={toast}
           busy={starting} start={start} onRetryStart={retryStart} onDismissStart={dismissStart}
           also={prNow ? { act: { kind: 'action', label: PR_NOW_LABEL, action: 'pr-now' }, title: prNow, testid: 'pr-now' } : null}
           flowLine={roundLine ? { text: roundLine, onOpen: () => setFlowLog(true) } : null}
