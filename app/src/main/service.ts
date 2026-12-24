@@ -6,6 +6,7 @@ import type { MachineStorage } from '../shared/storage'
 import type { TestingSettings } from '../shared/unblock'
 import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import { runs, settleStops, summarize } from '../shared/logic'
+import { toFirstSeen } from '../shared/early'
 import { apiError, FLOW_BUSY } from '../shared/errors'
 import { onCard, type IntentAnswer, type IntentBody } from '../shared/intent'
 import { isReason } from '../shared/reasons'
@@ -1245,6 +1246,7 @@ export function boardItem(x: Record<string, unknown>): TaskSummary {
   // a change already in Discussion is a re-check there, never "Building" (as summarize does from a full status).
   const r = x.reached as { stage?: unknown } | null | undefined
   const reached: Reached | null = !review && r && typeof r.stage === 'string' ? { stage: r.stage } : null
+  const first = toFirstSeen(x.first_tests)
   return {
     name: String(x.name),
     kind: x.kind === 'review' ? 'review' : 'build',
@@ -1262,6 +1264,7 @@ export function boardItem(x: Record<string, unknown>): TaskSummary {
     done: toDone(x.done),
     repos: toCardRepos(x.repos),
     working: review ? toWorking(x.working) : asRework(toWorking(x.working), reached?.stage),
-    ...(reached ? { reached } : {})
+    ...(reached ? { reached } : {}),
+    ...(first ? { firstTests: first } : {})
   }
 }

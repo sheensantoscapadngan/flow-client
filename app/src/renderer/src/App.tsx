@@ -294,7 +294,7 @@ export function App() {
       if (p.at === 'board' || p.at === 'pr') setNav({ view: 'board', kind: p.at === 'pr' ? 'review' : p.kind })
       if (p.at === 'pr') setPrWanted(p.key)
       if (p.at === 'chat') setNav({ view: 'chats', id: p.id })
-      if (p.at === 'card') setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: p.go ? { next: true } : {} } : { view: 'card', name: p.name, ...(p.go ? { next: true } : {}) })
+      if (p.at === 'card') setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: p.go ? { next: true } : {} } : { view: 'card', name: p.name, ...(p.go ? { next: true } : p.tab ? { tab: p.tab } : {}) })
       if (p.at === 'reply') setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: { tab: 'conversation' } } : { view: 'card', name: p.name, tab: 'conversation' })
     }
     const take = () => void flow().notices.place().then((p) => p && go(p), () => {})

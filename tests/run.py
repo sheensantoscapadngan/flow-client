@@ -10638,11 +10638,12 @@ def thread_decide_test():
         subprocess.run([FLOW, "thread", other[0], "--turn", "--message", "is this one about the totals?"], cwd=e.repo,
                        env=e.env, capture_output=True, text=True)
     # The decision's own check (check-decision, `record-pass`) runs in the background, whenever it gets to it; every
-    # Claude call also notes its wait ceiling (`bg-wait-ceilings`). Any other call is counted under its own kind.
+    # Claude call also notes its wait ceiling (`bg-wait-ceilings`), and every agent what it was given (`test-marks`,
+    # `agents-log`). Any other call is counted under its own kind.
     calls = {n: open(os.path.join(e.count, n), "rb").read() for n in os.listdir(e.count)}
     status = json.loads(e.flow("status", "--json"))
     moved = [n for n in os.listdir(e.count) if calls.get(n) != open(os.path.join(e.count, n), "rb").read()
-             and n not in ("record-pass", "bg-wait-ceilings")]
+             and n not in ("record-pass", "bg-wait-ceilings", "test-marks", "agents-log")]
     check(not moved and not os.path.exists(os.path.join(folder, "decided-fixes.json")),
           "a status read starts no agent and gathers nothing for the fix (%s)" % (", ".join(moved) or "nothing ran"))
     check([f for f in status["findings"]["open"] if f["key"] == key and f.get("fix_note") == "guard the empty list"]

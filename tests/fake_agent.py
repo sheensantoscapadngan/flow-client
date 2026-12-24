@@ -1,7 +1,7 @@
 """Stand-in for claude, codex, gh, and flow stack, so flow's state machine can be tested without real agents.
 
 Each fake writes valid output files where flow's prompt says to, and counts its calls in
-$FAKE_COUNTER_DIR. FAKE_SLEEP delays each agent; FAKE_GATE_FAILS fails the gate N times; FAKE_T2=fail
+$FAKE_COUNTER_DIR. FAKE_SLEEP delays each agent; FAKE_GATE_FAILS fails the gate N times (FAKE_GATE_FAILS_AT: only its Nth run); FAKE_T2=fail
 fails a test scenario; FAKE_FINISH_EDITS=1 makes the finish agent edit code; FAKE_WALK_PARTIAL=1 leaves a walk unfinished;
 FAKE_WALK_SLEEP keeps the walk open (with FAKE_WALK_UNTIL_BRIEFS=<n>, until flow has kept n prepared chapters, at most that long); FAKE_UI_PARTIAL=1 leaves one UI shot unjudged; FAKE_GAP=<skill> makes one skill review leave the last
 manifest file out of files_reviewed on its first run (on every run with FAKE_GAP_STICKY=1); FAKE_SLOW=<skill> with FAKE_SLOW_SECS makes one skill review slow (with FAKE_SLOW_UNTIL=<file>, until that file exists; FAKE_SLOW=test holds the test pass so, FAKE_SLOW=writing-pass the writing check's pass, FAKE_SLOW=implement the build); FAKE_BARRIER=<n> holds each skill review until n are running and counts barrier-met or barrier-missed; FAKE_PR_BRANCH names the branch
@@ -354,6 +354,18 @@ if kind == "codex" and "codex-ended" in AUTH:
 if sys.argv[1:2] in (["claude"], ["codex"]):
     with open(os.path.join(C, "bg-wait-ceilings"), "a") as f:
         f.write("%s\n" % os.environ.get("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "unset"))
+    # What a test pass marks its own agent with (Task.env), and whether this one tests: no other agent may have it.
+    with open(os.path.join(C, "test-marks"), "a") as f:
+        f.write(json.dumps({"tests": "- Mode: test" in prompt or "- Mode: before" in prompt, "marked": [k for k in (
+            "FLOW_TEST_PASS", "FLOW_PASS_PENDING", "FLOW_HTTP_SESSION") if os.environ.get(k)],
+            "final": "- Mode: test" in prompt and os.environ.get("FLOW_PASS_PENDING") == "1"}) + "\n")
+    # Who read the code, how much of the change it was given, and the code as it was then.
+    with open(os.path.join(C, "agents-log"), "a") as f:
+        skill = re.search(r"skills/([a-z-]+)/SKILL\.md", prompt)
+        f.write(json.dumps({"skill": skill and skill.group(1), "fixer": "- Mode: review-fix" in prompt,
+                            "of": "round" if "only the fixes of review-fix round" in prompt
+                            else "change" if re.search(r"/fixes-[^/\s]+", prompt) else "whole",
+                            "code": open("calc.js").read().splitlines() if os.path.exists("calc.js") else []}) + "\n")
 
 
 def bump(name):
@@ -1272,6 +1284,40 @@ def fake_before():
                                                     json.dumps({"report": "before", "befores": out})))
 
 
+def fake_early():
+    """The first tests, beside the reviews (lib/flowearly.py): each scenario passes with a screenshot and a video, or as
+    FAKE_EARLY says ({"T2": "fail"}); FAKE_EARLY_UNTIL holds it until that file exists (120 s at most), told to Flow's
+    channel as its first scenario under way; FAKE_EARLY=stops writes no report."""
+    n = bump("test-early")
+    open(os.path.join(C, "test-early-prompt"), "w").write(prompt)
+    ids = re.search(r"^- Only these scenarios: ([A-Z0-9, ]+)\.", prompt, re.M).group(1).split(", ")
+    folder = os.path.dirname(after("- Write test-report.md to:"))
+    spec = json.load(open(os.path.join(folder, "reporting.json")))
+    told = lambda **sc: open(spec["file"], "w").write(json.dumps({"pass": spec["pass"], "scenarios": sc}))  # noqa: E731
+    told(**{ids[0]: {"name": "average", "result": None}})
+    open(re.search(r"^- Progress file \([^\n]*\): (\S+)$", prompt, re.M).group(1), "w").write("signed in as flow-test\n")
+    if os.environ.get("FAKE_EARLY_UNTIL"):
+        open(os.path.join(C, "early-agent"), "w").write(str(os.getpid()))
+        deadline = time.time() + 120
+        while not os.path.exists(os.environ["FAKE_EARLY_UNTIL"]) and time.time() < deadline:
+            time.sleep(0.05)
+    how = os.environ.get("FAKE_EARLY") or "{}"
+    if how == "stops":
+        return
+    how, scenarios = json.loads(how), []
+    for i in ids:
+        shot = "test-shots/%s-1-end.png" % i
+        open(os.path.join(folder, shot), "wb").write(png_bytes(rgb=(80, 120, 200)))
+        open(os.path.join(folder, "test-videos", "%s.webm" % i), "w").write("webm early")
+        result = how.get(i, "pass")
+        scenarios.append({"id": i, "name": {"T1": "average", "T2": "empty"}.get(i, i), "result": result, "via": "ui",
+                          "actual": "early look %d" % n, "screenshots": [shot], "steps": [], "states_seen": [],
+                          "checks": [{"id": "c1", "what": "it shows", "result": result, "seen": "Seen early", "shot": shot}]})
+    flow_http("early-order", "GET", "/api/orders/42") if os.environ.get("FAKE_TEST_HTTP") else None
+    write(after("- Write test-report.md to:"), "Tests", {"report": "test-report", "scenarios": scenarios, "logins": [
+        {"where": "Sign-in", "user": "early@example.com", "password": "flow-test-1", "made_by": ids[0]}]})
+
+
 def name_befores(scenarios, shots):
     """FAKE_TEST_BEFORE ({"T1": "B1", ...}): the check that repeats each before names it; an API scenario sends its
     request through `flow http` (FAKE_TEST_HTTP)."""
@@ -1728,6 +1774,9 @@ def fake_claude():
         return
     if "- Mode: before" in prompt:
         fake_before()
+        return
+    if "- Mode: test" in prompt and "A first look at the change" in prompt:
+        fake_early()
         return
     if "- Mode: test" in prompt:
         bump("test")
@@ -2493,7 +2542,7 @@ def fake_exec(out):
     data = {"review": skill, "findings": [{"id": prefix + "-1", "file": scope + ":client.py" if scope else "calc.js",
                                            "line": 1, "severity": "low", "title": "x"}]}
     if skill == "simplicity-gate":
-        failing = n <= int(os.environ.get("FAKE_GATE_FAILS", "0"))
+        failing = n <= int(os.environ.get("FAKE_GATE_FAILS", "0")) or str(n) == os.environ.get("FAKE_GATE_FAILS_AT")
         data = {"review": skill, "verdict": "fail" if failing else "pass", "findings": [
             {"id": "SIM-1", "file": "new.js", "line": 1, "severity": "medium", "title": "reimplements helper"}] if failing else []}
     if skill == "review-impact":

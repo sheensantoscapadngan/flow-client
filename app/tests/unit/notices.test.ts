@@ -67,6 +67,70 @@ async function going(names: string[], settings: Partial<NoticeSettings> = {}) {
   return w
 }
 
+describe('a change whose first tests are in while it is still being built', () => {
+  const FIRST = { at: '2026-01-02T10:00:00+00:00', worked: 2, failed: 1 }
+  const tested = (name: string, over: Partial<TaskSummary> = {}) => working(name, { firstTests: FIRST, ...over })
+
+  it('is told once, though it needs nobody, and opens on Behavior', async () => {
+    const w = await going(['cart'])
+    w.notices.listed([tested('cart')])
+    await w.pass()
+    expect(w.shown).toEqual([{ id: 'first:cart', title: 'About cart', body: "The first tests are in: 2 worked, 1 didn't yet.", sound: true }])
+    expect([w.reads, w.badge]).toEqual([[], 0])
+    for (let i = 0; i < 3; i++) (w.notices.listed([tested('cart', { progress: i / 3 })]), await w.pass())
+    expect(w.shown).toHaveLength(1)
+    w.click()
+    expect(w.opened).toEqual([{ at: 'card', name: 'cart', kind: 'build', go: false, tab: 'behaviour' }])
+  })
+
+  it('is not told of what was in before Flow opened, of the card in front, nor when cards are switched off', async () => {
+    const w = world()
+    w.notices.listed([tested('cart')])
+    await w.pass()
+    w.notices.listed([tested('cart'), working('search')])
+    await w.pass()
+    w.front = { at: 'card', name: 'search' }
+    w.notices.listed([tested('cart'), tested('search')])
+    await w.pass()
+    w.front = null
+    w.notices.listed([tested('cart'), tested('search')])
+    await w.pass()
+    expect(w.shown).toEqual([])
+    const off = await going(['cart'], { cards: false })
+    off.notices.listed([tested('cart')])
+    await off.pass()
+    expect(off.shown).toEqual([])
+  })
+
+  it('goes when the card comes to rest, whose own news follows, and is not told when the build is picked up again', async () => {
+    const w = await going(['cart', 'search'])
+    w.notices.listed([tested('cart'), working('search')])
+    await w.pass()
+    expect([...w.there.keys()]).toEqual(['first:cart'])
+    w.asksFor('cart', '3 findings need your decision.', 'finding:F1')
+    // Search's come in as it stops: its own words say more.
+    w.asksFor('search', 'Run stopped before finishing.', 'stopped:run')
+    w.notices.listed([waits('cart', 1, { firstTests: FIRST }), waits('search', 1, { firstTests: FIRST })])
+    await w.pass()
+    expect(w.there.has('first:cart')).toBe(false)
+    expect(w.shown.map((x) => x.title)).toEqual(['About cart', '2 cards need you'])
+    w.notices.listed([tested('cart'), tested('search')])
+    await w.pass()
+    expect(w.shown).toHaveLength(2)
+  })
+
+  it('is said by itself, never counted among the cards that need someone', async () => {
+    const w = await going(['cart', 'search', 'login'])
+    w.asksFor('search', 'Approve the plan.', 'turn:planning')
+    w.asksFor('login', 'Approve the plan.', 'turn:planning')
+    w.notices.listed([working('cart'), waits('search'), waits('login')])
+    await w.pass(SETTLE_MS + 100)
+    w.notices.listed([tested('cart'), waits('search'), waits('login')])
+    await w.pass()
+    expect(w.shown.map((x) => x.title).sort()).toEqual(['2 cards need you', 'About cart'])
+  })
+})
+
 describe('a card that comes to need the person', () => {
   it('is told once, in its Next panel’s words, after it has stood still', async () => {
     const w = await going(['cart'])

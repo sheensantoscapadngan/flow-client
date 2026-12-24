@@ -12,6 +12,7 @@ import type {
 } from './types'
 import { toCardRepos } from './multi'
 import { isDone, toDone } from './done'
+import { firstSeen } from './early'
 import { prRef, reviewProgress, reviewView } from './review'
 import { runs, runsInTurn } from './running'
 import { asRework, toWorking } from './progress'
@@ -162,7 +163,8 @@ export function summarize(s: TaskStatus): TaskSummary | null {
     // A run on a change already in Discussion is a re-check, never "Building" (shared/progress.ts asRework).
     working: review ? toWorking(s.working) : asRework(toWorking(s.working), s.reached?.stage),
     // The furthest stage it reached: its column never moves back on its own (shared/stages.ts shownStage).
-    ...(s.reached && !review ? { reached: s.reached } : {})
+    ...(s.reached && !review ? { reached: s.reached } : {}),
+    ...(firstSeen(s) ? { firstTests: firstSeen(s) } : {})
   }
 }
 

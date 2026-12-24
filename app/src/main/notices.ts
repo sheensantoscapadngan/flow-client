@@ -6,7 +6,7 @@
 import { displayText } from '../shared/display'
 import type { Inbox, InboxPr } from '../shared/inbox'
 import { cardNeedsYou, commentsWaiting, whatNeedsYou } from '../shared/needsyou'
-import { cardWords, manyWords, newAsks, prWords, replyWords, TEST_WORDS, type Ask, type CardAsk, type InFront, type NoticeKind, type NoticePlace, type NoticeSettings, type Words } from '../shared/notice'
+import { cardWords, firstWords, manyWords, newAsks, prWords, replyWords, TEST_WORDS, type Ask, type CardAsk, type InFront, type NoticeKind, type NoticePlace, type NoticeSettings, type Words } from '../shared/notice'
 import { underWay } from '../shared/running'
 import { columnOf } from '../shared/stages'
 import type { TaskSummary } from '../shared/types'
@@ -62,10 +62,12 @@ interface CardState {
   /** They stopped what ran: how it comes to rest is their doing. */
   stopped: boolean
   tries: number
+  /** The first tests it told of, or that were there or seen: each told once. */
+  firstTests: string | null
 }
 
 interface Waiting {
-  /** What it is about: `card:<key>`, `pr:<key>`, `chat:<id>`. */
+  /** What it is about: `card:<key>`, `first:<key>` (its first tests), `pr:<key>`, `chat:<id>`. */
   ref: string
   kind: NoticeKind
   title: string
@@ -147,6 +149,7 @@ export class Notices {
       if (c?.timer) c.seen = true
       const waits = this.queue.find((w) => w.ref === ref)
       if (c && waits?.asks) c.told = waits.asks
+      this.gone(`first:${at.name}`)
       this.gone(`reply:${at.name}`)
     }
     if (ref) this.gone(ref)
@@ -247,6 +250,7 @@ export class Notices {
       if (c.timer) clearTimeout(c.timer)
       this.cards.delete(key)
       this.gone(`card:${key}`)
+      this.gone(`first:${key}`)
       this.gone(`reply:${key}`)
     }
     this.pulls()
@@ -254,8 +258,9 @@ export class Notices {
 
   private card(t: TaskSummary, first: boolean) {
     let c = this.cards.get(t.name)
-    if (!c) this.cards.set(t.name, (c = { at: null, told: [], timer: null, since: 0, settling: null, first: false, seen: false, clicked: 0, started: false, ran: false, stopped: false, tries: 0 }))
+    if (!c) this.cards.set(t.name, (c = { at: null, told: [], timer: null, since: 0, settling: null, first: false, seen: false, clicked: 0, started: false, ran: false, stopped: false, tries: 0, firstTests: null }))
     c.first ||= first
+    this.early(t, c, first)
     if (underWay(t)) {
       if (c.timer) clearTimeout(c.timer)
       // Read again when it comes to rest, wherever that is: a flicker finds the same asks, all told.
@@ -265,6 +270,18 @@ export class Notices {
     const at = signature(t, commentsWaiting(this.good, t))
     if (at === c.at || at === c.settling) return
     this.settle(t.name, c, at)
+  }
+
+  /** The first tests of a change still being built are in: told once, at once, though it asks nothing. Not what was
+   * there before Flow opened, nor what the person looks at. Built meanwhile, the card says what it has itself. */
+  private early(t: TaskSummary, c: CardState, first: boolean) {
+    const seen = t.firstTests
+    const told = c.firstTests
+    c.firstTests = seen?.at ?? told
+    if (!seen || !underWay(t)) return this.gone(`first:${t.name}`)
+    if (seen.at === told || first || this.inFront(t.name)) return
+    this.enqueue({ ref: `first:${t.name}`, kind: 'cards', title: nameOf(t), words: firstWords(t.title, seen),
+      place: { at: 'card', name: t.name, kind: 'build', go: false, tab: 'behaviour' } })
   }
 
   private settle(key: string, c: CardState, at: string) {
@@ -371,18 +388,25 @@ export class Notices {
     const cards = new Set(queue.filter((w) => w.kind === 'cards' && w.asks).map((w) => w.ref.slice(5)))
     const tell = queue.filter((w) => {
       if (!s.on || !s[w.kind]) return false
+      if (w.ref.startsWith('first:')) return !this.inFront(w.ref.slice(6))
       if (w.kind === 'cards') return w.asks && !this.inFront(w.ref.slice(5))
       // Back in Flow since: the reply is there to see. A card that needs them says more than that Flow replied in it.
       if (w.kind === 'chats') return !this.o.front() && !(w.ref.startsWith('reply:') && ((s.cards && cards.has(w.ref.slice(6))) || this.shownFor(`card:${w.ref.slice(6)}`)))
       return true
     })
-    if (!tell.length) return
+    // First tests need nobody: each is said by itself, never counted among what does.
+    const [news, needs] = [tell.filter((w) => w.ref.startsWith('first:')), tell.filter((w) => !w.ref.startsWith('first:'))]
+    for (const w of news) this.show([w])
+    if (needs.length) this.show(needs)
+  }
+
+  private show(tell: Waiting[]) {
     const one = tell.length === 1 ? tell[0] : null
     const id = one ? one.ref : `many:${++this.n}`
     // What was shown for these is said anew.
     for (const w of tell) this.gone(w.ref)
     this.live.set(id, { of: new Map(tell.map((w) => [w.ref, w])) })
-    this.o.notifier.show(id, one ? one.words : manyWords(tell), { sound: s.sound, click: () => this.click(id) })
+    this.o.notifier.show(id, one ? one.words : manyWords(tell), { sound: this.o.settings().sound, click: () => this.click(id) })
   }
 
   private shownFor(ref: string): Waiting | undefined {

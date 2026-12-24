@@ -610,6 +610,9 @@ export interface TaskStatus {
   /** The ticket the card was started from: `{source, key, title, url, state}` (read with ticketRef). */
   ticket?: unknown
   stages?: StageInfo[]
+  /** The first tests, run beside the reviews where the repository asks for it (bin/flow early_view; read with
+   * shared/early.ts firstTests). Absent without any, and from an older flow. */
+  early?: { status?: string; why?: string | null; started?: string | null; finished?: string | null; changed?: boolean; tests?: unknown } | null
   /** Each thread the card has (a finding's, a walkthrough item's, a decision's or evidence's): its turns, by key. */
   threads?: Record<string, number>
   /** Each passage thread (`ask:<hash>`, a passage highlighted on the card) and its first message, which quotes it. */
@@ -841,6 +844,8 @@ export interface TaskSummary {
   working?: Working | null
   /** The furthest stage the change reached (TaskStatus `reached`): its column, which never moves back on its own. */
   reached?: Reached | null
+  /** Its first tests, once they are in and until the test pass at the end says more (shared/early.ts): told once. */
+  firstTests?: import('./early').FirstSeen | null
   /** Its status could not be read this time, so this is its last tile (shared/steady.ts tileUnread): 'carried' for
    * under a minute, shown as it was; 'unread' after that, saying so, nothing shown running. */
   stale?: 'carried' | 'unread'

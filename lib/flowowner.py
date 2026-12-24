@@ -37,6 +37,9 @@ APPLIED_KEEP = 200
 # A status is built again after this long whatever its stamp says (lib/flowapi.py STATUS_TRUST: what a stamp cannot
 # see, such as time passing).
 STATUS_TRUST = 30
+# A card whose saved requests wait for a newer status than it has (tick): how long after one try the next comes, twice
+# as long after each build that failed, so one that keeps failing is not tried at every look.
+RETRY_S, RETRY_MAX_S = 1.0, 60.0
 # While the boards listen, every card's folders are looked at this often.
 BOARD_EVERY = 1.0
 # A `board` line goes out at most this often: the app reads the board on each (about 30 ms of the service's time), and
@@ -90,6 +93,9 @@ class CardOwner:
         self.building_read = 0.0
         self.moved_at = 0.0
         self.due_checked = None
+        # Builds of its status that failed in a row, and when tick tries again by itself (RETRY_S).
+        self.failures = 0
+        self.retry_at = 0.0
 
     def find(self, intent_id):
         return next((i for i in self.items if i.get("id") == intent_id), None)
@@ -501,8 +507,11 @@ class Owner:
                             by=d.by, due=d.name)
             except Exception as e:  # noqa: BLE001 - said in the service's log; the card offers its own way to ask
                 print("flow home: %s's due %s did not start: %s" % (c.name, d.name, e), file=sys.stderr, flush=True)
-        if c.waiting:
-            # A saved request held on the status (Comment on all clear defects) is looked at again from this one.
+        with c.lock:
+            held = c.waiting or any(i.get("state") == "saved" and i.get("due") for i in c.items)
+        if held:
+            # A saved request held on the status (Comment on all clear defects) is looked at again from this one; so is
+            # due work saved before the service started again, whose place in line went with the service before it.
             self.drain(c.name)
         self._keep(c.name, st[1])
 
@@ -815,10 +824,20 @@ class Owner:
         if fns is None:
             self.rebuild(c)
             return
+        moved = c.moved_at
         now = fns[0]()
         with c.lock:
             fresh, coming = self._current(c, now)
-        if not fresh and not coming:
+            # Built from what runs now, though read a moment before the watcher saw it change: as good as one read
+            # after. Its due work and what waits are looked at now, as nothing else may ever move on the card.
+            late = fresh and c.status_read < moved
+            if late:
+                c.status_read = moved
+        if late:
+            self.check_due(c)
+            if c.waiting:
+                self.drain(c.name)
+        elif not fresh and not coming:
             self.rebuild(c)
 
     def built(self, name):
@@ -903,6 +922,8 @@ class Owner:
                           flush=True)
                     value = None
                 with c.lock:
+                    c.failures = 0 if value is not None else c.failures + 1
+                    c.retry_at = time.time() + min(RETRY_MAX_S, RETRY_S * 2 ** min(c.failures, 10)) if c.failures else 0.0
                     if value is not None:
                         self._publish(c, ["status"], open_=value.get("open") if isinstance(value, dict) else None)
                     wanted, c.again = c.again, False
@@ -1167,6 +1188,9 @@ class Owner:
             self.ensure(c)
             if c.waiting:
                 self.drain(c.name)
+        elif c.waiting and not c.building and c.status_read < c.moved_at and time.time() >= c.retry_at:
+            c.retry_at = time.time() + RETRY_S
+            self.ensure(c)  # the build it joined had read a moment too early to count, or failed
 
     def _outside(self, c):
         """The claims held in the shared places (flowres scopes) the card's saved requests want, other cards'

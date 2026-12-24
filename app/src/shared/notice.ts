@@ -3,6 +3,7 @@
 // process decides when (main/notices.ts) and shows it (main/notifier.ts). No Node, no DOM: unit-tested.
 import { choiceLikeness, type Walkthrough } from './behaviour'
 import { displayText } from './display'
+import { firstSays, type FirstSeen } from './early'
 import { findingsModel } from './findings'
 import { newCommitsLabel, type InboxPr } from './inbox'
 import { changeContext, choicesLeft, choicesOf, plainStop, reviewTally } from './nextcontext'
@@ -71,9 +72,10 @@ export function noticeClicked(v: NoticeView, patch: Partial<NoticeSettings>, mac
   return { ...v, settings, bar: patch.hushed ? null : v.bar }
 }
 
-/** Where a click on a notification leads. `go`: on to where the Next panel's button goes, else just the card. */
+/** Where a click on a notification leads. `go`: on to where the Next panel's button goes, else just the card, at `tab`
+ * when what it tells is there. */
 export type NoticePlace =
-  | { at: 'card'; name: string; kind: 'build' | 'review'; go: boolean }
+  | { at: 'card'; name: string; kind: 'build' | 'review'; go: boolean; tab?: 'behaviour' }
   /** The card's own chat, where the reply is. */
   | { at: 'reply'; name: string; kind: 'build' | 'review' }
   | { at: 'pr'; key: string }
@@ -240,6 +242,9 @@ const fit = (text: string, most = LONG): string => {
 const nameOf = (title: string) => fit(displayText(title) || title, 90)
 
 export const cardWords = (title: string, says: string): Words => ({ title: nameOf(title), body: fit(says) })
+
+/** A change's first tests are in while it is still being built: the one thing told that asks nothing of the person. */
+export const firstWords = (title: string, first: FirstSeen): Words => ({ title: nameOf(title), body: `${firstSays(first)}.` })
 
 /** A pull request waiting for the person's review: what came since they reviewed it, that it is asked again, or whose
  * it is. */

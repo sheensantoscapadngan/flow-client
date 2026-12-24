@@ -108,8 +108,8 @@ const reportsPage = (mine) => acme('Reports', `<div class="head"><h1>Reports</h1
 <table><tr><th>Report</th><th>Owner</th><th>Goes out</th><th>Sent to</th></tr>${[['Weekly orders', mine, 'Mondays, 9:00', '2 people'], ['Refunds', mine, 'Daily, 7:00', '4 people'], ['Low stock', mine, 'Fridays, 16:00', '3 people'],
   ['Monthly revenue', 'Ada Example', 'The 1st, 8:00', '6 people']].map((r) => `<tr style="height:50px"><td><b>${r[0]}</b></td><td>${r[1] === mine ? `<span class="pill" style="background:#eef2ff;color:#3730a3">${r[1]}</span>` : r[1]}</td><td class="muted">${r[2]}</td><td class="muted">${r[3]}</td></tr>`).join('')}</table>`)
 const removed = teamPage(withoutKim, { extra: '<div class="toast">Kim was removed. Their 3 reports are now yours.</div>' })
-const signIn = (note = '') => `<style>${css}</style><div style="height:100vh;display:flex;align-items:center;justify-content:center"><div class="dialog" style="box-shadow:none;border:1px solid #e5e7eb"><div class="logo" style="margin:0 0 14px">Acme</div>${note}<h2>Sign in</h2>
-<div class="muted" style="margin:12px 0 4px">Email</div><input class="btn" style="width:100%;font-weight:400" value="${note ? 'kim' : 'sam'}@example.com"><div class="muted" style="margin:12px 0 4px">Password</div><input class="btn" type="password" style="width:100%">
+const signIn = (note = '', who = note ? 'kim' : 'sam') => `<style>${css}</style><div style="height:100vh;display:flex;align-items:center;justify-content:center"><div class="dialog" style="box-shadow:none;border:1px solid #e5e7eb"><div class="logo" style="margin:0 0 14px">Acme</div>${note}<h2>Sign in</h2>
+<div class="muted" style="margin:12px 0 4px">Email</div><input class="btn" style="width:100%;font-weight:400" value="${who}@example.com"><div class="muted" style="margin:12px 0 4px">Password</div><input class="btn" type="password" style="width:100%">
 <div class="row"><button class="btn primary">Sign in</button></div></div></div>`
 /** The replay of the main test: its sign-in, then the page once each step is done. */
 const REPLAY = [['/login', signIn()], ['/members', teamPage(team)], ['/members', teamPage(team, { extra: removeDialog })], ['/members', teamPage(team, { extra: removeDialog })], ['/members', removed], ['/reports', reportsPage('Sam Example')]]
@@ -125,6 +125,14 @@ const SHOTS = {
     'T3-1-signed-out.png': signIn('<div class="banner">You no longer have access to Acme.</div>'),
     'T4-1-member.png': teamPage(team, { remove: false, action: '' }),
     'T6-1-invited.png': teamPage([...team, ['Robin Example', 'robin@example.com', 'Member', 'invited just now']])
+  },
+  // "Rate limit the login endpoint" while its reviews run: what its first tests saw (FIRST, src/main/fixtures-reviewing.ts),
+  // where the first tests keep their pictures.
+  'login-rate-limit': {
+    '../early/test-shots/T1-1-wrong.png': signIn('<div class="banner">Wrong email or password.</div>', 'tester'),
+    '../early/test-shots/T1-2-wait.png': signIn('<div class="banner">Too many tries. Try again in 12 minutes.</div>', 'tester'),
+    '../early/test-shots/T2-1-signed-in.png': dashboard(),
+    '../early/test-shots/T3-1-second-browser.png': dashboard()
   },
   'shared-build': { 'T1-1-end.png': average },
   'shared-review': { 'T1-1-end.png': average },
@@ -187,7 +195,6 @@ await page.setViewportSize({ width: 1200, height: 720 })
 // `node scripts/make-behaviour-shots.mjs <card>` draws one card's screens only, leaving the others' files as they are.
 const only = process.argv[2]
 for (const [card, shots] of Object.entries(SHOTS).filter(([c]) => !only || c === only)) {
-  mkdirSync(out(card), { recursive: true })
   for (const [name, html] of Object.entries(shots)) {
     await page.setContent(html)
     mkdirSync(dirname(join(out(card), name)), { recursive: true })

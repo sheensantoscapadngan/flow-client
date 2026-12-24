@@ -4959,6 +4959,111 @@ def run_autofix(t):
     return t.diff_hash() != before
 
 
+# How long the review-fix loop waits for a change the person decided to be made and checked, and how long while nothing
+# of that runs.
+YOURS_LIMIT_S = float(os.environ.get("FLOW_YOURS_LIMIT_S") or 1800)
+YOURS_GAP_S = float(os.environ.get("FLOW_YOURS_GAP_S") or 45)
+
+
+def leave_code(entry, reading=False):
+    """Gives back the code a step of the build held (`reading`: keeps it to read), and nothing else: what the entry holds
+    beyond that is the build's for its whole run, its place as the one build of the card (conversation:build) above all."""
+    held = {k: v for k, v in entry.entry["holds"].items() if k not in WRITE_CODE}
+    entry.set_holds(dict(held, **(READ_CODE if reading else {})), "running.run")
+
+
+def fix_round(t):
+    """run_autofix, with the code kept from other writers from its fixes until the reviews have read them: a change the
+    person decided meanwhile goes in after that (let_yours_in), so what each review reads is one set of edits."""
+    entry, changed = hold(t, WRITE_CODE, step_code("fixes")), False
+    t._diff_hash = None  # whoever had the code until now may have changed it
+    try:
+        changed = run_autofix(t)
+        return changed
+    finally:
+        leave_code(entry, reading=changed)
+
+
+def let_yours_in(t, entry):
+    """Between the reviews of a round and its fixes, the one place in the review-fix loop where a change the person
+    decided meanwhile goes in: made and checked as ever (the app's Fix it: `flow discuss --turn --edit`, then `--done`,
+    whose check reviews that change alone), before any fix is written on top of it. The round's reports then still
+    stand beside that check, so its findings go on to the fixes, each confirmed against the code as it is now, and
+    delta_round stays the last round's fixes. False when the code is now one that nothing has reviewed (the check
+    failed or never ran, or someone edited the code by hand): a whole round is due."""
+    leave_code(entry)  # what fix_round kept
+    if t.kind != "build" or pr_now_marked(t) or not all(fresh(t, n) for n in report_stages(t)):
+        return True
+    read = t.diff_hash(fresh=True)
+    wait_for_yours(t)
+    if autofix_due(t):
+        hold(t, WRITE_CODE, step_code("fixes"))  # the fixes are next: nobody else writes from here on
+    t.save()  # with what the change's own commands wrote meanwhile
+    if t.diff_hash(fresh=True) == read:
+        return True
+    t.write_manifest()
+    early_release(t)
+    if not code_reviewed(t):
+        print("The code changed while its reviews ran, by an edit that was not checked.")
+        leave_code(entry)
+        return False
+    fixes = t.stage("autofix")
+    if fixes.get("after_diff") == read:
+        fixes["after_diff"] = t.diff_hash()
+    for name in report_stages(t):
+        t.stage(name)["inputs"] = current_inputs(t, name)
+    t.save()
+    print("Your change is made and checked; going on from there.")
+    return True
+
+
+def yours_under_way(t, entries):
+    """Whether one of `entries` (the card's registry) makes a change the person decided, checks it, or waits to."""
+    def of(e):
+        wants = dict(e.get("wants") or {}, **(e.get("holds") or {}))
+        return "conversation:fix-check" in wants or wants.get("code") == "write" and (
+            e.get("kind") == "fix.make" or e.get("command") == "discuss")
+    return any(of(e) for e in entries if e.get("pid") != os.getpid() or e.get("reserve"))
+
+
+def wait_for_yours(t):
+    """Waits while a change the person decided is made and checked, behind everything else that writes the code (a claim
+    of Flow's own, which goes after the person's): YOURS_LIMIT_S at most, and YOURS_GAP_S once nothing of it runs. That
+    is a moment between two of its steps, while the card's service still carries it out and its edits are owed their
+    check; or a change in line that nobody starts, which the build never waits on for good."""
+    import flowintent
+    fr, scopes, wants = res_lib(), res_scopes(t), dict(WRITE_CODE, **conversation("fix-check"))
+    over, ended, began = threading.Event(), threading.Event(), time.time()
+    last = {"ran": began}
+
+    def watch():
+        me = {"id": None, "pid": os.getpid(), "by": "flow", "created": time.time_ns()}
+        while not ended.wait(0.5):
+            with contextlib.suppress(OSError, ValueError):
+                if any(b.get("holds") for b in fr.blockers_of(t.dir, wants, me, scopes)):
+                    last["ran"] = time.time()
+            if time.time() - began > YOURS_LIMIT_S or time.time() - last["ran"] > YOURS_GAP_S:
+                return over.set()
+    threading.Thread(target=watch, daemon=True, name="flow-yours").start()
+    try:
+        while not over.is_set():
+            if yours_under_way(t, fr.holders(t.dir)):
+                on_wait, done = waiting_line(t)
+                with fr.phase(t.dir, wants, "running.run", by="flow", on_wait=on_wait, cancel=over,
+                              command=command_name(), scopes=scopes):
+                    done()
+                continue
+            if not json.loads(t.state_path.read_text()).get("fix_check") or not any(
+                    i["kind"] == "fix.make" and i.get("state") in ("starting", "running") for i in flowintent.load(t.dir)):
+                return
+            over.wait(0.3)
+    except fr.Cancelled:
+        pass
+    finally:
+        ended.set()
+    print("Your change is taking long; going on, and it goes in when it can.")
+
+
 def only_stages(values):
     """Stage names from `--only` values such as `writing,security`, in pipeline order."""
     if not values:
@@ -7756,6 +7861,7 @@ def cmd_run(t, args):
     entry = entry_of(t, label="run")
     entry.set_holds({}, "running.run")
     hold(t, conversation("build"), "running.run", label="run", begins=False)
+    t.save()  # with what the build it waited for wrote
     start_progress(t, "run")  # also when approve or next goes on to run
     if not approved(t):
         raise FlowError("the current plan.md is not approved; run `flow approve`")
@@ -7817,6 +7923,10 @@ def cmd_run(t, args):
     # The Before pass sees what the change alters on the old app while the build is written (it holds the card's app,
     # never the code); the test pass waits for it (finish_before).
     before = start_before(t)
+    # Stopped after its simplicity check had passed, and the code was changed since: a change of the person's, most often.
+    gate = t.stage("gate")
+    passed = (gate.get("status") == "done" and not gate_blocks(gate) and fresh(t, "implement") and not fresh(t, "gate")
+              and (gate.get("inputs") or {}).get("plan") == build_plan(t))
     if not fresh(t, "implement"):
         if args.restart:
             mode = "implement"
@@ -7833,7 +7943,11 @@ def cmd_run(t, args):
 
     # Review-fix loop: fixes change the code, so reviews run again on them before the walk. The first round reviews
     # the whole change; later rounds run only DELTA_REVIEWS, on just the last round's fixes, and every finding the
-    # loop has decided stays decided, so each round has less to look at and the loop ends.
+    # loop has decided stays decided, so each round has less to look at and the loop ends. A change the person decides
+    # meanwhile goes in between the reviews and the fixes (let_yours_in); `yours`: one did that nothing has reviewed.
+    # The simplicity check never has the build written again over a change of theirs, this run's or one made while the
+    # build was stopped (`passed`): what it asks for then goes to the fixes.
+    yours = False
     while True:
         t._diff_hash = None
         delta = delta_round(t)
@@ -7863,6 +7977,12 @@ def cmd_run(t, args):
                 print("The simplicity gate still fails after %d retr%s; going on, and its findings go to the review-fix "
                       "loop." % (retries, "y" if retries == 1 else "ies"))
                 break
+            if yours or passed:
+                gate.update({"accepted": True, "auto_accepted": True})
+                t.save()
+                print("The simplicity check asks for a simpler build, but it had passed and the code was changed since, so "
+                      "the build is not written again: its findings go to the review-fix loop.")
+                break
             if pr_now_marked(t):
                 # The person opened the PR (Open the PR now): nothing writes the code again by itself from then on, a
                 # build sent back by the simplicity check included. Its findings wait on the card, as the reviews' do.
@@ -7876,20 +7996,27 @@ def cmd_run(t, args):
                   % (retries + 1, MAX_GATE_RETRIES))
             # Another build attempt, with its reason, inside the step the card is on (never "Build it" again).
             progress_round("build", retries + 2, "simplicity", "building", of=MAX_GATE_RETRIES + 1, why="simplicity")
+            leave_code(entry)  # what fix_round kept, before the code is written again
             run_implement(t, "gate-retry", str(kept))
         settle_choices(t)
 
         t._diff_hash = None
         stale = [r for r in card_reviews(t) if not fresh(t, r)]
         if stale:
-            run_reviews(t, stale)
-        if not autofix_due(t) or not run_autofix(t):
+            with beside_reviews(t, first=not delta and not yours and not fix_rounds_used(t)):
+                run_reviews(t, stale)
+        if not let_yours_in(t, entry) and not yours:
+            yours = True
+            continue
+        if not autofix_due(t) or not fix_round(t):
             break
+        early_release(t)
         if t.kind == "build" and not linked(t):
             print("The review fixes changed the code; reviewing just those fixes.")
         else:
             print("The review fixes changed the code; running the gate and the reviews on it again.")
 
+    leave_code(entry)
     # The code has settled (the test pass never edits it), so the page is written beside the test pass.
     doc = start_doc(t) if (RUN_DOC or getattr(args, "doc", False)) and not args.no_doc else None
     if build_test_due(t):
@@ -19672,6 +19799,7 @@ def cmd_finish(t, args):
     t.require()
     ask_while_replanning(t, args, "finish")
     hold(t, conversation("build"), "running.finish", label="run", begins=False)
+    t.save()  # with what the build it waited for wrote
     start_progress(t, "finish")
     left = walk_fixes(t)
     if left:
@@ -21383,6 +21511,10 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         return
     # The repository's stack profile may have been written by its setup while this step waited for it (profile).
     _REPO_SETTINGS.clear()
+    # What the first tests showed beside the reviews stands while nothing changed since: this pass adds it to its own.
+    early = early_standing(t) if narrow and not only else []
+    if not early:
+        early_release(t)
     code, cause = None, None
     try:
         slot = ensure_slot(t, reset=False)
@@ -21412,6 +21544,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     earlier_session, finished = st.get("session_id"), st.get("status") == "done"
     scope = retest_scope(t, suites) if narrow and not only and not anew else None
     scoped = bool(scope) and not scope["because"]
+    if early:
+        print("Not run again: %s, which worked beside the reviews on this same code." % ", ".join(early))
     if scope:
         print("Testing again after a finished pass on older code: %s." % (
             "every scenario, as %s" % scope["because"] if scope["because"] else
@@ -21474,7 +21608,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     st["progress_inputs"] = current_inputs(t, "test")
     # The scenarios this pass has to report, each with its plain name (the plan's, the person's, the last report's).
     try:
-        expected = [i for i in test_expected(t, only) if str(i) not in leave]
+        expected = [i for i in test_expected(t, only) if str(i) not in leave and str(i) not in early]
     except Exception:  # noqa: BLE001 - its count never fails the pass (a group card has no plan of its own)
         expected = []
     try:
@@ -21558,6 +21692,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         extra.append("- Leave out these scenarios: %s. Their replays broke and wait on the person's judgement: do not "
                      "run, set up or record them, and leave them out of test-report.md; their last results stand."
                      % ", ".join(sorted(leave)))
+    extra += early_lines(t, early)
     here =sys.stdin.isatty() and sys.stdout.isatty() and CONFIG.get("test_interactive", False)
     # Only a headless pass is read as it streams, so only it records its browser tests (below); a session in this
     # terminal keeps none, and the earlier recordings of the tests it ran go with their results (land_test_media).
@@ -21628,6 +21763,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         # What ran in this pass: `only` on a rerun, what the pass chose on a scoped one, else every scenario.
         # A pass that left out tests whose replay broke is a rerun of the rest.
         partial = bool(only or scoped or leave)
+        if early:
+            early = early_join(t, out, early)
         report, _, _ = validate_test_report(out, [])
         # What it has a result for, never a test it was to leave out or was not asked for (a result for one anyway
         # is dropped): every other scenario of the card keeps its last result, recordings and videos.
@@ -21664,10 +21801,12 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     stamp_before_links(t, redone, befores_from)
     if capture is not None:
         keep_test_replays(t, data, redone, token, everything=whole, slot=slot, typed=getattr(capture, "typed", None))
+    early_lib().replays_to(t.dir, t.p(replay_lib().FOLDER), early)
     # Each scenario's result is as old as its own pass: the ones this pass did not run keep the code theirs ran on.
     diffs = dict(st.get("scenario_diffs") or {})
     diffs.update({i: t.diff_hash() for i in redone})
-    st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{i: now() for i in redone})
+    early_at = early_lib().status(t.dir).get("finished")
+    st["scenario_ran"] = dict(st.get("scenario_ran") or {}, **{i: early_at if i in early else now() for i in redone})
     stamp_asked(st, redone)
     # The commit each scenario's result is from, and why a kept one was not run again (status `kept`).
     codes = dict(st.get("scenario_code") or {})
@@ -21690,6 +21829,7 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         # A library has nothing more to test; an app still has to be set up to be tried in a browser.
         st["has_app"] = data.get("has_app") is not False
     t.save()
+    early_lib().clear(t.dir)  # the card's results are this pass's now
     if suites and st["has_app"]:
         emit(t, "needs_you", **no_stack_stop(t))
     # A rerun of some asks for what those need, never again for what another test was already waiting on.
@@ -22268,6 +22408,363 @@ def cmd_before(t, args):
     if got in words:
         raise FlowError(words[got])
     return 0 if got in ("done", "none") else 1
+
+
+# ------------------------------------------------------------------------------- the first tests (design.md section 51)
+
+# What they hold while they run: what a test pass does, and the Before pass's turn, so the old app is seen first.
+EARLY_WANTS = dict(TEST_WANTS, **conversation("before"))
+# Set to the build's pid where it starts them: they run for no one else, and end when it does.
+EARLY_FOR = "FLOW_EARLY_FOR"
+
+
+def early_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowearly
+    return flowearly
+
+
+class EarlyEnded(Exception):
+    """The first tests can't run now, which is no fault of the build's: `why` is lib/flowearly.py WHYS'."""
+
+    def __init__(self, why):
+        Exception.__init__(self, why)
+        self.why = why
+
+
+def early_due(t):
+    """The plan's tests to run beside the reviews now, [(id, name)] (lib/flowearly.py main_few), or [] when they are
+    not due: the repository doesn't ask for them, the build's own test pass is not ahead, tests were run before (a pass
+    follows those), the app has nowhere to run or runs already (the person may be trying it), or they ran on this very
+    code (a build carried on)."""
+    if t.kind != "build" or not repo_settings(t.worktree).get("early_tests") or linked(t) or pr_now_marked(t) \
+            or not build_test_due(t) or results_stand(t) or not has_stack(t.worktree):
+        return []
+    fe = early_lib()
+    was = fe.status(t.dir)
+    if was.get("status") in ("done", "failed") and was.get("diff") == t.diff_hash():
+        return []
+    if (before_lib().card_slots(stack_slots(t.worktree), t.worktree, t.dir)["own"] or {}).get("running"):
+        return []
+    plan = built_plan(t)
+    data = validate_plan(plan)
+    return test_expected_named(t, fe.main_few(plan_criteria_items(data, plan.read_text()), data["test_scenarios"]))
+
+
+@contextlib.contextmanager
+def beside_reviews(t, first):
+    """The first tests, beside the reviews of a build that just passed the simplicity check (`first`: nothing was sent
+    back or fixed since), as a command of their own. The reviews over, they never hold the fixes up for long and never
+    start between two rounds of them: they are waited for at most GRACE_S once they run, and stopped before that. What
+    becomes of them never fails the build."""
+    proc = None
+    if first:
+        try:
+            due = early_due(t)
+            if due:
+                fe = early_lib()
+                fe.clear(t.dir)
+                fe.set_status(t.dir, tests=[{"id": str(i), "name": n} for i, n in due], diff=t.diff_hash())
+                proc = start_background(t, "early-tests", ["early-tests"], "beside", env={EARLY_FOR: str(os.getpid())})
+                print("Running the first %d test%s beside the reviews." % (len(due), "" if len(due) == 1 else "s"))
+        except Exception as e:  # noqa: BLE001 - worth having, never worth a failed build
+            print("note: the first tests did not start: %s" % e)
+    try:
+        yield
+    except BaseException:
+        if proc is not None:
+            early_signal(proc, signal.SIGINT)  # it stops its app by itself; this command ends now
+        raise
+    if proc is not None:
+        try:
+            early_over(t, proc)
+        except Exception as e:  # noqa: BLE001 - the reviews are done: nothing of the first tests may stop the build now
+            early_signal(proc, signal.SIGINT)
+            print("note: the first tests were let go: %s" % e)
+
+
+def early_signal(proc, sig):
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, sig)  # started detached (start_background): its group is its own
+
+
+def early_over(t, proc):
+    """The reviews are done: waits for the first tests that run, GRACE_S at most, and stops them otherwise."""
+    fe, until = early_lib(), None
+    while proc.poll() is None and fe.status(t.dir).get("status") == "running":
+        if until is None:
+            until = time.time() + fe.GRACE_S
+            print("Waiting for the first tests to end, %d minutes at most..." % max(1, round(fe.GRACE_S / 60)))
+        if time.time() >= until:
+            break
+        time.sleep(0.2)
+    if proc.poll() is None:
+        for sig, wait in ((signal.SIGINT, fe.STOP_S), (signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+            early_signal(proc, sig)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=wait)
+                break
+        if fe.status(t.dir).get("status") in (None, "stopped"):
+            fe.set_status(t.dir, status="stopped", why="time" if until else "reviews_done")
+            emit(t, "early", state="stopped")
+
+
+def cmd_early_tests():
+    """`flow early-tests`: the first tests, started by the build beside its reviews (beside_reviews), for as long as
+    that build runs. Whatever becomes of them is said on their own record alone: no stop, no step for the person, no
+    progress of the build's."""
+    build = os.environ.pop(EARLY_FOR, "")
+    if not build.isdigit():
+        print("flow: a build runs its first tests by itself (`early_tests` in the repository's settings).", file=sys.stderr)
+        return 1
+    # Flow's own work, whoever asked for the build: it never takes the build's place in line, nor counts as its request.
+    for name in ("FLOW_INTENT", "FLOW_INTENT_AT", "FLOW_BY"):
+        os.environ.pop(name, None)
+    signal.signal(signal.SIGTERM, stop_on_sigterm)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    fe, fr, t, why = early_lib(), res_lib(), Task(kind="build"), ["stopped"]
+
+    def end(because):
+        why[0] = because
+        os.killpg(os.getpgrp(), signal.SIGINT)
+
+    def watch():
+        while os.getppid() == int(build):
+            time.sleep(1)
+        end("stopped")
+
+    def say(state, because=None, **fields):
+        fe.set_status(t.dir, status=state, why=because, **fields)
+        emit(t, "early", state=state, why=because)
+
+    with fe.running(t.dir) as held:
+        if not held:
+            return 0
+        threading.Thread(target=watch, daemon=True).start()
+        try:
+            say("waiting")
+            # Its place in line is Flow's own, and it yields: anything the person asks for goes first, and ends it.
+            with fr.phase(t.dir, EARLY_WANTS, "running.run.early", by="flow", yields=True, command="early-tests",
+                          scopes=res_scopes(t)):
+                say("running", started=now())
+                limit = threading.Timer(fe.LIMIT_S, end, ("time",))
+                limit.daemon = True
+                limit.start()
+                ran_on = early_pass(t, [(x["id"], x.get("name")) for x in fe.status(t.dir).get("tests") or []])
+            say("done", finished=now(), asked=early_asked(t), **ran_on)
+            early_notice(t)
+        except EarlyEnded as e:
+            say("skipped", e.why)
+        except KeyboardInterrupt:
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(sig, signal.SIG_IGN)
+            say("stopped", why[0])
+        except Exception as e:  # noqa: BLE001 - in its log; the test pass at the end is what counts
+            print("flow: the first tests did not finish: %s" % e, file=sys.stderr)
+            say("failed", "error")
+    return 0
+
+
+def early_pass(t, tests):
+    """Starts the app, runs the first tests on it and stops it again. Returns the code they ran on ({tree}), None as
+    its tree when that changed meanwhile."""
+    fe, fr, fb = early_lib(), runners_lib(), before_lib()
+    if not fr.runner(fr.resolve(CONFIG, "test-early").runner).can("browser"):
+        raise EarlyEnded("tool")
+    slots = stack_slots(t.worktree)
+    own = fb.card_slots(slots, t.worktree, t.dir)["own"]
+    if (own or {}).get("running"):
+        raise EarlyEnded("busy")
+    if not fe.spare(slots):
+        raise EarlyEnded("slot")
+    tree, began = worktree_tree(t), time.time()
+    fe.set_status(t.dir, began=began, fresh=own is None)  # started from the baseline: the slot's data is theirs alone
+    try:
+        try:
+            slot = ensure_slot(t, reset=False)
+        except FlowError as e:
+            print("flow: %s" % e, file=sys.stderr)
+            slot = None
+        if not slot:
+            raise EarlyEnded("app")
+        early_agent(t, slot, tests)
+    finally:
+        # From here on nothing cuts it short: its agent ends first, then the app it started.
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, signal.SIG_IGN)
+        for proc in list(CHILDREN):
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=10)
+                if proc.poll() is None:
+                    proc.kill()
+        early_app_down(t, began)
+    return {"tree": tree if worktree_tree(t) == tree else None}
+
+
+def early_tried(t, began):
+    """Whether the person started or restarted the change's app themselves since `began` (Try it, lib/flowpreview.py
+    RECORD): it and its data are theirs then."""
+    try:
+        rec = json.loads(t.p(".app-slot.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(rec.get("started"), (int, float)) and rec["started"] >= began and rec.get("action") != "stop"
+
+
+def early_stack_down(t, *args):
+    r = subprocess.run(stack_cmd("down", *args), cwd=str(t.worktree), capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL)
+    with open(str(log_path(t, "slot")), "a") as f:
+        f.write("$ flow stack %s\n%s%s" % (" ".join(("down",) + args), r.stdout, r.stderr))
+
+
+def early_app_down(t, began):
+    """Stops the app the first tests ran on, unless the person tried it meanwhile: no fix is written under a running
+    app, and the slot is there for another change."""
+    with before_lib().start_lock(t.dir):
+        if not early_tried(t, began):
+            early_stack_down(t)
+
+
+def early_release(t):
+    """Gives back the slot the first tests left, as the code they ran on changed: the app then starts from the baseline,
+    as on a card that never had them, and not on data of a migration a fix rewrote. Only what they alone put there: a
+    slot that held data before them, or an app the person started since, stays."""
+    fe = early_lib()
+    st = fe.status(t.dir)
+    if not st.get("fresh"):
+        return
+    fb = before_lib()
+    with fb.start_lock(t.dir):
+        own = fb.card_slots(stack_slots(t.worktree), t.worktree, t.dir)["own"]
+        if own and not own.get("running") and not early_tried(t, st.get("began") or 0):
+            early_stack_down(t, "--release")
+    fe.set_status(t.dir, fresh=False)
+
+
+def early_agent(t, slot, tests):
+    """The tester on the first tests, on the Testing step's tool: its report and media go in the card's early/."""
+    fe, fr = early_lib(), replay_lib()
+    folder, ids, token = t.p(fe.FOLDER), [str(i) for i, _ in tests], uuid.uuid4().hex
+    for name in fe.MEDIA:
+        (folder / name).mkdir(parents=True, exist_ok=True)
+    out, progress, spec = folder / fe.REPORT, folder / fe.PROGRESS, folder / fe.SPEC
+    spec.write_text(json.dumps({"pass": token, "file": str(t.p(fe.REPORTED)), "listed": True, "scoped": False,
+                                "scenarios": [{"id": str(i), "name": n} for i, n in tests]}, indent=1) + "\n")
+    extra = ["- Mode: test",
+             "- Approved plan, which these scenarios are from: %s" % built_plan(t),
+             "- Only these scenarios: %s. A first look at the change while its reviews still read the code, %d minutes "
+             "at most: run just these as the plan gives them, add none, and leave regression, negative and input "
+             "coverage to the full pass at the end. Never change the code." % (", ".join(ids), int(fe.LIMIT_S // 60)),
+             "- Progress file (create it and keep it up to date): %s" % progress,
+             progress_record_line(ids), reporting_line(ids),
+             "- Write test-report.md to: %s" % out,
+             "- Screenshots folder: %s (list each in the report as test-shots/<its file name>)" % (folder / "test-shots"),
+             "- Videos folder: %s (record each UI scenario as the skill's test mode says and copy its recording here as "
+             "`<scenario ID>.webm`)" % (folder / "test-videos")]
+    extra += test_parts_lines(t) + slot_lines(t, slot, test_browser_prompt_line(t), may_reset=True) \
+        + [test_tooling_line(t, slot)] + before_test_lines(t) + decision_expect_lines(t) + own_containers_lines(t)
+    capture = fr.Capture(folder / fe.CAPTURE, token, task_dir=t.dir, secrets={"login": slot_login_password(t)},
+                         hidden=report_passwords(t))
+    capture.quiet = True
+    # This process runs nothing else, so what a test pass marks its card with (Task.env) is this pass's alone.
+    t.test_pass, t.http_session = True, http_lib().new_session(t.dir)
+    using = browser_claim(t, "test") if browser_mode() != "chrome-extension" else None
+    try:
+        proc = claude_headless(t, "test-early", unattended_prompt(t, "implement-plan", "Test the change's main "
+                                                                  "scenarios.", extra),
+                               str(uuid.uuid4()), live=True, browser=test_browser_args(t, spec), tap=capture,
+                               env={"FLOW_PASS_PENDING": fe.FOLDER})
+        wait_live(proc, quiet=True)
+    finally:
+        play_lib().release(using)
+        remove_test_containers(t)
+    if not out.exists():
+        raise FlowError("they stopped before writing their report (see %s)" % proc[1])
+    validate_test_report(out, [])
+    data = rewrite_last_json(out, lambda d: d.update(scenarios=[
+        sc for sc in d.get("scenarios") or [] if isinstance(sc, dict) and str(sc.get("id")) in ids]), "test report")
+    if not data["scenarios"]:
+        raise FlowError("their report has none of %s (see %s)" % (", ".join(ids), proc[1]))
+    try:
+        recordings = fr.build(fr.read_capture(folder / fe.CAPTURE, token), data, recorded=now(), slot=slot,
+                              secrets={"login": slot_login_password(t)}, typed=capture.typed)
+        fr.write_all(folder / fe.REPLAYS, recordings, ids, everything=True)
+    except Exception as e:  # noqa: BLE001 - a recording is never worth a failed pass
+        print("Note: the browser tests' recordings were not kept (%s)." % e)
+
+
+def early_notice(t):
+    """Tells the person, once, that the change's first results are in."""
+    got = [x["result"] for x in early_lib().results(t.dir)]
+    worked, failed = got.count("pass"), got.count("fail")
+    if worked or failed:
+        notify("%s: the first tests are in, before the reviews are done: %s." % (
+            t.state.get("ticket") or t.branch, " and ".join(x for x in (
+                "%d worked" % worked if worked else "", "%d didn't work yet" % failed if failed else "") if x)),
+            t, "notice", code="first_tests", worked=worked, failed=failed)
+
+
+def early_asked(t):
+    """What the first tests were asked to show, as a fingerprint: the plan, what the decisions say one would see, and
+    the cases and checks the person added."""
+    return hashlib.sha256(json.dumps([build_plan(t), decision_expect_lines(t), added_test_lines(t, None, [])])
+                          .encode()).hexdigest()
+
+
+def early_standing(t):
+    """The first tests whose results the final pass can build on, by id: the ones that worked, where not one file of
+    the change was touched since and nothing else is asked of them. The slot then keeps the data they made, which their
+    logins and replays need. Any edit, and every one of them runs again: which
+    files a test depends on is only what it listed."""
+    fe = early_lib()
+    st = fe.status(t.dir)
+    if st.get("status") != "done" or not st.get("tree") or results_stand(t) or st.get("asked") != early_asked(t) \
+            or st["tree"] != worktree_tree(t):
+        return []
+    return [str(sc["id"]) for sc in fe.scenarios(t.dir) if sc.get("result") == "pass"]
+
+
+def early_lines(t, standing):
+    """The final pass's prompt lines on the first tests: the ones it leaves out, whose results Flow adds (`standing`),
+    and the setup they found, whatever became of them."""
+    fe = early_lib()
+    lines = ["- Leave out these scenarios: %s. They passed a moment ago on this same code; Flow adds their results to "
+             "your report. Run the plan's others, and everything else a full pass covers." % ", ".join(standing)] \
+        if standing else []
+    progress = t.p(fe.FOLDER) / fe.PROGRESS
+    if progress.exists():
+        lines.append("- Notes of a first look at this change, before its reviews were done: %s. Reuse the setup it "
+                     "records where it still works; its results are not yours%s." % (
+                         progress, "" if standing else ", and the app starts anew, so what it created is gone"))
+    return lines
+
+
+def early_join(t, out, ids):
+    """Adds the first tests that stand to the final pass's report, before it is read (lib/flowearly.py join). Returns
+    the ids added: one the tester ran after all keeps its new result. What can't be joined is missing from the report,
+    which the pass then says."""
+    added = []
+
+    def change(data):
+        added.extend(early_lib().join(t.dir, t.pending, data, ids))
+        return bool(added)
+    rewrite_last_json(out, change, "test report")
+    return added
+
+
+def early_view(t):
+    """status's `early`: the first tests as the card shows them (lib/flowearly.py results), with `changed` once the
+    code moved on since. None on a card that has none, or whose tests ran since."""
+    fe = early_lib()
+    st = fe.status(t.dir)
+    if not st.get("status"):
+        return None
+    return {"status": st["status"], "why": st.get("why"), "started": st.get("started"), "finished": st.get("finished"),
+            "changed": bool(st.get("diff")) and st["diff"] != t.diff_hash(), "tests": fe.results(t.dir)}
 
 
 def keep_test_replays(t, data, redone, token, everything=False, slot=None, typed=None):
@@ -28768,6 +29265,8 @@ def status_snapshot(t):
                 "base": base_view(t),
                 # The befores' base and the Before pass's last run (lib/flowbefore.py), for the evidence page.
                 "before": before_view(t),
+                # The first tests, beside the reviews, until the test pass has run (lib/flowearly.py).
+                "early": early_view(t),
                 # Open the PR now: what it passes over while it is offered, and what still runs once it opened the PR.
                 "pr_now": pr_now_view(t, under_way, findings, points, stops)})
     # What the card owes for the code as it is: the reviews behind, the end-to-end pass, what a pass can be narrowed to.
@@ -35734,9 +36233,11 @@ def pass_folder(t):
     results join the card with its report (FLOW_PASS_PENDING: a test, hand-off or verify pass), beside what the card
     shows (test_media), so it takes its place only with a result that names it (land_test_media) and a pass that stops,
     or keeps another pass's result, leaves the card's own as they were; else the card folder. The Before pass keeps
-    its own in the card folder, apart from the test pass's (before-http/, NAME.base.cast)."""
-    if os.environ.get("FLOW_PASS_PENDING") and not os.environ.get("FLOW_BEFORE_PASS"):
-        return t.pending
+    its own in the card folder, apart from the test pass's (before-http/, NAME.base.cast), and the first tests theirs in
+    early/ (lib/flowearly.py)."""
+    pending = os.environ.get("FLOW_PASS_PENDING")
+    if pending and not os.environ.get("FLOW_BEFORE_PASS"):
+        return t.p(pending) if pending == early_lib().FOLDER else t.pending
     return t.dir
 
 
@@ -36069,6 +36570,8 @@ def main():
                 print("flow-reason: %s" % json.dumps({"code": e.code, "fields": e.fields}), file=sys.stderr)
             print("flow: %s" % e, file=sys.stderr)
             return 1
+    if sys.argv[1:2] == ["early-tests"]:
+        return cmd_early_tests()  # a build's own: nothing below that a command says of itself on the card
     if sys.argv[1:2] == ["stack"]:
         # `flow stack` passes its arguments through as is; see lib/flowstack.py.
         try:

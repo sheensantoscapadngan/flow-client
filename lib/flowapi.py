@@ -2301,6 +2301,11 @@ class Api:
                      # The furthest stage it reached (reached_view): its board column, which never moves back, and
                      # a run on a change already in Discussion is a re-check, not "Building".
                      "reached": s.get("reached")})
+        import flowearly
+        # Its first tests, once they are in: what the app tells the person once, while the card still works.
+        first = flowearly.board(s.get("early"))
+        if first:
+            item["first_tests"] = first
 
     def tasks(self):
         """Every card (cards) with what a board card needs, newest first."""

@@ -34,6 +34,7 @@ const RUNNING: Record<string, [what: string, line: string]> = {
   'running.run.test': ['the build’s test pass', 'Testing the change'],
   'running.run.writeup': ['writing up the change', 'Writing up the change'],
   'running.run.before': ['the look at the old app', 'Seeing the app before the change'],
+  'running.run.early': ['the first tests', 'Running the first tests'],
   'running.run': ['the build', 'Building the change'],
   'running.approve': ['the build', 'Starting the build'],
   'running.plan': ['Flow’s reply on the plan', 'Answering on the plan'],
