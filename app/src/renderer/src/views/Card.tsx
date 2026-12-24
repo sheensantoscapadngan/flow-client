@@ -60,6 +60,7 @@ import { openNewCard } from './newcard-open'
 import { asksFirst, REPLAN_PLACEHOLDER, type PlanAsk } from '../../../shared/replan'
 import { TryItButton } from '../components/TryIt'
 import { CardTerminalButton } from '../components/Terminal'
+import { firstSeen } from '../../../shared/early'
 import { tryHeld } from '../../../shared/tryit'
 import { timeOf } from '../../../shared/timeline'
 import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../components/record/Earlier'
@@ -560,7 +561,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // (shared/stages.ts shownStage), the plan reopened included; the Next panel says what is redone inside it.
   const stage = shownStage(s)
   // Nothing to try until the change is built: Try it says so, and so does the pane it opens.
-  const held = ended ? null : tryHeld({ kind: 'build', stage })
+  const held = ended ? null : tryHeld({ kind: 'build', stage, firstSeen: Boolean(firstSeen(s)) })
   const next = nextView(s, {
     ...changeContext(s, record, { choices: choicesLeft, comments: commentsLeft }),
     merge: offer.kind === 'open' && readiness.ready ? { ready: readiness.ready.ready, why: readiness.ready.why } : null,
@@ -717,7 +718,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
       pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="build" status={s} app={app}
         notice={s && !ended ? <RunTests s={s} retest={retest} place="pane" /> : null}
-        held={held && { state: held, title: 'Not built yet', line: 'Flow hasn’t built this change, so there is nothing of it to try yet. The app can be started as it is now.',
+        held={held && { state: held, ...(held === 'being_built'
+          ? { title: 'Still being built', line: 'The code is written, and Flow is still reviewing it, so it may change. You can start the app and try it as it is now.' }
+          : { title: 'Not built yet', line: 'Flow hasn’t built this change, so there is nothing of it to try yet. The app can be started as it is now.' }),
           action: <Button variant="outline" size="sm" loading={app.busy != null} onClick={() => void app.act('start')} data-testid="start-app"><Play strokeWidth={1.75} />Start it as it is</Button> }}
         onCapture={(shot, path) => {
           // "Add what you saw" waiting for a screenshot takes it; otherwise it goes to the chat's composer, where

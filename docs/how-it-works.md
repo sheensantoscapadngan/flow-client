@@ -36,8 +36,11 @@ Agents write the code in a separate copy of your repository, review it, and fix 
 for what you can't see on a screen, such as security, failures, and effects on the rest of your system. Then Flow starts
 your software and tests the change there.
 
-What an agent chose on its own while writing the code is under **Decisions** while the reviews still run. Keep it, or
-change it there and then.
+While the reviews still run, Flow already tries the few tests that matter most, so you see early on whether the change
+works. All the tests run at the end, on the finished code.
+
+What an agent chose on its own while writing the code is under **Decisions** in the meantime. Keep it, or change it there
+and then.
 
 Follow along in **Chat**, or get on with something else. When there is something for you to decide or do, the change
 says **Needs you** and you get a notification.

@@ -1,6 +1,6 @@
 """The first tests (app/docs/design.md section 51): the main few of the plan's tests, run beside the reviews once the
 simplicity check lets the build stand, so the person sees the change working, or not, before the fixes and the test pass
-at the end. Off unless the repository turns it on (repo.json `early_tests`).
+at the end. Every build whose app can run has them; there is nothing to set.
 
 They are a command of their own (bin/flow cmd_early_tests), started by the build and never a thread in it: a test pass
 marks the card it holds (its slot, its session), and every agent the build starts meanwhile would take those marks as

@@ -405,7 +405,8 @@ if sys.argv[1:2] in (["claude"], ["codex"]):
     with open(os.path.join(C, "test-marks"), "a") as f:
         f.write(json.dumps({"tests": "- Mode: test" in prompt or "- Mode: before" in prompt, "marked": [k for k in (
             "FLOW_TEST_PASS", "FLOW_PASS_PENDING", "FLOW_HTTP_SESSION") if os.environ.get(k)],
-            "final": "- Mode: test" in prompt and os.environ.get("FLOW_PASS_PENDING") == "1"}) + "\n")
+            "final": "- Mode: test" in prompt and os.environ.get("FLOW_PASS_PENDING") == "1",
+            "who": (re.search(r"skills/([a-z-]+)/SKILL\.md", prompt) or [None, prompt[:80]])[1]}) + "\n")
     # Who read the code, how much of the change it was given, and the code as it was then.
     with open(os.path.join(C, "agents-log"), "a") as f:
         skill = re.search(r"skills/([a-z-]+)/SKILL\.md", prompt)

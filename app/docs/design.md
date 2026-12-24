@@ -8632,9 +8632,8 @@ Tests: `tests/choices_test.py` (a build sent back, one that stands, a card witho
 ## 51. The first tests, while the reviews still run
 
 A build reviews the change, fixes what the reviews found, and tests it at the end, so the first sight of it working, or
-not, came last. A repository can have the build try the main few of its plan's tests beside the reviews instead:
-`"early_tests": true` in its repo.json (or for every repository in the settings), **off by default**. Off, a build is
-exactly as it was.
+not, came last. So every build tries the main few of its plan's tests beside the reviews. It is how a build
+runs, with nothing to set (0.6.2 and 0.6.3 had it as a setting, off by default).
 
 **Which, and when.** Three at most, the ones that prove the most of what the change is for, in the order a person meets
 it: how it behaves, looks and feels, then its rules (`main_few`, lib/flowearly.py). They start once the simplicity
@@ -8705,7 +8704,7 @@ counted for neither, so on a card where nothing else moved the work waited until
 and one read too early is read again; one that can't be built is tried again after 2 seconds, then further and further
 apart, to a minute (`RETRY_S`).
 
-Tests: `tests/early_test.py` (which tests, joining the results, whole builds: off, standing, fixed since, failing early,
+Tests: `tests/early_test.py` (which tests, joining the results, whole builds: without a stack, standing, fixed since, failing early,
 held up, hanging, out of time, can't start, stopped, tried by the person, one AI tool alone), `tests/midway_test.py` (a
 change before the fixes, none, no service, one not checked, one that fails, slow, stuck, late; the one build of a card), `tests/owner_test.py`,
 `app/tests/unit/early.test.ts`, `app/tests/unit/notices.test.ts`, `app/tests/e2e/first-tests.spec.mts`. Screenshots:

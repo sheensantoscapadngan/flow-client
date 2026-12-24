@@ -22718,11 +22718,10 @@ class EarlyEnded(Exception):
 
 def early_due(t):
     """The plan's tests to run beside the reviews now, [(id, name)] (lib/flowearly.py main_few), or [] when they are
-    not due: the repository doesn't ask for them, the build's own test pass is not ahead, tests were run before (a pass
-    follows those), the app has nowhere to run or runs already (the person may be trying it), or they ran on this very
-    code (a build carried on)."""
-    if t.kind != "build" or not repo_settings(t.worktree).get("early_tests") or linked(t) or pr_now_marked(t) \
-            or not build_test_due(t) or results_stand(t) or not has_stack(t.worktree):
+    not due: the build's own test pass is not ahead, tests were run before (a pass follows those), the app has nowhere
+    to run or runs already (the person may be trying it), or they ran on this very code (a build carried on)."""
+    if t.kind != "build" or linked(t) or pr_now_marked(t) or not build_test_due(t) or results_stand(t) \
+            or not has_stack(t.worktree):
         return []
     fe = early_lib()
     was = fe.status(t.dir)
@@ -22782,13 +22781,15 @@ def early_over(t, proc):
         if time.time() >= until:
             break
         time.sleep(0.2)
+    # Stopped already, by what the person asked for most often: why is theirs to say, not that the build waited.
+    stopped = fe.status(t.dir).get("status") == "stopped"
     if proc.poll() is None:
         for sig, wait in ((signal.SIGINT, fe.STOP_S), (signal.SIGTERM, 5), (signal.SIGKILL, 5)):
             early_signal(proc, sig)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=wait)
                 break
-        if fe.status(t.dir).get("status") in (None, "stopped"):
+        if not stopped and fe.status(t.dir).get("status") in (None, "stopped"):
             fe.set_status(t.dir, status="stopped", why="time" if until else "reviews_done")
             emit(t, "early", state="stopped")
 
@@ -22799,7 +22800,7 @@ def cmd_early_tests():
     progress of the build's."""
     build = os.environ.pop(EARLY_FOR, "")
     if not build.isdigit():
-        print("flow: a build runs its first tests by itself (`early_tests` in the repository's settings).", file=sys.stderr)
+        print("flow: a build runs its first tests by itself.", file=sys.stderr)
         return 1
     # Flow's own work, whoever asked for the build: it never takes the build's place in line, nor counts as its request.
     for name in ("FLOW_INTENT", "FLOW_INTENT_AT", "FLOW_BY"):
