@@ -1045,6 +1045,8 @@ def signin_words_test():
                ("codex", "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again."),
                ("codex", "Your authentication session could not be refreshed automatically. Please log out and sign in again."),
                ("codex", "Not logged in. Run `codex login` or set CODEX_API_KEY."),
+               ("antigravity", "error: authentication required. Run 'agy' to log in, then retry."),
+               ("antigravity", "authentication failed or timed out"),
                ("gemini", "Please set an Auth method in your /home/tester/.gemini/settings.json or specify one of"),
                ("gemini", "When using Gemini API, you must specify the GEMINI_API_KEY environment variable."),
                ("gemini", "When using Vertex AI, you must specify either:"),
@@ -1347,6 +1349,136 @@ def gemini_signin_test():
               "stopped midway (%d): Gemini doesn't run on, and nothing changed" % sig)
 
 
+# Antigravity's own sign-in as Flow drives it: prints Google's address, reads the code, says how it went.
+ANTIGRAVITY_STAND_IN = """#!%s
+import json, os, sys
+there = os.environ["SIGNED_IN_FILE"]
+open(%r, "a").write(json.dumps({"args": sys.argv[1:], "tty": sys.stdin.isatty(), "pid": os.getpid()}) + "\\n")
+if "--status" in sys.argv:
+    sys.exit(0 if os.path.exists(there) else 1)
+print("Open this page: https://example.com/sign-in")
+sys.stdout.write("Paste the authorization code (or full callback URL) and press Enter: ")
+sys.stdout.flush()
+code = sys.stdin.readline().strip()
+if code != "good":
+    print("\\nError: " + ("oauth2: \\"invalid_grant\\" \\"Malformed auth code.\\"" if code == "wrong" else "login cancelled" if not code else code))
+    sys.exit(1)
+open(there, "w").close()
+print("\\nSigned in.")
+"""
+
+
+def antigravity_signin_test():
+    print("== Antigravity's sign-in: whether there is one, an API key, a Google account (lib/flowsignin.py antigravity)")
+    import signal
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import flowsignin as fs
+    base = TMP / "antigravity-signin"
+    tools, record, there, config = base / "bin", base / "ran.jsonl", base / "signed-in", base / "config"
+    write(tools / "agy", ANTIGRAVITY_STAND_IN % (sys.executable, str(record))).chmod(0o755)
+    kept, mark = config / "antigravity-key", config / "antigravity-signed-in"
+    config.mkdir()
+    clean = dict(os.environ, HOME=str(base), FLOW_CONFIG_DIR=str(config), SIGNED_IN_FILE=str(there), TMPDIR=str(base),
+                 PATH="%s:%s" % (tools, os.environ["PATH"]))
+    clean.pop("FLOW_ANTIGRAVITY_BIN", None)
+    asked, says = [], {"code": 200}
+
+    class Google(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.headers.get("x-goog-api-key"))
+            self.send_response(says["code"])
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *a):
+            pass
+
+    google = HTTPServer(("127.0.0.1", 0), Google)
+    threading.Thread(target=google.serve_forever, daemon=True).start()
+    clean["FLOW_GEMINI_API_URL"] = "http://127.0.0.1:%d" % google.server_port
+
+    def command(*args, given="", env=None):
+        r = subprocess.run([sys.executable, str(ROOT / "lib" / "flowsignin.py"), "antigravity"] + list(args), cwd="/", input=given,
+                           env=dict(clean, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        return r.returncode, r.stdout
+
+    status = lambda **kw: json.loads(command("status", **kw)[1])  # noqa: E731
+    check(status() == {"signed_in": False, "method": None}
+          and status(env={"FLOW_ANTIGRAVITY_BIN": "/nonexistent/agy"}) == {"signed_in": False, "method": None},
+          "not signed in, and not there at all")
+    key = "-".join(["not", "a", "real", "key"])
+    says["code"] = 400
+    code, out = command("key", given=key + "\n")
+    check(code == 1 and json.loads(out)["error"].startswith("Google didn't accept this key") and not kept.exists() and asked == [key],
+          "a key Google refuses is not kept")
+    asked[:] = []
+    odd = [json.loads(command("key", given=k + "\n")[1])["error"] for k in ("", "two words", "x" * 4)]
+    check(all(odd) and not asked, "what can't be a key is never sent (%r)" % odd)
+    says["code"] = 200
+    code, out = command("key", given=key + "\n")
+    check(code == 0 and json.loads(out) == {"ok": True, "error": None} and kept.read_text() == key + "\n"
+          and kept.stat().st_mode & 0o777 == 0o600 and key not in out and not (base / ".gemini").exists()
+          and status() == {"signed_in": True, "method": "api-key"},
+          "one it accepts is kept in Flow's private folder, for Flow's runs alone, and never printed")
+    for given, words in (("wrong", "Google didn't accept that code."), ("", "Google didn't accept that code."),
+                         ("the network is away", "Antigravity couldn't sign in: the network is away.")):
+        code, out = command("google", given=given + "\n")
+        check(code == 1 and out.splitlines()[-1].startswith(words) and kept.exists() and not mark.exists(),
+              "a sign-in that fails says why, and the key stays (%s)" % out.splitlines()[-1])
+    record.unlink()
+    code, out = command("google", given="good\n")
+    ran = [json.loads(line) for line in record.read_text().splitlines()]
+    check(code == 0 and "https://example.com/sign-in" in out and out.splitlines()[-1] == "Antigravity is signed in."
+          and [r["args"] for r in ran] == [["login", "--no-browser"]] and not kept.exists() and mark.exists()
+          and status() == {"signed_in": True, "method": "google"},
+          "Google's page is shown and the code goes to Antigravity itself; its own sign-in then takes the key's place")
+    code, out = command("google", env={"FLOW_ANTIGRAVITY_BIN": "/nonexistent/agy"})
+    check(code == 1 and out == "Antigravity isn't installed on this machine.\n", "without Antigravity, that is what it says")
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        record.unlink()
+        p = subprocess.Popen([sys.executable, str(ROOT / "lib" / "flowsignin.py"), "antigravity", "google"], env=clean, cwd="/",
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        seen = b""
+        while b"press Enter: " not in seen:
+            seen += os.read(p.stdout.fileno(), 4096)
+        p.send_signal(sig)
+        ended = p.wait(20)
+        p.stdin.close()
+        p.stdout.close()
+        try:
+            os.kill(json.loads(record.read_text())["pid"], 0)
+            left = True
+        except OSError:
+            left = False
+        check(ended == 128 + sig and not left, "stopped midway (%d): Antigravity's sign-in doesn't run on (%s)" % (sig, ended))
+    google.shutdown()
+
+    saved = dict(os.environ)
+    os.environ.update({k: clean[k] for k in ("FLOW_CONFIG_DIR", "SIGNED_IN_FILE", "PATH")})
+    os.environ.pop("FLOW_ANTIGRAVITY_BIN", None)
+    state = base / "state"
+    try:
+        def doctor(used=True):
+            report = flowops.Report()
+            flowops.check_antigravity_signin(report, ctx(config, state_dir=state), used)
+            return report.items[0]["level"], report.items[0]["message"], report.items[0]["required"]
+        fine = doctor()
+        os.utime(str(mark), (1000, 1000))
+        fs.observe(state, [{"tool": "antigravity", "failure": "authentication required.", "warning": None, "ok": False}])
+        ended = doctor()
+        os.utime(str(mark), (2000, 2000))
+        again = doctor()
+        there.unlink()
+        check([fine, again] == [("ok", "antigravity is signed in", True)] * 2 and ended[0] == "fail" and "has ended" in ended[1]
+              and doctor()[:2] == ("fail", "antigravity is not signed in") and doctor(used=False)[::2] == ("warn", False),
+              "doctor: signed in, ended when a run was refused, fine again after a new sign-in, and only asked for where it is used (%r)"
+              % [fine, ended, again])
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
 def install_check_test():
     print("== doctor: which flow the terminal finds, from the app's copy and from a checkout")
     import flowcapacity
@@ -1485,7 +1617,7 @@ def install_check_test():
 
 
 try:
-    for t in (install_check_test, signin_words_test, gemini_signin_test, doctor_data_test, docker_runtime_test, setup_script_test, git_identity_test, doctor_test, exposure_test, root_check_test, browser_check_test, test_video_check_test, backup_test, connections_check_test, plan_test, sync_test, update_test, session_test):
+    for t in (install_check_test, signin_words_test, gemini_signin_test, antigravity_signin_test, doctor_data_test, docker_runtime_test, setup_script_test, git_identity_test, doctor_test, exposure_test, root_check_test, browser_check_test, test_video_check_test, backup_test, connections_check_test, plan_test, sync_test, update_test, session_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

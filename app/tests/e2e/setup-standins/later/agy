@@ -1,0 +1,20 @@
+#!/bin/sh
+# Antigravity's CLI, as Flow's own command signs in to it: `agy login --no-browser` prints Google's page and takes the
+# code it shows on stdin, one try a run ("mistyped" is one Google refuses); `agy login --status` says by its exit code
+# whether it is signed in with a Google account.
+signed_in="$FLOW_SETUP_STATE/signin.antigravity"
+case "$*" in
+  "login --status") grep -qs '^google ' "$signed_in" ;;
+  "login --no-browser")
+    printf 'Open this address in your browser to sign in:\n\nhttps://accounts.google.com/o/oauth2/auth?client_id=stand-in&redirect_uri=https%%3A%%2F%%2Fantigravity.google%%2Foauth-callback&state=1\n\n'
+    printf 'Paste the authorization code (or full callback URL) and press Enter: '
+    read -r code || code=""
+    [ -n "$code" ] || { echo 'Error: login cancelled'; exit 1; }
+    [ "$code" != mistyped ] || { echo 'Error: oauth2: "invalid_grant" "Malformed auth code."'; exit 1; }
+    printf 'google %s' "$code" > "$signed_in"
+    echo 'Signed in.' ;;
+  models) grep -qs . "$signed_in" || { echo 'Error: not signed in; run agy login' >&2; exit 1; }
+    printf 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\n' ;;
+  --version) echo 1.6.4 ;;
+  *) echo "stand-in agy: $*" >&2; exit 2 ;;
+esac

@@ -126,7 +126,7 @@ if sys.platform == "darwin":
     TOOL_STEPS = {"git": "git", "python3": "python", "rsync": "rsync", "ffmpeg": "ffmpeg", "docker": "orbstack"}
 else:
     TOOL_STEPS = {"git": "packages", "python3": "packages", "rsync": "packages", "ffmpeg": "packages", "docker": "docker"}
-TOOL_STEPS.update(claude="claude", codex="codex", gemini="gemini", gh="gh", ngrok="ngrok", npx="node")
+TOOL_STEPS.update(claude="claude", codex="codex", antigravity="antigravity", gemini="gemini", gh="gh", ngrok="ngrok", npx="node")
 # Which tools setup must install: the required ones, docker (`flow stack`), and Node (the Playwright MCP).
 REQUIRED_TOOLS = {"git", "claude", "codex", "gh", "python3", "docker", "npx"}
 SIGN_IN_ARGV = {"gh": ["gh", "auth", "login", "--web", "-h", "github.com", "-p", "https"],
@@ -164,7 +164,7 @@ def git_identity():
 
 
 # The AI tools, each needed only by someone who uses it ("agent_tools"; lib/flowrunners.py).
-AGENT_TOOLS = {"claude": "Claude Code", "codex": "the Codex CLI", "gemini": "the Gemini CLI"}
+AGENT_TOOLS = {"claude": "Claude Code", "codex": "the Codex CLI", "antigravity": "Antigravity", "gemini": "the Gemini CLI"}
 # A machine that has both of these needs no answer to which tools it uses (check_agents_chosen).
 USUAL_PAIR = ("claude", "codex")
 
@@ -182,6 +182,8 @@ def agent_tool_status(config):
         signed = False
         if installed and name == "gemini":
             signed = flowsignin.gemini_signed_in()
+        elif installed and name == "antigravity":
+            signed = flowsignin.antigravity_method() is not None
         elif installed:
             signed = bool(checks[name](run([binary] + SIGN_IN_STATUS[name][1:], timeout=20)))
         out[name] = {"installed": installed, "signed_in": bool(signed), "used": name in used}
@@ -200,6 +202,11 @@ def check_python(report, ctx, meta):
                     "Install Python %d.%d or newer, or put one first on PATH as python3." % need, **meta)
 
 
+def command_of(name):
+    """The command a tool is found by on PATH: an AI tool's own (Antigravity's is `agy`), else its name."""
+    return flowrunners.runner(name).binary if name in flowrunners.TOOLS else name
+
+
 def check_tools(report, ctx):
     used = flowrunners.used_tools(ctx.get("config") or {})
     required = [("git", "the version control flow is built on")] + [
@@ -213,11 +220,11 @@ def check_tools(report, ctx):
         meta = {"id": "tool.%s" % name, "required": True, "action": setup_action(ctx, TOOL_STEPS[name])}
         if name == "python3":
             check_python(report, ctx, meta)
-        elif shutil.which(name):
+        elif shutil.which(command_of(name)):
             report.ok("tools", "%s found" % name, **meta)
         else:
             report.fail("tools", "%s is not installed (%s)" % (name, why), **meta)
-    for name in [n for n in flowrunners.TOOLS if n not in used and shutil.which(n)]:
+    for name in [n for n in flowrunners.TOOLS if n not in used and shutil.which(command_of(n))]:
         # An AI tool this person doesn't use: shown as there, never asked for.
         report.ok("tools", "%s found (not one you use)" % name, id="tool.%s" % name, required=False,
                   action=setup_action(ctx, TOOL_STEPS[name]))
@@ -265,6 +272,8 @@ def check_tools(report, ctx):
             if name in flowrunners.TOOLS and name not in asked and report.items[-1]["level"] == "fail":
                 # A sign-in this person needs for nothing they chose is never a failure.
                 report.items[-1]["level"] = "warn"
+    if shutil.which(command_of("antigravity")):
+        check_antigravity_signin(report, ctx, "antigravity" in asked)
     if shutil.which("gemini"):
         check_gemini_signin(report, ctx, "gemini" in asked)
     check_agents_chosen(report, ctx)
@@ -293,6 +302,21 @@ def check_tools(report, ctx):
             if desktop and stacks and mem < 8:
                 report.warn("docker", "Docker Desktop has %.1f GB; each running slot of a full app can use 3-5 GB" % mem,
                             "raise the memory in Docker Desktop's settings", id="docker.memory")
+
+def check_antigravity_signin(report, ctx, used):
+    """Whether Flow's runs of Antigravity have a sign-in: the key Flow keeps, or its own (lib/flowsignin.py
+    antigravity_method), and what its runs said. The app signs it in (`flowsignin.py antigravity google`, `key`)."""
+    meta = {"id": "signin.antigravity", "required": used,
+            "action": {"kind": "signin", "step": "antigravity", "argv": ["agy", "login"], "manual": True}}
+    ends, fix = flowsignin.view("antigravity", None, ctx.get("state_dir") or STATE_DIR), "agy login"
+    if not flowsignin.antigravity_method(SIGN_IN_TIMEOUT):
+        (report.fail if used else report.warn)("tools", "antigravity is not signed in", fix, **meta)
+    elif ends and ends["state"] == "expired":
+        (report.fail if used else report.warn)("tools", flowsignin.words("antigravity", ends), fix, **meta)
+        report.items[-1]["signin"] = ends
+    else:
+        report.ok("tools", "antigravity is signed in", **meta)
+
 
 def check_gemini_signin(report, ctx, used):
     """Gemini has no sign-in status command: whether the way it would sign in has its credential here
@@ -872,7 +896,9 @@ def bundled(root):
 # reaching its own group only, and the second look off ({"runner": "off"}). An older Flow has the seven roles, where the
 # plan review and the write-ups follow the work and the second look can't be off, and refuses a setting naming a step it
 # doesn't have: Settings gives it the same choice in the roles it has (shared/models.ts wholeModels).
-API_LEVEL = 33
+# 34: Antigravity is one of the AI tools. An older Flow refuses a setting or a list of tools that names it: Settings
+# leaves it out there (shared/models.ts wholeModels).
+API_LEVEL = 34
 
 
 def version(root):

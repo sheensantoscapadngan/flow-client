@@ -7,9 +7,9 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { AI_TOOLS, type ToolId } from '../shared/models'
-import { GITHUB_DEVICE, isGreen, normalize, parseLogin, setupState, SIGN_IN_STATUS, signedIn, stripAnsi,
-  type SetupLine, type SetupProbe, type SetupRunId, type SetupState, type SignInStep } from '../shared/setup'
+import { accountName, AI_TOOLS, TOOL_IDS, type ToolId } from '../shared/models'
+import { GITHUB_DEVICE, isGoogle, isGreen, normalize, parseLogin, setupState, SIGN_IN_STATUS, signedIn, stripAnsi,
+  type GoogleTool, type SetupLine, type SetupProbe, type SetupRunId, type SetupState, type SignInStep } from '../shared/setup'
 import type { DoctorAction, DoctorItem } from '../shared/types'
 import { terminalCheckout } from './engine'
 import { flowArgs, installedBins, loginEnv } from './flow'
@@ -25,7 +25,8 @@ export interface SetupInput {
   tools?: string[]
   /** `install-ai`: the tool to install. */
   tool?: string
-  /** `gemini`: the API key to keep. Without one, the step signs a company account in, in the browser. Never logged. */
+  /** `antigravity` and `gemini`: the API key to keep. Without one, the step signs a Google account in, in the browser
+   * (Gemini CLI: a company's). Never logged. */
   key?: string
   /** `gemini`, a company account: its company's Google Cloud project, when it has one for this. */
   project?: string
@@ -33,8 +34,7 @@ export interface SetupInput {
 
 /** `flow models set` with the AI tools chosen in setup: the answer setup's first step sends to a machine's Flow. */
 export function toolsArgs(tools: unknown): string[] | null {
-  const known = ['claude', 'codex', 'gemini']
-  const list = Array.isArray(tools) ? known.filter((t) => tools.includes(t)) : []
+  const list = Array.isArray(tools) ? TOOL_IDS.filter((t) => tools.includes(t)) : []
   return list.length ? ['models', 'set', JSON.stringify({ tools: list }), '--json'] : null
 }
 
@@ -52,6 +52,8 @@ export interface ExecOpts {
   pty?: boolean
   /** Written to its stdin first, which is then closed (a password, a file). Never logged. */
   input?: string
+  /** It asks for something on its stdin and needs no terminal (a code to paste): what input() writes is all it gets. */
+  asks?: boolean
   /** With `key`: stop() ends everything it started too (an installer's own commands). */
   group?: boolean
 }
@@ -241,7 +243,7 @@ export class SetupRunner {
     const status = (text: string) => emit({ type: 'status', text })
     // One tool, whatever the rest of this Mac's setup says.
     if (step === 'install-ai') return this.installTool(input.tool, emit, log)
-    if (step === 'gemini') return this.signInGemini(input, emit, log)
+    if (isGoogle(step)) return this.signInGoogle(step, input, emit, log)
     const p = this.last ?? (await this.probe())
     const items = (p.engine && p.doctor ? setupState(p).steps.find((s) => s.id === step)?.items : []) ?? []
     const todo = items.filter((d) => d.level !== 'ok')
@@ -319,7 +321,7 @@ export class SetupRunner {
     const { root, error } = this.opts.engine()
     if (!tool || !root) return { ok: false, error: error ?? 'Nothing to install.' }
     const script = join(root, 'scripts', 'setup-machine.sh')
-    const node = tool.id !== 'claude' && !(await this.which('npm'))
+    const node = tool.npm && !(await this.which('npm'))
     if (node && !(await this.which('brew'))) {
       emit({ type: 'status', text: `Installing Homebrew, which ${tool.title} comes with. macOS asks for your password in its own window.` })
       const why = await this.install(['/bin/sh', script, '--only', 'homebrew', '--json'], emit, log, { key: 'install-ai', group: true })
@@ -331,29 +333,31 @@ export class SetupRunner {
 
   /** How an AI tool's install went: `why` it failed, or that nothing runs by its name though the installer was happy. */
   protected async installed(id: ToolId, why: string | null): Promise<{ ok: boolean; error?: string }> {
-    const title = AI_TOOLS.find((t) => t.id === id)!.title
+    const { title, bin } = AI_TOOLS.find((t) => t.id === id)!
     if (why) return { ok: false, error: `Couldn't install ${title}: ${why}` }
-    return (await this.which(id)) ? { ok: true } : { ok: false, error: `${title} was installed, but Flow can't find it. See Details.` }
+    return (await this.which(bin)) ? { ok: true } : { ok: false, error: `${title} was installed, but Flow can't find it. See Details.` }
   }
 
-  /** Flow's own command for Gemini CLI's sign-in (lib/flowsignin.py): whether it is signed in, its API key checked with
-   * Google and kept in Gemini CLI's settings, and a company account signed in. */
-  protected async geminiArgv(what: 'status' | 'key' | 'google'): Promise<string[]> {
+  /** Flow's own command for a Google tool's sign-in (lib/flowsignin.py): whether it is signed in, its API key checked
+   * with Google and kept, and a Google account signed in. */
+  protected async googleArgv(tool: GoogleTool, what: 'status' | 'key' | 'google'): Promise<string[]> {
     const py = await findPython(await this.env())
-    return [py.python ?? 'python3', join(this.opts.engine().root ?? '', 'lib', 'flowsignin.py'), 'gemini', what]
+    return [py.python ?? 'python3', join(this.opts.engine().root ?? '', 'lib', 'flowsignin.py'), tool, what]
   }
 
-  /** Gemini CLI signed in: with the API key given, or a company account in the browser. */
-  protected async signInGemini(input: SetupInput, emit: (l: SetupLine) => void, log: (t: string) => void): Promise<{ ok: boolean; error?: string }> {
+  /** Antigravity or Gemini CLI signed in: with the API key given, or a Google account in the browser (Gemini CLI: a
+   * company's, with its Google Cloud project when it has one). */
+  protected async signInGoogle(tool: GoogleTool, input: SetupInput, emit: (l: SetupLine) => void, log: (t: string) => void): Promise<{ ok: boolean; error?: string }> {
     if (typeof input.key !== 'string') {
       // Start over begins the same sign-in again.
       if (typeof input.project === 'string') this.project = input.project.trim()
-      return this.signIn('gemini', { kind: 'signin', step: 'gemini', argv: [...(await this.geminiArgv('google')), ...(this.project ? [this.project] : [])] }, emit, log)
+      const project = tool === 'gemini' && this.project ? [this.project] : []
+      return this.signIn(tool, { kind: 'signin', step: tool, argv: [...(await this.googleArgv(tool, 'google')), ...project] }, emit, log)
     }
     if (!input.key.trim()) return { ok: false, error: 'Paste your Gemini API key first.' }
     emit({ type: 'status', text: 'Checking the key with Google…' })
     // The key goes in by stdin alone, and nothing it prints is passed on: it never reaches a log.
-    const r = await this.exec(await this.geminiArgv('key'), undefined, { input: `${input.key.trim()}\n` })
+    const r = await this.exec(await this.googleArgv(tool, 'key'), undefined, { input: `${input.key.trim()}\n` })
     try {
       const said = JSON.parse(r.out.trim().split('\n').pop() ?? '') as { ok?: boolean; error?: string | null }
       return said.ok ? { ok: true } : { ok: false, error: said.error ?? "The key wasn't saved. Try again." }
@@ -441,7 +445,7 @@ export class SetupRunner {
   }
 
   protected async signIn(step: SignInStep, action: DoctorAction | null | undefined, emit: (l: SetupLine) => void, log: (t: string) => void) {
-    const argv = action?.argv ?? { github: ['gh', 'auth', 'login', '--web', '-h', 'github.com', '-p', 'https'], codex: ['codex', 'login'], claude: ['claude', 'auth', 'login'], gemini: ['gemini'] }[step]
+    const argv = action?.argv ?? { github: ['gh', 'auth', 'login', '--web', '-h', 'github.com', '-p', 'https'], codex: ['codex', 'login'], claude: ['claude', 'auth', 'login'], antigravity: ['agy', 'login'], gemini: ['gemini'] }[step]
     emit({ type: 'status', text: step === 'github' ? 'Copy the code, then sign in on GitHub.' : 'Your browser opens to sign in. Come back here when it says you are done.' })
     let seen = ''
     let shown: { url?: string; code?: string; asksCode?: boolean } = {}
@@ -464,25 +468,26 @@ export class SetupRunner {
           this.opts.openExternal(GITHUB_DEVICE)
         }, 1500)
       }
-      // Gemini CLI prints its page and waits for the code it shows; a code that didn't work gets a new page.
-      if (step === 'gemini' && l.url && l.url !== page) this.opts.openExternal((page = l.url))
-    }, { key: step, pty: true, env: this.signInEnv(step) })
-    // Flow's own Gemini sign-in ends on why, in a line for the person.
-    if (r.code !== 0) return { ok: false, error: (step === 'gemini' && lastSaid(r.out)) || 'The sign-in did not finish; see Details, then try again.' }
+      // Google's tools print their page and wait for the code it shows (Gemini CLI: a new page after a wrong one).
+      if (isGoogle(step) && l.url && l.url !== page) this.opts.openExternal((page = l.url))
+      // Antigravity's needs no terminal, which would show the pasted code again in Details.
+    }, { key: step, ...(step === 'antigravity' ? { asks: true, group: true } : { pty: true }), env: this.signInEnv(step) })
+    // Flow's own Google sign-ins end on why, in a line for the person.
+    if (r.code !== 0) return { ok: false, error: (isGoogle(step) && lastSaid(r.out)) || 'The sign-in did not finish; see Details, then try again.' }
     // The tool can end without the sign-in holding (its keyring, a second question it asked): checked here, the way
     // flow doctor checks it, so the step says why instead of coming back as if nothing happened.
-    const status = await this.exec(step === 'gemini' ? await this.geminiArgv('status') : SIGN_IN_STATUS[step])
+    const status = await this.exec(isGoogle(step) ? await this.googleArgv(step, 'status') : SIGN_IN_STATUS[step])
     if (signedIn(step, status.code, status.out)) {
       // The checklist goes by flow doctor, which can still disagree (a run there refused before this sign-in, a
       // check that didn't answer in time): then the step says what doctor says, instead of coming back undone.
       const left = setupState(await this.probe(true)).steps.find((s) => s.id === step)?.items.find((d) => d.id?.startsWith('signin.') && !isGreen(d))
       if (!left) return { ok: true }
       log(`flow doctor: ${left.message}\n`)
-      return { ok: false, error: `${SIGN_IN_NAME[step]} says you are signed in, but Flow's check still says: "${left.message}". See Details, then try again.` }
+      return { ok: false, error: `${accountName(step) ?? 'GitHub'} says you are signed in, but Flow's check still says: "${left.message}". See Details, then try again.` }
     }
     log(status.out)
-    const said = step === 'gemini' ? null : lastSaid(status.out)
-    return { ok: false, error: `${SIGN_IN_NAME[step]}'s sign-in ended, but it still says you are not signed in${said ? `: "${said}"` : ''}. See Details, then try again.` }
+    const said = isGoogle(step) ? null : lastSaid(status.out)
+    return { ok: false, error: `${accountName(step) ?? 'GitHub'}'s sign-in ended, but it still says you are not signed in${said ? `: "${said}"` : ''}. See Details, then try again.` }
   }
 
   /** The sign-in's environment. gh's `--web` sign-in, with prompts on, waits for Enter before polling (sent once its
@@ -505,8 +510,6 @@ export class SetupRunner {
     for (const c of this.running.values()) this.end(c)
   }
 }
-
-const SIGN_IN_NAME = { github: 'GitHub', codex: 'Codex', claude: 'Claude', gemini: 'Gemini' } as const
 
 /** The last line a command printed. */
 const lastSaid = (out: string) => stripAnsi(out).split('\n').map((l) => l.trim()).filter(Boolean).pop()?.slice(0, 200)

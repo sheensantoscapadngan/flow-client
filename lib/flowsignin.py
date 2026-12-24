@@ -1,16 +1,17 @@
-"""How long Claude's, Codex's and Gemini's sign-ins on this machine still hold, and whether one has already ended.
+"""How long Claude's, Codex's, Antigravity's and Gemini's sign-ins on this machine still hold, and whether one has already ended.
 
 Two sources, neither secret:
 - what the CLIs say about themselves: `claude auth status` has `loginExpiresAt` (Claude Code 2.1 and later); Codex
   says only whether it is logged in, and its credentials file's modification time tells a new sign-in from the old
   one (the file is never read); Gemini has no status command, so its sign-in is the method it would use (its settings',
   else its environment's) with that method's credential there (gemini_method), and the time of the file that holds it
-  tells a new sign-in from the old one;
+  tells a new sign-in from the old one; Antigravity says whether it is signed in (`agy login --status`), unless Flow
+  holds a Gemini API key for it (antigravity_key);
 - what they print while an agent runs: Claude's own warning ("Warning: this sign-in ends between 2026-12-14 and
   2026-12-17 ...") and the errors either one ends on when a sign-in no longer works.
 
 flow keeps the latest of what runs said in signins.json in its state folder, per machine (each machine keeps its own).
-`flow doctor` reads both and puts the result on its signin.claude, signin.codex and signin.gemini items, which the app
+`flow doctor` reads both and puts the result on its signin.claude, signin.codex, signin.antigravity and signin.gemini items, which the app
 turns into the boards' banner and the machine's rows. A command that ended because a sign-in no longer works is a
 card stop of its own (bin/flow stopped_view: why "signin_expired").
 
@@ -21,11 +22,16 @@ Gemini CLI has no sign-in command either, so this file is one, for the app to ru
     python3 lib/flowsignin.py gemini google [project]
                                               signs in with a company Google account, in this terminal, with the
                                               company's Google Cloud project when it has one for this
+
+and the same for Antigravity, whose own sign-in is only a command away but knows nothing of the key Flow keeps:
+
+    python3 lib/flowsignin.py antigravity status | key | google
 """
 import contextlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -81,9 +87,16 @@ AUTH_FAILURES = {
         r"Token has been expired or revoked",
         r"API [Kk]ey (?:not valid|not found|expired)\. Please (?:pass|renew)",
     )],
+    "antigravity": [re.compile(p) for p in (
+        r"authentication required\. Run 'agy' to log in",
+        r"authentication failed or timed out",
+        r"not signed in; run 'agy login'",
+        r"the GEMINI_API_KEY environment variable is not set",
+        r"API [Kk]ey (?:not valid|not found|expired)\. Please (?:pass|renew)",
+    )],
 }
 
-TOOLS = ("claude", "codex", "gemini")
+TOOLS = ("claude", "codex", "antigravity", "gemini")
 
 
 def utc_now():
@@ -190,7 +203,8 @@ def codex_mark():
 
 
 def mark_of(tool, claude_mark=None):
-    return claude_mark if tool == "claude" else codex_mark() if tool == "codex" else gemini_mark()
+    return claude_mark if tool == "claude" else codex_mark() if tool == "codex" else \
+        antigravity_mark() if tool == "antigravity" else gemini_mark()
 
 
 def observe(state_dir, runs, claude_mark=None, now=None):
@@ -458,6 +472,102 @@ def changed_at(path):
         return os.stat(str(path)).st_mtime_ns if os.path.isfile(str(path)) else None
     except OSError:
         return None
+
+
+# --------------------------------------------------------------------------------------------- Antigravity's sign-in
+
+def antigravity_bin():
+    return os.environ.get("FLOW_ANTIGRAVITY_BIN") or "agy"
+
+
+def antigravity_key_file():
+    """Where Flow keeps a Gemini API key for Antigravity, for this person alone. Antigravity takes a key only from its
+    environment with a setting that turns its own sign-in off, for every run: kept here and given to Flow's runs, it
+    leaves the person's own Antigravity as it is."""
+    return Path(os.path.expanduser(os.environ.get("FLOW_CONFIG_DIR", "~/.config/flow"))) / "antigravity-key"
+
+
+def antigravity_key():
+    """The API key Flow's runs of Antigravity use, or None: they use its own sign-in. Never printed."""
+    try:
+        return antigravity_key_file().read_text(encoding="utf-8").strip() or None
+    except (OSError, ValueError):
+        return None
+
+
+def antigravity_method(timeout=20):
+    """How Flow's runs of Antigravity sign in here: "api-key", "google" (its own sign-in, whichever account), or None."""
+    if antigravity_key():
+        return "api-key"
+    try:
+        r = subprocess.run([antigravity_bin(), "login", "--status"], stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return "google" if r.returncode == 0 else None
+
+
+def antigravity_mark():
+    """When the key Flow keeps last changed, or when Flow last signed Antigravity in. None when it did neither: its own
+    sign-in is in the keychain, where Flow can't see its time."""
+    for path in (antigravity_key_file(), antigravity_key_file().with_name("antigravity-signed-in")):
+        try:
+            return int(path.stat().st_mtime)
+        except OSError:
+            pass
+    return None
+
+
+def keep_antigravity_key(key):
+    """Keeps an API key for Flow's runs of Antigravity, once Google accepted it. Returns None, or why not."""
+    if not key:
+        return "Paste your Gemini API key first."
+    if not re.match(r"^[\w.~-]{8,512}$", key, re.A):
+        return "That doesn't look like a Gemini API key. Check that you copied only the key."
+    why = refused_key(key)
+    if why:
+        return why
+    try:
+        write_private(antigravity_key_file(), key + "\n")
+    except OSError as e:
+        return "The key wasn't saved: Flow can't write in %s (%s)." % (
+            shown(antigravity_key_file().parent), e.strerror or "an error")
+    return None
+
+
+def antigravity_sign_in():
+    """Signs Antigravity in with a Google account, by its own `agy login`: it prints Google's address and takes the code
+    on stdin, no terminal needed. A key kept earlier goes once the account is in. Returns (exit code, last line)."""
+    if not shutil.which(antigravity_bin()):
+        return 1, "Antigravity isn't installed on this machine."
+    proc, said = subprocess.Popen([antigravity_bin(), "login", "--no-browser"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, cwd=tempfile.gettempdir()), b""
+    try:
+        # As it comes, a question without its newline too.
+        while True:
+            # Never waiting long at a time, so a Cancel that lands just before is heard.
+            if not select.select([proc.stdout], [], [], 0.5)[0]:
+                continue
+            got = os.read(proc.stdout.fileno(), 4096)
+            if not got:
+                break
+            said += got
+            sys.stdout.write(got.decode("utf-8", "replace"))
+            sys.stdout.flush()
+        proc.wait()
+    finally:
+        end(proc)
+    if proc.returncode != 0:
+        text = said.decode("utf-8", "replace")
+        if "invalid_grant" in text or "login cancelled" in text:
+            return 1, "Google didn't accept that code. Start the sign-in again, and paste the whole code it shows."
+        why = [line.strip()[7:207] for line in text.splitlines() if line.strip().startswith("Error: ")]
+        return 1, "Antigravity couldn't sign in%s" % (": %s" % why[-1].rstrip(".") + "." if why else ". Try again.")
+    with contextlib.suppress(OSError):
+        antigravity_key_file().unlink()
+    with contextlib.suppress(OSError):
+        write_private(antigravity_key_file().with_name("antigravity-signed-in"), stamp(utc_now()) + "\n")
+    return 0, "Antigravity is signed in."
 
 
 # --------------------------------------------------------------------------------------------- what doctor says
@@ -750,13 +860,15 @@ GEMINI_ALONE = {"NO_BROWSER": "true", "GEMINI_CLI_TRUST_WORKSPACE": "true"}
 
 
 def main(args):
-    what = args[1] if args[:1] == ["gemini"] and len(args) in ((2, 3) if args[1:2] == ["google"] else (2,)) else None
+    tool, what = (args + [None, None])[:2]
+    if tool not in ("gemini", "antigravity") or len(args) not in ((2, 3) if args == ["gemini", "google"] + args[2:] else (2,)):
+        what = None
     if what == "status":
-        method, where = gemini_method()
-        print(json.dumps({"signed_in": where is not None, "method": method}))
+        method, there = gemini_method() if tool == "gemini" else (antigravity_method(),) * 2
+        print(json.dumps({"signed_in": there is not None, "method": method}))
         return 0
     if what == "key":
-        why = keep_gemini_key(sys.stdin.readline().strip())
+        why = (keep_gemini_key if tool == "gemini" else keep_antigravity_key)(sys.stdin.readline().strip())
         print(json.dumps({"ok": why is None, "error": why}))
         return 0 if why is None else 1
     if what == "google":
@@ -767,10 +879,11 @@ def main(args):
 
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, stop)
-        code, words = google_sign_in(args[2] if len(args) == 3 else None)
+        code, words = antigravity_sign_in() if tool == "antigravity" else google_sign_in(args[2] if len(args) == 3 else None)
         print(words, flush=True)
         return code
-    sys.stderr.write("usage: flowsignin.py gemini status|key|google [project]\n")
+    sys.stderr.write("usage: flowsignin.py gemini status|key|google [project]\n"
+                     "       flowsignin.py antigravity status|key|google\n")
     return 2
 
 

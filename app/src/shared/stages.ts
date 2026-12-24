@@ -26,7 +26,7 @@ import { onlyChangesPending } from './change'
 import { cardNeeds, nothingNeeded, openOf, planFindingsOpen, questionsOpen } from './open'
 import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
 import { engineLine } from './display'
-import { refusedModelStop, type RefusedModel, type SwitchModelAct } from './models'
+import { refusedModelStop, type RefusedModel, type SwitchModelAct, type ToolId } from './models'
 import { reviewsOwed, testsOnly, testsOnlyNote } from './owes'
 
 // ------------------------------------------------------------------------------------------------ stages
@@ -58,7 +58,7 @@ export interface EngineNext {
   why: string
   state?: NextState
   /** `signin_expired`: an agent was refused because Claude's or Codex's sign-in ended (`tool`); `error` is its line. */
-  stopped?: { command: string; why: 'interrupted' | 'failed' | 'signin_expired'; tool?: 'claude' | 'codex' | null; error: string | null; action: string | null
+  stopped?: { command: string; why: 'interrupted' | 'failed' | 'signin_expired'; tool?: ToolId | null; error: string | null; action: string | null
     /** The run's tool refused the model a role is set to: the role, the model and what to switch to (shared/models.ts). */
     model?: RefusedModel | null
     /** The card the same ended sign-in stopped first: it carries the stop, this one only carries on (signins.ts). */
@@ -199,7 +199,7 @@ export type NextAct =
   /** What Flow did bringing in the base branch, with Push and Undo (design.md section 36). */
   | { kind: 'base'; label: string }
   /** A run was refused because a sign-in ended: sign in again here (the setup checklist's own sign-in), then carry on. */
-  | { kind: 'signin'; label: string; tool: 'claude' | 'codex' }
+  | { kind: 'signin'; label: string; tool: ToolId }
   /** A run's tool refused the model a role is set to: switch the role to its family's current model, then try again. */
   | SwitchModelAct
   /** A review that did not finish: its log, under the panel (components/FailedReviews.tsx). */

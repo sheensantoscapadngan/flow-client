@@ -200,7 +200,7 @@ detail.items[i].activity           a running review's (by its stage's agent) or 
   {"t": 1766052133.950, "text": "Finished", "kind": "done", "open": null}
   ```
 
-  Every agent run but a chat turn writes one (Claude, Codex and Gemini; app/docs/engine.md, How flow runs agents).
+  Every agent run but a chat turn writes one (on every AI tool; app/docs/engine.md, How flow runs agents).
   The words never carry a path, a command, a tool's name, an id or JSON. Read is "Reading x.ts" and an edit
   "Editing x.ts" only for a file in the card's worktrees (its own and its linked repositories', from the card;
   `flowactivity.file_words`); Flow's own files are what they are ("Reading the plan", "Writing the findings"), a

@@ -36,6 +36,14 @@ describe('sign-ins that end', () => {
     expect(words(item('gemini', 'fail')).title).toBe('Gemini account')
   })
 
+  it("covers Antigravity's sign-in the same way", () => {
+    const list = endingSignIns([item('antigravity', 'fail', ended)], [], NOW)
+    expect(bannerText(list)).toBe("Antigravity's sign-in on This Mac has ended.")
+    expect(stopText('antigravity', null)).toBe("Antigravity's sign-in expired. Sign in again, then Flow carries on.")
+    expect(TERMINAL_SIGN_IN.antigravity).toBe('agy login')
+    expect(words(item('antigravity', 'fail'))).toMatchObject({ title: 'Antigravity account', text: 'Not signed in yet.' })
+  })
+
   it('says a day as the banner does, and counts the days left to the end of it', () => {
     expect(dayWords('2026-12-17')).toBe('Dec 17')
     expect(daysLeft('2026-12-17', NOW)).toBe(3)

@@ -81,8 +81,11 @@ type Nav =
   | { view: 'chats'; id?: string | null }
   | { view: 'inbox'; pr: InboxPr }
 
+/** Where the app opens, until someone goes elsewhere. */
+const OPENS_ON: Nav = { view: 'board', kind: 'build' }
+
 export function App() {
-  const [nav, setNav] = useState<Nav>({ view: 'board', kind: 'build' })
+  const [nav, setNav] = useState<Nav>(OPENS_ON)
   // Catching up after the Mac woke (main/catchup.ts): a quiet line in the sidebar while it does.
   const [catchingUp, setCatchingUp] = useState(false)
   useEffect(() => flow().onCatchingUp(setCatchingUp), [])
@@ -157,12 +160,13 @@ export function App() {
   }, [])
   useEffect(() => {
     flow().machine().then(setMachine).catch(() => {})
-    // The app opens on setup while something flow needs is missing (not when demo data was chosen on purpose).
+    // The app opens on setup while something flow needs is missing (not when demo data was chosen on purpose). The check
+    // takes a few seconds: someone who went somewhere meanwhile stays there.
     void (async () => {
       if (!(await flow().setup.auto())) return
       setSetupAuto(true)
       const { s, stopped } = await checkSetup()
-      if (!s.done && !stopped) setNav({ view: 'machine', id: 'local' })
+      if (!s.done && !stopped) setNav((n) => (n === OPENS_ON ? { view: 'machine', id: 'local' } : n))
     })().catch(() => {})
   }, [checkSetup])
   // Asked again, not kept from launch: on each visit to a board (checked then), and every 8 s while something is

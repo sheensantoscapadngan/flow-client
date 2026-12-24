@@ -4,7 +4,11 @@
 // only turns them into what each row shows and what a change sends back. The models to choose from come from each tool,
 // asked by the engine (lib/flowmodels.py): Flow keeps no list of its own, here or there. Pure, for the tests.
 
-export type ToolId = 'claude' | 'codex' | 'gemini'
+export type ToolId = 'claude' | 'codex' | 'antigravity' | 'gemini'
+
+/** Whether Flow offers a tool: every one, but Gemini CLI only where it is installed or used already. Google moved its own
+ * accounts from it to Antigravity, so nobody new is sent there, and nobody who works with it loses it. */
+export const offered = (id: ToolId, here: { installed?: boolean; used?: boolean } | null | undefined) => id !== 'gemini' || Boolean(here?.installed || here?.used)
 
 /** What runs a step: the tool, and its model and effort (null: the tool's own default). */
 export interface ModelSpec {
@@ -112,6 +116,8 @@ export interface ModelsView {
 /** The seven roles a Flow before the groups (lib/flowops.py API_LEVEL 33) has, and since when: it refuses a setting
  * naming anything else. */
 const GROUPS_SINCE = 33
+/** Since when a Flow knows Antigravity: one from before refuses a setting or a list of tools that names it. */
+const ANTIGRAVITY_SINCE = 34
 const OLD_ROLES: Record<string, number> = { default: 0, build: 0, testing: 26, plan_review: 0, code_review: 0, second_look: 28, writeups: 0 }
 
 /** The whole setting as this view has it, for another machine to take as it is: every group and step (null where
@@ -120,12 +126,16 @@ const OLD_ROLES: Record<string, number> = { default: 0, build: 0, testing: 26, p
  * groups gets the same choice in the roles it has: there an unset plan review and unset write-ups follow the work, so
  * they are given what they run on here. */
 export function wholeModels(view: ModelsView, api?: number | null): ModelsPatch {
+  const knows = (t: ToolId | null | undefined) => t !== 'antigravity' || typeof api !== 'number' || api >= ANTIGRAVITY_SINCE
   const running = view.used.filter((t) => toolRuns(view, t).length)
-  const tools = view.used_set ? { tools: running.length ? running : view.used } : {}
+  const used = (running.length ? running : view.used).filter(knows)
+  const tools = view.used_set && used.length ? { tools: used } : {}
+  // What is set to a tool that Flow doesn't know is left to it there, its effort kept.
+  const kept = (s: ModelSetting | null) => (knows(s?.runner) ? s : s?.effort ? { effort: s.effort } : null)
   if (typeof api !== 'number' || api >= GROUPS_SINCE)
-    return { roles: Object.fromEntries(view.roles.map((r) => [r.id, r.off ? OFF : r.set])), ...tools }
+    return { roles: Object.fromEntries(view.roles.map((r) => [r.id, r.off ? OFF : kept(r.set)])), ...tools }
   const row = (id: string) => view.roles.find((r) => r.id === id)
-  const plain = (e: ModelSpec | null | undefined): ModelSpec | null => (e ? { runner: e.runner, model: e.model ?? null, effort: e.effort ?? null } : null)
+  const plain = (e: ModelSpec | null | undefined): ModelSpec | null => (e && knows(e.runner) ? { runner: e.runner, model: e.model ?? null, effort: e.effort ?? null } : null)
   // An effort alone means nothing there: with the tool and model it is for.
   const setting = (id: string): ModelSpec | null => {
     const r = row(id)
@@ -135,7 +145,7 @@ export function wholeModels(view: ModelsView, api?: number | null): ModelsPatch 
   const given: Record<string, ModelSpec | null> = {
     code_review: setting('review_lanes') ?? setting('code_review'),
     plan_review: setting('plan_review') ?? setting('code_review'),
-    writeups: setting('writeups') ?? (setting('default') && small?.effective ? { ...plain(small.effective)!, effort: null } : null)
+    writeups: setting('writeups') ?? (setting('default') && plain(small?.effective) ? { ...plain(small?.effective)!, effort: null } : null)
   }
   return {
     roles: Object.fromEntries(Object.entries(OLD_ROLES).filter(([id, since]) => api >= since && row(id))
@@ -303,7 +313,7 @@ export function modelOptions(row: ModelRow, view: ModelsView, query = ''): { tit
   const known = view.tools.some((t) => ready(t) && (t.offers ?? []).some((m) => m.id.toLowerCase() === q || m.name?.toLowerCase() === q))
   return [
     { title: '', options: first, setUp: null },
-    ...view.tools.map((t) => {
+    ...view.tools.filter((t) => offered(t.id, { installed: t.installed, used: view.used.includes(t.id) })).map((t) => {
       if (!ready(t)) return { title: t.title, options: [], setUp: q ? null : t.id }
       const offers = t.offers ?? t.models.map((id): ModelOffer => ({ id }))
       const here = now?.runner === t.id
@@ -326,7 +336,7 @@ export function chosenBy(key: string, r: ModelsRole, view: ModelsView): { choice
   const effort = r.set?.effort ?? null
   if (key === 'back') return { choice: effort ? { effort } : null, check: false }
   if (key === 'off') return { choice: OFF, check: false }
-  const [, tried, runner, model] = /^(try:)?(claude|codex|gemini)(?::(.*))?$/.exec(key)!
+  const [, tried, runner, model] = new RegExp(`^(try:)?(${TOOL_IDS.join('|')})(?::(.*))?$`).exec(key)!
   const takes = view.tools.find((t) => t.id === runner)?.efforts ?? []
   return { choice: { runner: runner as ToolId, model: model || null, effort: effort && takes.includes(effort) ? effort : null }, check: Boolean(tried) }
 }
@@ -424,9 +434,10 @@ export interface ToolRow {
   needs: boolean
 }
 
-/** Every AI tool Flow works with, whether it is on this machine or not. */
+/** Every AI tool Flow works with (offered), whether it is on this machine or not. */
 export function toolRows(view: ModelsView): ToolRow[] {
-  return AI_TOOLS.map(({ id, title, account }) => {
+  const here = (id: ToolId) => ({ installed: view.tools.find((x) => x.id === id)?.installed, used: view.used.includes(id) })
+  return AI_TOOLS.filter((t) => offered(t.id, here(t.id))).map(({ id, title, account }) => {
     const t = view.tools.find((x) => x.id === id)
     const used = view.used.includes(id)
     const state = ready(t) ? 'ready' : t?.installed ? 'signed-out' : 'missing'
@@ -461,8 +472,7 @@ export function toolLine(view: ModelsView): { id: ToolId; title: string; state: 
 
 /** Setup's first question: which tools come pre-checked (installed and signed in; none of them: Flow's usual pair). */
 export function preChecked(tools: Partial<Record<ToolId, { installed?: boolean; signed_in?: boolean }>> | undefined): ToolId[] {
-  const order: ToolId[] = ['claude', 'codex', 'gemini']
-  const have = order.filter((t) => tools?.[t]?.installed && tools?.[t]?.signed_in)
+  const have = TOOL_IDS.filter((t) => tools?.[t]?.installed && tools?.[t]?.signed_in)
   return have.length ? have : ['claude', 'codex']
 }
 
@@ -492,12 +502,22 @@ export interface SwitchModelAct {
   then: string | null
 }
 
-/** The tools setup asks about, in the words it shows them in. */
-export const AI_TOOLS: { id: ToolId; title: string; account: string }[] = [
-  { id: 'claude', title: 'Claude Code', account: 'Anthropic account' },
-  { id: 'codex', title: 'Codex', account: 'OpenAI account' },
-  { id: 'gemini', title: 'Gemini CLI', account: 'Gemini API key' }
+/** The AI tools Flow works with, in its order, in the words it shows them in: the one list of them in the app. `name`: as
+ * the owner of a sign-in ("Claude's sign-in"); `bin`: the program it runs as; `npm`: it comes from npm, so installing it
+ * needs Node. */
+export const AI_TOOLS: { id: ToolId; title: string; name: string; account: string; bin: string; npm?: boolean }[] = [
+  { id: 'claude', title: 'Claude Code', name: 'Claude', account: 'Anthropic account', bin: 'claude' },
+  { id: 'codex', title: 'Codex', name: 'Codex', account: 'OpenAI account', bin: 'codex', npm: true },
+  { id: 'antigravity', title: 'Antigravity', name: 'Antigravity', account: 'Google account', bin: 'agy' },
+  { id: 'gemini', title: 'Gemini CLI', name: 'Gemini', account: 'Gemini API key', bin: 'gemini', npm: true }
 ]
+export const TOOL_IDS: ToolId[] = AI_TOOLS.map((t) => t.id)
+
+/** Whether something the engine or a check says is one of them. */
+export const isTool = (id: unknown): id is ToolId => TOOL_IDS.includes(id as ToolId)
+
+/** A tool as the owner of its sign-in: "Claude". */
+export const accountName = (id: unknown): string | undefined => AI_TOOLS.find((t) => t.id === id)?.name
 
 /** "a", "a and b", "a, b and c". */
 const listed = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`)

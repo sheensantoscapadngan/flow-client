@@ -33,7 +33,7 @@ type Words = { title: string; ok: string | null; problem: string | null; group: 
 
 // Tools: title, and what an optional one is for.
 const TOOLS: Record<string, [string, string?]> = {
-  git: ['Git'], python3: ['Python'], claude: ['Claude Code'], codex: ['Codex'], gemini: ['Gemini CLI'], gh: ['GitHub command-line tool'],
+  git: ['Git'], python3: ['Python'], claude: ['Claude Code'], codex: ['Codex'], antigravity: ['Antigravity'], gemini: ['Gemini CLI'], gh: ['GitHub command-line tool'],
   docker: ['Docker Desktop or OrbStack'], npx: ['Node.js'],
   rsync: ['rsync', 'for copying your settings to another Mac'],
   ngrok: ['ngrok', 'for sharing a running app by a public link'],
@@ -46,6 +46,7 @@ const CHECKS: Record<string, Words> = {
   'signin.gh': { title: 'GitHub account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS },
   'signin.codex': { title: 'Codex account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS },
   'signin.claude': { title: 'Claude account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS },
+  'signin.antigravity': { title: 'Antigravity account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS, detail: 'It takes any Google account, or a Gemini API key.' },
   'signin.gemini': { title: 'Gemini account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS, detail: 'It takes a Gemini API key, or a company account with Gemini Code Assist.' },
   'agents.chosen': { title: 'AI tools', ok: 'Chosen.', problem: 'Choose the AI tools you use.', group: 'Developer tools' },
   'docker.running': { title: 'Containers', ok: 'Running.', problem: 'Installed, but not running.', group: 'Containers' },

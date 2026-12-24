@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { chatSession, DECISION_STOPS, primaryAction, repoName, runs, secondaryAction, summarize, type Primary, type TabId } from '../../../shared/logic'
 import { replying } from '../../../shared/running'
+import type { ToolId } from '../../../shared/models'
 import type { ActionOptions, DecisionChoice, TaskStatus } from '../../../shared/types'
 import { couldnt, offlineLine } from '../../../shared/errors'
 import { reasonLine } from '../../../shared/reasons'
@@ -283,7 +284,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Merge, or clean up a PR merged on GitHub: the confirm the Next panel's button opens.
   const [ending, setEnding] = useState<'merge' | 'done' | null>(null)
   // Sign in again, from a run refused because a sign-in ended (the Next panel's stop): which one is signing in.
-  const [signingIn, setSigningIn] = useState<'claude' | 'codex' | 'gemini' | null>(null)
+  const [signingIn, setSigningIn] = useState<ToolId | null>(null)
   const summary = useMemo(() => (s ? summarize(s) : null), [s])
   const offer = summary ? endOffer(summary) : ({ kind: 'none' } as const)
   const readiness = useReadiness(name, offer.kind === 'open')

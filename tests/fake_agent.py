@@ -61,6 +61,7 @@ and give T2 an exchange that names the recording, with typed text beside it that
 names a recording outside the card folder. A pass that stops (FAKE_TEST_STOP) records it before it stops.
 """
 import glob
+import fcntl
 import json
 import os
 import re
@@ -86,10 +87,41 @@ prompt = args[-1] if args else ""
 if kind == "gemini" and "-p" in args:
     # Gemini CLI reads the instructions on stdin and puts -p's words after them.
     prompt = sys.stdin.read() + "\n\n" + args[args.index("-p") + 1]
+elif kind == "agy" and "--input-format" in args:
+    # Antigravity takes its message as one line of stream-json; Flow puts a long one in a file it names.
+    prompt = json.loads(sys.stdin.readline())["message"]["content"]
+    if prompt.startswith("Your instructions are in "):
+        prompt = open(prompt[len("Your instructions are in "):].split(". Read all")[0]).read()
 elif prompt == "-":
     prompt = sys.stdin.read()
 elif prompt.startswith("Read ") and os.path.isfile(prompt.split()[1]):
     prompt = open(prompt.split()[1]).read()
+
+
+def agy_lines(blocks, sid, model=None):
+    """What `agy --output-format stream-json` prints for a run that said and did these content blocks of Claude's."""
+    step = lambda n, state, **kw: json.dumps({"event": "step_update", "step_update": dict(  # noqa: E731
+        {"conversation_id": sid, "step_index": n, "state": state}, **kw)})
+    asks = "request-review" if "--dangerously-skip-permissions" not in args else "always-proceed"
+    out, at, said = [json.dumps({"event": "init", "conversation_id": sid, "init": dict(
+        {"cwd": os.getcwd(), "tools": [], "permission_mode": asks}, **({"model": model} if model else {}))})], {}, []
+    for n, c in enumerate(blocks, 1):
+        if c.get("type") == "text":
+            said.append(c["text"])
+            out.append(step(n, "DONE", step_type="agent_response", text_delta=c["text"]))
+        elif c.get("type") == "tool_use":
+            at[c["id"]] = n
+            out.append(step(n, "ACTIVE", step_type="tool", tool_name="read_file",
+                            tool_info={"name": "read_file", "parameters": c.get("input") or {}}))
+        elif c.get("type") == "tool_result":
+            words = str(c.get("content"))
+            out.append(step(at.get(c["tool_use_id"], n), "ERROR" if c.get("is_error") else "DONE", step_type="tool",
+                            tool_name="read_file", tool_info=dict({"name": "read_file"}, **(
+                                {"error": {"type": "TOOL_ERROR", "message": words}} if c.get("is_error") else {"output": words}))))
+    return out + [json.dumps({"event": "result", "result": {"conversation_id": sid, "status": "SUCCESS",
+                                                            "response": "\n".join(said), "duration_seconds": 0.01}})]
+
+
 C = os.environ["FAKE_COUNTER_DIR"]
 sleep = float(os.environ.get("FAKE_SLEEP", "0"))
 
@@ -286,13 +318,25 @@ if kind == "codex" and ASKED_MODEL in REJECTED:
     else:
         sys.stderr.write("ERROR: %s\n" % words)
     sys.exit(1)
+if kind == "agy" and args[-1:] == ["models"]:
+    for slug, name in OFFERED.get("antigravity") or []:
+        print("%s\t%s" % (slug, name))
+    sys.exit(0 if "antigravity" in OFFERED else "Error: Please sign in to view available models.")
+if kind == "agy" and args[:2] == ["login", "--status"]:
+    sys.exit(0)
+if kind == "agy" and ASKED_MODEL in REJECTED:
+    words = "invalid model selection (--model \"%s\" --effort \"\"): model %s is not recognized as a known model or custom " \
+            "model in settings\nAvailable models:\n%s" % (ASKED_MODEL, ASKED_MODEL, "  Gemini 4 Neon (High)\n" * 12)
+    print(json.dumps({"event": "result", "result": {"conversation_id": "", "status": "ERROR", "error": words}}))
+    sys.stderr.write("error: %s\n" % words)
+    sys.exit(1)
 if kind == "gemini" and ASKED_MODEL in REJECTED:
     print(json.dumps({"type": "init", "session_id": "stand-in-session", "model": ASKED_MODEL}))
     print(json.dumps({"type": "result", "status": "error", "error": {
         "type": "api", "message": "models/%s is not found for API version v1beta" % ASKED_MODEL}}))
     sys.exit(1)
 if not os.environ.get("FAKE_AUTH") and (
-        "--safe-mode" in args and kind == "claude" or kind in ("codex", "gemini") and "Reply with the word ok." in prompt):
+        "--safe-mode" in args and kind == "claude" or kind in ("codex", "agy", "gemini") and "Reply with the word ok." in prompt):
     # The check of one model (flowmodels.probe): one word asked, one word answered, nothing counted.
     if kind == "claude":
         runs_as = next((m.get("resolvedModel") for m in OFFERED.get("claude") or [] if m.get("value") == ASKED_MODEL),
@@ -303,6 +347,9 @@ if not os.environ.get("FAKE_AUTH") and (
         print(json.dumps({"type": "thread.started", "thread_id": "stand-in-thread"}))
         print(json.dumps({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "ok"}}))
         print(json.dumps({"type": "turn.completed", "usage": {}}))
+    elif kind == "agy":
+        for line in agy_lines([{"type": "text", "text": "ok"}], "stand-in-session", ASKED_MODEL):
+            print(line)
     else:
         print(json.dumps({"type": "init", "session_id": "stand-in-session", "model": ASKED_MODEL}))
         print(json.dumps({"type": "result", "status": "success", "stats": {}}))
@@ -2137,19 +2184,32 @@ def gemini_servers():
         return {}
 
 
+def agy_servers():
+    """The MCP servers this Antigravity run was given, in the folder Flow added for it (lib/flowrunners.py run_antigravity)."""
+    try:
+        return json.load(open(os.path.join(args[args.index("--add-dir") + 1], ".agents", "mcp_config.json"))).get("mcpServers") or {}
+    except (OSError, ValueError):
+        return {}
+
+
 def foreign_agent(tool):
-    """Codex (`codex exec --json`, `exec resume`/`fork`) or Gemini (`gemini --output-format stream-json`) running
+    """Antigravity (`agy --input-format stream-json`), Codex (`codex exec --json`, `exec resume`/`fork`) or Gemini (`gemini --output-format stream-json`) running
     one of Flow's steps: the Claude stand-in does the work, and what it said comes out in that tool's own event
     format. A conversation's turns (no "unattended" in the first prompt) answer as Claude's turns do. Its own session
     ids map to the Claude stand-in's in $C/<tool>-threads.json; each run's arguments go to $C/<tool>-agent-args."""
     import uuid
     path = os.path.join(C, "%s-threads.json" % tool)
+    # Reviews run at the same time and share this file: one reads and adds to it at a time.
+    lock = open(path + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
     threads = json.load(open(path)) if os.path.exists(path) else {}
     native = None
     if tool == "codex" and args[1] in ("resume", "fork"):
         native = args[-2]
     elif tool == "gemini" and "--resume" in args:
         native = args[args.index("--resume") + 1]
+    elif tool == "agy" and "--conversation" in args:
+        native = args[args.index("--conversation") + 1]
     if native and native not in threads:
         print(json.dumps({"type": "error", "message": "no session %s" % native}))
         sys.exit(1)
@@ -2158,10 +2218,12 @@ def foreign_agent(tool):
                                     "turn": "unattended" not in prompt and "Mode: " not in prompt.split("\n", 1)[0]}
     thread = native if native and not fork else str(uuid.uuid4())
     threads[thread] = entry
-    json.dump(threads, open(path, "w"))
+    with open(path, "w") as f:
+        json.dump(threads, f)
+    lock.close()
     n = bump("%s-agent" % tool)
     with open(os.path.join(C, "%s-agent-args" % tool), "a") as f:
-        f.write(json.dumps({"n": n, "args": args, "mcp": gemini_servers() if tool == "gemini" else None,
+        f.write(json.dumps({"n": n, "args": args, "mcp": gemini_servers() if tool == "gemini" else agy_servers() if tool == "agy" else None,
                             "prompt": prompt[:400]}) + "\n")
     start = ["--resume", entry["sid"]] if native else ["--session-id", entry["sid"]]
     review = LENS_REVIEW.search(prompt)
@@ -2187,11 +2249,18 @@ def foreign_agent(tool):
         if tool == "codex":
             print(json.dumps({"type": "thread.started", "thread_id": thread}))
             print(json.dumps({"type": "turn.failed", "error": {"message": out.strip() or "failed"}}))
+        elif tool == "agy":
+            print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": out.strip() or "failed"}}))
         else:
             print(json.dumps({"type": "result", "status": "error", "error": {"message": out.strip() or "failed"}}))
         sys.stderr.write(out)
         sys.exit(code)
     last = ""
+    if tool == "agy":
+        for line in agy_lines([c for ev in events if ev.get("type") in ("assistant", "user")
+                               for c in (ev.get("message") or {}).get("content") or []], thread):
+            print(line)
+        return
     if tool == "codex":
         print(json.dumps({"type": "thread.started", "thread_id": thread}))
         print(json.dumps({"type": "turn.started"}))
@@ -2222,6 +2291,13 @@ def foreign_agent(tool):
             open(args[args.index("-o") + 1], "w").write(last)
     else:
         print(json.dumps({"type": "result", "status": "success", "stats": {"duration_ms": 10}}))
+
+
+def fake_agy():
+    if "--version" in args:
+        print("0.0.0")
+        return
+    foreign_agent("agy")
 
 
 def fake_gemini():
@@ -2828,5 +2904,5 @@ def fake_replay_setup():
     print("Set up.")
 
 
-{"gh": fake_gh, "claude": fake_live if "--replay-user-messages" in args else fake_claude_stream if STREAM else fake_claude, "chrome": fake_chrome, "codex": fake_codex, "gemini": fake_gemini, "flow-stack": fake_flow_stack, "curl": fake_curl,
+{"gh": fake_gh, "claude": fake_live if "--replay-user-messages" in args else fake_claude_stream if STREAM else fake_claude, "chrome": fake_chrome, "codex": fake_codex, "agy": fake_agy, "gemini": fake_gemini, "flow-stack": fake_flow_stack, "curl": fake_curl,
  "pbcopy": fake_pbcopy, "player": fake_player}[kind]()

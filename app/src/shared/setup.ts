@@ -6,12 +6,12 @@ import { describe, homePath, runtimeOf } from './checks'
 import type { DoctorItem } from './types'
 import { onlyEnded } from './signins'
 import { THIS_MACHINE } from './platform'
-import { AI_TOOLS_WHY, toolPart, type ToolId } from './models'
+import { AI_TOOLS, AI_TOOLS_WHY, TOOL_IDS, toolPart, type ToolId } from './models'
 
 /** What setup runs: a step of the checklist, or `install-ai`, one AI tool installed on its own (Settings' AI tools). */
 export type SetupRunId = SetupStepId | 'install-ai'
 
-export type SetupStepId = 'clt' | 'flow' | 'agents' | 'tools' | 'link' | 'containers' | 'github' | 'codex' | 'claude' | 'gemini' | 'identity' | 'rest'
+export type SetupStepId = 'clt' | 'flow' | 'agents' | 'tools' | 'link' | 'containers' | 'github' | 'codex' | 'claude' | 'antigravity' | 'gemini' | 'identity' | 'rest'
 
 /** Another machine, reached over SSH, as setup sees it before and around its doctor. */
 /** A machine that answered but doesn't take this Mac yet: its password once (Flow then puts its own key there), or,
@@ -120,6 +120,7 @@ export const STEP_INFO: Record<SetupStepId, { title: string; why: string }> = {
   // An AI tool's sign-in says what that tool does on the machine (withPart); these are an older Flow's words.
   codex: { title: 'Codex', why: toolPart('codex', null) },
   claude: { title: 'Claude', why: toolPart('claude', null) },
+  antigravity: { title: 'Antigravity', why: toolPart('antigravity', null) },
   gemini: { title: 'Gemini', why: toolPart('gemini', null) },
   identity: { title: 'Git identity', why: 'The name and email on the commits Flow makes for you.' },
   rest: { title: 'Optional checks', why: "These help but don't block." }
@@ -138,9 +139,9 @@ function linuxInfo(id: SetupStepId, p: SetupProbe): { title: string; why: string
   return STEP_INFO[id]
 }
 
-const ORDER: SetupStepId[] = ['clt', 'agents', 'tools', 'link', 'containers', 'github', 'codex', 'claude', 'gemini', 'identity', 'rest']
+const ORDER: SetupStepId[] = ['clt', 'agents', 'tools', 'link', 'containers', 'github', 'codex', 'claude', 'antigravity', 'gemini', 'identity', 'rest']
 /** Another machine: its system first, then Flow (which brings the skills and the link), then what doctor checks. */
-const REMOTE_ORDER: SetupStepId[] = ['clt', 'flow', 'agents', 'tools', 'containers', 'github', 'codex', 'claude', 'gemini', 'identity', 'rest']
+const REMOTE_ORDER: SetupStepId[] = ['clt', 'flow', 'agents', 'tools', 'containers', 'github', 'codex', 'claude', 'antigravity', 'gemini', 'identity', 'rest']
 
 /** The steps that install as root on another machine, which ask for the sudo password there. */
 export const ROOT_STEPS: SetupStepId[] = ['clt', 'tools', 'containers']
@@ -177,6 +178,7 @@ const stepOf = (id: string, remote = false): SetupStepId => {
   if (id === 'signin.gh') return 'github'
   if (id === 'signin.codex') return 'codex'
   if (id === 'signin.claude') return 'claude'
+  if (id === 'signin.antigravity') return 'antigravity'
   if (id === 'signin.gemini') return 'gemini'
   if (id === 'git.identity') return 'identity'
   return 'rest'
@@ -247,7 +249,7 @@ export function setupState(p: SetupProbe, auto = true): SetupState {
     }
     // A sign-in that worked and has since ended leaves this Mac set up: the boards' banner signs in again.
     if (id === 'agents') return { ...base, status: green(list) ? 'done' : 'todo', note: green(list) ? usedWords(items) : undefined }
-    if (ENDED_STEP.includes(id) && onlyEnded(list)) return { ...base, status: 'optional', note: ENDED_NOTE }
+    if (AI_STEPS.includes(id) && onlyEnded(list)) return { ...base, status: 'optional', note: ENDED_NOTE }
     if (id === 'link' && p.terminalCheckout && green(list)) return { ...base, status: 'done', note: `Your terminal uses your own copy of Flow at ${homePath(p.terminalCheckout, p.home)}; the app uses the one it came with.` }
     return { ...base, status: green(list) ? 'done' : 'todo' }
   })
@@ -262,22 +264,18 @@ function finish(all: SetupStep[], p: SetupProbe, auto: boolean, problem: string 
   return { steps, done: !problem && steps.every((s) => s.status === 'done' || s.status === 'optional'), current, probe: p, auto, problem }
 }
 
-const ENDED_STEP: SetupStepId[] = ['claude', 'codex', 'gemini']
-
 /** The AI tools' sign-in steps, each shown only to someone who uses that tool. */
-const AI_STEPS: SetupStepId[] = ['codex', 'claude', 'gemini']
-const NEEDS: Record<string, string> = { gh: 'the GitHub command-line tool', codex: 'Codex', claude: 'Claude Code', gemini: 'the Gemini CLI' }
+const AI_STEPS: SetupStepId[] = TOOL_IDS
+const NEEDS: Record<string, string> = { gh: 'the GitHub command-line tool', codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity', gemini: 'the Gemini CLI' }
 
 /** The tools this machine uses, from doctor's agents.chosen item (an older Flow has none: its usual pair). */
 export function usedTools(items: DoctorItem[]): string[] {
   return items.find((d) => d.id === 'agents.chosen')?.used ?? ['claude', 'codex']
 }
 
-const TOOL_TITLE: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' }
-
 /** "You use Claude Code and Codex." */
 function usedWords(items: DoctorItem[]): string {
-  const names = usedTools(items).map((t) => TOOL_TITLE[t] ?? t)
+  const names = usedTools(items).map((t) => AI_TOOLS.find((x) => x.id === t)?.title ?? t)
   return `You use ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]}.`
 }
 
@@ -366,7 +364,7 @@ function remoteState(p: SetupProbe, r: RemoteFacts): SetupState {
       return { ...base, status: list.some((d) => !isGreen(d)) ? 'optional' : 'done' }
     }
     if (id === 'agents') return { ...base, status: green(list) ? 'done' : 'todo', note: green(list) ? usedWords(items) : undefined }
-    if (ENDED_STEP.includes(id) && onlyEnded(list)) return { ...base, status: 'optional', note: ENDED_NOTE }
+    if (AI_STEPS.includes(id) && onlyEnded(list)) return { ...base, status: 'optional', note: ENDED_NOTE }
     return root({ ...base, status: green(list) ? 'done' : 'todo' })
   })
   return finish(steps, p, false, r.unsupported)
@@ -391,25 +389,30 @@ export function onlyStopped(s: Pick<SetupState, 'done' | 'steps' | 'probe' | 'pr
 /** gh's device page for github.com, where the one-time code goes. */
 export const GITHUB_DEVICE = 'https://github.com/login/device'
 
-/** The accounts the app signs in to: in the browser, and Gemini with an API key too. */
-export type SignInStep = 'github' | 'codex' | 'claude' | 'gemini'
+/** The accounts the app signs in to: in the browser, and Google's two tools with an API key too. */
+export type SignInStep = 'github' | ToolId
 
-/** What says whether each sign-in holds: the same commands, read the same way, as `flow doctor`'s checks. Gemini CLI has
- * none: Flow's own check says (lib/flowsignin.py `gemini status`, main/setup.ts geminiArgv). */
-export const SIGN_IN_STATUS: Record<Exclude<SignInStep, 'gemini'>, string[]> = {
+/** Google's two tools, whose sign-in Flow's own command says (lib/flowsignin.py `<tool> status`, main/setup.ts googleArgv):
+ * Gemini CLI has none of its own, and Antigravity's says nothing of an API key Flow keeps for it. */
+export type GoogleTool = 'antigravity' | 'gemini'
+export const isGoogle = (step: unknown): step is GoogleTool => step === 'antigravity' || step === 'gemini'
+
+/** What says whether the other sign-ins hold: the same commands, read the same way, as `flow doctor`'s checks. */
+export const SIGN_IN_STATUS: Record<Exclude<SignInStep, GoogleTool>, string[]> = {
   github: ['gh', 'auth', 'status'], codex: ['codex', 'login', 'status'], claude: ['claude', 'auth', 'status']
 }
 
 /** Whether a status command's exit code and output say the person is signed in. */
 export function signedIn(step: SignInStep, code: number, out: string): boolean {
   if (step === 'claude') return code === 0 && /"loggedIn"\s*:\s*true/.test(out)
-  if (step === 'gemini') return code === 0 && /"signed_in"\s*:\s*true/.test(out)
+  if (isGoogle(step)) return code === 0 && /"signed_in"\s*:\s*true/.test(out)
   if (code !== 0) return false
   return step === 'github' || (/logged in/i.test(out) && !/not logged in/i.test(out))
 }
 
 /** The hosts each provider signs people in on. Blog, changelog and docs hosts are not among them. */
-const AUTH_HOSTS: Record<'codex' | 'claude' | 'gemini', RegExp> = {
+const AUTH_HOSTS: Record<ToolId, RegExp> = {
+  antigravity: /^accounts\.google\.com$/,
   gemini: /^accounts\.google\.com$/,
   codex: /^(?:auth\.openai\.com|(?:[\w-]+\.)?chatgpt\.com)$/,
   claude: /^(?:claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)$/
@@ -436,9 +439,10 @@ function signInUrl(raw: string, step: SignInStep): string | undefined {
  */
 export function parseLogin(text: string, step: SignInStep): { url?: string; code?: string; asksCode: boolean; again?: boolean } {
   const plain = stripAnsi(text)
-  if (step === 'gemini') {
-    // Its page is all there once it asks for the code; after a code that didn't work it shows a new one and asks again.
-    const asked = plain.split(/enter the authorization code:/i).slice(0, -1)
+  if (isGoogle(step)) {
+    // Its page is all there once it asks for the code. After a code that didn't work Gemini CLI shows a new one and asks
+    // again; Antigravity ends.
+    const asked = plain.split(/(?:enter|paste) the authorization code/i).slice(0, -1)
     const url = asked.pop()?.match(/https:\/\/[^\s"'<>)]+/g)?.map((u) => signInUrl(u, step)).filter(Boolean).pop()
     return { url, code: undefined, asksCode: Boolean(url), ...(asked.length ? { again: true } : {}) }
   }

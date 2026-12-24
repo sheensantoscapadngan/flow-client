@@ -24,6 +24,9 @@
           "Codex can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Codex runs without Flow's command checks (no pushing, no posting, no sign-ins); its sandbox keeps its edits inside the change's folders."
         ],
+        "antigravity": [
+          "Antigravity can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude."
+        ],
         "gemini": [
           "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Gemini CLI runs without Flow's command checks (no pushing, no posting, no sign-ins); it has no sandbox on this machine either."
@@ -57,6 +60,9 @@
         "codex": [
           "Codex can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Codex runs without Flow's command checks (no pushing, no posting, no sign-ins); its sandbox keeps its edits inside the change's folders."
+        ],
+        "antigravity": [
+          "Antigravity can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude."
         ],
         "gemini": [
           "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
@@ -92,6 +98,9 @@
           "Codex can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Codex runs without Flow's command checks (no pushing, no posting, no sign-ins); its sandbox keeps its edits inside the change's folders."
         ],
+        "antigravity": [
+          "Antigravity can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude."
+        ],
         "gemini": [
           "Gemini CLI can't hold a session in Terminal that Flow can come back to yet; those steps run on Claude.",
           "Gemini CLI runs without Flow's command checks (no pushing, no posting, no sign-ins); it has no sandbox on this machine either."
@@ -125,6 +134,7 @@
         "codex": [
           "Codex runs without Flow's command checks (no pushing, no posting, no sign-ins); its sandbox keeps its edits inside the change's folders."
         ],
+        "antigravity": [],
         "gemini": [
           "Gemini CLI runs without Flow's command checks (no pushing, no posting, no sign-ins); it has no sandbox on this machine either."
         ]
@@ -157,6 +167,7 @@
         "codex": [
           "Codex runs without Flow's command checks (no pushing, no posting, no sign-ins); its sandbox keeps its edits inside the change's folders."
         ],
+        "antigravity": [],
         "gemini": [
           "Gemini CLI runs without Flow's command checks (no pushing, no posting, no sign-ins); it has no sandbox on this machine either."
         ]
@@ -187,6 +198,7 @@
       "warnings": {
         "claude": [],
         "codex": [],
+        "antigravity": [],
         "gemini": []
       },
       "tip": "",
@@ -215,6 +227,7 @@
       "warnings": {
         "claude": [],
         "codex": [],
+        "antigravity": [],
         "gemini": []
       },
       "tip": "",
@@ -243,6 +256,7 @@
       "warnings": {
         "claude": [],
         "codex": [],
+        "antigravity": [],
         "gemini": []
       },
       "tip": "",
@@ -271,6 +285,7 @@
       "warnings": {
         "claude": [],
         "codex": [],
+        "antigravity": [],
         "gemini": []
       },
       "tip": "",
@@ -299,6 +314,7 @@
       "warnings": {
         "claude": [],
         "codex": [],
+        "antigravity": [],
         "gemini": []
       },
       "tip": "",
@@ -331,6 +347,7 @@
         "codex": [
           "Codex runs without Flow's command checks (no pushing, no posting, no sign-ins); its sandbox keeps its edits inside the change's folders."
         ],
+        "antigravity": [],
         "gemini": [
           "Gemini CLI runs without Flow's command checks (no pushing, no posting, no sign-ins); it has no sandbox on this machine either."
         ]
@@ -363,6 +380,7 @@
         "codex": [
           "Codex runs without Flow's command checks (no pushing, no posting, no sign-ins); its sandbox keeps its edits inside the change's folders."
         ],
+        "antigravity": [],
         "gemini": [
           "Gemini CLI runs without Flow's command checks (no pushing, no posting, no sign-ins); it has no sandbox on this machine either."
         ]
@@ -399,6 +417,7 @@
         "codex": [
           "Codex runs without Flow's command checks (no pushing, no posting, no sign-ins); its sandbox keeps its edits inside the change's folders."
         ],
+        "antigravity": [],
         "gemini": [
           "Gemini CLI runs without Flow's command checks (no pushing, no posting, no sign-ins); it has no sandbox on this machine either."
         ]
@@ -431,6 +450,7 @@
         "codex": [
           "Codex runs without Flow's command checks (no pushing, no posting, no sign-ins); its sandbox keeps its edits inside the change's folders."
         ],
+        "antigravity": [],
         "gemini": [
           "Gemini CLI runs without Flow's command checks (no pushing, no posting, no sign-ins); it has no sandbox on this machine either."
         ]
@@ -576,6 +596,61 @@
       ],
       "models_from": "tool",
       "used": true
+    },
+    {
+      "id": "antigravity",
+      "title": "Antigravity",
+      "caps": [
+        "browser",
+        "guard",
+        "images",
+        "read_only",
+        "resume",
+        "stream",
+        "web"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "installed": false,
+      "signed_in": false,
+      "models": [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen"
+      ],
+      "offers": [
+        {
+          "id": "gemini-4-neon",
+          "name": "Gemini 4 Neon",
+          "resolves": null,
+          "moving": false,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "gemini-4-carbon",
+          "name": "Gemini 4 Carbon",
+          "resolves": null,
+          "moving": false,
+          "next": null,
+          "hidden": false
+        },
+        {
+          "id": "gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen",
+          "resolves": null,
+          "moving": false,
+          "next": null,
+          "hidden": false
+        }
+      ],
+      "models_from": "fallback",
+      "used": false
     },
     {
       "id": "gemini",

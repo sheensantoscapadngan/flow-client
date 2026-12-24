@@ -4,6 +4,7 @@
 // the line under the machine's name: what it is, from what the engine already reports. No Node, no DOM: unit-tested.
 import { describe } from './checks'
 import { checkWords, gb, type MachineEntry } from './machines'
+import { TOOL_IDS } from './models'
 import { dayWords, endOf } from './signins'
 import type { DoctorItem } from './types'
 import { THIS_MACHINE } from './platform'
@@ -144,12 +145,12 @@ export function machineFacts(m: Pick<MachineEntry, 'this' | 'name' | 'host' | 'c
 export function remoteChecks(m: Pick<MachineEntry, 'reachable' | 'capacity' | 'doctor'>): DoctorItem[] {
   if (!m.reachable || !m.capacity || !m.doctor) return []
   const ends = m.doctor.signins ?? {}
-  const tool = (id: string) => id.match(/^signin\.(claude|codex|gemini)$/)?.[1] as 'claude' | 'codex' | 'gemini' | undefined
+  const tool = (id: string) => TOOL_IDS.find((t) => id === `signin.${t}`)
   const out: DoctorItem[] = m.doctor.failing.map((id) => {
     const t = tool(id)
     return { id, level: 'fail', required: true, area: id.split('.')[0], message: checkWords(id), fix: null, signin: t ? ends[t] ?? null : null }
   })
-  for (const t of ['claude', 'codex', 'gemini'] as const) {
+  for (const t of TOOL_IDS) {
     const end = ends[t]
     if (end && !m.doctor.failing.includes(`signin.${t}`))
       out.push({ id: `signin.${t}`, level: end.state === 'expired' ? 'fail' : 'ok', required: true, area: 'accounts', message: '', fix: null, signin: end })

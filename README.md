@@ -159,7 +159,7 @@ Mac, and they keep going while your laptop sleeps.
 3. Press **New change**, pick one of your repositories and ask for something small.
 
 You need a GitHub account and at least one of the AI tools Flow works with, with its subscription: Claude Code, Codex or
-Gemini CLI. With two, one checks the other's work. To run your app, Flow uses containers; if you have nothing for that
+Antigravity. With two, one checks the other's work. To run your app, Flow uses containers; if you have nothing for that
 yet, the first screen installs it (OrbStack on a Mac, Docker on Linux).
 
 On a Mac, and with the AppImage, Flow updates itself: it downloads a new version quietly and waits for you to press

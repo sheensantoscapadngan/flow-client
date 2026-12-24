@@ -8,7 +8,8 @@ import { failedSays, failedSwitch } from '@shared/failed'
 import { DemoModels } from '../../src/main/fixtures-models'
 import { checkLine, chosenBy, modelGroups, modelName, modelOptions, modelRow, offerNote, OFF, patchFor, preChecked, refusedModelStop, secondLook, setOnTheirOwn, toolLine, toolPart, toolRows, toolRuns, wholeModels, withChoices, withEffort, withoutTool, withTools, type ModelChoice, type ModelsView, type ToolId } from '@shared/models'
 
-// The engine's own answer (lib/flowmodels.py view()) for a Mac with Claude Code and Codex set up, Gemini not installed.
+// The engine's own answer (lib/flowmodels.py view()) for a Mac with Claude Code and Codex set up, and neither of Google's
+// tools installed.
 const engine = (): ModelsView => JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'models.json'), 'utf8'))
 const role = (v: ModelsView, id: string) => v.roles.find((r) => r.id === id)!
 const row = (v: ModelsView, id: string) => modelRow(role(v, id), v)
@@ -16,6 +17,8 @@ const row = (v: ModelsView, id: string) => modelRow(role(v, id), v)
 const pick = (v: ModelsView, id: string, key: string) => chosenBy(key, role(v, id), v)
 /** Sets one as the engine answers: what runs is what is set, and the steps of a group follow it. */
 const set = (v: ModelsView, id: string, spec: ModelChoice) => withChoices(v, { [id]: spec })
+const tools = (v: ModelsView, id: ToolId, state: { installed?: boolean; signed_in?: boolean }): ModelsView =>
+  ({ ...v, tools: v.tools.map((t) => (t.id === id ? { ...t, ...state } : t)) })
 const keys = (v: ModelsView, id: string, query = '') => modelOptions(row(v, id), v, query).flatMap((s) => s.options.map((o) => o.key))
 /** What a row's list ticks. */
 const ticked = (v: ModelsView, id: string) => modelOptions(row(v, id), v).flatMap((s) => s.options.filter((o) => o.current).map((o) => o.key))
@@ -66,7 +69,7 @@ describe('the Models section (design.md section 33)', () => {
   })
   it("the list: each tool's own models by name, what runs ticked, and what isn't set up", () => {
     const v = engine()
-    const [claude, codex, gemini] = modelOptions(row(v, 'default'), v)
+    const [claude, codex, antigravity, ...others] = modelOptions(row(v, 'default'), v)
     expect(ticked(v, 'default')).toEqual(['claude'])
     expect(ticked(v, 'writeups')).toEqual(['claude:sonnet'])
     expect(claude.title).toBe('Claude Code')
@@ -75,7 +78,12 @@ describe('the Models section (design.md section 33)', () => {
       ['claude:haiku', 'Haiku', 'Follows the newest, now Haiku 5.5'], ['claude:fable', 'Fable', 'Follows the newest, now Fable 5.2'],
       ['claude:claude-opus-5', 'Opus 5', 'claude-opus-5'], ['claude:claude-sonnet-5', 'Sonnet 5', 'claude-sonnet-5']])
     expect(codex.options.map((o) => o.label)).toEqual(['Codex (default)', 'GPT-5.5', 'GPT-5.5 mini'])
-    expect(gemini).toEqual({ title: 'Gemini CLI', options: [], setUp: 'gemini' })
+    expect(antigravity).toEqual({ title: 'Antigravity', options: [], setUp: 'antigravity' })
+    // Gemini CLI is named only where it is installed or used.
+    expect(others).toEqual([])
+    const titles = (view: ModelsView) => modelOptions(row(view, 'default'), view).map((s) => s.title)
+    expect(titles(tools(v, 'gemini', { installed: true }))).toEqual(['Claude Code', 'Codex', 'Antigravity', 'Gemini CLI'])
+    expect(titles({ ...v, used: ['claude', 'gemini'] })).toContain('Gemini CLI')
     // What is set is marked, a typed one too.
     const own = set(v, 'default', { runner: 'claude', model: 'claude-opus-4-9' })
     expect(ticked(own, 'default')).toEqual(['claude:claude-opus-4-9'])
@@ -101,6 +109,7 @@ describe('the Models section (design.md section 33)', () => {
     expect(pick(v, 'default', 'claude:sonnet').choice).toEqual({ runner: 'claude', model: 'sonnet', effort: 'high' })
     // Another tool keeps it where it takes it, and only there.
     expect(pick(v, 'default', 'codex:gpt-5.5').choice).toEqual({ runner: 'codex', model: 'gpt-5.5', effort: 'high' })
+    expect(pick(v, 'default', 'antigravity:gemini-4-neon').choice).toEqual({ runner: 'antigravity', model: 'gemini-4-neon', effort: 'high' })
     expect(pick(v, 'default', 'gemini').choice).toEqual({ runner: 'gemini', model: null, effort: null })
     expect(withEffort(role(v, 'default'), '')).toEqual({ runner: 'claude', model: 'opus', effort: null })
     // Every step runs at it, testing at medium at the most.
@@ -126,14 +135,19 @@ describe('the Models section (design.md section 33)', () => {
     expect(row(set(engine(), 'small_checks', { effort: 'medium' }), 'writeups').auto).toBe('xhigh')
   })
   it("the demo follows the engine's own rule, whatever is set and whichever tools are used", () => {
-    const demo = (roles: Record<string, ModelChoice>, tools: ToolId[]) => new DemoModels(join(import.meta.dirname, '..', '..', 'fixtures')).set('local', { roles, tools }).roles
+    const demo = (roles: Record<string, ModelChoice>, tools: ToolId[]) => {
+      const d = new DemoModels(join(import.meta.dirname, '..', '..', 'fixtures'))
+      d.have('antigravity', { installed: true, signed_in: true })
+      return d.set('local', { roles, tools }).roles
+    }
     const cases: { roles: Record<string, ModelChoice>; tools: ToolId[] }[] = [
       {}, { default: { runner: 'claude', model: 'opus', effort: 'high' } }, { default: { effort: 'high' } }, { default: { runner: 'codex', effort: 'high' } },
       { default: { runner: 'codex', model: 'gpt-5.5' }, build: { runner: 'claude' } }, { code_review: { effort: 'low' } }, { code_review: { runner: 'claude', model: 'fable', effort: 'max' } },
       { code_review: { runner: 'claude' }, plan_review: { runner: 'claude', model: 'fable' }, second_look: { runner: 'claude', model: 'opus', effort: 'high' } },
       { writeups: { effort: 'low' }, drafts: { effort: 'high' } }, { writeups: { runner: 'codex', effort: 'xhigh' }, small_checks: { runner: 'claude', model: 'haiku' } },
-      { testing: { effort: 'max' }, default: { effort: 'low' } }, { default: { effort: 'max' }, second_look: OFF }, { second_look: { effort: 'high' } }
-    ].flatMap((roles) => ([['claude', 'codex'], ['claude'], ['codex']] as ToolId[][]).map((tools) => ({ roles: roles as Record<string, ModelChoice>, tools })))
+      { testing: { effort: 'max' }, default: { effort: 'low' } }, { default: { effort: 'max' }, second_look: OFF }, { second_look: { effort: 'high' } },
+      { default: { runner: 'antigravity', model: 'gemini-4-neon', effort: 'high' } }, { code_review: { runner: 'antigravity' }, second_look: { runner: 'antigravity' } }
+    ].flatMap((roles) => ([['claude', 'codex'], ['claude'], ['codex'], ['antigravity'], ['claude', 'antigravity'], ['claude', 'codex', 'antigravity']] as ToolId[][]).map((tools) => ({ roles: roles as Record<string, ModelChoice>, tools })))
     const root = join(import.meta.dirname, '..', '..', '..')
     const engineSays = JSON.parse(execFileSync('python3', ['-c', [
       'import json, sys', 'sys.path.insert(0, "lib")', 'import flowrunners as fr', 'defaults = json.load(open("config.defaults.json"))',
@@ -161,6 +175,7 @@ describe('the Models section (design.md section 33)', () => {
       roles: { writeups: { runner: 'claude', model: 'claude-sonnet-5-5', effort: null } } })
     expect(patchFor(v, 'code_review', { runner: 'gemini' })).toEqual({
       roles: { code_review: { runner: 'gemini', model: null, effort: null } }, tools: ['claude', 'codex', 'gemini'] })
+    expect(patchFor(v, 'code_review', { runner: 'antigravity' })).toMatchObject({ tools: ['claude', 'codex', 'antigravity'] })
     expect(patchFor(v, 'build', null)).toEqual({ roles: { build: null } })
     expect(patchFor(v, 'second_look', OFF)).toEqual({ roles: { second_look: { runner: 'off' } } })
   })
@@ -182,8 +197,7 @@ describe('the Models section (design.md section 33)', () => {
       { id: 'claude', title: 'Claude Code', state: 'ready', used: true },
       { id: 'codex', title: 'Codex', state: 'ready', used: true }
     ])
-    v.tools[2] = { ...v.tools[2], installed: true, signed_in: false }
-    expect(toolLine(v)[2]).toEqual({ id: 'gemini', title: 'Gemini CLI', state: 'signed-out', used: false })
+    expect(toolLine(tools(v, 'antigravity', { installed: true }))[2]).toEqual({ id: 'antigravity', title: 'Antigravity', state: 'signed-out', used: false })
   })
   it('AI tools: every tool has a row, set up or not, saying what it does in the same words as the rows below it', () => {
     const v = engine()
@@ -191,19 +205,24 @@ describe('the Models section (design.md section 33)', () => {
     expect(lines(v)).toEqual([
       ['claude', true, 'ready', 'Does the work · Second look at bugs · Small jobs'],
       ['codex', true, 'ready', 'Checks the work'],
-      ['gemini', false, 'missing', 'Not set up. Uses your Gemini API key']
+      ['antigravity', false, 'missing', 'Not set up. Uses your Google account']
     ])
+    // Gemini CLI's is there where it is installed or used, so nobody new is sent to it and nobody loses it.
+    const has = (view: ModelsView) => toolRows(view).map((t) => t.id)
+    expect(has(tools(v, 'gemini', { installed: true }))).toEqual(['claude', 'codex', 'antigravity', 'gemini'])
+    expect(has({ ...v, used: ['claude', 'gemini'] })).toEqual(['claude', 'codex', 'antigravity', 'gemini'])
     // A group set to another tool still names the one step left on this one.
     const small = set(v, 'writeups', { runner: 'codex' })
     expect(toolRuns(small, 'codex')).toEqual(['Checks the work', 'Small jobs'])
     // Signed out with work on it: said, and what waits. Signed out with none: only said.
-    const out = (id: ToolId): ModelsView => ({ ...v, tools: v.tools.map((t) => (t.id === id ? { ...t, installed: true, signed_in: false } : t)) })
+    const out = (id: ToolId) => tools(v, id, { installed: true, signed_in: false })
     expect(toolRows(out('codex'))[1]).toMatchObject({ state: 'signed-out', needs: true, line: 'Not signed in. Waiting on it: Checks the work' })
-    expect(toolRows(out('gemini'))[2]).toMatchObject({ state: 'signed-out', needs: false, line: 'Not signed in. Uses your Gemini API key' })
+    expect(toolRows(out('antigravity'))[2]).toMatchObject({ state: 'signed-out', needs: false, line: 'Not signed in. Uses your Google account' })
+    expect(toolRows(out('gemini'))[3]).toMatchObject({ state: 'signed-out', needs: false, line: 'Not signed in. Uses your Gemini API key' })
     // Used with nothing on it yet, and set up but not used.
     const ready: ModelsView = { ...v, tools: v.tools.map((t) => ({ ...t, installed: true, signed_in: true })) }
     expect(toolRows(ready)[2]!.line).toBe('Set up, not used')
-    expect(toolRows(withTools(ready, ['claude', 'codex', 'gemini']))[2]!.line).toBe('Nothing runs on it yet: pick it below, under Models')
+    expect(toolRows(withTools(ready, ['claude', 'codex', 'antigravity']))[2]!.line).toBe('Nothing runs on it yet: pick it below, under Models')
   })
   it('AI tools: one stopped gives back what was set to it, efforts kept, and the last one stays', () => {
     let v = set(engine(), 'code_review', { runner: 'codex', model: 'gpt-5.5', effort: 'high' })
@@ -217,9 +236,22 @@ describe('the Models section (design.md section 33)', () => {
     expect(wholeModels(set(v, 'writeups', { runner: 'gemini' }), 33).tools).toEqual(['claude', 'codex', 'gemini'])
     expect(wholeModels({ ...v, used_set: false }, 33)).not.toHaveProperty('tools')
   })
+  it('another machine whose Flow is older than Antigravity is given everything but it, efforts kept; a newer one all of it', () => {
+    let v: ModelsView = { ...tools(engine(), 'antigravity', { installed: true, signed_in: true }), used_set: true, used: ['claude', 'antigravity'] }
+    v = set(v, 'default', { runner: 'claude', model: 'opus' })
+    v = set(v, 'code_review', { runner: 'antigravity', model: 'gemini-4-neon', effort: 'high' })
+    v = set(v, 'writeups', { runner: 'antigravity' })
+    expect(wholeModels(v, 34)).toMatchObject({ roles: { code_review: { runner: 'antigravity', model: 'gemini-4-neon', effort: 'high' } }, tools: ['claude', 'antigravity'] })
+    const older = wholeModels(v, 33)
+    expect(older).toMatchObject({ roles: { default: { runner: 'claude', model: 'opus' }, code_review: { effort: 'high' }, writeups: null }, tools: ['claude'] })
+    // Before the groups too; and with nothing it knows left to use, its own choice of tools stays.
+    for (const api of [32, 33]) expect(JSON.stringify(wholeModels(v, api))).not.toContain('antigravity')
+    expect(wholeModels({ ...v, used: ['antigravity'] }, 33)).not.toHaveProperty('tools')
+  })
   it("setup's first question comes checked with what is set up; with nothing set up, Flow's usual pair", () => {
     expect(preChecked({ codex: { installed: true, signed_in: true }, gemini: { installed: true, signed_in: false } })).toEqual(['codex'])
     expect(preChecked({ claude: { installed: false, signed_in: false } })).toEqual(['claude', 'codex'])
+    expect(preChecked({ claude: { installed: true, signed_in: true }, antigravity: { installed: true, signed_in: true } })).toEqual(['claude', 'antigravity'])
     expect(preChecked(undefined)).toEqual(['claude', 'codex'])
   })
   it('the second look: on another model, off, or waiting for a second tool', () => {
@@ -347,6 +379,7 @@ describe('the Models section (design.md section 33)', () => {
     expect(toolPart('codex', both)).toBe('Codex checks every plan and change, with your OpenAI account.')
     expect(toolPart('gemini', both)).toBe('Gemini CLI drafts your comments, with your Gemini API key.')
     expect(toolPart('codex', { claude: ['build'], codex: ['default', 'chat', 'walkthrough'] })).toBe('Codex answers your chats and writes up your changes, with your OpenAI account.')
+    expect(toolPart('antigravity', { antigravity: ['review_lanes'] })).toMatch(/, with your Google account\.$/)
     expect(toolPart('gemini', { gemini: [] })).toMatch(/^Nothing runs on Gemini CLI until you pick it in Settings, under Models\./)
   })
 })

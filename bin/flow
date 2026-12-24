@@ -353,6 +353,7 @@ def secret_paths():
             (str(home / ".netrc"), False), (str(home / ".docker" / "config.json"), False), (str(home / ".kube"), True),
             (str(home / "Library" / "Keychains"), True), (str(CONFIG_DIR / "config.json"), False),
             (str(CONFIG_DIR / "machine.json"), False), (str(CONFIG_DIR / "connections"), True),
+            (str(CONFIG_DIR / "antigravity-key"), False),
             (str(CONFIG_DIR / ".fix-backups"), True), (str(home_token_file()), False)] + (
         [(os.path.expanduser(gh), True)] if gh else [])
 
@@ -2103,7 +2104,8 @@ def review_allow(t, web=False, writes=()):
 
 def untrusted_code(t):
     """Whether this card holds a PR whose code Flow does not run (lib/flowtrust.py): Codex then loads no config.toml,
-    so the PR's own .codex/config.toml stays unloaded, and Gemini starts outside the PR's folder, so its .gemini does."""
+    so the PR's own .codex/config.toml stays unloaded, and Antigravity and Gemini start outside the PR's folder, so its
+    .agents and .gemini do."""
     return getattr(t, "kind", None) == "review" and not code_trust(t)["allowed"]
 
 
@@ -2148,7 +2150,8 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
     run = fr.Run(prompt, cwd, model=choice["model"], effort=choice["effort"], mode=mode, out_file=out_file,
                  session=session_id or (str(uuid.uuid4()) if claude and not resume else None),
                  resume=resume_id, fork=fork, web=web,
-                 read_only=not claude and any("Write" in x or "Edit" in x for x in extra),
+                 read_only=not claude and (any("Write" in x or "Edit" in x for x in extra)
+                                           or reads_only and r.locks_reviews),
                  mcp=None if claude else mcp_servers(browser),
                  writable=() if claude else agent_writable(t, cwd),
                  extra=list(extra) if claude else (), guard=guard_settings() if claude else None, scratch=t.logs,
@@ -35927,7 +35930,7 @@ Which AI runs each part of Flow's work on this machine (design.md section 33). T
 default, which does the work (build: planning and building; testing; chat; setup: setup and repairs); code_review,
 which checks it (plan_review; review_lanes: every review lane and the check of what they find; walkthrough_check;
 second_look: one more look at bugs, by another model than the one that checks); and writeups, the small jobs
-(walkthrough; drafts; small_checks). Each is {"runner": "claude"|"codex"|"gemini", "model": ..., "effort": ...}, or only
+(walkthrough; drafts; small_checks). Each is {"runner": "claude"|"codex"|"antigravity"|"gemini", "model": ..., "effort": ...}, or only
 {"effort": ...}, which leaves the model as it is. A step left unset follows its group, and one with only a model takes
 its group's effort. A group left unset is Flow's pick: the work on your main tool, the checks on another tool than the
 one that builds where there is one, the small jobs on a light model. A choice reaches its own group only.

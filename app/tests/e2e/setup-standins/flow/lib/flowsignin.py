@@ -1,14 +1,15 @@
-"""Gemini CLI's sign-in as the engine's lib/flowsignin.py gives it to the app: `gemini status`, `gemini key` (the key on
-stdin) and `gemini google [project]` (a company account: a page to open, then its code). A key with "wrong" in it is
-refused, and so are the code "personal", as Google refuses a personal account, and an account without its company's
-project; the code "mistyped" gets a new page, as Gemini CLI gives one."""
-import json, os, sys
+"""Antigravity's and Gemini CLI's sign-ins as the engine's lib/flowsignin.py gives them to the app: `<tool> status`,
+`<tool> key` (the key on stdin), `antigravity google` (the tool's own sign-in: a page to open, then its code) and
+`gemini google [project]` (a company account's). A key with "wrong" in it is refused, and so are, for Gemini CLI, the
+code "personal", as Google refuses a personal account, and an account without its company's project. The code "mistyped"
+gets a new page from Gemini CLI, and ends Antigravity's sign-in."""
+import json, os, subprocess, sys
 
 GEMINI_ALONE = {}  # what the engine's lib/flowrunners.py takes from here
 
 
-def main(what, project):
-    signed_in = os.path.join(os.environ["FLOW_SETUP_STATE"], "signin.gemini")
+def main(tool, what, project):
+    signed_in = os.path.join(os.environ["FLOW_SETUP_STATE"], "signin." + tool)
 
     def keep(text):
         with open(signed_in, "w") as f:
@@ -24,6 +25,11 @@ def main(what, project):
             return 1
         keep("key " + key)
         print(json.dumps({"ok": True, "error": None}))
+    elif what == "google" and tool == "antigravity":
+        if subprocess.run(["agy", "login", "--no-browser"], stderr=subprocess.STDOUT).returncode != 0:
+            print("Google didn't accept that code. Start the sign-in again, and paste the whole code it shows.")
+            return 1
+        print("Antigravity is signed in.")
     elif what == "google":
         code, page = "mistyped", 0
         while code == "mistyped":
@@ -45,4 +51,4 @@ def main(what, project):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None))
+    sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None))

@@ -1,5 +1,6 @@
-// Settings' AI tools and Models on the real engine: a Mac with Claude Code alone gets Codex and Gemini CLI from the app
-// (the real setup-machine.sh and lib/flowsignin.py, with a stand-in npm, stand-in tools and a stand-in Google), and what
+// Settings' AI tools and Models on the real engine: a Mac with Claude Code, and a Gemini CLI not signed in, gets Codex
+// and Antigravity from the app and signs in to both of Google's tools (the real setup-machine.sh and lib/flowsignin.py,
+// with a stand-in npm, Google's installer and Google itself stood in for, and stand-in tools), and what
 // the page then says runs where is what the engine starts: the model and the effort picked reach the tool's command.
 // Run it with `npm run test:live`; it never touches this Mac's own flow, tools or accounts.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -65,14 +66,36 @@ case "$1 $2" in
 esac
 exec /usr/bin/python3 ${join(checkout, 'tests', 'fake_agent.py')} codex "$@"
 `)
-  script(join(S, 'later', 'gemini'), fake('gemini'))
+  // Gemini CLI is here from before, which is where the app offers it.
+  script(home('.local/bin/gemini'), fake('gemini'))
+  // Antigravity signs in with the code its page shows, once a run; everything else is the stand-in agent.
+  script(join(S, 'later', 'agy'), `#!/bin/sh
+case "$1 $2" in
+  "login --status") [ -f "${S}/signed-in.agy" ]; exit $? ;;
+  "login --no-browser") echo "https://accounts.google.com/o/oauth2/auth?client_id=stand-in"
+    printf 'Paste the authorization code (or full callback URL) and press Enter: '; read -r code
+    [ "$code" = 4/an-invented-code ] || { echo 'Error: oauth2: "invalid_grant"'; exit 1; }
+    touch "${S}/signed-in.agy"; exit 0 ;;
+esac
+exec /usr/bin/python3 ${join(checkout, 'tests', 'fake_agent.py')} agy "$@"
+`)
+  // Google's installer, which adds its own lines to the shell profiles of the home folder it runs in.
+  script(join(S, 'bin', 'curl'), `#!/bin/sh
+echo "$*" >> "${S}/curl.log"
+case "$*" in "-fsSL -o "*" https://antigravity.google/cli/install.sh") ;; *) exec /usr/bin/curl "$@" ;; esac
+cat > "$3" <<'INSTALL'
+[ "$1" = --dir ] || exit 1
+cp "${S}/later/agy" "$2/agy"
+echo "# Added by Antigravity CLI installer" >> "$HOME/.zshrc"
+INSTALL
+`)
+  writeFileSync(home('.zshrc'), '# mine\n')
   // npm keeps its tools in a folder only an administrator can write: Flow has them put in ~/.local instead.
   script(join(S, 'bin', 'npm'), `#!/bin/sh
 echo "$*" >> "${S}/npm.log"
 [ "$1" = prefix ] && { echo /usr; exit 0; }
 case "$*" in
   *"--prefix ${home('.local')} @openai/codex") cp "${S}/later/codex" "${home('.local/bin/codex')}" ;;
-  *"--prefix ${home('.local')} @google/gemini-cli") cp "${S}/later/gemini" "${home('.local/bin/gemini')}" ;;
   *) echo "npm error EACCES: permission denied" >&2; exit 243 ;;
 esac
 `)
@@ -81,10 +104,10 @@ esac
     ...(process.env as Record<string, string>),
     HOME: home(), GIT_CONFIG_NOSYSTEM: '1', FLOW_NO_MERGE_HOOK: '1', FLOW_WORK_DIR: join(S, 'work'), FLOW_STACK_BIN: join(S, 'bin/flow-stack'),
     FAKE_COUNTER_DIR: join(S, 'count'), FLOW_GEMINI_API_URL: await startGoogle(),
-    // Only the stand-ins and the system's own tools: this Mac's Codex and Gemini are not there.
+    // Only the stand-ins and the system's own tools: this Mac's own AI tools are not there.
     PATH: `${join(S, 'bin')}:${home('.local/bin')}:/usr/bin:/bin:/usr/sbin:/sbin`
   }
-  for (const k of ['FLOW_CLAUDE_BIN', 'FLOW_CODEX_BIN', 'FLOW_GEMINI_BIN', 'FLOW_CONFIG_DIR', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_CLI_HOME']) delete env[k]
+  for (const k of ['FLOW_CLAUDE_BIN', 'FLOW_CODEX_BIN', 'FLOW_ANTIGRAVITY_BIN', 'FLOW_GEMINI_BIN', 'FLOW_CONFIG_DIR', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_CLI_HOME']) delete env[k]
   const git = (...a: string[]) => execFileSync('git', a, { cwd: join(S, 'repo'), env })
   git('init', '-q', '-b', 'main')
   writeFileSync(join(S, 'repo/calc.js'), 'a\nb\n')
@@ -118,7 +141,7 @@ test.afterAll(async () => {
   else console.log(`kept ${S}`)
 })
 
-test('Codex and Gemini CLI set up from Settings, then what is picked is what runs', async () => {
+test('Codex, Antigravity and Gemini CLI set up from Settings, then what is picked is what runs', async () => {
   test.setTimeout(240_000)
   // A new Mac is asked which AI tools it uses; the one it has comes ticked.
   const step = page.getByTestId('step-agents')
@@ -132,7 +155,8 @@ test('Codex and Gemini CLI set up from Settings, then what is picked is what run
   const line = (id: string) => tool(id).getByTestId('ai-tool-line')
   await expect(line('claude')).toHaveText('Does the work · Checks the work · Small jobs', { timeout: 60_000 })
   await expect(line('codex')).toHaveText('Not set up. Uses your OpenAI account')
-  await expect(line('gemini')).toHaveText('Not set up. Uses your Gemini API key')
+  await expect(line('antigravity')).toHaveText('Not set up. Uses your Google account')
+  await expect(line('gemini')).toHaveText('Not signed in. Uses your Gemini API key')
 
   // Codex: installed where npm may write, signed in, then used: the checks go to it by Flow's own rule.
   await tool('codex').getByTestId('ai-tool-set-up').click()
@@ -140,6 +164,44 @@ test('Codex and Gemini CLI set up from Settings, then what is picked is what run
   expect(read('npm.log')).toContain(`install -g --prefix ${home('.local')} @openai/codex`)
   await expect(line('codex')).toContainText('Checks the work')
   await expect(line('claude')).toHaveText('Does the work · Second look at bugs · Small jobs')
+
+  // Antigravity: Google's installer puts it in ~/.local/bin and leaves the person's shell profile alone; then its sign-in,
+  // where a code Google refuses says so, and a key it takes is kept for this person only, until an account takes over.
+  const agy = tool('antigravity')
+  const paste = async (code: string) => {
+    await agy.getByTestId('login-paste').fill(code, { timeout: 60_000 })
+    await agy.getByRole('button', { name: 'Send' }).click()
+  }
+  const kept = home('.config', 'flow', 'antigravity-key')
+  await agy.getByTestId('ai-tool-set-up').click()
+  await paste('another-code')
+  await expect(agy.getByTestId('ai-tool-error')).toContainText("Google didn't accept that code.", { timeout: 30_000 })
+  expect(existsSync(home('.local/bin/agy'))).toBe(true)
+  expect(read('home', '.zshrc')).toBe('# mine\n')
+  await agy.getByTestId('antigravity-use-key').click()
+  await agy.getByTestId('antigravity-key-field').fill('another-invented-key')
+  await agy.getByTestId('antigravity-key-save').click()
+  await expect(agy.getByTestId('ai-tool-error')).toContainText("Google didn't accept this key.", { timeout: 30_000 })
+  expect(existsSync(kept)).toBe(false)
+  await agy.getByTestId('antigravity-key-field').fill(KEY)
+  await agy.getByTestId('antigravity-key-save').click()
+  await expect(agy.getByTestId('ai-tool-ready')).toBeVisible({ timeout: 60_000 })
+  expect(readFileSync(kept, 'utf8').trim()).toBe(KEY)
+  expect(statSync(kept).mode & 0o077).toBe(0)
+  await expect(line('antigravity')).toHaveText('Nothing runs on it yet: pick it below, under Models')
+  // The key gone, the app opens on the one step left, where Google's account signs it in.
+  rmSync(kept)
+  await page.reload()
+  const again = page.getByTestId('step-antigravity')
+  await again.getByTestId('setup-go').click({ timeout: 60_000 })
+  await again.getByTestId('login-paste').fill('4/an-invented-code', { timeout: 60_000 })
+  await again.getByRole('button', { name: 'Send' }).click()
+  await page.getByTestId('setup-finish').click({ timeout: 60_000 })
+  await expect(page.getByRole('heading', { name: 'Build' })).toBeVisible()
+  await page.getByTestId('nav-settings').click()
+  await expect(agy.getByTestId('ai-tool-ready')).toBeVisible({ timeout: 60_000 })
+  expect(existsSync(kept)).toBe(false)
+  asked.length = 0
 
   // Gemini CLI: a key Google doesn't take is not kept; one it takes is, for this person only.
   await tool('gemini').getByTestId('ai-tool-set-up').click()
@@ -156,9 +218,9 @@ test('Codex and Gemini CLI set up from Settings, then what is picked is what run
   expect(read('home', '.gemini', '.env')).toContain(`GEMINI_API_KEY=${KEY}`)
   expect(statSync(home('.gemini', '.env')).mode & 0o077).toBe(0)
   await expect(line('gemini')).toHaveText('Nothing runs on it yet: pick it below, under Models')
-  expect(JSON.parse(read('home', '.config', 'flow', 'machine.json')).agent_tools).toEqual(['claude', 'codex', 'gemini'])
+  expect(JSON.parse(read('home', '.config', 'flow', 'machine.json')).agent_tools).toEqual(['claude', 'codex', 'antigravity', 'gemini'])
 
-  // Models: the work on Opus at high effort, the small jobs on Gemini CLI.
+  // Models: the work on Opus at high effort, the small jobs on Antigravity.
   const row = (id: string) => page.locator(`[data-testid=models-role][data-role=${id}]`)
   const pick = async (id: string, option: string) => {
     await row(id).getByTestId('models-pick').click()
@@ -167,11 +229,11 @@ test('Codex and Gemini CLI set up from Settings, then what is picked is what run
   await pick('default', 'claude:opus')
   await row('default').getByTestId('models-effort').selectOption('high')
   await row('code_review').getByTestId('models-effort').selectOption('medium')
-  await pick('writeups', 'gemini')
-  await expect(line('gemini')).toHaveText('Small jobs')
+  await pick('writeups', 'antigravity:gemini-4-neon')
+  await expect(line('antigravity')).toHaveText('Small jobs')
   await screenshot(page, join(shots, 'ai-tools.png'))
   await expect.poll(() => JSON.parse(read('home', '.config', 'flow', 'machine.json')).agents, { timeout: 20_000 })
-    .toMatchObject({ default: { runner: 'claude', model: 'opus', effort: 'high' }, code_review: { effort: 'medium' }, writeups: { runner: 'gemini' } })
+    .toMatchObject({ default: { runner: 'claude', model: 'opus', effort: 'high' }, code_review: { effort: 'medium' }, writeups: { runner: 'antigravity', model: 'gemini-4-neon' } })
 
   // A change planned and its plan reviewed: Claude Code gets Opus at high, Codex its own model at medium.
   await page.getByTestId('nav-build').click()
@@ -193,7 +255,7 @@ test('Codex and Gemini CLI set up from Settings, then what is picked is what run
   expect(review).toMatch(/^exec /)
   expect(review).toContain('model_reasoning_effort="medium"')
   expect(review).not.toMatch(/ (-m|--model) /)
-  // The small jobs on the way (is there a decision in that answer?) ran on Gemini CLI, and only those.
-  expect(read('count', 'gemini-agent-steps').trim().split('\n').every((l) => l === 'other')).toBe(true)
+  // The small jobs on the way (is there a decision in that answer?) ran on Antigravity, and only those.
+  expect(read('count', 'agy-agent-steps').trim().split('\n').every((l) => l === 'other')).toBe(true)
   expect(read('count', 'draft-record-args')).not.toContain('--model opus')
 })

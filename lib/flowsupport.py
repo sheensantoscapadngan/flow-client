@@ -83,7 +83,7 @@ TOOL_HOSTS = {"github.com", "api.github.com", "raw.githubusercontent.com", "obje
               "python.org", "pypi.org", "brew.sh", "docker.com", "hub.docker.com", "linear.app", "api.linear.app",
               "localhost", "127.0.0.1", "0.0.0.0", "generativelanguage.googleapis.com"}
 # Programs whose path may keep its last part when it is in a bin folder: which tool ran, not whose.
-TOOL_NAMES = {"python", "python3", "git", "node", "npm", "npx", "gh", "claude", "codex", "gemini", "docker", "ssh",
+TOOL_NAMES = {"python", "python3", "git", "node", "npm", "npx", "gh", "claude", "codex", "agy", "gemini", "docker", "ssh",
               "rsync", "sh", "bash", "zsh", "brew", "ffmpeg", "flow", "Flow", "flow-desktop", "xcode-select", "security",
               "osascript", "launchctl", "curl", "orb", "orbctl", "colima", "chrome", "Chrome"}
 # Values too common to stand for a card or a repository: replacing them would only garble Flow's own words.
@@ -553,7 +553,7 @@ def run_lines(label, d, cutoff, scrub):
                 row["code"] = e.get("code") if isinstance(e.get("code"), int) else None
                 if isinstance(e.get("error"), str) and e["error"]:
                     row["error"] = scrub(e["error"].strip().splitlines()[0][:LINE_MAX])
-                if e.get("signin_expired") in ("claude", "codex", "gemini"):
+                if e.get("signin_expired") in ("claude", "codex", "antigravity", "gemini"):
                     row["signin_expired"] = e["signin_expired"]
         elif kind == "background" and word(e.get("what")):
             # A command flow home started in the background (lib/flowapi.py start_command), by its process.
@@ -638,7 +638,7 @@ def phase_lines(state_dir, cutoff, names, scrub):
 
 APP_ENTRY = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) \[([\w-]{1,40})\] ?(.*)$")
 SETUP_LINE = re.compile(r"^(?:machine (\S+) )?([a-z]{2,20}) (done|failed)(?:: (.*))?$")
-SETUP_STEPS = {"clt", "flow", "agents", "tools", "link", "containers", "github", "codex", "claude", "gemini",
+SETUP_STEPS = {"clt", "flow", "agents", "tools", "link", "containers", "github", "codex", "claude", "antigravity", "gemini",
                "identity", "rest"}
 
 
@@ -693,7 +693,7 @@ def tool_versions(run=None):
     """The version of each tool Flow uses, as the number alone."""
     run = run or (lambda argv: subprocess.run(argv, capture_output=True, text=True, timeout=10))
     out = {}
-    for name in ("git", "node", "npm", "gh", "claude", "codex", "gemini", "docker", "ffmpeg"):
+    for name in ("git", "node", "npm", "gh", "claude", "codex", "agy", "gemini", "docker", "ffmpeg"):
         try:
             r = run([name, "-version" if name == "ffmpeg" else "--version"])
         except (OSError, subprocess.SubprocessError):

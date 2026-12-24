@@ -37,7 +37,7 @@ another. The short code is what a finding's ID starts with:
 - **Bugs, second look (`CDX`):** a second bug review on another model than the main reviewer's (the second look),
   with no checklist: whatever would break or surprise a user that the focused reviews would miss. A different model
   finds a different set. With one AI tool it runs on another of its models; where that tool
-  names no other (Codex, Gemini CLI), it is skipped, and the review says so.
+  names no other (Codex, Antigravity, Gemini CLI), it is skipped, and the review says so.
 - **Security (`SEC`):** authorization, tenant scoping, input validation, secrets, SSRF, and a field exposure ledger:
   which roles can read each new response field, and whether they should.
 - **Conventions (`CON`):** the documented rules, and precedent at two levels: the existing feature the change is most

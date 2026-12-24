@@ -3,7 +3,8 @@
 // never a new flow of their own.
 import { useEffect, useState } from 'react'
 import type { DoctorItem } from '../../../shared/types'
-import { bannerText, endingSignIns, TERMINAL_SIGN_IN, type SignInTool } from '../../../shared/signins'
+import type { ToolId } from '../../../shared/models'
+import { bannerText, endingSignIns, TERMINAL_SIGN_IN } from '../../../shared/signins'
 import { toolName } from '../../../shared/machines'
 import { flow } from '../api'
 import { Button } from '../ui/button'
@@ -54,7 +55,7 @@ export function SignInBanner({ thisMac, here, onMachines, onSignedIn }: {
  * the app does not set this Mac up itself (demo data, FLOW_APP_SETUP=0), it says where to sign in instead, as This
  * Mac's rows offer no sign-in there either.
  */
-export function SignInAgain({ tool, onDone }: { tool: SignInTool; onDone: () => void }) {
+export function SignInAgain({ tool, onDone }: { tool: ToolId; onDone: () => void }) {
   const [done, setDone] = useState(false)
   const [here, setHere] = useState<boolean | null>(null)
   useEffect(() => {

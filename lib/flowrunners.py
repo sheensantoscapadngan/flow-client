@@ -35,13 +35,13 @@ a light one. What was chosen is what runs: a choice with no model is the tool's 
 
 - The work: the primary tool, on its own default model. Testing runs at medium effort at most: it mostly drives the
   browser and records what it sees.
-- Checks: a tool set up here other than the one that builds (Codex, else Gemini CLI, else Claude Code), else that same
-  tool. On Claude, the model `claude_models` in the settings names for the step (the plan review's is Fable), else the
-  work's own when the work is on that tool.
+- Checks: a tool set up here other than the one that builds (Codex, else Antigravity, else Gemini CLI, else Claude
+  Code), else that same tool. On Claude, the model `claude_models` in the settings names for the step (the plan review's
+  is Fable), else the work's own when the work is on that tool.
 - Small jobs: the tool the work is on, on the model `claude_models` names for the step (Sonnet).
 - The second look ("Bugs, second look", and a lane of one's own set to run there, `second`): another model than the
-  one that checks. Another tool set up here (Claude Code, Codex, Gemini CLI), since one provider's models share their
-  blind spots; with one tool, another of its models (`second_models`: a tool without any has none to offer). Set to
+  one that checks. Another tool set up here (Claude Code, Codex, Antigravity, Gemini CLI), since one provider's models
+  share their blind spots; with one tool, another of its models (`second_models`: a tool without any has none to offer). Set to
   what already checks, it isn't another look, so Flow's pick runs; "off", or nothing else to run it: resolve says None,
   and the review skips that lane, saying why.
 
@@ -76,17 +76,19 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import flowsignin
 from flowsignin import GEMINI_ALONE
 
-TOOLS = ("claude", "codex", "gemini")
+TOOLS = ("claude", "codex", "antigravity", "gemini")
 
 # The groups, each followed by its steps, in the order the Models section shows them. `stages`: the label prefixes a step
 # covers (the longest prefix across every step wins, so "plan-review" is Plan review though "plan" is Planning and
@@ -131,8 +133,8 @@ ROLES = [
 ROLE_IDS = [r["id"] for r in ROLES]
 # The order a tool is preferred in as the primary one (and as the second look), and as the reviewer of what another
 # tool built.
-PRIMARY_ORDER = ["claude", "codex", "gemini"]
-SECOND_ORDER = ["codex", "gemini", "claude"]
+PRIMARY_ORDER = ["claude", "codex", "antigravity", "gemini"]
+SECOND_ORDER = ["codex", "antigravity", "gemini", "claude"]
 
 # What a tool can do for a step. terminal: an interactive session in a terminal that Flow names up front and resumes
 # later; chrome: Claude in Chrome (the extension); browser: an MCP browser (the Playwright MCP); guard: Flow's own
@@ -226,8 +228,8 @@ def roles_by_tool(settings, here=None):
 
 
 def reviewer_tool(tools, built_on):
-    """The tool that reviews what `built_on` built: another of `tools` when there is one (Codex, else Gemini CLI,
-    else Claude Code), else that one."""
+    """The tool that reviews what `built_on` built: another of `tools` when there is one (Codex, else Antigravity,
+    else Gemini CLI, else Claude Code), else that one."""
     return next((t for t in SECOND_ORDER if t in tools and t != built_on),
                 built_on if built_on in tools else primary_tool(tools))
 
@@ -379,6 +381,9 @@ def resolve(settings, label, second=False, fix_review=False, legacy_models=True,
         at = "default" if base.get("model") else at
         model = model or base.get("model") or settings.get("codex_model")
         flows = (fix_review and settings.get("codex_fix_effort")) or base.get("effort") or settings.get("codex_effort")
+    elif spec["runner"] == "antigravity":
+        at = "default" if base.get("model") else at
+        model, flows = model or base.get("model"), base.get("effort")
     elif spec["runner"] == "gemini":
         at = "default" if base.get("model") else at
         model = model or base.get("model") or settings.get("gemini_model")
@@ -413,8 +418,8 @@ class Run:
     guard: Claude's settings file with Flow's guard hook. scratch: a folder for files the adapter writes.
     allow: for a step that only reads someone else's code, the tools Claude may use, checked by Claude's permission
     rules (`--permission-mode dontAsk`) in place of skipping them; None skips them as before. add_dirs: folders
-    besides cwd that Claude's read-only commands may look in. untrusted: cwd holds someone else's code, so Codex
-    and Gemini load no configuration from it (Codex.untrusted_args, Gemini.job)."""
+    besides cwd that Claude's read-only commands may look in. untrusted: cwd holds someone else's code, so the other
+    tools load no configuration from it (Codex.untrusted_args, Antigravity.job, Gemini.job)."""
 
     def __init__(self, prompt, cwd, model=None, effort=None, mode="log", out_file=None, session=None, resume=None,
                  fork=False, read_only=False, web=False, mcp=None, chrome=False, images=(), writable=(), extra=(),
@@ -457,6 +462,9 @@ class Runner:
     fallback_models = []
     # The moving names of models worth a second look at another's work, best first (second_spec).
     second_models = ()
+    # Whether a step that only reads the change (a review) runs in the tool's read-only mode, not only on its instructions
+    # (bin/flow start_agent).
+    locks_reviews = False
 
     def bin(self):
         return os.environ.get(self.env, self.binary)
@@ -808,6 +816,351 @@ class Codex(Runner):
         return CODEX_REFUSAL in (text or "")
 
 
+GUARD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "guard.py")
+SKILLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills")
+# Antigravity's tools by the names Flow knows them by, older names too.
+AGY_TOOLS = {"run_command": "Bash", "read_file": "Read", "view_file": "Read", "write_file": "Write", "write_to_file": "Write",
+             "edit_file": "Edit", "replace_file_content": "Edit", "multi_replace_file_content": "Edit",
+             "grep_search": "Grep", "find_by_name": "Glob", "list_dir": "LS", "search_web": "WebSearch",
+             "read_url_content": "WebFetch", "update_steps": "TodoWrite", "invoke_subagent": "Agent",
+             "manage_task": "BashOutput", "command_status": "BashOutput"}
+AGY_EFFORT = re.compile(r"^(.+)-(none|low|medium|high|xhigh|max)$")
+# Antigravity cuts a message at 192,000 bytes: a longer one goes in a file it reads.
+AGY_MESSAGE_MAX = 180000
+
+
+class Antigravity(Runner):
+    """Google's Antigravity CLI (`agy -p`, here with its message on stdin as stream-json): it names its own conversations
+    (--conversation <id>), takes a model and an effort, and runs Flow's guard as a hook of its own (hooks/guard.py
+    --antigravity), on its helpers' calls too. It has no sandbox Flow relies on, and cannot fork a conversation (a fork
+    continues it).
+
+    A read-only run can change nothing, whatever the person's own settings allow: permission checks stay on, with a rule
+    for each command that only reads and none for anything else, edits refused by name, and the guard reading every call
+    besides (reading_rules, run_antigravity). Its "plan" mode is no such thing: it edits.
+
+    What a run needs that has no flag (the guard, MCP servers, a long message, the final message in a file) goes in a
+    folder of the run's own, which run_antigravity makes, adds and removes."""
+    name, title, env, binary = "antigravity", "Antigravity", "FLOW_ANTIGRAVITY_BIN", "agy"
+    caps = frozenset({"resume", "stream", "guard", "browser", "images", "web", "read_only"})
+    efforts = ["low", "medium", "high", "xhigh", "max"]
+    locks_reviews = True
+    # What `agy models` offered when this was written; it has no moving names.
+    fallback_models = [model_entry("gemini-4-neon", name="Gemini 4 Neon"), model_entry("gemini-4-carbon", name="Gemini 4 Carbon"),
+                       model_entry("gemini-4-hydrogen", name="Gemini 4 Hydrogen")]
+
+    def ask_models(self, timeout):
+        """`agy models`: a line per model and effort, "gemini-4-neon-high<tab>Gemini 4 Neon (High)", each model once here
+        since the effort is a choice of its own. Nothing when it isn't signed in."""
+        settings, env = antigravity_sign_in_with()
+        r = subprocess.run([self.bin()] + (["--settings", json.dumps(settings)] if settings else []) + ["models"],
+                           capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, **env), cwd=tempfile.gettempdir())
+        found = {}
+        for line in r.stdout.splitlines():
+            slug, tab, name = line.partition("\t")
+            if r.returncode == 0 and tab and re.match(r"^[\w.-]+$", slug):
+                m = AGY_EFFORT.match(slug)
+                found.setdefault(m.group(1) if m else slug, re.sub(r"\s*\([^()]*\)$", "", name.strip()) if m else name.strip())
+        return [model_entry(mid, name=name or None) for mid, name in found.items()] or None
+
+    def probe_command(self, model):
+        return self.start({"read_only": True, "apart": True}, self.model_args(model, None), "Reply with the word ok.")
+
+    def model_args(self, model, effort):
+        return (["--model", model] if model else []) + (["--effort", effort] if effort else [])
+
+    def job(self, run):
+        """What run_antigravity does for this run: `out`, the file its final message goes in; `servers`, its MCP servers;
+        `read_only`, with the folders it `reads`; `no_web`; and `apart`, for someone else's code: Antigravity runs the
+        hooks and MCP servers of every folder it works in, so it starts in the run's own folder and reads the code by
+        its path."""
+        job = {}
+        if run.mode == "result":
+            job["out"] = str(run.out_file)
+        if run.mcp:
+            job["servers"] = {name: dict({k: v for k, v in server.items() if k != "disabled_tools"},
+                                         **({"disabledTools": list(server["disabled_tools"])}
+                                            if server.get("disabled_tools") else {}))
+                              for name, server in run.mcp.items()}
+        if run.untrusted:
+            job["apart"] = True
+            if not run.web:
+                job["no_web"] = True
+        if run.read_only:
+            job["read_only"] = True
+            dirs = [run.cwd] + run.writable + run.add_dirs + [SKILLS] + [os.path.dirname(str(p)) for p in run.images]
+            job["reads"] = list(dict.fromkeys(str(d) for d in dirs if d))
+        return job
+
+    def command(self, run):
+        prompt, job = run.prompt, self.job(run)
+        if job.get("read_only"):
+            prompt = "This step only reads. Nothing can be changed, and these are the commands you have, one or several " \
+                     "with | && or ;, with no redirects and no variables: %s, and git %s.\n\n%s" % (
+                         ", ".join(guard_list("READ_COMMANDS")), ", ".join(guard_list("READ_GIT")), prompt)
+        if job.get("apart"):
+            prompt = "The code is in %s. You start in an empty folder: read it there by its full path, and use git -C with " \
+                     "that path.\n\n%s" % (run.cwd, prompt)
+            job["code"] = str(run.cwd)
+        if run.images:
+            prompt += "\n\nPictures that go with this message, to open with read_file first:\n%s" % \
+                "\n".join("- %s" % p for p in run.images)
+        args = self.model_args(run.model, run.effort) + (["--conversation", run.resume] if run.resume else [])
+        return self.start(job, args, prompt, events=run.mode in ("live", "turn"),
+                          watch="events" if run.mode in ("log", "result") else None)
+
+    def start(self, job, args, prompt, **kw):
+        argv = [self.bin(), "--no-server", "--input-format", "stream-json", "--output-format", "stream-json"] + args
+        return Command([sys.executable, os.path.abspath(__file__), "antigravity", json.dumps(job, sort_keys=True), "--"] + argv,
+                       stdin=prompt, **kw)
+
+    def events(self, line, state):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            return [{"type": "flow_output", "text": line.rstrip("\n")}] if line.strip() else []
+        if not isinstance(ev, dict):
+            return []
+        kind = ev.get("event")
+        body = ev.get(kind) if isinstance(ev.get(kind), dict) else {}
+        state.setdefault("start", time.time())
+        say = lambda block: {"type": "assistant", "message": {"role": "assistant", "content": [block]}}  # noqa: E731
+        if kind == "init":
+            state["session"] = ev.get("conversation_id")
+            return [{"type": "system", "subtype": "init", "session_id": state["session"],
+                     "model": body.get("model") or "antigravity"}]
+        if kind == "step_update":
+            if body.get("conversation_id") not in (None, state.get("session")):
+                return []  # a helper's own steps: its answer comes back as the call's result
+            n = body.get("step_index")
+            # DONE, or ERROR for one refused or failed.
+            done = body.get("state") not in ("ACTIVE", "PENDING", "RUNNING", "WAITING")
+            if body.get("step_type") == "agent_response":
+                texts = state.setdefault("texts", {})
+                texts[n] = texts.get(n, "") + (body.get("text_delta") or "")
+                text = texts.pop(n) if done else ""
+                if not text.strip():
+                    return []
+                state["last"] = text
+                return [say({"type": "text", "text": text})]
+            if body.get("step_type") != "tool":
+                return []
+            info, sid, out = body.get("tool_info") or {}, "step-%s" % n, []
+            if n not in state.setdefault("tools", set()):
+                state["tools"].add(n)
+                name, given = agy_call(info.get("name") or body.get("tool_name") or "tool", info.get("parameters"))
+                out.append(say({"type": "tool_use", "id": sid, "name": name, "input": given}))
+            if done:
+                err = info.get("error")
+                text = (err.get("message") if isinstance(err, dict) else str(err or "")) or info.get("output") or ""
+                ran = re.match(r"Command exited with code (-?\d+)\.\s*(?:Command output:\n|No output from the command\.)?", text)
+                out.append({"type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": sid, "is_error": bool(err) or bool(ran and ran.group(1) != "0"),
+                     "content": text[ran.end():] if ran else text}]}})
+            return out
+        if kind == "result":
+            ok = body.get("status") == "SUCCESS"
+            seconds = body.get("duration_seconds")
+            return [{"type": "result", "subtype": "success" if ok else "error", "is_error": not ok,
+                     "session_id": state.get("session") or body.get("conversation_id"),
+                     # Its `response` is everything it said on the way; Flow's is the last thing.
+                     "result": state.get("last") or body.get("response") or "" if ok else
+                     # Its first line says why; a list of every model may follow.
+                     (str(body.get("error") or "").strip().splitlines() or ["Antigravity stopped"])[0],
+                     "duration_ms": int((seconds if isinstance(seconds, (int, float)) else time.time() - state["start"]) * 1000)}]
+        return []
+
+    def session(self, text):
+        m = re.search(r'"event":\s*"init",\s*"conversation_id":\s*"([^"]+)"', text or "")
+        return m.group(1) if m else None
+
+    def refused(self, text):
+        return any(p.search(text or "") for p in GEMINI_REFUSALS)
+
+
+def agy_call(name, params):
+    """An Antigravity tool call as Flow shows one: (the name it knows the tool by, its input)."""
+    given = dict(params) if isinstance(params, dict) else {}
+    if name == "call_mcp_tool":
+        args = given.get("Arguments")
+        return "mcp__%s__%s" % (given.get("ServerName"), given.get("ToolName")), args if isinstance(args, dict) else {}
+    path = given.get("Path") or given.get("AbsolutePath") or given.get("TargetFile")
+    if path:
+        given.setdefault("file_path", path)
+    if given.get("CommandLine"):
+        given.setdefault("command", given["CommandLine"])
+    return AGY_TOOLS.get(name, name), given
+
+
+def guard_list(name):
+    """One of hooks/guard.py's lists of what a read-only step may run: written there once, so the rules Antigravity gets
+    and what the guard lets through are the same."""
+    import importlib.util
+    if not hasattr(guard_list, "guard"):
+        spec = importlib.util.spec_from_file_location("flow_guard", GUARD)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard_list.guard = guard  # only once it is whole: reviews start at the same time
+    return getattr(guard_list.guard, name)
+
+
+def antigravity_sign_in_with():
+    """(settings, environment) for a run on the API key Flow keeps; both empty on Antigravity's own sign-in."""
+    key = flowsignin.antigravity_key()
+    return ({"modelProvider": "gemini"}, {"GEMINI_API_KEY": key}) if key else ({}, {})
+
+
+def reading_rules(job):
+    """The settings that make a run read-only. They take the place of the person's own rules for this run, and Antigravity
+    refuses what no rule allows when there is nobody to ask."""
+    git = ["git", "git --no-pager"] + ["git -C %s%s" % (d, more) for d in job.get("reads") or [] for more in ("", " --no-pager")]
+    allow = ["command(%s)" % c for c in guard_list("READ_COMMANDS") + ("cd",)] + \
+        ["command(%s %s)" % (g, sub) for g in git for sub in guard_list("READ_GIT")] + \
+        ["read_file(%s)" % d for d in job.get("reads") or []] + ["mcp(%s/*)" % name for name in sorted(job.get("servers") or {})] + \
+        ([] if job.get("no_web") else ["read_url(*)"])
+    return {"toolPermission": "request-review", "permissions": {"allow": allow, "deny": ["write_file(*)", "execute_url(*)"]}}
+
+
+def hearing_stops(work):
+    """What `work()` returns, run beside this thread, which never waits longer than half a second at a time. Python hands
+    a signal on only between its own steps, so a Stop that lands just before a read starts to wait for the tool would
+    otherwise sit there until the tool says something more."""
+    got = []
+
+    def go():
+        try:
+            got.append((work(), None))
+        except BaseException as e:  # noqa: BLE001 - raised again below, where it would have been
+            got.append((None, e))
+
+    beside = threading.Thread(target=go, daemon=True)
+    beside.start()
+    while beside.is_alive():
+        beside.join(0.5)
+    value, error = got[0]
+    if error:
+        raise error
+    return value
+
+
+def run_antigravity(job, argv):
+    """Runs the Antigravity CLI as `job` (Antigravity.job) says, its events on stdout as they come, and exits as it does.
+    The message comes on stdin as it is. Flow's Stop reaches it: this process hands the signals on, and tidies up."""
+    message, (settings, more) = sys.stdin.read(), antigravity_sign_in_with()
+    env, proc, early = dict(os.environ, **more), None, []
+
+    def hand_on(sig, frame):
+        proc.send_signal(sig) if proc else early.append(sig)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, hand_on)
+    own = os.path.realpath(tempfile.mkdtemp(prefix="flow-antigravity-"))
+    try:
+        os.mkdir(os.path.join(own, ".agents"))
+        flags = (["--read-only"] + ["--server=" + n for n in sorted(job.get("servers") or {})] if job.get("read_only") else []) + \
+            (["--no-web"] if job.get("no_web") else [])
+        hook = " ".join(shlex.quote(x) for x in [sys.executable, GUARD, "--antigravity"] + flags)
+        write_json(os.path.join(own, ".agents", "hooks.json"),
+                   {"flow": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": hook, "timeout": 120}]}]}})
+        if job.get("servers"):
+            write_json(os.path.join(own, ".agents", "mcp_config.json"), {"mcpServers": job["servers"]})
+        if len(message.encode("utf-8", "replace")) > AGY_MESSAGE_MAX:
+            path = os.path.join(own, "message.md")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(message)
+            message = "Your instructions are in %s. Read all of that file first, to its last line, then follow it." % path
+        if job.get("read_only"):
+            settings = dict(settings, **reading_rules(dict(job, reads=(job.get("reads") or []) + [own])))
+        extra = (["--settings", json.dumps(settings)] if settings else []) + (["--add-dir", own] if not job.get("apart") else []) + \
+            ([] if job.get("read_only") else ["--dangerously-skip-permissions"])
+        stdin, code, lines = json.dumps({"event": "user", "message": {"content": message}}) + "\n", 1, []
+        while not early:
+            try:
+                proc = subprocess.Popen(argv + extra, cwd=own if job.get("apart") else None, env=env, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                                        encoding="utf-8", errors="replace")
+            except OSError as e:
+                sys.stderr.write("Antigravity couldn't start: %s\n" % e)
+                return 127
+            for sig in early:
+                proc.send_signal(sig)
+            said = []
+            words = threading.Thread(target=lambda out=proc.stderr, said=said: said.extend(iter(out.readline, "")), daemon=True)
+            words.start()
+
+            def follow():
+                """What it says, as it comes. Returns the same command with another effort when the model lacks this one."""
+                again = None
+                with contextlib.suppress(OSError):
+                    proc.stdin.write(stdin)
+                    proc.stdin.close()
+                for line in iter(proc.stdout.readline, ""):
+                    again = again or (None if lines else other_effort(line, argv))
+                    if again:
+                        continue
+                    if job.get("read_only") and '"permission_mode"' in line and not still_asks(line):
+                        # A newer Antigravity that reads these rules another way: nothing has run yet.
+                        proc.terminate()
+                        proc.wait()
+                        return False
+                    lines.append(line)
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                proc.wait()
+                return again
+
+            again = hearing_stops(follow)
+            if again is False:
+                sys.stderr.write("Antigravity didn't keep this step read-only, so Flow stopped it before it did anything.\n")
+                return 1
+            code = proc.returncode
+            words.join(5)
+            if not again:
+                # Its own words, without the list of every model that follows one it doesn't have.
+                sys.stderr.write(re.sub(r"\nAvailable models:\n(?: .*\n?)*", "\n", "".join(said)))
+                break
+            argv, proc = again, None
+        if early and not proc:
+            return 128 + early[0]
+        text = final_text("antigravity", lines) if job.get("out") and code == 0 else ""
+        if text.strip():
+            with open(job["out"], "w") as f:
+                f.write(text if text.endswith("\n") else text + "\n")
+        return code if code >= 0 else 128 - code
+    finally:
+        shutil.rmtree(own, ignore_errors=True)
+
+
+def write_json(path, value):
+    with open(path, "w") as f:
+        json.dump(value, f)
+
+
+def still_asks(line):
+    """Whether a run's first event says its permission checks are on. Anything else in the line is no answer."""
+    try:
+        ev = json.loads(line)
+        return ev.get("event") != "init" or ev["init"].get("permission_mode") == "request-review"
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return True
+
+
+def other_effort(line, argv):
+    """`argv` with the nearest effort its model has, when Antigravity stopped at once because the model lacks the one
+    asked for ('gemini-4-carbon has no "xhigh" effort (available: low, medium, high)'): the highest one below it, else
+    the lowest there is. None when that isn't what this first line says."""
+    if "--effort" not in argv or " effort (available: " not in line:
+        return None
+    m = re.search(r'has no \W*(\w+)\W* effort \(available: ([\w, ]+)\)', line)
+    order, at = Antigravity.efforts, argv.index("--effort") + 1
+    has = [e for e in re.split(r"[,\s]+", m.group(2)) if e in order] if m else []
+    if not has or argv[at] not in order or argv[at] in has:
+        return None
+    below = [e for e in has if order.index(e) < order.index(argv[at])]
+    return argv[:at] + [max(below, key=order.index) if below else min(has, key=order.index)] + argv[at + 1:]
+
+
 # Gemini's tools by the names Flow knows them by; the ones it renamed are here under both names.
 GEMINI_TOOLS = {"run_shell_command": "Bash", "read_file": "Read", "read_many_files": "Read", "write_file": "Write",
                 "replace": "Edit", "glob": "Glob", "search_file_content": "Grep", "grep_search": "Grep",
@@ -828,7 +1181,6 @@ GEMINI_WRITERS = ["run_shell_command", "write_file", "replace"]
 # commands, skills, agents or rules.
 GEMINI_SIGN_IN = ("oauth_creds.json", "google_accounts.json", "gemini-credentials.json", "installation_id", ".env",
                   "projects.json", "tmp", "history")
-SKILLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills")
 GEMINI_REFUSALS = (re.compile(r"(?:blocked|stopped)[^\n]{0,40}\bSAFETY\b"), re.compile(r"finishReason\W+SAFETY"),
                    re.compile(r"Response was blocked"))
 
@@ -969,7 +1321,7 @@ class Gemini(Runner):
         return any(p.search(text or "") for p in GEMINI_REFUSALS)
 
 
-RUNNERS = {r.name: r for r in (Claude(), Codex(), Gemini())}
+RUNNERS = {r.name: r for r in (Claude(), Codex(), Antigravity(), Gemini())}
 
 
 def runner(name):
@@ -1108,12 +1460,15 @@ def run_gemini(job, argv):
             return 127
         for sig in early:
             proc.send_signal(sig)
-        if job.get("out"):
-            for line in iter(proc.stdout.readline, ""):
+
+        def follow():
+            for line in iter(proc.stdout.readline, "") if job.get("out") else ():
                 lines.append(line)
                 sys.stdout.write(line)
                 sys.stdout.flush()
-        code = proc.wait()
+            return proc.wait()
+
+        code = hearing_stops(follow)
     text = final_text("gemini", lines)
     if text:
         with open(job["out"], "w") as f:
@@ -1193,4 +1548,6 @@ def apply_patch(agents, patch):
 if __name__ == "__main__":
     if len(sys.argv) > 4 and sys.argv[1] == "gemini" and sys.argv[3] == "--":
         sys.exit(run_gemini(json.loads(sys.argv[2]), sys.argv[4:]))
-    sys.exit("usage: flowrunners.py gemini <job> -- <argv>")
+    if len(sys.argv) > 4 and sys.argv[1] == "antigravity" and sys.argv[3] == "--":
+        sys.exit(run_antigravity(json.loads(sys.argv[2]), sys.argv[4:]))
+    sys.exit("usage: flowrunners.py gemini|antigravity <job> -- <argv>")

@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { homedir, hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { ipcMain, type WebContents } from 'electron'
-import { packageWords, setupState, stripAnsi, type RemoteFacts, type SetupLine, type SetupProbe, type SetupRunId, type SetupState, type SetupStepId, type SignInStep } from '../shared/setup'
+import { packageWords, setupState, stripAnsi, type GoogleTool, type RemoteFacts, type SetupLine, type SetupProbe, type SetupRunId, type SetupState, type SetupStepId, type SignInStep } from '../shared/setup'
 import type { DoctorItem, StreamLine } from '../shared/types'
 import { SetupRunner, toolsArgs, type ExecOpts, type SetupInput } from './setup'
 import { flowKeyPath, identityArgs, lastLine, shellQuote } from './ssh'
@@ -158,10 +158,11 @@ export class RemoteSetup extends SetupRunner {
       '-o', 'ConnectTimeout=15', ...identityArgs(), ...(tty ? ['-tt'] : []), this.host]
   }
 
-  /** Every step's command goes over SSH; a password held for this setup goes with each one that is not a terminal. */
+  /** Every step's command goes over SSH; a password held for this setup goes with each one that neither is a terminal nor
+   * takes something on its stdin itself. */
   protected override async exec(argv: string[], onText?: (t: string) => void, opts: ExecOpts = {}) {
     const env = { NONINTERACTIVE: '1', GH_PROMPT_DISABLED: '1', ...(opts.env as Record<string, string | undefined>) }
-    const sudo = Boolean(this.password) && !opts.pty && opts.input === undefined
+    const sudo = Boolean(this.password) && !opts.pty && !opts.asks && opts.input === undefined
     const command = remoteCommand(argv, env, { sudo })
     return this.ssh(command, onText, { key: opts.key, tty: opts.pty, input: sudo ? `${this.password}\n` : opts.input })
   }
@@ -174,8 +175,8 @@ export class RemoteSetup extends SetupRunner {
   }
 
   /** The Flow there runs it, with the Python that runs that Flow. */
-  protected override async geminiArgv(what: 'status' | 'key' | 'google'): Promise<string[]> {
-    return ['/usr/bin/python3', '~/flow/lib/flowsignin.py', 'gemini', what]
+  protected override async googleArgv(tool: GoogleTool, what: 'status' | 'key' | 'google'): Promise<string[]> {
+    return ['/usr/bin/python3', '~/flow/lib/flowsignin.py', tool, what]
   }
 
   private async ssh(command: string, onText?: (t: string) => void, o: { key?: string; tty?: boolean; input?: string } = {}) {
@@ -331,8 +332,9 @@ export class RemoteSetup extends SetupRunner {
         const res = await this.exec(['~/flow/bin/flow', ...args], log)
         return res.code === 0 ? { ok: true } : { ok: false, error: `Couldn't save your AI tools on ${this.host}; see Details.` }
       }
+      case 'antigravity':
       case 'gemini':
-        return this.signInGemini(input, emit, log)
+        return this.signInGoogle(step, input, emit, log)
       case 'tools':
         return this.installAll(todo, emit, log)
       case 'containers': {

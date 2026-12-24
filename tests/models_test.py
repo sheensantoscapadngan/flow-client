@@ -32,6 +32,9 @@ CODEX = [{"slug": "gpt-9-fast", "display_name": "GPT-9 Fast", "visibility": "lis
          {"slug": "gpt-9", "display_name": "GPT-9", "visibility": "list", "priority": 1},
          {"slug": "gpt-8", "display_name": "GPT-8", "visibility": "hide", "priority": 3, "upgrade": {"model": "gpt-9"}},
          {"slug": "gpt-9-lab", "display_name": "GPT-9 Lab", "visibility": "hide", "priority": 4}]
+# Antigravity lists a model once for each effort it takes.
+ANTIGRAVITY = [["gemini-9-neon-high", "Gemini 9 Neon (High)"], ["gemini-9-neon-low", "Gemini 9 Neon (Low)"],
+               ["gemini-9-carbon-medium", "Gemini 9 Carbon (Medium)"]]
 
 
 def check(cond, msg):
@@ -45,8 +48,9 @@ def stand_ins(**env):
     bin_dir = os.path.join(TMP, "bin")
     os.makedirs(bin_dir, exist_ok=True)
     for name in fr.TOOLS:
-        path = os.path.join(bin_dir, name)
-        open(path, "w").write('#!/bin/sh\nexec /usr/bin/python3 %s %s "$@"\n' % (os.path.join(HERE, "fake_agent.py"), name))
+        kind = {"antigravity": "agy"}.get(name, name)
+        path = os.path.join(bin_dir, kind)
+        open(path, "w").write('#!/bin/sh\nexec /usr/bin/python3 %s %s "$@"\n' % (os.path.join(HERE, "fake_agent.py"), kind))
         os.chmod(path, 0o755)
         os.environ["FLOW_%s_BIN" % name.upper()] = path
     os.environ["FAKE_COUNTER_DIR"] = TMP
@@ -86,13 +90,13 @@ def ask_test():
     stand_ins()
     check(fm.offer(sd, "claude")["source"] == "fallback" and ids(fm.offer(sd, "claude")) == ["opus", "sonnet", "haiku", "fable"],
           "never asked: Claude's moving names, from the fallback")
-    check(fm.stale(sd, "claude") and fm.refresh(sd) == {"claude": None, "codex": None, "gemini": None}
+    check(fm.stale(sd, "claude") and fm.refresh(sd) == dict.fromkeys(fr.TOOLS)
           and fm.offer(sd, "codex")["source"] == "fallback" and not fm.stale(sd, "claude"),
           "tools that can't say keep the fallback, and are not asked again on every look")
-    stand_ins(FAKE_MODELS={"claude": CLAUDE, "codex": CODEX})
+    stand_ins(FAKE_MODELS={"claude": CLAUDE, "codex": CODEX, "antigravity": ANTIGRAVITY})
     asked = fm.refresh(sd)
     claude, codex = fm.offer(sd, "claude"), fm.offer(sd, "codex")
-    check(asked == {"claude": 3, "codex": 4, "gemini": None} and claude["source"] == "tool"
+    check(asked == {"claude": 3, "codex": 4, "antigravity": 2, "gemini": None} and claude["source"] == "tool"
           and ids(claude) == ["opus", "sonnet", "claude-opus-7"]
           and claude["models"][0] == {"id": "opus", "name": "Opus 7.1", "resolves": "claude-opus-7-1", "moving": True,
                                       "next": None, "hidden": False},
@@ -100,6 +104,9 @@ def ask_test():
     check(ids(codex) == ["gpt-9", "gpt-9-fast"] and ids(codex, hidden=True)[2:] == ["gpt-8", "gpt-9-lab"]
           and codex["models"][2]["next"] == "gpt-9",
           "Codex's catalog in its own order, the models it hides kept hidden, a retiring one with what replaces it")
+    check([(m["id"], m["name"]) for m in fm.offer(sd, "antigravity")["models"]]
+          == [("gemini-9-neon", "Gemini 9 Neon"), ("gemini-9-carbon", "Gemini 9 Carbon")],
+          "Antigravity's list, each model once: its effort is picked on its own")
     check(fm.offer(sd, "gemini")["source"] == "fallback" and ids(fm.offer(sd, "gemini")) == ["auto", "pro", "flash", "flash-lite"],
           "Gemini CLI, which has no way to list, keeps its moving names")
     stand_ins()
@@ -168,6 +175,10 @@ def probe_test():
     check(fm.probe(state("probe-gemini"), "gemini", "pro")["outcome"] == "accepted"
           and fm.probe(sd, "gemini", "gemini-typo")["outcome"] == "unknown",
           "a tool that can't list is asked with a run, even for its moving names")
+    stand_ins(FAKE_MODELS={"antigravity": ANTIGRAVITY}, FAKE_MODEL_REJECT="gemini-typo")
+    fm.refresh(sd)
+    check(fm.probe(sd, "antigravity", "gemini-9-neon")["outcome"] == "accepted"
+          and fm.probe(sd, "antigravity", "gemini-typo")["outcome"] == "unknown", "Antigravity's model, and a name it doesn't know")
 
 
 def reported_test():

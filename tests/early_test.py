@@ -158,7 +158,8 @@ def over_test():
 
 # ------------------------------------------------------------------------------------------------ whole builds
 
-TOOLS = ("claude", "codex", "gemini")
+# Each AI tool and the program it runs as.
+TOOLS = {"claude": "claude", "codex": "codex", "antigravity": "agy", "gemini": "gemini"}
 PORT = iter(range(18700, 18990, 10))
 PORT_LOCK = threading.Lock()
 
@@ -428,16 +429,16 @@ def one_tool_test():
         bin_dir = os.path.join(root, "bin")
         os.makedirs(bin_dir)
         for f in os.listdir(rt.BIN):
-            if f not in TOOLS:
+            if f not in TOOLS.values():
                 os.symlink(os.path.join(rt.BIN, f), os.path.join(bin_dir, f))
-        mine = os.path.join(root, tool)
-        open(mine, "w").write('#!/bin/sh\nexec %s %s %s "$@"\n' % (sys.executable, os.path.join(HERE, "fake_agent.py"), tool))
+        mine = os.path.join(root, TOOLS[tool])
+        open(mine, "w").write('#!/bin/sh\nexec %s %s %s "$@"\n' % (sys.executable, os.path.join(HERE, "fake_agent.py"), TOOLS[tool]))
         os.chmod(mine, 0o755)
         machine = os.path.join(c.e.env["FLOW_CONFIG_DIR"], "machine.json")
         kept = json.load(open(machine)) if os.path.exists(machine) else {}
         json.dump(dict(kept, agent_tools=[tool]), open(machine, "w"))
         paths = [bin_dir] + [os.path.dirname(shutil.which(x)) for x in ("git", "python3")] + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-        c.e.env["PATH"] = ":".join(p for p in paths if p == bin_dir or not any(os.path.exists(os.path.join(p, x)) for x in TOOLS))
+        c.e.env["PATH"] = ":".join(p for p in paths if p == bin_dir or not any(os.path.exists(os.path.join(p, x)) for x in TOOLS.values()))
         for x in TOOLS:
             c.e.env["FLOW_%s_BIN" % x.upper()] = mine if x == tool else "/nonexistent/" + x
         try:
@@ -446,7 +447,7 @@ def one_tool_test():
                   "%s alone: they run on it (%s)" % (tool, c.early() or open(os.path.join(c.e.count, "run.log")).read()[-300:]))
             c.release().as_today("%s alone" % tool)
             log = [open(os.path.join(c.dir, "logs", f)).readline() for f in os.listdir(os.path.join(c.dir, "logs")) if f.startswith("test-early-2") and f.endswith(".log")]
-            check(len(log) == 1 and "/%s " % tool in log[0], "%s alone: and on nothing else (%s)" % (tool, [x[:120] for x in log]))
+            check(len(log) == 1 and "/%s " % TOOLS[tool] in log[0], "%s alone: and on nothing else (%s)" % (tool, [x[:120] for x in log]))
         finally:
             c.close()
     threads = [threading.Thread(target=one, args=(x,)) for x in TOOLS]

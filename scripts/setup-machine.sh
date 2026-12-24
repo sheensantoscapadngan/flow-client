@@ -16,17 +16,18 @@
 # `add` is what --dry-run would install, `done` what it installed. Steps on macOS: homebrew (installed only when
 # named; it asks for an administrator password), orbstack, git, python, node, gh, tmux, rsync, ffmpeg, ngrok,
 # claude, codex, playwright-ffmpeg, path. On Linux: packages, docker, gh, node, ngrok, docker-group, claude, codex,
-# playwright-ffmpeg, path, and docker-start (starts Docker; only when named). Everywhere, gemini installs the Gemini
-# CLI, only when named (for someone who chose it in the app's "Which AI tools do you use?"). `system` (only when named, everywhere)
+# playwright-ffmpeg, path, and docker-start (starts Docker; only when named). Everywhere, antigravity
+# installs Google's Antigravity CLI and gemini the Gemini CLI, each only when named (for someone who chose it in the app's
+# "Which AI tools do you use?"). `system` (only when named, everywhere)
 # says which system this is, or fails naming what is supported. Homebrew's installer runs with NONINTERACTIVE=1, and
 # sudo asks through SUDO_ASKPASS (sudo -A) when it is set. FLOW_OS_RELEASE names another os-release file (tests).
 # --user NAME (Linux, run as root): the desktop app runs a whole step as root with pkexec (or sudo), so one password
-# covers it, and sets up NAME: what is theirs (Claude Code in ~/.local/bin, Playwright's cache, the PATH lines, the
+# covers it, and sets up NAME: what is theirs (Claude Code and Antigravity in ~/.local/bin, Playwright's cache, the PATH lines, the
 # docker group) is still installed as them, in their home.
 set -eu
 
-MAC_STEPS="system homebrew orbstack git python node gh tmux rsync ffmpeg ngrok claude codex gemini playwright-ffmpeg path"
-LINUX_STEPS="system packages docker docker-start gh node ngrok docker-group claude codex gemini playwright-ffmpeg path"
+MAC_STEPS="system homebrew orbstack git python node gh tmux rsync ffmpeg ngrok claude codex antigravity gemini playwright-ffmpeg path"
+LINUX_STEPS="system packages docker docker-start gh node ngrok docker-group claude codex antigravity gemini playwright-ffmpeg path"
 OS_RELEASE="${FLOW_OS_RELEASE:-/etc/os-release}"
 SUPPORTED="Debian, Ubuntu, Fedora, RHEL (or Rocky, AlmaLinux, CentOS Stream) and Amazon Linux 2023, on x86_64 or arm64"
 
@@ -159,6 +160,15 @@ install_codex() {
 }
 
 # Only when named: Flow's own setup never adds a third AI tool nobody chose.
+# Google's installer, which checks what it downloads, into ~/.local/bin. Its last step adds lines to every shell profile
+# it finds, wherever it installs; Flow's own `path` step does that part, so the installer gets a home folder of its own.
+install_antigravity() {
+  named antigravity || return 0
+  if have agy; then ok antigravity "agy $(as_user agy --version 2>/dev/null | head -1)"; return; fi
+  add antigravity "Antigravity (Google's installer, into ~/.local/bin)"
+  run_sh_mine 'd="$(mktemp -d)" && mkdir -p "$HOME/.local/bin" && curl -fsSL -o "$d/install.sh" https://antigravity.google/cli/install.sh && HOME="$d" bash "$d/install.sh" --dir "$HOME/.local/bin"; rc=$?; rm -rf "$d"; exit $rc'
+}
+
 install_gemini() {
   named gemini || return 0
   if have gemini; then ok gemini "gemini $(as_user gemini --version 2>/dev/null | head -1)"; return; fi
@@ -254,6 +264,7 @@ setup_macos() {
   fi
   install_claude
   install_codex
+  install_antigravity
   install_gemini
   install_playwright_ffmpeg
   add_path_line "$HOME/.zprofile"
@@ -355,6 +366,7 @@ setup_debian() {
   docker_socket_access
   install_claude
   install_codex
+  install_antigravity
   install_gemini
   install_playwright_ffmpeg
   add_path_line "$USER_HOME/.bashrc"
@@ -484,6 +496,7 @@ setup_dnf() {
   fi
   install_claude
   install_codex
+  install_antigravity
   install_gemini
   install_playwright_ffmpeg
   add_path_line "$USER_HOME/.bashrc"

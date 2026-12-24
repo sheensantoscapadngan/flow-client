@@ -1,8 +1,9 @@
-// Claude's, Codex's and Gemini's sign-ins that end soon or have ended, on every machine (design.md section 13, "Sign-ins that
-// end"), from what the engine's doctor says on its signin.claude and signin.codex items (lib/flowsignin.py): the boards'
+// The AI tools' sign-ins that end soon or have ended, on every machine (design.md section 13, "Sign-ins that
+// end"), from what the engine's doctor says on its signin.<tool> items (lib/flowsignin.py): the boards'
 // one banner, the words on a machine's account rows, and the card's stop when a run was refused. No I/O: unit tested.
 import type { DoctorItem } from './types'
 import type { MachineEntry } from './machines'
+import { accountName, TOOL_IDS, type ToolId } from './models'
 import { THIS_MACHINE } from './platform'
 
 /** What doctor knows about how long a sign-in still holds (absent while it holds for longer than Claude warns about). */
@@ -18,10 +19,8 @@ export interface SignInEnd {
 }
 
 /** A sign-in the boards' banner names. `host` is null on This Mac. */
-export type SignInTool = 'claude' | 'codex' | 'gemini'
-
 export interface EndingSignIn {
-  tool: SignInTool
+  tool: ToolId
   machine: string
   host: string | null
   end: SignInEnd
@@ -30,12 +29,9 @@ export interface EndingSignIn {
 /** The banner shows once a sign-in ends within this many days (Claude's end can come up to 3 days early). */
 export const BANNER_DAYS = 3
 
-const TOOL = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' } as const
-const TOOLS: SignInTool[] = ['claude', 'codex', 'gemini']
-
 /** How to sign in again in Terminal, where the app doesn't set this computer up. */
-export const TERMINAL_SIGN_IN: Record<SignInTool, string> = {
-  claude: 'claude auth login', codex: 'codex login', gemini: 'gemini'
+export const TERMINAL_SIGN_IN: Record<ToolId, string> = {
+  claude: 'claude auth login', codex: 'codex login', antigravity: 'agy login', gemini: 'gemini'
 }
 const DAY = 86_400_000
 
@@ -71,13 +67,13 @@ export function endOf(d: Pick<DoctorItem, 'signin'> | undefined): SignInEnd | nu
 export function endingSignIns(thisMac: DoctorItem[] | undefined, machines: MachineEntry[] | undefined, now: number): EndingSignIn[] {
   const out: EndingSignIn[] = []
   const local = thisMac?.length ? thisMac : null
-  for (const tool of TOOLS) {
+  for (const tool of TOOL_IDS) {
     const end = local ? endOf(local.find((d) => d.id === `signin.${tool}`)) : endOf({ signin: machines?.find((m) => m.this)?.doctor?.signins?.[tool] })
     if (urgent(end, now)) out.push({ tool, machine: THIS_MACHINE, host: null, end: end! })
   }
   for (const m of machines ?? []) {
     if (m.this) continue
-    for (const tool of TOOLS) {
+    for (const tool of TOOL_IDS) {
       const end = endOf({ signin: m.doctor?.signins?.[tool] })
       if (urgent(end, now)) out.push({ tool, machine: m.name || m.host || m.id, host: m.id, end: end! })
     }
@@ -92,7 +88,7 @@ export function bannerText(list: EndingSignIn[]): string {
   if (!first) return ''
   const what = first.end.state === 'expired' ? 'has ended' : `ends by ${dayWords(first.end.ends!)}`
   const more = rest.length ? ` ${rest.length === 1 ? 'One more sign-in ends' : `${rest.length} more sign-ins end`} soon too.` : ''
-  return `${TOOL[first.tool]}'s sign-in on ${first.machine} ${what}.${more}`
+  return `${accountName(first.tool)}'s sign-in on ${first.machine} ${what}.${more}`
 }
 
 /** An account row's words on a machine's checks: "Signed in. Ends by Dec 17." or "Sign-in expired."; null when the
@@ -119,7 +115,7 @@ const NEVER = /\bnot (?:logged|signed) in\b/i
 /** The card's sentence when a run stopped because a sign-in ended, or was never made there (bin/flow stopped_view, why
  * signin_expired; `line` is what the tool said). */
 export function stopText(tool: string | null | undefined, where: string | null, line?: string | null): string {
-  const name = TOOL[tool as SignInTool]
+  const name = accountName(tool)
   if (line && NEVER.test(line)) return signedOutText(tool, where) + (where ? ' Sign in there from Machines, then carry on.' : ' Sign in, then Flow carries on.')
   const what = name ? `${name}'s sign-in` : 'A sign-in'
   return where ? `${what} on ${where} expired. Sign in again there from Machines, then carry on.`
@@ -133,7 +129,7 @@ export function stopText(tool: string | null | undefined, where: string | null, 
  */
 export function stopOnceText(tool: string | null | undefined, where: string | null, line: string | null | undefined,
   first: { title: string } | null | undefined, others: number | null | undefined): string {
-  const name = TOOL[tool as SignInTool]
+  const name = accountName(tool)
   if (first) return `Stopped on the same ${name ? `${name} ` : ''}sign-in as “${first.title}”. Sign in again there or from the banner, then carry on.`
   const more = others ? ` ${others === 1 ? '1 more change' : `${others} more changes`} stopped on it too.` : ''
   return `${stopText(tool, where, line)}${more}`
@@ -141,7 +137,7 @@ export function stopOnceText(tool: string | null | undefined, where: string | nu
 
 /** A turn or run refused because a tool isn't signed in on the card's machine: "Claude isn't signed in on mini." */
 export function signedOutText(tool: string | null | undefined, where: string | null): string {
-  return `${TOOL[tool as SignInTool] ?? 'The AI tool'} isn't signed in on ${where ?? THIS_MACHINE}.`
+  return `${accountName(tool) ?? 'The AI tool'} isn't signed in on ${where ?? THIS_MACHINE}.`
 }
 
 /** Whether a setup step's items are only sign-ins that ended (signed in before): the machine is still set up. */

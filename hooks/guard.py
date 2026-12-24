@@ -4,6 +4,11 @@
 Blocks the outward-facing or hard-to-reverse actions the workflow never needs an agent to take.
 It is a tripwire against a misread task or injected instructions, not a sandbox: shell parsing is
 best effort.
+
+Claude Code runs it as its PreToolUse hook. Antigravity runs it as one too, in that tool's own words (`--antigravity`;
+lib/flowrunners.py Antigravity attaches it): the same checks, plus `--read-only` for a step that may change nothing,
+where only the tools and commands named here run (with `--server=NAME` for each MCP server it may use), and `--no-web`
+for one on someone else's code that doesn't search.
 """
 import json
 import os
@@ -48,11 +53,66 @@ def under_roots(path, cwd):
     return under(path, cwd, allowed_roots())
 
 
+HEREDOC = re.compile(r"""<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))""")
+SHELL = re.compile(r"\b(?:ba|z|da|k)?sh\b|\b(?:eval|source|ssh)\b")
+
+
+def without_comments(command):
+    """The command without what a shell skips as a comment: from a `#` that starts a word, outside quotes, to the end of
+    that line and no further, so the lines after it are checked too. The text of a heredoc is left as words with no
+    quotes to pair, up to its first `#` (a heading, say), unless a shell reads it."""
+    out, i, quote, bodies, line = [], 0, None, [], 0
+    while i < len(command):
+        c = command[i]
+        if c == "\\" and quote != "'":
+            out.append(command[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;|&()"):
+            i = (command + "\n").index("\n", i)
+            continue
+        elif command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        elif c == "<" and HEREDOC.match(command, i):
+            m = HEREDOC.match(command, i)
+            bodies.append(re.escape(m.group(1) or m.group(2) or m.group(3)))
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        elif c == "\n":
+            read = bool(SHELL.search(command[line:i]))
+            for end in bodies:
+                m = re.compile(r"^\t*%s$" % end, re.M).search(command, i + 1)
+                if m:
+                    body = command[i:m.start()]
+                    out.append(without_comments(body) if read else re.split(r"(?:^|(?<=\s))#", body)[0].translate(
+                        {ord(q): " " for q in "'\"\\"}))
+                    i = m.end()
+            bodies, line = [], i + 1
+            out.append("\n")
+            i += 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def lexer(command):
+    """The command's words and operators, a line's end as a `;`."""
+    lex = shlex.shlex(without_comments(command).replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex.whitespace_split, lex.commenters = True, ""
+    return lex
+
+
 def tokenize(command):
-    lex = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
-    lex.whitespace_split = True
     segments, current, skip_next = [], [], False
-    for tok in lex:
+    for tok in lexer(command):
         if skip_next:
             skip_next = False
             continue
@@ -491,9 +551,7 @@ def check_secrets(command, cwd):
     home = os.path.expanduser("~")
     text = re.sub(r"\$\{HOME\}|\$HOME\b|(?<![\w.~/-])~(?=/)", lambda _: home, command)
     try:
-        lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        words = [w for w in lex if w not in SEPARATORS and w not in REDIRECTS]
+        words = [w for w in lexer(text) if w not in SEPARATORS and w not in REDIRECTS]
     except ValueError:
         words = []
     resolved = {os.path.realpath(os.path.join(cwd, w)) for w in words if w}
@@ -572,5 +630,158 @@ def main():
     return 0
 
 
+# ------------------------------------------------------------------------------------------- Antigravity's own hook
+
+# Its tools that change a file, under the names it has given them.
+AGY_WRITERS = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
+               "sed_file", "notebook_edit"}
+# Its tools that run code Flow's checks can't read.
+AGY_SCRIPTS = {"run_workflow", "notebook_execution"}
+AGY_READERS = {"read_file", "view_file", "list_dir", "find_by_name", "grep_search", "list_resources", "read_resource"}
+AGY_WEB = {"search_web", "read_url_content", "read_url"}
+# What a read-only step has besides them: its own lists, tasks and helpers (each helper's calls come through here too).
+AGY_PLAIN = {"update_steps", "manage_task", "command_status", "ask_question", "finish", "wait", "define_subagent",
+             "manage_subagents", "send_message", "call_mcp_tool"}
+# The commands a read-only step may run, each only able to read (lib/flowrunners.py allows the same ones in
+# Antigravity's own rules, so a command needs both).
+READ_COMMANDS = ("cat", "cut", "diff", "echo", "grep", "head", "jq", "ls", "nl", "pwd", "rg", "tail", "tr", "wc")
+READ_GIT = ("blame", "cat-file", "describe", "diff", "grep", "log", "ls-files", "ls-tree", "merge-base", "name-rev",
+            "rev-list", "rev-parse", "shortlog", "show", "status")
+READ_ONLY_SAYS = "this step only reads: it changes nothing, and runs only commands that read (git log, git diff, grep, ls, cat...)"
+WRITTEN_OUT = "in a step that only reads, a command says what it does as written: no redirects, $, { }, # or backquotes " \
+              "outside single quotes, and quotes around a pattern"
+
+
+def reads_only(command):
+    """Why a read-only step may not run `command`, or None: every part of it is one of READ_COMMANDS or git's READ_GIT,
+    with nothing in it that writes a file, starts something else, or that the shell would make into something else."""
+    parts = as_written(command)
+    if parts is None:
+        return WRITTEN_OUT
+    return None if parts and all(only_reads(p) for p in parts) else READ_ONLY_SAYS
+
+
+def as_written(command):
+    """The commands in a line of shell, each as its words, when those are the words the shell would run: None for a line
+    with anything it would replace (a variable but Flow's own folders, a substitution, braces, a file's name standing in
+    for a pattern where a flag could), a redirect, a group or a comment. For steps that only read: refusing a harmless
+    one costs a second try, and letting one through that reads as harmless and isn't would break the promise."""
+    parts, word, wild, quote, i = [[]], None, False, None, 0
+
+    def end():
+        """The word so far is whole. A pattern becomes files' names, and one named like a flag would be taken as one."""
+        if word is not None:
+            parts[-1].append(word)
+        return not (wild and parts[-1][0] in ("git", "rg"))
+
+    while i < len(command):
+        c, rest = command[i], command[i:]
+        if quote == "'":
+            quote, word = (None, word) if c == "'" else (quote, word + c)
+        elif c == "\\":
+            if len(rest) < 2:
+                return None
+            plain = quote == '"' and rest[1] not in '$`"\\\n'
+            word = (word or "") + ("\\" if plain else "") + rest[1] if rest[1] != "\n" else word
+            i += 1
+        elif c == "`":
+            return None
+        elif c == "$":
+            own = re.match(r"\$(?:FLOW_WORKTREE|FLOW_TASK_DIR)(?!\w)", rest)
+            if own:
+                word, i = (word or "") + "/flow", i + own.end() - 1
+            elif re.match(r"\$[\w{(\[@*#?!$-]", rest) or quote is None and re.match(r"\$['\"]", rest):
+                return None
+            else:
+                word = (word or "") + c
+        elif quote:
+            quote, word = (None, word) if c == quote else (quote, word + c)
+        elif c in "'\"":
+            quote, word = c, word or ""
+        elif c in " \t\n;|&":
+            if not end():
+                return None
+            word, wild = None, False
+            if c not in " \t":
+                parts.append([])
+        elif c in "<>()" or c == "#" and word is None or c == "{" and not re.match(r"\{[\w-]*\}", rest):
+            return None
+        else:
+            wild = wild or c in "*?[" and (word or "-").startswith("-")
+            word = (word or "") + c
+        i += 1
+    if quote or not end():
+        return None
+    return [p for p in parts if p]
+
+
+def only_reads(args):
+    cmd, rest = args[0], args[1:]
+    if cmd == "cd":
+        return True
+    if cmd == "rg":
+        # --pre runs a command on every file it searches.
+        return not any(re.match(r"--(?:pre|hostname-bin)(?:=|$)", a) for a in rest)
+    if cmd != "git":
+        return cmd in READ_COMMANDS
+    while rest[:1] in (["-C"], ["--no-pager"]):
+        rest = rest[2:] if rest[0] == "-C" else rest[1:]
+    if not rest or rest[0] not in READ_GIT:
+        return False
+    # git takes any beginning of a long flag that is clear: --output writes a file, the others start a program.
+    return not any(re.match(r"--(?:ou|op|ext|textc|filt)", a) or (rest[0] == "grep" and re.match(r"-[A-Za-z]*O", a))
+                   for a in rest[1:])
+
+
+def antigravity_blocks(event, read_only=False, no_web=False, servers=()):
+    """(why this tool call may not run, what it was about), or (None, ...). `servers`: the MCP servers Flow gave a
+    read-only step; the person's own could change anything."""
+    call = event.get("toolCall") or {}
+    name, args = call.get("name") or "", call.get("args") or {}
+    cwd = event.get("cwd") or os.getcwd()
+    path = args.get("Path") or args.get("AbsolutePath") or args.get("TargetFile") or ""
+    if name in AGY_SCRIPTS:
+        return "a workflow script runs outside Flow's checks; use the ordinary tools", name
+    if name in AGY_WRITERS:
+        if read_only:
+            return READ_ONLY_SAYS, path
+        # Its own folder for this conversation (its plans and notes) is its to write.
+        own = event.get("artifactDirectoryPath")
+        if not path or not under(path, cwd, allowed_roots() + ([os.path.realpath(own)] if own else [])):
+            return "file edits are limited to the task's worktrees and the task folder", path
+        return (GIVEN if in_given([path], cwd) else None), path
+    if name == "run_command":
+        command = args.get("CommandLine") or ""
+        return check_command(command, cwd) or (reads_only(command) if read_only else None), command
+    if name in ("manage_task", "send_command_input") and args.get("Input"):
+        return (READ_ONLY_SAYS if read_only else check_command(args["Input"], cwd)), args["Input"]
+    if name in AGY_WEB and no_web:
+        return "this step reads someone else's code, and has no web", name
+    if name in AGY_READERS:
+        return (check_secrets(shlex.quote(path), cwd) or (GIVEN if in_given([path], cwd) else None) if path else None), path
+    if name == "invoke_subagent" and args.get("Workspace") not in (None, "", "inherit"):
+        return "a helper works in the same folder: a copy of the repository is Flow's to make", name
+    if read_only and name == "call_mcp_tool" and args.get("ServerName") not in servers:
+        return READ_ONLY_SAYS, name
+    if read_only and name not in AGY_PLAIN | AGY_WEB | {"invoke_subagent"}:
+        return READ_ONLY_SAYS, name
+    return None, name
+
+
+def antigravity_main(flags):
+    """Its hook: a refusal is JSON on stdout. Antigravity lets a call through when its hook fails, so one this can't
+    read is refused here."""
+    try:
+        reason, detail = antigravity_blocks(json.load(sys.stdin), "--read-only" in flags, "--no-web" in flags,
+                                            [f[len("--server="):] for f in flags if f.startswith("--server=")])
+    except Exception as e:  # noqa: BLE001 - never a way through
+        reason, detail = "Flow couldn't read this call (%s)" % type(e).__name__, ""
+    if reason:
+        log_block(reason, detail)
+    print(json.dumps({"decision": "deny", "reason": "Blocked by flow guard: %s. Do the work another way, or record in "
+                      "your output that this step needs the user." % reason} if reason else {}))
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(antigravity_main(sys.argv[2:]) if sys.argv[1:2] == ["--antigravity"] else main())

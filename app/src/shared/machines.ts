@@ -1,5 +1,6 @@
 // Other machines (design.md section 13): the registry, adding one, placement and the queue, as the engine gives them
 // (docs/shapes-machines.md), and the plain words the app shows for them. No Node, no DOM: unit-tested.
+import { accountName, type ToolId } from './models'
 import { lineWords, type SignInEnd } from './signins'
 import { HERE, THIS_MACHINE, thisMachine } from './platform'
 import { homePath, TERMINAL } from './checks'
@@ -41,7 +42,7 @@ export interface MachineEntry {
   flow_problem?: 'missing' | 'failed' | null
   /** `signins`: Claude's and Codex's sign-ins there that end soon or have ended (lib/flowsignin.py). `warnings`: the
    * warnings its page shows too (flowcapacity.REMOTE_WARNINGS: Flow runs as root there); they never make it not ok. */
-  doctor: { ok: boolean; failing: string[]; signins?: Partial<Record<'claude' | 'codex' | 'gemini', SignInEnd>>; warnings?: string[] } | null
+  doctor: { ok: boolean; failing: string[]; signins?: Partial<Record<ToolId, SignInEnd>>; warnings?: string[] } | null
   capacity: Capacity | null
   /** Where its Flow stands against this Mac's, as flow home keeps it (flowmachines.update_plan; flowLine says it). Null
    * when there is nothing to say (this Mac, one not reached); missing from a Flow older than flow home's updates. */
@@ -392,7 +393,7 @@ export function signIn(m: MachineEntry, tool: string): SignIn {
   if (!failing) return { state: 'unknown', why: 'Flow hasn’t checked it' }
   if (failing.includes('doctor')) return { state: 'unknown', why: 'Flow’s check didn’t finish' }
   if (failing.includes(`tool.${tool}`)) return { state: 'missing' }
-  const end = m.doctor?.signins?.[tool as 'claude' | 'codex']
+  const end = m.doctor?.signins?.[tool as ToolId]
   if (failing.includes(`signin.${tool}`)) return end?.state === 'expired' ? { state: 'out', why: 'expired' } : { state: 'out' }
   const ends = end?.state === 'ends_soon' ? lineWords(end) : null
   return ends ? { state: 'ending', why: ends } : { state: 'in' }
@@ -588,8 +589,7 @@ export function addError(text: string): { line: string; details: string | null }
   return { line: /[.!?]$/.test(s) ? s : `${s}.`, details: null }
 }
 
-const TOOL: Record<string, string> = { gh: 'GitHub', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
-export const toolName = (t: string) => TOOL[t] ?? t
+export const toolName = (t: string) => (t === 'gh' ? 'GitHub' : accountName(t) ?? t)
 
 /** Where adding a machine stands, from the lines of POST /api/machines so far. */
 export function addProgress(lines: Record<string, unknown>[]): AddProgress {
