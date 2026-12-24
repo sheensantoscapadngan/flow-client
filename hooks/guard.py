@@ -232,7 +232,7 @@ CARD_OWN = {
     "scenarios.json", "scenarios.added.json", "changed-parts.json", "unblocked.json", "test-failures", "test-failures.json",
     "test-report.md", "test-report.html", "test-record.json", "test-reported.json", "test-reported.spec.json",
     "test-marks.json", "test-capture.jsonl", "test-browser-mcp.json", "test-shots", "test-videos", "test-replays",
-    "test-http", "test-casts", "before-plan.json", "before-status.json", "before-reporting.json", "before-reported.json",
+    "test-earlier", "test-http", "test-casts", "before-plan.json", "before-status.json", "before-reporting.json", "before-reported.json",
     "before-capture.jsonl", "before-replays", "early-status.json", "early-reported.json", "replays", "replay.json",
     "show-plan.json", "stack-setup.json", "given", "browser-use.json",
     "walkthrough.json", "walkthrough.html", "walk-outline", "doc-chapters", "marks", "writing.json", "captions.json",

@@ -19,6 +19,9 @@
 // behaviours it proves (not proven, with why), the Next panel's stop and the open list. A test pass that ran the test
 // since, or a later replay that played every step, clears it. FLOW_APP_DEMO_REPLAY_BROKE=<step>: the card starts with
 // one, as if a replay broke before the app opened.
+//
+// FLOW_APP_DEMO_REPLAY_EARLIER=1: that test last ran in a terminal, which took no video, pictures or steps; the run
+// before did, and they are still there, as that run's (lib/flowearlier.py). A replay of them marks nothing.
 
 import type { CardIntent, IntentAnswer, IntentBody, Waits } from '../shared/intent'
 import { CANT_REPLAY, type CantReplayCode, type ReplayStart } from '../shared/replay'
@@ -39,6 +42,8 @@ const CSV_REPLAY = {
 const REMOVING = removeStage() === 'built'
 const { card: CARD, test: TEST, name: NAME, steps: STEPS, missing: MISSING } = REMOVING ? REMOVE_REPLAY : CSV_REPLAY
 const REFUSED = REMOVING ? null : { id: 'T2', name: 'An export that fails says so, and can be tried again', reason: 'cant_replay.dialog' as CantReplayCode }
+/** When the run whose evidence is still there ended, in the demo where the last one took none. */
+const EARLIER = process.env.FLOW_APP_DEMO_REPLAY_EARLIER === '1' && !REMOVING ? '2026-12-10T14:20:00' : null
 /** A replay asked for while a test pass uses Flow's browser waits for it (lib/flowintent.py replay.start). */
 const WAITS: Waits = { res: 'browser', what: { code: 'running.test' } }
 /** Why this machine's Flow can't replay at all, when the demo says so ('not-offered'). */
@@ -154,6 +159,7 @@ export class DemoReplay {
     this.run!.end = { why, step, ended: local(Date.now()), ...more }
     if (why === 'taken_over') this.run!.yours = true
     // Broke: called out until the person acts; played every step: the call-out goes (lib/flowplay.py save_state).
+    if (EARLIER) return
     if (why === 'broke') this.callOut(step, Date.now())
     if (why === 'done') this.callout = null
   }
@@ -169,6 +175,7 @@ export class DemoReplay {
    * test since clears it.
    */
   over(name: string, s: TaskStatus): TaskStatus {
+    if (name === CARD && EARLIER) s = earlierRun(s, EARLIER)
     if (name === CARD && this.saved) s = { ...s, intents: [...(s.intents ?? []).filter((i) => i.id !== this.saved!.id), { ...this.saved }] }
     const c = this.callout
     if (name !== CARD || !c || !s.test) return s
@@ -215,7 +222,7 @@ export class DemoReplay {
     const last = r ? {
       recording: '2026-12-12T09:42:00', started: r.started, run: `demo-${this.n}`, state: r.end ? r.end.why : 'playing', step: this.step(), of: STEPS.length,
       ...(r.end ? { ended: r.end.ended, message: this.message(), ...(r.end.reason ? { reason: r.end.reason } : {}), ...(r.end.name ? { name: r.end.name } : {}) } : {}),
-      ...(page ? { tab: page } : {}), current: true
+      ...(page ? { tab: page } : {}), ...(EARLIER ? { earlier: EARLIER } : {}), current: true
     } : null
     return {
       offered: this.offered, ...off, every: true,
@@ -223,7 +230,7 @@ export class DemoReplay {
         : r?.yours ? { state: 'yours', scenario: TEST, name: NAME, tab: r.tab } : null,
       tests: {
         ...others,
-        [TEST]: { name: NAME, replayable: true, steps: STEPS, ...(last ? { last } : {}) },
+        [TEST]: { ...(EARLIER ? { ...cant(NAME, 'cant_replay.terminal_run'), earlier: { at: EARLIER, steps: STEPS } } : { name: NAME, replayable: true, steps: STEPS }), ...(last ? { last } : {}) },
         ...(REFUSED ? { [REFUSED.id]: cant(REFUSED.name, REFUSED.reason) } : {})
       }
     }
@@ -294,6 +301,25 @@ export class DemoReplay {
 // ------------------------------------------------------------------------------------------------ the record
 
 type Rec = Record<string, unknown>
+
+/** The card once the test ran again without a video or pictures: its evidence from the run before is on the test as an
+ * earlier run's (bin/flow test_view `earlier`), and nowhere its last result's proof is read from. */
+function earlierRun(s: TaskStatus, at: string): TaskStatus {
+  const was = s.test?.scenarios.find((x) => x.id === TEST)
+  if (!s.test || !was || was.earlier) return s
+  const earlier = [{ at, ...(was.video ? { video: was.video } : {}), ...(was.screenshots.length ? { screenshots: was.screenshots } : {}) }]
+  const scenarios = s.test.scenarios.map((x) => (x.id === TEST ? { ...x, video: null, screenshots: [], earlier } : x))
+  const record = (s as { record?: Rec }).record
+  const pg = record?.page as Rec | undefined
+  const observations = pg?.observations as Record<string, Rec> | undefined
+  const mine = (id: unknown) => observations?.[String(id)]?.scenario === TEST
+  const rows = (v: unknown) => (v as Rec[] | undefined)?.map((r) => ({ ...r, frames: ((r.frames ?? []) as Rec[]).filter((f) => !mine(f.obs)) }))
+  const page = pg && observations ? {
+    ...pg, working: rows(pg.working), broken: rows(pg.broken), ...(mine((pg.action as Rec | undefined)?.obs) || (pg.action as Rec | undefined)?.video ? { action: null } : {}),
+    observations: Object.fromEntries(Object.entries(observations).map(([id, o]) => [id, o.scenario === TEST ? { ...o, frames: [], video: null } : o]))
+  } : pg
+  return { ...s, test: { ...s.test, scenarios }, ...(record ? { record: { ...record, page } } : {}) } as TaskStatus
+}
 
 /** The test's evidence with the call-out on it, and the behaviours it proved no longer proven, with why in the
  * engine's words (lib/flowrecord.py evidence_state, why_not): what else holds first, then the replay. */

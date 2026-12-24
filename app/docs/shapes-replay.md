@@ -36,7 +36,10 @@ and the next pass removes it. Nothing in a file is code: every action is data a 
 - `lead_in`: the browser actions before the video, since the previous scenario's video ended (typically the sign-in
   and opening the page). When neither the lead-in nor the steps type a password, the pass's last sign-in before it
   (from its last page opened before the password to the click or key that sent the form) comes first, so a test
-  that relied on an earlier test's sign-in still starts signed in. A replay plays the lead-in quickly, not as steps.
+  that relied on an earlier test's sign-in still starts signed in; so it does for a test that did something else
+  (signed out) before signing in as part of its steps. Actions done on a page an earlier test left open start with
+  opening that page (0.6.6). A replay plays the lead-in quickly, not as steps, and gets to its sign-in form whoever the
+  browser is signed in as (design.md section 41).
 - `steps`: the actions between the video's start and its end, grouped under the step names the tester gave with
   Flow's `step_started` (in the report's spelling when it names the same step). An action before the first named
   step joins it; a named step with no actions is left out. A tester that named no steps gives one step named as the
@@ -58,11 +61,13 @@ A scenario Flow can't replay keeps no actions:
 
 `reason` is why, as a reason code of lib/flowreasons.json (its `words` and `terminal` say it; the app's words are
 `shared/replay.ts` `CANT_REPLAY`); `detail` is the code that could not be read (secrets hidden), for whoever reads the
-file, never shown in the app. The reasons: `cant_replay.script` (it runs a script in the page), `mouse` (it clicks or
+file, never shown in the app. The reasons: `cant_replay.script` (it runs a script that may change the page), `mouse` (it clicks or
 drags by screen position), `dialog` (it answers a dialog the page opened), `tabs` (it switches between browser tabs),
 `file` (it uploads a file from outside the test's folder), `password` (it types a password from outside the test's
 accounts), `secret` (it would keep a password Flow keeps private), `other` (it does something Flow can't repeat step
-by step), and `no_steps` (it only looked at a page, and Flow doesn't know which). A file from 0.4.2 to 0.5.7 says `why` in
+by step), and `no_steps` (it only looked at a page, and Flow doesn't know which). A run that recorded nothing of a browser
+test keeps such a file too (`flowreplay.write_none`): `unclear` (its steps couldn't be told from another test's),
+`terminal_run` (it ran in a terminal) or `final_check` (in the final checks), where no steps are recorded. A file from 0.4.2 to 0.5.7 says `why` in
 those words instead; `flowreplay.load` reads it as the code (`other` for words it doesn't know).
 
 ## Actions
@@ -78,6 +83,7 @@ those words instead; `flowreplay.load` reads it as the code (`other` for words i
 | `check`, `uncheck` | `target` | `.check()`, `.uncheck()` |
 | `select` | `target`, `values` (strings) | `.selectOption('…' \| ['…'])` |
 | `upload` | `files` (relative to the task folder); `target` | `fileChooser.setFiles([…])` (after the click that opened the chooser), `.setInputFiles(…)` |
+| `scroll` | one of `target` (brought into view), `y` with an optional `x` (pixels from the page's top), `to: "end"` | a page script that only scrolls: `el => el.scrollIntoView()`, `window.scrollTo(0, 400)`, `window.scrollTo(0, document.body.scrollHeight)` |
 | `wait` | `seconds` (at most 60), or `target` and `state` (visible, hidden, attached, detached) | `new Promise(f => setTimeout(f, N * 1000))`, `.waitFor({ state })` |
 
 `secret: "login"` stands for the stack's login file's password, read from the file when the replay runs; the file
@@ -90,10 +96,10 @@ A target is a locator chain, a list of links applied in order from the page:
 
 | `by` | Fields | From |
 |---|---|---|
-| `role` | `role`; `name`, `exact`, `checked`, `disabled`, `expanded`, `includeHidden`, `pressed`, `selected`, `level` | `getByRole('button', { name: 'Save', exact: true })` |
-| `text`, `label`, `placeholder` | `text`; `exact` | `getByText(…)`, `getByLabel(…)`, `getByPlaceholder(…)` |
+| `role` | `role`; `name`, `exact`, `checked`, `disabled`, `expanded`, `includeHidden`, `pressed`, `selected`, `level` | `getByRole('button', { name: 'Save', exact: true })`, `locator('role=button[name="Save"]')` |
+| `text`, `label`, `placeholder` | `text`; `exact` | `getByText(…)`, `getByLabel(…)`, `getByPlaceholder(…)`, `locator('text=Save')` |
 | `testid` | `id` | `getByTestId(…)` |
-| `css` | `selector` (CSS, with Playwright's pseudo-classes; never `text=`, `xpath=`, `internal:` or `>>`); `has_text`, `has_not_text` | `locator('…', { hasText })` |
+| `css` | `selector` (CSS, with Playwright's pseudo-classes; never `xpath=`, `internal:` or `>>`, and `role=` and `text=` become the links above); `has_text`, `has_not_text` | `locator('…', { hasText })` |
 | `frame` | | `contentFrame()`; `frameLocator('#x')` is `css` then `frame` |
 | `first`, `last` | | `first()`, `last()` |
 | `nth` | `index` | `nth(1)` |
@@ -226,7 +232,7 @@ an earlier one of the test started in the same second (`started` is to the secon
 replay whose `run` differs from the one before it was asked for. `tab` (once it ended) is
 the tab of Flow's browser it left its page in, which the person may still take over (`flowplay.last_ended`); never
 shown.
-`replays/setup-<ID>.json` is the setup agent's answer (`{"ready": true}` or `{"ready": false, "why": "..."}`), and
+`.pending/replay-setup-<ID>.json` is the setup agent's answer (`{"ready": true}` or `{"ready": false, "why": "..."}`), and
 `replays/.play-*.json` the player's plan while it starts (readable only by the user, removed once read).
 
 ### A replay that broke, called out (replays/broke-<ID>.json; 0.4.2 step 4)
@@ -255,6 +261,19 @@ The status carries what counts, never the file itself:
 - A behaviour it proves reads not proven (`status` `built`, as with evidence on older code), and its `why_not` says
   "The replay of the test “<name>” broke at step 4: no Save button on the page." (lib/flowrecord.py).
 
+### What an earlier run left (test-earlier/<ID>/; 0.6.6)
+
+```
+earlier.json   {"earlier": 1, "id": "T2", "video": {"file": "video-20261215090000.mp4", "poster": "video-20261215090000.jpg",
+                "at": "2026-12-15T09:00:00"}, "shots": {"files": ["shot-20261215090000-1.png"], "at": "2026-12-15T09:00:00"},
+                "steps": {"file": "steps-20261215090000.json", "at": "2026-12-15T09:00:00"}}
+```
+
+What the test's last run didn't make itself, from the last run that did (lib/flowearlier.py; design.md section 19). Each
+kind is there or not, and may be of another run: `at` is when that run ended. `steps` is a recording as above. A name
+that isn't a file of the folder is left out, and a file that doesn't hold this shape is an empty shelf. The status
+carries the video and pictures as `test.scenarios[].earlier`: `[{"at", "video"?, "screenshots"?}]`, newest first.
+
 ### Routes (lib/flowapi.py)
 
 | Route | Answers |
@@ -279,15 +298,19 @@ The view (`flowplay.view`, also `flow replay --status --json`):
                   "reason": {"code": "cant_replay.other", "fields": {}},
                   "why": "it does something Flow can't repeat step by step"},
            "T2": {"name": "Export the members", "replayable": false,
-                  "reason": {"code": "cant_replay.not_kept", "fields": {}},
-                  "why": "Flow didn't keep its steps when it last tested it"}}}
+                  "reason": {"code": "cant_replay.terminal_run", "fields": {}},
+                  "why": "its last run, in a terminal, recorded no steps",
+                  "earlier": {"at": "2026-12-15T09:00:00", "steps": ["open the members", "export them"]}}}}
 ```
 
 `tests` holds every test of the card (`every`; a Flow before 0.5.12 lists browser tests only and doesn't send it), each
 replayable or with why not, so the app is never left without an answer. With no recording (`flowplay.no_recording`):
 `cant_replay.not_kept` (a browser test, by its video or its last result, from a Flow before recordings, or last run by
-a pass that keeps none, whose result took the earlier recording with it), `no_commands` (it ran commands Flow didn't
+a pass that used no browser Flow reads), `no_commands` (it ran commands Flow didn't
 keep), `requests` (it only sends requests), `not_run` (no result yet).
+`earlier` is there on a test that can't be replayed when the steps of an earlier run can (`test-earlier/<ID>/`, below):
+when that run ended, and its steps. A replay of the test plays those, and its state says so (`earlier`, the same time); a
+step it can't do then leaves no call-out.
 `commands` is there for a test with commands to play: for each step its command as shown, or null for one in the page;
 `page` says whether any of it plays in Flow's browser. `left_out` is `{"part": "page" | "commands", "reason": {code,
 fields}}` where a part isn't played.

@@ -5057,15 +5057,21 @@ class Api:
         <ID>`), started detached: its steps arrive as `replay` events. A replay playing in the browser, on this card or
         another, is stopped first. Beside a test pass or a chat turn using the browser it waits for that, said once
         (bin/flow replay_play). Refused with why as a reason code (cant_replay.*, the one the view gives the test): 404
-        when it has no recording (Flow didn't keep its steps, or its commands need a terminal: replay_terminal), 409 when its recording
-        can't be replayed or this Flow has no browser of its own."""
+        when it has no recording (no steps were recorded, or its commands need a terminal: replay_terminal), 409 when its recording
+        can't be replayed or this Flow has no browser of its own. One whose last run left no steps plays an earlier run's,
+        when the card still has them (lib/flowearlier.py)."""
+        import flowearlier
         import flowplay
         import flowreplay
+        import flowscenarios
         d = self.task_dir(name)
         sid = (body or {}).get("scenario") if isinstance(body, dict) else None
         if not isinstance(sid, str) or not SCENARIO_ID.match(sid):
             raise ApiError(400, "scenario is one test's id, such as \"T2\"")
         rec = flowreplay.load(d / flowreplay.FOLDER / ("%s.json" % sid))
+        if rec is None or not rec["replayable"]:
+            # Its last run left no steps to play: an earlier run's, when the card still has them.
+            rec = flowearlier.steps(d, sid, flowscenarios.registry(d)) or rec
         if rec is None:
             code = flowplay.no_recording(d, sid)
             # Its commands play in a terminal the app opens (replay_terminal), which an app that asks here hasn't.

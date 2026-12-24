@@ -2596,6 +2596,11 @@ def fake_exec(out):
         elif part in ("surface", "flows", "rules", "underneath", "feel", "risk", "raise"):
             if part == "feel":
                 open(os.path.join(C, "doc-feel-prompt"), "w").write(prompt)
+                # What the card's commands hold while it is written (lib/flowres.py).
+                held, card = {}, re.search(r"(/\S+)/test-record\.json", prompt)
+                for f in glob.glob(os.path.join(card.group(1), ".res", "holders", "*.json")) if card else []:
+                    held.update(json.load(open(f)).get("holds") or {})
+                json.dump(held, open(os.path.join(C, "doc-feel-holds"), "w"))
             # Each section ends with the JSON block the skill gives it.
             block = UNDERNEATH if part == "underneath" and os.environ.get("FAKE_UNDERNEATH") else PART_DATA.get(part)
             if part == "raise" and os.environ.get("FAKE_DOC_ITEMS"):
@@ -2926,5 +2931,22 @@ def fake_replay_setup():
     print("Set up.")
 
 
+def told_to_write():
+    """Fails the run when the prompt tells the agent to write a file the guard keeps for Flow (hooks/guard.py): a real
+    agent is refused there, and a stand-in writes it all the same, so no test would see it."""
+    card = os.environ.get("FLOW_TASK_DIR")
+    if not card:
+        return
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+    import guard
+    for path in re.findall(r"(?m)^(?:- |When you are done, |When you finish, |Every turn, )*[Ww]rite (?:[^\n/]{0,80} )?"
+                           r"(/[^\s,;:()]+\.(?:md|json))", prompt):
+        why = guard.kept_by_flow(path, card)
+        if why:
+            sys.exit("fake agent: the prompt says to write %s, which the guard refuses (%s)" % (path, why))
+
+
+if kind in ("claude", "codex", "agy", "gemini"):
+    told_to_write()
 {"gh": fake_gh, "claude": fake_live if "--replay-user-messages" in args else fake_claude_stream if STREAM else fake_claude, "chrome": fake_chrome, "codex": fake_codex, "agy": fake_agy, "gemini": fake_gemini, "flow-stack": fake_flow_stack, "curl": fake_curl,
  "pbcopy": fake_pbcopy, "player": fake_player}[kind]()

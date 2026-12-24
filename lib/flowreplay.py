@@ -45,6 +45,12 @@ WHY_NO_STEPS = "cant_replay.no_steps"
 # The codes a recording can carry. A recording from 0.4.2 to 0.5.7 says its reason in these words instead: load reads
 # them as their code (any other words as WHY_OTHER).
 WHYS = (WHY_SCRIPT, WHY_MOUSE, WHY_DIALOG, WHY_TABS, WHY_FILE, WHY_PASSWORD, WHY_SECRET, WHY_OTHER, WHY_NO_STEPS)
+# Why a run of a browser test left no steps at all (write_none): Flow couldn't tell them from another test's, or it ran
+# where none are recorded, a session in a terminal or a finish's final check.
+WHY_UNCLEAR = "cant_replay.unclear"
+WHY_TERMINAL = "cant_replay.terminal_run"
+WHY_FINAL = "cant_replay.final_check"
+WHYS_NONE = (WHY_UNCLEAR, WHY_TERMINAL, WHY_FINAL)
 _WORDS_BEFORE = {"it runs a script in the page": WHY_SCRIPT, "it clicks or drags by screen position": WHY_MOUSE,
                  "it answers a dialog the page opened": WHY_DIALOG, "it switches between browser tabs": WHY_TABS,
                  "it uploads a file from outside the test's folder": WHY_FILE,
@@ -69,6 +75,7 @@ _ESCAPES = {"\\": "\\", "'": "'", '"': '"', "n": "\n", "r": "\r", "t": "\t", "b"
             "/": "/"}
 # After these a `/` starts a regular expression, not a division.
 _REGEX_AFTER = {None, "(", ",", ":", "[", "=", "!", "&&", "||", "??", "?", "{", "}", ";", "=>"}
+_REGEX_AFTER_WORD = {"return", "typeof", "in", "of", "case", "await", "else", "do", "void", "delete", "instanceof"}
 _REGEX_FLAGS = re.compile(r"^(?!.*(.).*\1)[dgimsuvy]*$")
 
 
@@ -123,7 +130,8 @@ def tokens(src):
                 0xD800 <= ord(x) <= 0xDFFF for x in text) else text
             out.append(("str", text))
             i = j + 1
-        elif c == "/" and (out[-1][1] if out and out[-1][0] == "p" else None if not out else "x") in _REGEX_AFTER:
+        elif c == "/" and (not out or out[-1][0] == "p" and out[-1][1] in _REGEX_AFTER
+                           or out[-1][0] == "id" and out[-1][1] in _REGEX_AFTER_WORD and out[-2:-1] != [("p", ".")]):
             j, cls = i + 1, False
             while True:
                 if j >= n or src[j] in "\r\n":
@@ -248,9 +256,69 @@ def _matcher(v):
     raise _Bad("not a string or regular expression")
 
 
+# `role=button[name="Save"]`: a role, then its attributes, each `[name]`, `[name=value]` with a value in quotes, a
+# regular expression, a number, true or false, and `s` after a quoted one (the default: as it is written).
+_ROLE_SELECTOR = re.compile(r"^role=([a-z]+)((?:\[[^\n]*\])?)$")
+_ROLE_ATTR = re.compile(r"""\[\s*([a-z-]+)\s*(?:=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|/(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.)*\])+/[a-z]*|\d+|true|false)\s*(?:s\s*)?)?\]""")
+_ROLE_FLAGS = {"checked": "checked", "disabled": "disabled", "expanded": "expanded", "include-hidden": "includeHidden",
+               "pressed": "pressed", "selected": "selected"}
+
+
+def _regex_text(text):
+    """`/source/flags` as a matcher, or None when it is no regular expression this can keep."""
+    m = re.match(r"^/(.+)/([a-z]*)$", text, re.S)
+    return {"regex": m.group(1), "flags": m.group(2)} if m and _REGEX_FLAGS.match(m.group(2)) else None
+
+
+def _engine(sel):
+    """A selector of Playwright's role or text engine as the link of a chain that finds the same element, or None for any
+    other selector. A tester names an element either way (`role=button[name="Save"]`, `text=Sign out`), and the browser
+    tool prints it as it was given: `role=` matches a quoted name whole and in its own case, as getByRole does with
+    `exact`; `text=` a part of the text in any case, as getByText does, and in quotes the whole text, as `:text-is()`
+    does. Raises _Bad for a form that has no such link (a name in any case, a state that is mixed)."""
+    if not isinstance(sel, str) or ">>" in sel:
+        return None
+    sel = sel.strip()
+    if sel.startswith("role="):
+        m = _ROLE_SELECTOR.match(sel)
+        if not m:
+            raise _Bad("role selector %r" % sel)
+        seg, at = {"by": "role", "role": m.group(1)}, 0
+        while at < len(m.group(2)):
+            a = _ROLE_ATTR.match(m.group(2), at)
+            if not a:
+                raise _Bad("role selector %r" % sel)
+            at, (key, value) = a.end(), a.groups()
+            if key == "name" and value and value[0] in "\"'":
+                seg.update(name=re.sub(r"\\(.)", r"\1", value[1:-1], flags=re.S), exact=True)
+            elif key == "name" and value and value[0] == "/" and _regex_text(value):
+                seg["name"] = _regex_text(value)
+            elif key == "level" and value and value.isdigit():
+                seg["level"] = int(value)
+            elif key in _ROLE_FLAGS and value in (None, "true", "false"):
+                seg[_ROLE_FLAGS[key]] = value != "false"
+            else:
+                raise _Bad("role selector %r" % sel)
+        return seg
+    if sel.startswith("text="):
+        text = " ".join(sel[len("text="):].split())
+        if text[:1] in ("'", '"'):
+            if len(text) < 3 or text[-1] != text[0] or "\\" in text or text[0] in text[1:-1]:
+                raise _Bad("text selector %r" % sel)
+            return {"by": "css", "selector": ':text-is("%s")' % text[1:-1].replace('"', '\\"')}
+        if text.startswith("/") and text.rfind("/") > 0:
+            if not _regex_text(text):
+                raise _Bad("text selector %r" % sel)
+            return {"by": "text", "text": _regex_text(text)}
+        if not text:
+            raise _Bad("text selector %r" % sel)
+        return {"by": "text", "text": text}
+    return None
+
+
 def _css(sel):
     """A CSS selector (with Playwright's own pseudo-classes such as :has-text), never another selector engine
-    (`text=`, `xpath=`, `internal:...`), an XPath, or a `>>` chain."""
+    (`xpath=`, `internal:...`; `role=` and `text=` are links of their own, _engine), an XPath, or a `>>` chain."""
     if not isinstance(sel, str) or not sel.strip() or ">>" in sel or re.match(r"^\s*(?:[\w:-]+=|/|\.\.|\()", sel):
         raise _Bad("not a CSS selector: %r" % sel)
     return sel
@@ -306,6 +374,11 @@ def _segment(name, args):
     if name == "locator":
         if not args or len(args) > 2:
             raise _Bad("locator arguments")
+        named = _engine(args[0])
+        if named:
+            if len(args) > 1:
+                raise _Bad("locator arguments")
+            return named
         seg = {"by": "css", "selector": _css(args[0])}
         opts = _options(args, 1, ("hasText", "hasNotText"))
         for k, key in (("hasText", "has_text"), ("hasNotText", "has_not_text")):
@@ -599,6 +672,229 @@ def _arrow_params(toks):
     return out
 
 
+# ------------------------------------------------------------------------------------------- scripts that only read
+
+# What a page script may name and still only read the page (reads_only). Anything else makes it one that may change it.
+_READ_WORDS = {"return", "const", "let", "var", "if", "else", "for", "of", "in", "while", "break", "continue", "typeof",
+               "instanceof", "new", "true", "false", "null", "undefined", "NaN", "Infinity", "async", "await", "try",
+               "catch", "finally", "function", "document", "window", "location", "performance", "Math", "Number",
+               "String", "Boolean", "Array", "Object", "JSON", "Date", "Set", "Map", "RegExp", "URL",
+               "URLSearchParams", "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURIComponent",
+               "decodeURIComponent", "getComputedStyle", "matchMedia", "getSelection", "innerWidth", "innerHeight",
+               "scrollX", "scrollY", "devicePixelRatio", "localStorage", "sessionStorage", "navigator", "Element",
+               "HTMLElement", "HTMLInputElement", "Node", "NodeFilter"}
+# The words a `(` may follow that call nothing.
+_NOT_CALLS = {"return", "if", "for", "while", "of", "in", "typeof", "instanceof", "await", "async", "catch", "function"}
+_READ_NEW = {"Date", "Set", "Map", "RegExp", "URL", "URLSearchParams", "Array"}
+# The functions and methods it may call: they read the page, or work on what was read. A name some object of the page
+# has for a change of its own is not here (`add`, `set`, `remove`, `assign`, `click`, `normalize`).
+_READ_CALLS = {
+    # the page
+    "querySelector", "querySelectorAll", "getElementById", "getElementsByClassName", "getElementsByTagName",
+    "getElementsByName", "closest", "matches", "contains", "getAttribute", "hasAttribute", "getAttributeNames",
+    "hasAttributes", "getBoundingClientRect", "getClientRects", "getComputedStyle", "getPropertyValue", "matchMedia",
+    "elementFromPoint", "elementsFromPoint", "compareDocumentPosition", "isSameNode", "isEqualNode", "hasChildNodes",
+    "getRootNode", "hasFocus", "checkVisibility", "getSelection", "getItem", "key", "item", "namedItem", "createRange",
+    "selectNodeContents", "selectNode", "createTreeWalker", "nextNode", "cloneNode",
+    # its timings
+    "now", "getEntriesByType", "getEntriesByName", "getEntries",
+    # what was read
+    "map", "filter", "reduce", "reduceRight", "forEach", "find", "findIndex", "findLast", "findLastIndex", "some",
+    "every", "includes", "indexOf", "lastIndexOf", "slice", "concat", "join", "flat", "flatMap", "at", "sort", "reverse",
+    "push", "pop", "shift", "unshift", "keys", "values", "entries", "fromEntries", "from", "isArray", "has", "get",
+    "getAll", "trim", "trimStart", "trimEnd", "split", "replace", "replaceAll", "match", "matchAll", "test", "exec",
+    "search", "startsWith", "endsWith", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase",
+    "substring", "substr", "charAt", "charCodeAt", "codePointAt", "fromCharCode", "fromCodePoint", "padStart", "padEnd",
+    "repeat", "localeCompare", "toString", "valueOf", "toFixed", "toPrecision", "toISOString", "toJSON", "getTime",
+    "getFullYear", "getMonth", "getDate", "getDay", "getHours", "getMinutes", "getSeconds", "getTimezoneOffset",
+    "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "stringify", "parse", "round", "floor", "ceil", "abs",
+    "max", "min", "trunc", "sign", "sqrt", "pow", "hypot", "isInteger", "isNaN", "isFinite", "parseInt", "parseFloat",
+    "Number", "String", "Boolean", "Array", "Object", "Date", "RegExp", "encodeURIComponent", "decodeURIComponent"}
+# Those that change the list they are called on: harmless on one the script made, which one the page keeps on `window`
+# is not.
+_READ_IN_PLACE = {"push", "pop", "shift", "unshift", "sort", "reverse"}
+# What it may read of `window` beside a mark of the tester's own (`window.__mark`): never one of its functions, which
+# would run when a list method is given it (`[1].forEach(window.stop)`).
+_READ_WINDOW = {"innerWidth", "innerHeight", "outerWidth", "outerHeight", "scrollX", "scrollY", "pageXOffset",
+                "pageYOffset", "devicePixelRatio", "document", "location", "performance", "localStorage",
+                "sessionStorage", "navigator", "screen", "getComputedStyle", "matchMedia", "getSelection"}
+_READ_LOCATION = {"href", "pathname", "search", "hash", "host", "hostname", "origin", "port", "protocol", "toString"}
+# Ways to a function by another name, or to another window.
+_NEVER_READ = {"constructor", "prototype", "__proto__", "defaultView", "contentWindow", "eval"}
+# Lists of the page with a `replace` that changes them, unlike a text's.
+_REPLACES_ITSELF = {"classList", "relList", "part", "sandbox", "sheet", "styleSheets", "adoptedStyleSheets"}
+
+
+def reads_only(source):
+    """Whether a browser_evaluate function only reads the page: its words, positions, styles, address, storage and
+    timings, and computing with them. It is the test pass checking what is there, no part of what the test does, so a
+    recording leaves it out and a replay never runs it. "reads", or "scrolls" for one that also scrolls (it may have
+    loaded what the test acts on next, _Stretch); None for anything else, or anything this can't tell: every function
+    it calls and every name it uses must be one known to change nothing, and it assigns only to its own variables, and
+    to a stopwatch it leaves on the page (`window.__mark = performance.now()`)."""
+    try:
+        toks = tokens(source or "")
+        pairs = _brackets(toks)
+        own = _own_names(toks, pairs)
+    except _Bad:
+        return None
+    if not any(t == ("p", "=>") or t == ("id", "function") for t in toks):
+        return None
+    ids = {v for k, v in toks if k == "id"}
+    calls, scrolls, marks = set(), False, False
+    none = (None, None)
+    for i, (kind, v) in enumerate(toks):
+        prev, nxt = toks[i - 1] if i else none, toks[i + 1] if i + 1 < len(toks) else none
+        if kind == "id":
+            called = nxt == ("p", "(") or nxt == ("p", "?.") and toks[i + 2:i + 3] == [("p", "(")]
+            member = prev in (("p", "."), ("p", "?."))
+            if v in _NEVER_READ:
+                return None
+            if not member and nxt == ("p", ":") and prev in (("p", "{"), ("p", ",")):
+                continue  # a key of an object it makes
+            if v == "location" and not (nxt in (("p", "."), ("p", "?.")) and toks[i + 2:i + 3]
+                                        and toks[i + 2][1] in _READ_LOCATION):
+                return None
+            if v in _SCROLLS and called:
+                scrolls = True
+                continue
+            if member:
+                if toks[i - 2:i - 1] == [("id", "window")] and v not in _READ_WINDOW:
+                    if not v.startswith("_"):
+                        return None
+                    marks = True
+                if called and v not in _READ_CALLS:
+                    return None
+            elif v not in own:
+                if v not in _READ_WORDS:
+                    return None
+                if v == "window" and nxt not in (("p", "."), ("p", "?.")):
+                    return None
+                if v == "new" and not (nxt[0] == "id" and nxt[1] in _READ_NEW and nxt[1] not in own):
+                    return None
+                if v == "for" and not (nxt == ("p", "(") and toks[i + 2:i + 3] and toks[i + 2][1] in ("const", "let", "var")):
+                    return None  # `for (el.value of ...)` assigns
+                if called and v not in _READ_CALLS and v not in _NOT_CALLS and prev != ("id", "new"):
+                    return None
+            if called:
+                calls.add(v)
+        elif kind == "p":
+            if v == "(" and prev in (("p", ")"), ("p", "]"), ("p", "}")) or v == "(" and prev[0] in ("str", "re", "num"):
+                return None  # it calls what an expression gives (`el['click']()`), which isn't known by its name
+            if v == "(" and prev == ("p", "?.") and (i < 2 or toks[i - 2][0] != "id"):
+                return None
+            if v == "=" and not _assigns_own(toks, i, own, pairs) and not _stopwatch(toks, i):
+                return None
+            if v in ("+", "-") and nxt == ("p", v) and not (
+                    prev[0] == "id" and prev[1] in own and (i < 2 or toks[i - 2] not in (("p", "."), ("p", "?.")))
+                    and (toks[i + 2:i + 3] or [("p", ")")])[0] in (("p", ")"), ("p", ";"), ("p", ","), ("p", "]"), ("p", "}"))):
+                return None  # `el.value++`, and what can't be told from it
+    if "replace" in calls and ids & _REPLACES_ITSELF:
+        return None
+    if calls & _READ_IN_PLACE and marks:
+        return None
+    return "scrolls" if scrolls else "reads"
+
+
+def _brackets(toks):
+    """{position: the position of the bracket it goes with}, both ways, for every bracket. Raises _Bad when one is left
+    open or closes nothing."""
+    pairs, open_ = {}, []
+    for i, (k, v) in enumerate(toks):
+        if k == "p" and v in ("(", "[", "{"):
+            open_.append(i)
+        elif k == "p" and v in (")", "]", "}"):
+            if not open_:
+                raise _Bad("a bracket that closes nothing")
+            pairs[i] = open_.pop()
+            pairs[pairs[i]] = i
+    if open_:
+        raise _Bad("an open bracket")
+    return pairs
+
+
+def _own_names(toks, pairs):
+    """The names a page script gives its own values: the parameters of its functions, and its const, let and var. `pairs`:
+    its brackets (_brackets). Raises _Bad where a name is given in a way this doesn't follow (a default value)."""
+    own = set()
+
+    def pattern(i):
+        """Takes the names a pattern gives (`{a, b: c}`, `[k, v]`, a parameter list) from its bracket at `i`; returns
+        where it closes."""
+        for j in range(i, pairs[i]):
+            k, v = toks[j]
+            if k == "id":
+                if toks[j + 1:j + 2] != [("p", ":")]:
+                    own.add(v)
+            elif k != "p" or v not in ("(", "[", "{", ")", "]", "}", ",", ":", "..."):
+                raise _Bad("a pattern with more than names")
+        return pairs[i]
+
+    for i, tok in enumerate(toks):
+        if tok == ("p", "=>"):
+            if i and toks[i - 1][0] == "id":
+                own.add(toks[i - 1][1])
+            elif i and toks[i - 1] == ("p", ")"):
+                pattern(pairs[i - 1])
+            else:
+                raise _Bad("an arrow with no parameters")
+        elif tok[0] == "id" and tok[1] in ("const", "let", "var") and (not i or toks[i - 1] not in (("p", "."), ("p", "?."))):
+            j = i + 1
+            while True:
+                if toks[j:j + 1] and toks[j][0] == "id":
+                    own.add(toks[j][1])
+                elif toks[j:j + 1] and toks[j] in (("p", "{"), ("p", "[")):
+                    j = pattern(j)
+                else:
+                    raise _Bad("a declaration of no name")
+                # The next one it declares, past this one's value: `const a = f(1, 2), b = 3`.
+                j += 1
+                while j < len(toks) and toks[j] not in (("p", ","), ("p", ";"), ("p", ")"), ("p", "]"), ("p", "}"),
+                                                        ("id", "const"), ("id", "let"), ("id", "var")):
+                    j = pairs.get(j, j) + 1
+                if toks[j:j + 1] != [("p", ",")]:
+                    break
+                j += 1
+        elif tok == ("id", "function"):
+            j = i + 1
+            if toks[j:j + 1] and toks[j][0] == "id":
+                own.add(toks[j][1])
+                j += 1
+            if toks[j:j + 1] != [("p", "(")]:
+                raise _Bad("a function with no parameters")
+            pattern(j)
+        elif tok == ("id", "catch") and toks[i + 1:i + 2] == [("p", "(")]:
+            pattern(i + 1)
+    if own & {"window", "document", "location"}:
+        raise _Bad("a name of the page's own given to something else")
+    return own
+
+
+def _stopwatch(toks, i):
+    """Whether the `=` at `i` starts a stopwatch of the tester's own: `window.__mark = performance.now()`, a time under a
+    name no app reads."""
+    before, after = toks[max(0, i - 3):i], toks[i + 1:i + 7]
+    return len(before) == 3 and before[:2] == [("id", "window"), ("p", ".")] and before[2][0] == "id" \
+        and before[2][1].startswith("__") and after[:5] == [("id", "performance"), ("p", "."), ("id", "now"), ("p", "("),
+                                                            ("p", ")")] \
+        and (after[5:] or [("p", ";")])[0] in (("p", ";"), ("p", "}"), ("p", ","), ("p", ")"))
+
+
+def _assigns_own(toks, i, own, pairs):
+    """Whether the `=` at `i` gives a value to a variable of the script's own (`const x =`, `x =`, `x +=`, `const {a} =`),
+    never to a part of something (`el.value =`). `pairs`: its brackets (_brackets)."""
+    j = i - 1
+    if j >= 0 and toks[j][0] == "p" and toks[j][1] in ("+", "-", "*", "/", "%", "&&", "||", "??"):
+        j -= 1
+    if j < 0:
+        return False
+    if toks[j][0] == "id":
+        before = toks[j - 1] if j else (None, None)
+        return toks[j][1] in own and before not in (("p", "."), ("p", "?."))
+    return j == i - 1 and toks[j] in (("p", "}"), ("p", "]")) and pairs[j] > 0 and toks[pairs[j] - 1] in (
+        ("id", "const"), ("id", "let"), ("id", "var"))
+
+
 # ----------------------------------------------------------------------------------------------- looking at a place
 
 # What a page script that only scrolls may name (`el => el.scrollIntoView()`, `() => window.scrollTo(0, 800)`).
@@ -643,6 +939,67 @@ def looked_at(code):
             except _Bad:
                 break
     return {"scroll": True, "target": None}
+
+
+def scroll_action(source, target=None):
+    """The action a replay repeats for a page script that scrolls (reads_only "scrolls"), as Flow's own scroll and never
+    the script: {"do": "scroll"} with `target` (an element brought into view), `y` (and `x`), or `to` "end". `target` is
+    the element the call was given. None when it scrolls in a way this doesn't follow, or more than once."""
+    try:
+        toks = tokens(source or "")
+    except _Bad:
+        return None
+    at = [i for i, t in enumerate(toks) if t[0] == "id" and t[1] in _SCROLLS and toks[i + 1:i + 2] == [("p", "(")]]
+    if len(at) != 1:
+        return None
+    i, name = at[0], toks[at[0]][1]
+    dot = toks[i - 1:i] in ([("p", ".")], [("p", "?.")])
+    if name == "scrollIntoView":
+        if target and dot and i == 4 and toks[0] == toks[2] and toks[1] == ("p", "=>"):
+            return {"do": "scroll", "target": target}  # el => el.scrollIntoView()
+        if dot and i >= 5 and toks[i - 5][1] in ("querySelector", "getElementById") and toks[i - 4] == ("p", "(") \
+                and toks[i - 3][0] == "str" and toks[i - 2] == ("p", ")") and toks[i - 7:i - 5] == [("id", "document"), ("p", ".")]:
+            css = toks[i - 3][1] if toks[i - 5][1] == "querySelector" else "[id=%s]" % json.dumps(toks[i - 3][1])
+            try:
+                return {"do": "scroll", "target": [{"by": "css", "selector": _css(css)}, {"by": "first"}]}
+            except _Bad:
+                return None
+        return None
+    if name != "scrollTo" or target or dot and toks[i - 2:i - 1] != [("id", "window")]:
+        return None
+    end = [[("id", "document"), ("p", "."), ("id", of), ("p", "."), ("id", "scrollHeight")]
+           for of in ("body", "documentElement", "scrollingElement")]
+    j, args = i + 2, []
+
+    def one(j):
+        """A number, or the page's height ("end"), and what follows it."""
+        if toks[j:j + 1] and toks[j][0] == "num":
+            return toks[j][1], j + 1
+        return ("end", j + 5) if toks[j:j + 5] in end else (None, j)
+
+    if toks[j:j + 1] == [("p", "{")]:
+        given, j = {}, j + 1
+        while toks[j:j + 1] and toks[j][0] == "id" and toks[j + 1:j + 2] == [("p", ":")]:
+            key, (value, k) = toks[j][1], one(j + 2)
+            if key == "behavior" and toks[j + 2:j + 3] and toks[j + 2][0] == "str":
+                value, k = None, j + 3
+            elif value is None or key not in ("top", "left"):
+                return None
+            given[key], j = value, k + (toks[k:k + 1] == [("p", ",")])
+        if toks[j:j + 2] != [("p", "}"), ("p", ")")] or "top" not in given:
+            return None
+        args = [given.get("left", 0.0), given["top"]]
+    else:
+        x, j = one(j)
+        y, k = one(j + 1) if toks[j:j + 1] == [("p", ",")] else (None, j)
+        if x is None or y is None or toks[k:k + 1] != [("p", ")")]:
+            return None
+        args = [x, y]
+    if args[0] == "end":
+        return None
+    if args[1] == "end":
+        return {"do": "scroll", "to": "end"} if not args[0] else None
+    return dict({"do": "scroll", "y": int(args[1])}, **({"x": int(args[0])} if args[0] else {}))
 
 
 # ------------------------------------------------------------------------------------------------------ capture
@@ -880,6 +1237,18 @@ class Capture:
             rec["videos"] = [os.path.basename(m) for m in re.findall(r"\]\(([^)]+\.webm)\)", part.get("Result", ""))]
         elif tool == "browser_evaluate" and timing_probe(str(inp.get("function") or "")):
             return
+        elif tool == "browser_evaluate" and code is not None:
+            does = reads_only(str(inp.get("function") or ""))
+            if does == "reads":  # a check of what is on the page, like a snapshot: no step, and it moved nothing
+                self._write(rec)
+                return
+            if does == "scrolls":
+                rec["scroll"] = True
+                act = scroll_action(str(inp.get("function") or ""), rec.get("look"))
+                # One bringing an element into view that names a password is never kept (`look` left it out).
+                if act and not any(v in x for x in _strings_in(act) for v in self.hidden):
+                    self._write(dict(rec, actions=[act]))
+                    return
         elif tool == "browser_tabs" and inp.get("action") == "list":
             return
         if tool not in ("browser_start_video", "browser_stop_video", "browser_video_chapter", "browser_close"):
@@ -1188,6 +1557,18 @@ def _signin(actions):
     return actions[start:end + 1]
 
 
+def signin_at(actions):
+    """Where the first sign-in in a test's actions (its lead-in's, then its steps') starts: the position of the first
+    field it fills after the last page it opened before typing a password, so of its sign-in form. None when it types no
+    password, or into no field of its own."""
+    p = next((i for i, a in enumerate(actions) if _password_fill(a)), None)
+    if p is None:
+        return None
+    page = max([i for i in range(p) if actions[i].get("do") == "goto"] or [-1])
+    return next((i for i in range(page + 1, p + 1) if actions[i].get("do") in ("fill", "type")
+                 and actions[i].get("target")), None)
+
+
 def _strings_in(value):
     if isinstance(value, str):
         yield value
@@ -1203,9 +1584,9 @@ def _strings_in(value):
 
 class _Stretch:
     """The captured calls records[lo:hi] as one stretch: `items`, its actions as (record's position, when, action), and
-    `bad`, the first thing in it a replay can't repeat ((why, detail), or None). A page script that only scrolled is
-    bad only when the test then did something on that page (it may have loaded what it acted on); `scrolled` is one
-    nothing followed yet, given to the stretch after it. A lead-in leaves out choosing and closing a tab, since the
+    `bad`, the first thing in it a replay can't repeat ((why, detail), or None). A page script that only scrolled, in a
+    way a replay has no action for (scroll_action), is bad only when the test then did something on that page (it may
+    have loaded what it acted on); `scrolled` is one nothing followed yet, given to the stretch after it. A lead-in leaves out choosing and closing a tab, since the
     replay has a tab of its own."""
 
     def __init__(self, records, lo, hi, lead=False, scrolled=None):
@@ -1226,7 +1607,7 @@ class _Stretch:
                 for do in (a.get("do") for a in acts):
                     if do == "goto":
                         self.scrolled = None
-                    elif do != "wait":
+                    elif do not in LOOKING:
                         self.bad = self.bad or self.scrolled
                 self.items += [(i, r.get("at"), a) for a in acts]
 
@@ -1256,22 +1637,36 @@ def segment(records):
             copies.update(r.get("videos") or {})
     # `recs`: every browser call so far. `floor`: where the last test's ended, so what comes after is the next one's
     # lead-in. `video` and `test`: the video recording now, and the test started and not yet reported.
+    # `pages`: the page each of `recs` was made on.
     found, recs, floor, video, test, current, done = {}, [], 0, None, None, None, set()
-    last_url, signin = None, None
+    last_url, signin, pages = None, None, []
+
+    def alone(stretch):
+        """A stretch's actions as a tab of their own can play them: the page the first was done on is opened first. The
+        tester's own tab was there already, from the test before."""
+        page = pages[stretch.items[0][0]] if stretch.items and stretch.actions[0].get("do") != "goto" else None
+        opens = page and re.match(r"^https?://", page)
+        return ([{"do": "goto", "url": page}] if opens else []) + stretch.actions
 
     def ended(lead=(0, 0), body=None):
         """Everything so far is a test's (or gone with its browser): what follows leads in to the next one."""
         nonlocal floor, signin
         body = body or (floor, len(recs))
-        signin = _signin(_Stretch(recs, *lead).actions) or _signin(_Stretch(recs, *body).actions) or signin
+        signin = _signin(alone(_Stretch(recs, *lead))) or _signin(alone(_Stretch(recs, *body))) or signin
         floor = len(recs)
 
     def recorded(sid, start, lo, at, hi, marks, by_video):
         lead = _Stretch(recs, lo, at, lead=True)
         body = _Stretch(recs, at, hi, scrolled=lead.scrolled)
-        own = _signin(lead.actions) or _signin(body.actions)
+        before, own = alone(lead), _signin(lead.actions)
+        if not own and _signin(body.actions):
+            # It signs in as part of the test. When it did something else first (it signed out), with nothing but pages
+            # opened before it, it started as the test before left it: signed in.
+            form = signin_at(body.actions) or 0
+            own = any(a.get("do") != "goto" for a in lead.actions) or not any(
+                a.get("do") not in ("goto",) + LOOKING for a in body.actions[:form])
         got = dict({"id": sid, "video": by_video, "bad": lead.bad or body.bad,
-                    "lead": lead.actions if own or not signin else signin + lead.actions},
+                    "lead": before if own or not signin else signin + before},
                    **_steps(recs[at:hi], body.items, marks, start, by_video))
         found.pop(sid, None)
         found[sid] = got
@@ -1359,6 +1754,7 @@ def segment(records):
                     test["closed"] = len(recs)
         else:
             recs.append(r)
+            pages.append(last_url)
         if r.get("url"):
             last_url = r["url"]
     return list(found.values())
@@ -1392,7 +1788,7 @@ def _steps(recs, items, marks, start, by_video):
     opens = not by_video and bool(items) and items[0][2].get("do") == "goto"
     rest = items[1:] if opens else items
     page, place = items[0][2]["url"] if opens else start, None
-    if page and all(a.get("do") == "wait" for _, _, a in rest):
+    if page and all(a.get("do") in LOOKING for _, _, a in rest):
         # What it took a picture of says best what it was looking at, then what it scrolled to, then what it waited for.
         places = [r["look"] for r in recs if r.get("look") and not r.get("scroll")] or [
             r["look"] for r in recs if r.get("look")] or [a["target"] for _, _, a in rest if a.get("state") == "visible"]
@@ -1585,7 +1981,10 @@ _ACTION_KEYS = {"goto": ({"url"}, set()), "click": ({"target"}, {"button", "modi
                 "hover": ({"target"}, {"position"}), "fill": ({"target"}, {"text", "secret"}),
                 "type": (set(), {"target", "text", "secret"}), "press": ({"key"}, {"target"}),
                 "check": ({"target"}, set()), "uncheck": ({"target"}, set()), "select": ({"target", "values"}, set()),
-                "upload": ({"files"}, {"target"}), "wait": (set(), {"seconds", "target", "state"})}
+                "upload": ({"files"}, {"target"}), "wait": (set(), {"seconds", "target", "state"}),
+                "scroll": (set(), {"target", "to", "x", "y"})}
+# The actions that do nothing to the page: a test of only these looked at it (_steps).
+LOOKING = ("wait", "scroll")
 
 
 def valid_action(a):
@@ -1609,6 +2008,10 @@ def valid_action(a):
     if do == "upload":
         return isinstance(a["files"], list) and bool(a["files"]) and all(
             isinstance(f, str) and f and not os.path.isabs(f) and ".." not in f.split(os.sep) for f in a["files"])
+    if do == "scroll":
+        whole = lambda k: isinstance(a[k], int) and not isinstance(a[k], bool) and 0 <= a[k] <= 10 ** 7  # noqa: E731
+        return rest == {"target"} or rest == {"to"} and a["to"] == "end" or "y" in rest and rest <= {"x", "y"} and all(
+            whole(k) for k in rest)
     if do == "wait":
         if "seconds" in a:
             return set(rest) == {"seconds"} and isinstance(a["seconds"], (int, float)) and not isinstance(
@@ -1637,7 +2040,7 @@ def validate(data):
             and isinstance(data.get("replayable"), bool)):
         return False
     if not data["replayable"]:
-        return data.get("reason") in WHYS and all(k not in data for k in ("lead_in", "steps", "setup")) \
+        return data.get("reason") in WHYS + WHYS_NONE and all(k not in data for k in ("lead_in", "steps", "setup")) \
             and isinstance(data.get("detail", ""), str)
     start = data.get("start")
     if start is not None and not (isinstance(start, str) and re.match(r"^https?://", start)):
@@ -1725,6 +2128,22 @@ def _json(line):
         return None
 
 
+def _write_one(folder, sid, data):
+    fd, tmp = tempfile.mkstemp(prefix=".replay-", dir=folder)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, os.path.join(folder, sid + ".json"))
+
+
+def write_none(folder, sid, name, why, recorded):
+    """Keeps why test `sid`'s last run left no steps to play (`why`, one of WHYS_NONE), where its recording would be."""
+    data = {"replay": VERSION, "id": sid, "name": " ".join(str(name or "").split()) or "This test",
+            "recorded": recorded, "replayable": False, "reason": why}
+    if validate(data):
+        _write_one(str(folder), sid, data)
+
+
 def write_all(folder, recordings, ran, everything=False):
     """Keeps `folder` (test-replays) in step with a pass: each scenario in `ran` gets its new recording, or loses its
     old one when this pass recorded none for it (as a rerun replaces its video); with `everything` (a pass of every
@@ -1747,10 +2166,6 @@ def write_all(folder, recordings, ran, everything=False):
     for sid, data in sorted(recordings.items()):
         if sid not in ran or not validate(data):
             continue
-        fd, tmp = tempfile.mkstemp(prefix=".replay-", dir=folder)
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=1, ensure_ascii=False)
-            f.write("\n")
-        os.replace(tmp, os.path.join(folder, sid + ".json"))
+        _write_one(folder, sid, data)
         written.append(sid)
     return written

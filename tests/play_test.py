@@ -238,8 +238,8 @@ def view_test():
           "(%r)" % got["tests"].get("X1"))
     check(got["tests"]["T2"] == {"name": "Open the orders page", "replayable": False,
                                  "reason": {"code": "cant_replay.not_kept", "fields": {}},
-                                 "why": "Flow didn't keep its steps when it last tested it"},
-          "a test with a video and no recording: Flow didn't keep its steps (%r)" % got["tests"].get("T2"))
+                                 "why": "no steps were recorded for it"},
+          "a test with a video and no recording: none were recorded (%r)" % got["tests"].get("T2"))
     check(got["tests"].get("T4", {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}},
           "a browser test whose last pass kept no recording and no video says so too (%r)" % got["tests"].get("T4"))
     # The guard: a test shows Replay or why not, whatever its kind and however far it got. A new `via`, a result or an
@@ -360,6 +360,32 @@ TEAMS = """<!doctype html><title>Teams · Acme</title>
 </script>"""
 
 
+# A long list that loads more once its end is in view, and buttons whose names only a whole match tells apart.
+ORDERS = """<!doctype html><title>Orders · Acme</title><style>html { scroll-behavior: smooth } li { height: 60px }</style>
+<h1>Orders</h1><ul id="list"></ul><p id="end">Loading more</p><p id="said"></p>
+<script>
+  const more = (from, to) => { for (let n = from; n <= to; n++) { const li = document.createElement('li')
+    li.innerHTML = '<button>Open order ' + n + '</button>'; li.firstChild.onclick = () => { said.textContent += ' opened ' + n }
+    list.append(li) } }
+  more(1, 40)
+  addEventListener('scroll', () => { if (list.children.length < 80 && end.getBoundingClientRect().top < innerHeight)
+    fetch('/teams.html').then(() => more(41, 80)) })
+</script>"""
+NAMED = """<!doctype html><title>Names · Acme</title><style>#hidden { display: none }</style>
+<button id="a">Save draft</button><button id="b">Save</button><button id="c"> save </button>
+<button id="d"><i>+</i> <span id="d2">Add</span></button><button id="hidden">Archive</button>
+<a id="e" href="#x">Orders [42]</a><a id="f" href="#y">Say "hi"</a><p id="g">Sign   out now</p><p id="h">Sign out</p>
+<input id="i" type="search" aria-label="Search"><input id="j" type="checkbox" aria-label="Paid" checked>
+<input id="k" type="checkbox" aria-label="Sent"><h2 id="l">Fees</h2><h3 id="m">Fees</h3>"""
+# How a tester may name an element of that page in the role and text engines.
+NAMES = ['role=button[name="Save"]', 'role=button[name="save"]', "role=button[name='Save draft']", 'role=button[name="+ Add"]',
+         'role=button[name="Add"]', 'role=button[name=/^save/i]', 'role=button', 'role=button[name="Archive"]',
+         'role=button[name="Archive"][include-hidden]', 'role=link[name="Orders [42]"]', 'role=link[name="Say \\"hi\\""]',
+         'role=searchbox', 'role=searchbox[name="Search"]', 'role=checkbox[checked]', 'role=checkbox[checked=false]',
+         'role=heading[level=2]', 'role=heading[name="Fees"][level=3]', 'text=Sign out', 'text=sign out now', 'text=Add',
+         'text="Sign out"', "text='Sign out now'", 'text=/^sign out$/i', 'text="Add"', 'text="Save"', 'text=nothing here']
+
+
 def chrome():
     for exe in (os.environ.get("FLOW_TEST_CHROME"), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                 shutil.which("google-chrome") or "", shutil.which("chromium") or ""):
@@ -379,6 +405,14 @@ def start_player(plan, task):
                             text=True, start_new_session=True), path
 
 
+def playwright_core():
+    """Where the Playwright the pinned Playwright MCP brings is."""
+    finder = ("const path=require('path'),fs=require('fs');for(const d of process.env.PATH.split(':')){const p="
+              "path.join(d,'..','@playwright','mcp','package.json');if(path.basename(d)==='.bin'&&fs.existsSync(p)){"
+              "console.log(require('module').createRequire(p).resolve('playwright-core'));break}}")
+    return subprocess.run(player_cmd()[:-1] + ["-e", finder], capture_output=True, text=True).stdout.strip()
+
+
 def page_text(endpoint, target):
     """The text of tab `target`, read through the same Playwright (a one-off script, not the player), or why it wasn't
     read (`error`)."""
@@ -387,13 +421,156 @@ def page_text(endpoint, target):
               "for(const pg of b.contexts()[0].pages()){const s=await b.contexts()[0].newCDPSession(pg);"
               "const {targetInfo:i}=await s.send('Target.getTargetInfo');if(i.targetId===process.argv[2]){"
               "console.log(JSON.stringify({url:pg.url(),text:await pg.innerText('body')}))}}process.exit(0)})()")
-    finder = ("const path=require('path'),fs=require('fs');for(const d of process.env.PATH.split(':')){const p="
-              "path.join(d,'..','@playwright','mcp','package.json');if(path.basename(d)==='.bin'&&fs.existsSync(p)){"
-              "console.log(require('module').createRequire(p).resolve('playwright-core'));break}}")
-    pw = subprocess.run(player_cmd()[:-1] + ["-e", finder], capture_output=True, text=True).stdout.strip()
     r = subprocess.run(["node", "-e", script, endpoint, target], capture_output=True, text=True,
-                       env=dict(os.environ, PW=pw))
+                       env=dict(os.environ, PW=playwright_core()))
     return json.loads(r.stdout) if r.stdout.strip() else {"error": r.stderr.strip()[-300:] or "no such tab"}
+
+
+def same_elements(page, names):
+    """For each selector of `names`, the ids it finds on `page` as the tester gave it, and those its recorded target finds
+    through the player's own `locate`: [[selector, [ids], [ids]]]."""
+    pairs = [[n, fr.parse_code("await page.locator(%s).hover();" % json.dumps(n))[0]["target"]] for n in names]
+    source = open(os.path.join(ROOT, "lib", fp.PLAYER)).read()
+    source = source[source.index("function matcher"):source.index("/** Why an action failed")]
+    script = ("%s\nclass Broke extends Error {}\nconst found = l => l.evaluateAll(all => all.map(e => e.id || e.tagName));"
+              "const p = require(process.env.PW);(async () => { const b = await p.chromium.launch({ executablePath: process.argv[1] });"
+              "const page = await b.newPage(); await page.goto(process.argv[2]); const out = [];"
+              "for (const [n, t] of JSON.parse(process.argv[3])) out.push([n, await found(page.locator(n)), await found(locate(page, t))]);"
+              "console.log(JSON.stringify(out)); await b.close() })()" % source)
+    r = subprocess.run(["node", "-e", script, chrome(), page, json.dumps(pairs)], capture_output=True, text=True, timeout=120,
+                       env=dict(os.environ, PW=playwright_core()))
+    return json.loads(r.stdout) if r.stdout.strip() else [["", [], [r.stderr[-600:]]]]
+
+
+class Desk:
+    """An invented app whose pages all need an account, and whose sign-in page moves on when someone is signed in, as
+    most apps' does: its sign-in kept in a cookie (/desk), in what the page stores (/kept), or with a sign-in site of
+    its own (/sso, which asks <host> on /sso/<host>/orders)."""
+
+    @staticmethod
+    def answer(h, body=None):
+        """Answers request `h` when it is the app's; whether it was. `body`: a form's text, for a POST."""
+        from http import cookies
+        from urllib.parse import parse_qs, urlsplit
+        at, parts = urlsplit(h.path), urlsplit(h.path).path.strip("/").split("/")
+        if parts[0] not in ("desk", "kept", "sso", "id"):
+            return False
+        jar = {k: v.value for k, v in cookies.SimpleCookie(h.headers.get("Cookie") or "").items()}
+        form, port = {k: v[0] for k, v in parse_qs(body or "").items()}, h.server.server_address[1]
+        query = {k: v[0] for k, v in parse_qs(at.query).items()}
+
+        def send(html=None, to=None, **setting):
+            h.send_response(303 if to else 200)
+            for k, v in setting.items():
+                h.send_header("Set-Cookie", "%s=%s; Path=/%s" % (k, v or "", "" if v else "; Max-Age=0"))
+            if to:
+                h.send_header("Location", to)
+            data = ("<!doctype html><title>Desk</title>" + (html or "")).encode()
+            h.send_header("Content-Type", "text/html; charset=utf-8")
+            h.send_header("Content-Length", str(len(data)))
+            h.end_headers()
+            h.wfile.write(data)
+            return True
+        ask = ('<form method="post"><label>Email <input name="email" type="email"></label><label>Password '
+               '<input name="password" type="password"></label><button>Sign in</button></form>')
+        orders = ('<p>Signed in as %s</p><p>Page %s</p><a href="?page=2">Older</a><form method="post" action="/desk/out">'
+                  '<button>Sign out</button></form><p id="tip"></p><script>tip.textContent = localStorage.tipRead ? '
+                  '"No tip" : "Welcome tip"; localStorage.tipRead = 1</script>')
+        if parts[0] == "desk":
+            if parts[1] == "out":
+                return send(to="/desk/sign-in", desk=None)
+            if parts[1] == "sign-in":
+                if form.get("password") == "acme-dev-pass":
+                    return send(to="/desk/orders", desk=form["email"])
+                return send(to="/desk/orders") if jar.get("desk") else send(ask)
+            return send(orders % (jar["desk"], query.get("page", "1"))) if jar.get("desk") else send(to="/desk/sign-in")
+        if parts[0] == "kept":
+            if parts[1] == "sign-in":
+                return send(ask.replace('method="post"', 'onsubmit="event.preventDefault(); localStorage.kept = email.value; '
+                                                         'location.href = \'/kept/orders\'"')
+                            + "<script>if (localStorage.kept) location.href = '/kept/orders'</script>")
+            return send("<p id='who'></p><a href='?page=2'>Older</a><p id='n'></p><script>if (!localStorage.kept) location.href = "
+                        "'/kept/sign-in'; who.textContent = 'Signed in as ' + localStorage.kept; n.textContent = 'Page ' + "
+                        "(new URLSearchParams(location.search).get('page') || 1)</script>")
+        if parts[0] == "sso":
+            if query.get("user"):
+                return send(to=at.path, sso=query["user"])
+            return send("<p>Signed in as %s</p><p>Page %s</p><a href='?page=2'>Older</a>" % (
+                jar["sso"], query.get("page", "1"))) if jar.get("sso") else send(
+                to="http://%s:%d/id?back=http://%s%s" % (parts[1], port, h.headers["Host"], at.path))
+        if form.get("password") == "acme-dev-pass":
+            jar["id"] = form["email"]
+        return send(to="%s?user=%s" % (query["back"], jar["id"]), id=jar["id"]) if jar.get("id") else send(ask)
+
+
+def signed_in_test(run, base, endpoint):
+    """Tests that sign in, replayed one after another in one browser: whatever the one before left it signed in as."""
+    print("== a replay reaches its sign-in whoever the browser is signed in as")
+    role = lambda r, n: [{"by": "role", "role": r, "name": n}]  # noqa: E731
+    rec_at = "http://desk.localhost:8101"
+    goto = lambda path: {"do": "goto", "url": rec_at + path}  # noqa: E731
+    press = lambda name, kind="button": {"do": "click", "target": role(kind, name)}  # noqa: E731
+    signs = lambda who: [{"do": "fill", "target": role("textbox", "Email"), "text": who},  # noqa: E731
+                         {"do": "fill", "target": role("textbox", "Password"), "secret": "login"}, press("Sign in")]
+
+    def rec(lead, start, *steps):
+        out = {"replay": 1, "id": "T1", "name": "Page through the orders", "recorded": "r", "replayable": True,
+               "app": rec_at, "start": rec_at + start, "lead_in": lead,
+               "steps": [{"name": "step %d" % n, "actions": s} for n, s in enumerate(steps, 1)]}
+        assert fr.validate(out)
+        return out
+
+    def played(recording):
+        evs, _, _, err = run(recording, base, settle_ms=100, action_timeout_ms=4000)
+        tab = next((e["target"] for e in evs if e["ev"] == "tab"), None)
+        text = page_text(endpoint, tab).get("text", "") if tab else ""
+        subprocess.run(["curl", "-sf", "%s/json/close/%s" % (endpoint, tab)], capture_output=True)
+        last = {k: v for k, v in (evs[-1] if evs else {"err": err[-300:]}).items()}
+        return last, " ".join(text.split())
+    ends = lambda got, who: got[0] == {"ev": "done"} and "Signed in as %s@example.com" % who in got[1] \
+        and "Page 2" in got[1]  # noqa: E731
+    older = [press("Older", "link")]
+    opens = rec([goto("/desk/orders")] + signs("tester@example.com"), "/desk/orders", older)
+    switches = rec([goto("/desk/orders?page=2"), press("Sign out")] + signs("other@example.com"), "/desk/orders", older)
+    inside = rec([goto("/desk/orders"), press("Sign out")], "/desk/sign-in", signs("tester@example.com"), older)
+    first = rec([], "/desk/sign-in", signs("tester@example.com"), older)
+    before = rec([press("Sign out")] + signs("other@example.com"), "/desk/orders", older)
+    wrong = []
+    for what, recording, who in (
+            ("signed out", opens, "tester"), ("signed in, the same test again", opens, "tester"),
+            ("one that signs out first, signed in", switches, "other"), ("and again", switches, "other"),
+            ("one that opens a page to sign in, signed in as someone else", opens, "tester"),
+            ("one that signs in as part of the test, signed in", inside, "tester"),
+            ("one that starts on the sign-in page, signed in", first, "tester"),
+            ("a recording from before 0.6.6, which starts with the click", before, "other")):
+        got = played(recording)
+        if not ends(got, who) or "Welcome tip" in got[1] and what != "signed out":
+            wrong.append((what, got))
+    check(not wrong, "in a cookie: every test that signs in plays to its end one after another, as its own account, and "
+                     "what else the app stored stays (%s)" % wrong[:2])
+    # Signed out before a test that signs out first: there is no Sign out to click, and the form is there already.
+    subprocess.run(["curl", "-sf", "-X", "PUT", "%s/json/new?%s/desk/out" % (endpoint, base)], capture_output=True)
+    time.sleep(0.5)
+    got = [played(switches)]
+    subprocess.run(["curl", "-sf", "-X", "PUT", "%s/json/new?%s/desk/out" % (endpoint, base)], capture_output=True)
+    time.sleep(0.5)
+    got.append(played(inside))
+    check(ends(got[0], "other") and ends(got[1], "tester"),
+          "one that signs out first goes straight to the form when nobody is signed in (%s)" % got)
+    kept = rec([goto("/kept/orders")] + signs("tester@example.com"), "/kept/orders", older)
+    got = [played(kept), played(dict(kept, lead_in=kept["lead_in"][:1] + signs("other@example.com"))), played(opens)]
+    check(ends(got[0], "tester") and ends(got[1], "other") and ends(got[2], "tester"),
+          "in what the page stores: the same (%s)" % got)
+    # A sign-in site of its own: the stack's, on this machine, is signed out too; any other site never is.
+    here, away = (rec([goto("/sso/%s/orders" % host)] + signs("%s@example.com" % who), "/sso/%s/orders" % host, older)
+                  for host, who in (("id.localhost", "tester"), ("id.example.com", "tester")))
+    got = [played(here), played(dict(here, lead_in=here["lead_in"][:1] + signs("other@example.com")))]
+    check(ends(got[0], "tester") and ends(got[1], "other"), "with the stack's own sign-in site: the same (%s)" % got)
+    got = [played(dict(here, lead_in=[], start=rec_at + "/desk/orders", steps=[{"name": "s", "actions": older}])),
+           played(away), played(dict(away, lead_in=away["lead_in"][:1] + signs("other@example.com")))]
+    check(got[2][0] == {"ev": "broke", "phase": "lead_in", "reason": "no Email field on the page"}
+          and "Signed in as tester@example.com" in got[2][1],
+          "a site that isn't this machine's keeps the person's sign-in, and the replay says what it missed (%s)" % got[1:])
 
 
 def end(proc):
@@ -419,6 +596,8 @@ def player_test():
     open(os.path.join(site, "teams.html"), "w").write(TEAMS % "Create team")
     open(os.path.join(site, "v2", "teams.html"), "w").write(TEAMS % "Save team")
     open(os.path.join(site, "slow-login.html"), "w").write(SLOW_LOGIN)
+    open(os.path.join(site, "orders.html"), "w").write(ORDERS)
+    open(os.path.join(site, "named.html"), "w").write(NAMED)
 
     held, release = threading.Event(), threading.Event()
 
@@ -430,9 +609,12 @@ def player_test():
             if self.path == "/hold":
                 held.set()
                 release.wait(120)
-            super().do_GET()
+            if not Desk.answer(self):
+                super().do_GET()
 
         def do_POST(self):  # the slow sign-in: answers after a second
+            if Desk.answer(self, self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()):
+                return
             time.sleep(1)
             self.send_response(200)
             self.send_header("Content-Length", "2")
@@ -452,6 +634,7 @@ def player_test():
     browser = subprocess.Popen([exe, "--headless=new", "--remote-debugging-address=127.0.0.1",
                                 "--remote-debugging-port=%d" % port, "--user-data-dir=%s" % profile, "--no-first-run",
                                 "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic",
+                                "--host-resolver-rules=MAP *.example.com 127.0.0.1",
                                 "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                start_new_session=True)
     endpoint = "http://127.0.0.1:%d" % port
@@ -512,6 +695,31 @@ def player_test():
         check(evs and evs[-1]["ev"] == "done" and "Signed in as tester@example.com" in page.get("text", ""),
               "a lead-in moves on only once the sign-in's request has its answer, as when it was recorded (%s)"
               % ([evs[-1] if evs else err[-300:], page],))
+        # A list that loads more at its end: the tester scrolled there, read it, then opened what had loaded.
+        ran = lambda *code: [a for c in code for a in fr.parse_code(c)]  # noqa: E731
+        far = {"replay": 1, "id": "T2", "name": "Open a late order", "recorded": "r", "replayable": True,
+               "app": "http://localhost:8101", "start": "http://localhost:8101/orders.html", "lead_in": [],
+               "steps": [{"name": "scroll to the end", "actions": [fr.scroll_action(
+                             "() => { window.scrollTo(0, document.body.scrollHeight); return document.title }")]},
+                         {"name": "open order 72", "actions": ran(
+                             "await page.locator('role=button[name=\"Open order 72\"]').click();",
+                             "await page.getByText('opened 72').waitFor({ state: 'visible' });")},
+                         {"name": "back up", "actions": [{"do": "scroll", "target": [{"by": "css", "selector": "h1"}]},
+                                                         {"do": "scroll", "y": 300}, {"do": "scroll", "y": 0}]}]}
+        check(fr.validate(far), "a recording that scrolls holds the documented shape")
+        evs, _, path, err = run(far, app)
+        tab = next((e["target"] for e in evs if e["ev"] == "tab"), None)
+        page = page_text(endpoint, tab) if tab else {}
+        check(evs and evs[-1]["ev"] == "done" and "opened 72" in page.get("text", ""),
+              "a replay scrolls where the test did, so what loads there is there to click (%s %s)" % (evs[-1:], err[-300:]))
+        evs, _, path, err = run(dict(far, steps=far["steps"][1:]), app, action_timeout_ms=2000)
+        check(evs and evs[-1].get("reason") == "no Open order 72 button on the page", "(it isn't without the scroll: %s)" % evs[-1:])
+        found = same_elements(app + "/named.html", NAMES)
+        apart = [f for f in found if f[1] != f[2]]
+        check(len(found) == len(NAMES) and not apart and sum(bool(f[1]) for f in found) > 20,
+              "an element named in the role or text engine is found as the tester's own name finds it, for %d names (%s)"
+              % (len(found), apart or found[:3]))
+        signed_in_test(run, app.replace("127.0.0.1", "desk.localhost"), endpoint)
         # Another tab of the browser doesn't answer: its page is stuck on a request. The replay needs only its own.
         open(os.path.join(site, "stuck.html"), "w").write(
             "<script>const r = new XMLHttpRequest(); r.open('GET', '/hold', false); r.send()</script>")

@@ -3,6 +3,7 @@
 // words and the step list. A test's steps in a page play in Flow's browser, its commands in a terminal of the tab's own. Kept free of Electron and React so it is tested on its own. The engine's shapes
 // are app/docs/shapes-replay.md; nothing here shows a test's id, a port, a host or a slot.
 import { displayText, nameOf } from './display'
+import { runDay } from './earlier-run'
 import type { Waits } from './intent'
 import type { ReasonCode } from './reasons'
 import { startingPhase, startingWords } from './starting'
@@ -31,6 +32,8 @@ export interface ReplayLast {
   page: string | null
   /** How it had ended when the person took it over; null while it still played. */
   after: Exclude<ReplayEnding, 'taken_over'> | null
+  /** When the run whose steps it played ended, when that was not the test's last one: how it went marks nothing. */
+  earlier: string | null
   /** What went otherwise than when the test ran, though the replay played on, in a sentence. */
   differs: string | null
 }
@@ -42,6 +45,9 @@ export interface ReplayTest {
   reason: CantReplayCode | null
   /** An older Flow's own words for why (said after "Can't replay this test:"); never shown when there is a code. */
   why: string | null
+  /** When the run ended whose steps a replay can still play, for a test whose last run left none (`replayable` false). */
+  earlier: string | null
+  /** The steps a replay plays: the last run's, else that earlier one's. */
   steps: string[]
   /** For each step, the command it runs, or null for one in a page; null when the test has no commands to play. */
   commands: (string | null)[] | null
@@ -88,6 +94,8 @@ export type CantReplayCode = Extract<ReasonCode, `cant_replay.${string}`>
 export type ReplayFix = 'test-again' | null
 
 const TEST_AGAIN = 'Test again records it anew, avoiding that where the test allows.'
+/** Never a promise: a run may record none again, and then says why. */
+const MAY_RECORD = 'Testing it again may record them.'
 
 /**
  * Each reason a test can't be replayed, in plain words: what it is (`say`, one sentence), what the person can do
@@ -95,7 +103,7 @@ const TEST_AGAIN = 'Test again records it anew, avoiding that where the test all
  * entry (typed against lib/flowreasons.json, and replay.test.ts), so a new reason never arrives unexplained.
  */
 export const CANT_REPLAY: Record<CantReplayCode, { say: string; then: string; fix: ReplayFix }> = {
-  'cant_replay.script': { say: 'Can’t replay this test: it runs a script in the page.', then: TEST_AGAIN, fix: 'test-again' },
+  'cant_replay.script': { say: 'Can’t replay this test: it runs a script that may change the page.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.mouse': { say: 'Can’t replay this test: it clicks or drags by screen position.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.dialog': { say: 'Can’t replay this test: it answers a dialog the page opened.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.tabs': { say: 'Can’t replay this test: it switches between browser tabs.', then: TEST_AGAIN, fix: 'test-again' },
@@ -104,11 +112,15 @@ export const CANT_REPLAY: Record<CantReplayCode, { say: string; then: string; fi
   'cant_replay.secret': { say: 'Can’t replay this test: it would keep a password Flow keeps private.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.other': { say: 'Can’t replay this test: it does something Flow can’t repeat step by step.', then: TEST_AGAIN, fix: 'test-again' },
   // A test that only looks at a page is replayed by opening it, so this is one whose page Flow doesn't know.
-  'cant_replay.no_steps': { say: 'Can’t replay this test: Flow didn’t keep which page it looked at.', then: 'Test again keeps it.', fix: 'test-again' },
-  'cant_replay.not_kept': { say: 'Can’t replay this test: Flow didn’t keep its steps when it last tested it.', then: 'Test again keeps them.', fix: 'test-again' },
+  'cant_replay.no_steps': { say: 'Can’t replay this test: Flow didn’t keep which page it looked at.', then: 'Testing it again may record it.', fix: 'test-again' },
+  'cant_replay.not_kept': { say: 'No steps were recorded for this test.', then: MAY_RECORD, fix: 'test-again' },
+  // Why its last run has none, kept with that run (lib/flowreplay.py write_none).
+  'cant_replay.unclear': { say: 'Can’t replay this test: its steps couldn’t be told from another test’s.', then: MAY_RECORD, fix: 'test-again' },
+  'cant_replay.terminal_run': { say: 'Can’t replay this test: its last run, in a terminal, recorded no steps.', then: MAY_RECORD, fix: 'test-again' },
+  'cant_replay.final_check': { say: 'Can’t replay this test: its last run, in the final checks, recorded no steps.', then: MAY_RECORD, fix: 'test-again' },
   // Only an engine asked by an app with no terminal for a replay sends it.
   'cant_replay.not_browser': { say: 'Can’t replay this test: it needs a terminal, and this replay has none.', then: 'Updating the app adds it.', fix: null },
-  'cant_replay.no_commands': { say: 'Can’t replay this test: Flow didn’t keep the commands it ran.', then: 'Test again keeps them.', fix: 'test-again' },
+  'cant_replay.no_commands': { say: 'No commands were recorded for this test.', then: MAY_RECORD, fix: 'test-again' },
   'cant_replay.hidden': { say: 'Can’t replay this test: it ran with a password or token Flow doesn’t keep.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.input': { say: 'Can’t replay this test: Flow didn’t keep what was piped into its command.', then: TEST_AGAIN, fix: 'test-again' },
   'cant_replay.folder_gone': { say: 'Can’t replay this test: the folder it ran in is gone.', then: 'Test again makes it anew.', fix: 'test-again' },
@@ -140,7 +152,8 @@ function toLast(raw: unknown): ReplayLast | null {
   return {
     state, step: count(r.step) ?? 0, of: count(r.of) ?? 0, run: str(r.run) ?? str(r.started), message: str(r.message),
     reason: str(r.reason), code: toCant(r.code), stepName: state === 'broke' ? str(r.name) : null, current: r.current !== false, page: str(r.tab),
-    after: ENDINGS.includes(r.after as ReplayEnding) && r.after !== 'taken_over' ? (r.after as ReplayLast['after']) : null, differs: str(r.differs)
+    after: ENDINGS.includes(r.after as ReplayEnding) && r.after !== 'taken_over' ? (r.after as ReplayLast['after']) : null, differs: str(r.differs),
+    earlier: str(r.earlier)
   }
 }
 
@@ -162,9 +175,11 @@ export function toReplayView(raw: unknown): ReplayView | null {
     const name = str(t.name)
     if (!name) continue
     const replayable = t.replayable === true
-    const steps = Array.isArray(t.steps) ? t.steps.filter((s): s is string => typeof s === 'string') : []
+    const older = !replayable && t.earlier && typeof t.earlier === 'object' ? (t.earlier as Record<string, unknown>) : null
+    const played = replayable ? t.steps : older?.steps
+    const steps = Array.isArray(played) ? played.filter((s): s is string => typeof s === 'string') : []
     const commands = Array.isArray(t.commands) && t.commands.some((c) => typeof c === 'string') ? steps.map((_, i) => str((t.commands as unknown[])[i])) : null
-    tests[id] = { name, replayable, reason: replayable ? null : toCant(t.reason), why: replayable ? null : str(t.why), steps, commands,
+    tests[id] = { name, replayable, reason: replayable ? null : toCant(t.reason), why: replayable ? null : str(t.why), earlier: str(older?.at), steps, commands,
       page: commands ? t.page === true : true, leftOut: toLeftOut(t.left_out), last: toLast(t.last) }
   }
   const n = r.now && typeof r.now === 'object' ? (r.now as Record<string, unknown>) : null
@@ -189,10 +204,11 @@ export interface CantReplay {
 
 /** What a test shows beside Test again: Replay (`playing`: a replay of it is in Flow's browser now), why it can't be
  * replayed (the test's reason, or this machine's when it can't replay at all), that Flow is being asked (`checking`),
- * or that it couldn't be (`unread`, with Try again). Never nothing: a test always says one of these. */
+ * or that it couldn't be (`unread`, with Try again). Never nothing: a test always says one of these. `earlier`: its
+ * last run left no steps, and an earlier one's can still be played: when that ran, and whether its replay plays now. */
 export type ReplayOffer =
   | { kind: 'replay'; name: string; playing: boolean; terminal: boolean }
-  | ({ kind: 'cant'; name: string | null } & CantReplay)
+  | ({ kind: 'cant'; name: string | null; earlier?: { at: string; playing: boolean } } & CantReplay)
   | { kind: 'checking' }
   | { kind: 'unread' }
 
@@ -220,19 +236,26 @@ export function replayOffer({ view, error }: ReplayRead, scenario: string): Repl
   if (view === null) return { kind: 'cant', name: null, ...OLD_FLOW }
   const t = view.tests[scenario]
   if (!t) return { kind: 'cant', name: null, ...(view.every ? cantReplay('cant_replay.not_run', null) : BROWSER_ONLY) }
-  if (!t.replayable) return { kind: 'cant', name: t.name, ...cantReplay(t.reason, t.why) }
+  const playing = view.now?.scenario === scenario && view.now?.state === 'playing'
+  if (!t.replayable) return { kind: 'cant', name: t.name, ...cantReplay(t.reason, t.why), ...(t.earlier && view.offered ? { earlier: { at: t.earlier, playing } } : {}) }
   // A machine with no browser of Flow's still replays a test's commands: they need a terminal only.
   if (!view.offered && t.page) return { kind: 'cant', name: t.name, ...cantReplay(view.reason, view.whyNot, false) }
-  return { kind: 'replay', name: t.name, playing: view.now?.scenario === scenario && view.now?.state === 'playing', terminal: t.commands !== null }
+  return { kind: 'replay', name: t.name, playing, terminal: t.commands !== null }
+}
+
+/** What a test's press plays: its last run's steps, else the ones of an earlier run it still has; null for neither. */
+export function replayPress(o: ReplayOffer): { name: string; playing: boolean; terminal: boolean } | null {
+  if (o.kind === 'replay') return o
+  return o.kind === 'cant' && o.earlier ? { name: o.name ?? '', playing: o.earlier.playing, terminal: false } : null
 }
 
 /** What a row's tests offer: each that can be replayed, and each reason once, however many of its tests share it
- * (`more`: how many others). A line per test that says the same would only repeat it. */
+ * (`more`: how many others; one with an earlier run to play keeps its own line, for its press). A line per test that says the same would only repeat it. */
 export function replayOffers(read: ReplayRead, scenarios: string[]): { id: string; offer: ReplayOffer; more: number }[] {
   const out: { id: string; offer: ReplayOffer; more: number }[] = []
   for (const id of scenarios) {
     const offer = replayOffer(read, id)
-    const same = offer.kind === 'replay' ? null : out.find((x) => x.offer.kind === offer.kind && (offer.kind !== 'cant' || (x.offer as typeof offer).say === offer.say))
+    const same = replayPress(offer) ? null : out.find((x) => x.offer.kind === offer.kind && (offer.kind !== 'cant' || (!replayPress(x.offer) && (x.offer as typeof offer).say === offer.say)))
     if (same) same.more += 1
     else out.push({ id, offer, more: 0 })
   }
@@ -330,6 +353,13 @@ export function leftOutLine(t: ReplayTest | null | undefined): string | null {
     : `This plays what the test did in the page only. Its commands can’t be replayed: ${reason}`
 }
 
+/** Said while the steps of an earlier run play, so they never pass for the last one's. */
+export function earlierRunLine(t: ReplayTest | null | undefined): string | null {
+  if (!t?.earlier) return null
+  const day = runDay(t.earlier)
+  return `This plays the test’s run of ${day || 'before'}: its last run left no steps to replay.`
+}
+
 /** Whether the step the replay is on (else the last one) is in a page or in the terminal, for a test that has both:
  * the tab shows that one. */
 export function replayPlace(t: ReplayTest | null | undefined, p: ReplayPhase): 'page' | 'terminal' {
@@ -387,12 +417,13 @@ export function replayWords(p: ReplayPhase, name: string): string {
 
 /** The line under the toolbar, for an ending that needs its reason in full: a step that couldn't be done (the page is
  * left where it broke), a setup that didn't work (with what may help), or a command that ended otherwise than when the
- * test ran. Null for the others. `where`: what shows, the page or the terminal. */
-export function replayNote(p: ReplayPhase, where: 'page' | 'terminal' = 'page'): { text: string; hint: string } | null {
+ * test ran. Null for the others. `where`: what shows, the page or the terminal. `earlier`: it played the steps of an
+ * earlier run, so one that no longer works marks nothing. */
+export function replayNote(p: ReplayPhase, where: 'page' | 'terminal' = 'page', earlier = false): { text: string; hint: string } | null {
   if (p.kind !== 'ended') return null
   if (p.why === 'done' && p.differs) return { text: ended(displayText(p.differs)), hint: 'A replay changes no result. Test again to check it.' }
   if (p.why === 'broke')
-    return { text: ended(displayText(p.message) || `Couldn’t do step ${p.step}`), hint: `The ${where} is left where it broke. Take over to look around.` }
+    return { text: ended(displayText(p.message) || `Couldn’t do step ${p.step}`), hint: earlier ? 'These are an earlier run’s steps, so this doesn’t mark the test. Take over to look around.' : `The ${where} is left where it broke. Take over to look around.` }
   // Its terminal never got as far as the replay: why, from the app or from what the terminal shows.
   if (p.why === 'setup' && p.gone) return { text: ended(displayText(p.message)), hint: 'This doesn’t mark the test.' }
   // Why it ended, where that has words of its own (the app didn't start: Try it helps, not resetting its data).

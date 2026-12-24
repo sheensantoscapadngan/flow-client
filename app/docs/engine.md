@@ -83,7 +83,7 @@ best source for "what now"). `flow next` runs that step; `flow next --resume` (F
 
 Real listing after a stand-in run: `plan.md plan-review.md plan-review/round-N.md deviations.md manifest.md
 review-*.md (11) finding-confirmations/ findings.md autofix/round-N/{findings.json,findings.md,report.md}
-autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-replays/ test-capture.jsonl replays/ test-progress.md
+autofix-report.md test-report.md test-report.html test-shots/ test-videos/ test-replays/ test-earlier/ test-capture.jsonl replays/ test-progress.md
 scenarios.json changed-parts.json
 walkthrough.json doc-chapters/ walk-outline/
 discuss-notes.md finish-report.md pr.md logs/*.log state.json .pending/ .res/holders/`.

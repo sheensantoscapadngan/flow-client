@@ -264,7 +264,8 @@ the pauses with ffmpeg; without it the videos play as recorded.
 Each browser test is also recorded as steps (`test-replays/`), and `flow replay <ID>` plays one again in Flow's
 browser, live: its setup with fresh names, its sign-in, then its steps about a second apart, so you can watch it and
 take over where it is (`flow replay --stop --take-over`). A replay is not a test: it changes no result. When a step
-can't be done any more it stops there and says which and why, leaving the page as it is.
+can't be done any more it stops there and says which and why, leaving the page as it is. A run that made no video,
+screenshots or steps of a test leaves the ones an earlier run made (`test-earlier/`), marked with the day they are from.
 
 Each failing scenario becomes a `TEST-N` finding next to the reviews' findings, for the walk, triage, or `flow address
 --findings`. If no slot is free, flow says so and skips the pass. `flow test` runs it on demand, on any branch, with
