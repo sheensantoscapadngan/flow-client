@@ -6,9 +6,10 @@
 // page or the terminal is the person's for good (no Hand back, no Continue). Its outcome is said plainly when it ends. Nothing here names a test's id, a port or a host.
 import { AlertCircle, Check, ChevronLeft, ChevronRight, Loader2, MonitorPlay, RotateCw } from 'lucide-react'
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { replayRunOf } from '../../../shared/earlier-run'
 import { couldnt } from '../../../shared/errors'
 import {
-  leftOutLine, replayControl, replayGoing, replayNote, replayOffer, replayOffers, replayPage, replayPhase, replayPlace, replaySteps, replayWords,
+  earlierRunLine, leftOutLine, replayControl, replayGoing, replayNote, replayOffer, replayOffers, replayPage, replayPhase, replayPlace, replayPress, replaySteps, replayWords,
   type CantReplay, type ReplayAsk, type ReplayPhase, type ReplayStepState, type ReplayView
 } from '../../../shared/replay'
 import { waitingLine } from '../../../shared/reasons'
@@ -64,27 +65,28 @@ async function replayInTerminal(task: string, scenario: string, name: string, si
 function useReplayPress(task: string, scenario: string) {
   const read = useReplayRead(task)
   const offer = replayOffer(read, scenario)
+  const plays = replayPress(offer)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const { run, forTarget } = useIntent(task)
   const mine = forTarget(`replay:${scenario}`)
   const busy = loading || mine.some((v) => v.phase === 'pending')
-  useOpenOnceStarted(task, scenario, offer.kind === 'replay' ? offer.name : null, mine, read.view ?? null)
+  useOpenOnceStarted(task, scenario, plays?.name ?? null, mine, read.view ?? null)
   // The press spins at once. A test's commands play in a terminal the app opens now, which says itself what it waits
   // for; one in a page only is started by Flow, or saved until its browser is free (said under it, with Cancel), or
   // refused with why (with Try again).
   const press = async () => {
-    if (offer.kind !== 'replay' || busy) return
+    if (!plays || busy) return
     setError(null)
     // The one playing here is shown; one playing in a terminal of the person's own, outside the app, is replaced.
-    const term = offer.playing && offer.terminal ? (await flow().terminal.list(replayPane(task))).at(-1)?.id : null
-    if (offer.playing && (!offer.terminal || term)) return openInPane(task, { kind: 'replay', scenario, name: offer.name, since: null, term })
+    const term = plays.playing && plays.terminal ? (await flow().terminal.list(replayPane(task))).at(-1)?.id : null
+    if (plays.playing && (!plays.terminal || term)) return openInPane(task, { kind: 'replay', scenario, name: plays.name, since: null, term })
     setLoading(true)
     // Its last replay as it is now: the one this press starts is any other.
     await loadReplays(task).catch(() => {})
     const since = replaysNow(task)?.tests[scenario]?.last?.run ?? null
-    if (offer.terminal) {
-      setError(await replayInTerminal(task, scenario, offer.name, since))
+    if (plays.terminal) {
+      setError(await replayInTerminal(task, scenario, plays.name, since))
       return setLoading(false)
     }
     setLoading(false)
@@ -93,7 +95,7 @@ function useReplayPress(task: string, scenario: string) {
       if (a.state !== 'started' && a.state !== 'done') return
       // Playing: the replay's own tab follows it from here, so the request is over.
       queueMicrotask(() => v.dismiss())
-      openInPane(task, { kind: 'replay', scenario, name: offer.name, since })
+      openInPane(task, { kind: 'replay', scenario, name: plays.name, since })
       void loadReplays(task).catch(() => {})
     } })
   }
@@ -120,6 +122,8 @@ function setSaysAt(of: string, place: string | null) {
 
 const RUNS = 'Runs this test again in front of you, step by step. Take over at any point to use it yourself.'
 
+const RUNS_EARLIER = 'Runs the steps of that earlier run in front of you. The app may have changed since, so a step that no longer works doesn’t mark the test.'
+
 /**
  * A test's Replay, beside its recording: why it can't be replayed, in words on the page (never only on hover), when it
  * can't, with the fix where there is one (CantReplayLine). The press answers at once (its spinner), opens the replay's
@@ -141,7 +145,20 @@ export function Replay({ task, scenario, label, named, more, testAgainBeside, cl
 }) {
   const { read, offer, busy, press, said } = useReplayPress(task, scenario)
   const elsewhere = useSaysAt(`${task}:${scenario}`)
-  if (offer.kind === 'cant') return <CantReplayLine scenario={scenario} cant={offer} named={named} more={more} beside={testAgainBeside} className={className} />
+  if (offer.kind === 'cant') {
+    const line = <CantReplayLine scenario={scenario} cant={offer} named={named} more={more} beside={testAgainBeside} className={className} />
+    if (!offer.earlier) return line
+    // Its last run left no steps, an earlier one's are still there: why, then that run's own press.
+    return (
+      <div className="flex w-full min-w-0 flex-col items-start gap-1.5" data-testid="replay-earlier-of">
+        {line}
+        <Button variant="outline" size="sm" className="ml-[22px]" loading={busy} onClick={() => void press()} data-testid="replay-earlier" data-intent="replay.start" title={RUNS_EARLIER}>
+          {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.earlier.playing ? 'Show the replay' : replayRunOf(offer.earlier.at)}
+        </Button>
+        {!elsewhere && said}
+      </div>
+    )
+  }
   if (offer.kind === 'unread') {
     return (
       <ReplayLine className={className} testid="replay-unread" say="Couldn’t check whether this test can be replayed.">
@@ -364,9 +381,9 @@ export function ReplayTab({ task, ask, taken, onTaken, onCancel, tools }: {
 
   const words = replayWords(phase, ask.name)
   const step = / · step \d+ of \d+$/.exec(words)?.[0] ?? ''
-  const note = replayNote(phase, show)
+  const note = replayNote(phase, show, Boolean(test?.last?.earlier))
   const steps = replaySteps(test?.steps ?? [], phase, test?.commands)
-  const left = leftOutLine(test)
+  const left = leftOutLine(test) ?? earlierRunLine(test)
   const waiting = phase.kind === 'starting' || phase.kind === 'setting-up'
   return (
     <>

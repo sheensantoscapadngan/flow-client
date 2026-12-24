@@ -170,8 +170,14 @@ def parser_rejects_test():
         ("await page.goto(url);", other),
         ("await page.goto('javascript:alert(1)');", other),
         ("/* hidden */ await page.goto('http://localhost:8101/a');", other),
-        ("await page.locator('text=Hello world').hover();", other),
-        ("await page.locator('role=button[name=\"Save\"]').hover();", other),
+        ("await page.locator('role=button[name=\"Save\"i]').hover();", other),
+        ("await page.locator('role=button[name*=\"Save\"]').hover();", other),
+        ("await page.locator('role=checkbox[checked=mixed]').hover();", other),
+        ("await page.locator('role=dialog >> role=button').hover();", other),
+        ("await page.locator('role=').hover();", other),
+        ("await page.locator('text=').hover();", other),
+        ("await page.locator('text=\"Say \\\\\"hi\\\\\"\"').hover();", other),
+        ("await page.locator('text=/a/gq').hover();", other),
         ("await page.locator('xpath=//button').click();", other),
         ("await page.locator('//button').click();", other),
         ("await page.locator('div >> nth=1').click();", other),
@@ -205,6 +211,121 @@ def parser_rejects_test():
         detail = e.detail
     check(detail == "await page.evaluate('() => fetch(\"/x\")');", "the line is kept as the detail, for whoever reads "
                                                                      "the file, never to run (%r)" % detail)
+
+
+def named_elements_test():
+    print("== an element named in the role or text engine is the link of a chain that finds the same one")
+    cases = [
+        ('role=button[name="Save"]', role("button", "Save", exact=True)),
+        ("role=button[name='Save order']", role("button", "Save order", exact=True)),
+        ('role=button[name="Say \\"hi\\""]', role("button", 'Say "hi"', exact=True)),
+        ('role=link[name="Orders [42]"]', role("link", "Orders [42]", exact=True)),
+        ('role=button[name=/save d/i]', role("button", {"regex": "save d", "flags": "i"})),
+        ('role=searchbox', role("searchbox")),
+        ('role=heading[level=2][name="Fees"]', role("heading", "Fees", exact=True, level=2)),
+        ('role=checkbox[checked]', role("checkbox", checked=True)),
+        ('role=checkbox[checked=false][include-hidden]', role("checkbox", checked=False, includeHidden=True)),
+        ('text=Sign out', {"by": "text", "text": "Sign out"}),
+        ('text=  Sign   out ', {"by": "text", "text": "Sign out"}),
+        ('text=/sign (out|off)/i', {"by": "text", "text": {"regex": "sign (out|off)", "flags": "i"}}),
+        ('text="Sign out"', {"by": "css", "selector": ':text-is("Sign out")'})]
+    for sel, want in cases:
+        got = parsed("await page.locator('%s').click();" % sel.replace("\\", "\\\\").replace("'", "\\'"))
+        check(got == [{"do": "click", "target": [want]}] and all(fr.valid_action(a) for a in got),
+              "%s -> %s" % (sel, json.dumps(got)[:140]))
+    got = parsed("await page.locator('role=listitem').filter({ hasText: 'acme' }).nth(1).click();")
+    check(got == [{"do": "click", "target": [role("listitem"), {"by": "filter", "has_text": "acme"}, {"by": "nth", "index": 1}]}],
+          "it is one link of a longer chain (%s)" % (got,))
+
+
+# Page scripts a tester runs to check what is there, and ones that do something, or may.
+READS = [
+    "() => document.title", "() => document.querySelector('h1').textContent",
+    "() => ({ url: location.href, box: document.querySelector('input[name=q]')?.value, n: document.querySelectorAll('li').length })",
+    "() => { const nav = performance.getEntriesByType('navigation')[0]; return { ms: Math.round(nav.responseEnd), "
+    "items: [...document.querySelectorAll('ul.orders li strong')].map(e => e.textContent + ' ' + e.getAttribute('href')) } }",
+    "() => { const box = document.querySelector('.panel').getBoundingClientRect(); const { top, left } = box; "
+    "return { top, left, wide: box.width > 300 && window.innerWidth >= 1280 } }",
+    "(el) => getComputedStyle(el).color", "el => el.disabled", "async () => { return document.body.innerText.slice(0, 400) }",
+    "() => { let n = 0; for (const li of document.querySelectorAll('li')) { if (/acme/i.test(li.innerText)) n++; } return n; }",
+    "() => { const rows = [...document.querySelectorAll('tr')].map(r => [...r.cells].map(c => c.innerText.trim())); "
+    "rows.sort(); return JSON.stringify(rows); }",
+    "() => [...document.querySelectorAll('a')].pop()?.textContent",
+    "() => { const seen = new Set(); document.querySelectorAll('[id]').forEach(e => { if (!seen.has(e.id)) return; }); return seen.size }",
+    "() => localStorage.getItem('theme')", "() => Object.keys(localStorage)", "() => location.pathname + location.search",
+    "() => location.href.replace(/token=[^&]*/, 'token=x')", "function () { return document.activeElement.tagName; }",
+    "() => { function text(e) { return e ? e.textContent.trim() : null } return text(document.querySelector('main')) }",
+    "() => { let total = 0; total += document.links.length; return total }",
+    "() => window.__mark", "() => { window.__mark = performance.now(); return window.__mark; }",
+    "() => { return /it's/.test(document.body.innerText) }", "() => document.querySelector('p').classList.contains('open')",
+    "() => Object.entries({ a: 1 }).map(([k, v]) => k + v)"]
+ACTS = [
+    "() => document.querySelector('button').click()", "(el) => el.click()", "(el) => el['click']()", "(el) => (el.click)()",
+    "() => { document.title = 'x' }", "(el) => { el.value = 'x' }", "(el) => { el.value += 'x' }", "(el) => { el.count++ }",
+    "(el) => { ++el.count }", "(el) => { el.value ||= 'x' }", "(el) => { [el.value] = ['x'] }",
+    "(el) => { ({ a: el.value } = { a: 1 }) }", "(el) => { for (el.value of ['x']) {} }", "(el) => { delete el.dataset.id }",
+    "(el) => el.remove()", "(el) => el.classList.add('open')", "(el) => el.classList.toggle('open')",
+    "(el) => el.classList.replace('a', 'b')", "(el) => { const c = el.classList; c.replace('a', 'b') }",
+    "(el) => el.setAttribute('open', '')", "(el) => el.append('x')", "(el) => { el.innerHTML = '' }", "(el) => el.focus()",
+    "(el) => el.dispatchEvent(new Event('input', { bubbles: true }))", "(el) => el.normalize()", "(el) => el.checkValidity()",
+    "(el) => Object.assign(el, { value: 'x' })", "(el) => Reflect.set(el, 'value', 'x')",
+    "() => fetch('/api/orders')", "() => { const x = new XMLHttpRequest(); }", "() => new Image().src",
+    "() => navigator.sendBeacon('/x')", "() => { location.href = '/orders' }", "() => location.reload()",
+    "() => location.replace('/orders')", "() => document.location.replace('/orders')", "() => window.location.assign('/orders')",
+    "() => { const l = location; l.replace('/orders') }", "() => { const l = document.location; return l }",
+    "() => { document.location = '/orders' }", "() => history.back()", "() => window.history.pushState({}, '', '/x')",
+    "() => { window.ready = true }", "() => { window.__state = { open: true } }", "() => { window.__mark = Date.now() }",
+    "() => { window.__mark = performance.now() || alert(1) }", "() => window.__orders.pop()", "() => window.__app.reset()",
+    "() => window.stop()", "() => window['stop']()", "() => { const { stop } = window; stop() }", "() => [1].forEach(window.stop)",
+    "() => [1].forEach(stop)", "() => { const w = window; w.stop() }", "() => document.defaultView.stop()",
+    "() => globalThis.stop()", "() => self.close()", "() => localStorage.setItem('a', 'b')", "() => localStorage.clear()",
+    "() => { localStorage.theme = 'dark' }", "() => sessionStorage.removeItem('a')", "() => { document.cookie = 'a=b' }",
+    "() => eval('1')", "() => Function('return 1')()", "() => [].constructor.constructor('alert(1)')()",
+    "() => import('/src/flags.ts')", "() => setTimeout(() => {}, 5)", "() => new Promise(r => setTimeout(r, 500))",
+    "() => { new MutationObserver(() => {}).observe(document.body, {}) }", "() => addEventListener('x', () => {})",
+    "() => `x`", "() => { /* hidden */ return 1 }", "(a = alert(1)) => a", "() => { const { a = alert(1) } = {}; return a }",
+    "() => { const document = { title: 1 }; return document.title }", "() => this.stop()", "() => alert(1)", "() => document.write('x')",
+    "() => document.execCommand('copy')", "() => document.querySelector('form').submit()", "() => performance.clearMarks()",
+    "() => document.querySelector('p').click?.()", "() => (document.querySelector('p')).click()",
+    "() => document.querySelector('p')\n.click()", "() => document.querySelector('#x').scrollTop = 5",
+    "document.title", "", "not a script", "() => {", "() => 'unterminated"]
+
+
+def reads_only_test():
+    print("== a page script that only reads is the tester checking, left out; one that may change the page never is")
+    wrong = [s for s in READS if fr.reads_only(s) != "reads"]
+    check(not wrong, "each of %d that only read is known as one: %s" % (len(READS), wrong))
+    wrong = [s for s in ACTS if fr.reads_only(s) is not None]
+    check(not wrong, "none of %d that do, or may do, something is taken for one: %s" % (len(ACTS), wrong))
+    # Whatever is put before or after what acts, it is still seen.
+    wrong = [w % s for s in ACTS if s.startswith("() => {") and s.endswith("}") for w in (
+        "() => { const a = document.title; (%s); return a }",) if fr.reads_only(w % s) is not None]
+    check(not wrong, "nor inside a longer one: %s" % wrong)
+    slow = "() => " + "(" * 4000 + "1" + ")" * 4000
+    began = time.time()
+    fr.reads_only(slow), fr.reads_only("() => { " + "const a = [" * 2000), fr.reads_only("(" + "a," * 9000 + ") => 1")
+    check(time.time() - began < 2, "a long one takes no time worth a word (%.2f s)" % (time.time() - began))
+    print("== a page script that scrolls is a scroll of the replay's own, where it says where to")
+    scrolls = [
+        ("() => window.scrollTo(0, 800)", None, {"do": "scroll", "y": 800}),
+        ("() => scrollTo(0, 0)", None, {"do": "scroll", "y": 0}),
+        ("() => window.scrollTo(20, 800)", None, {"do": "scroll", "y": 800, "x": 20}),
+        ("() => { window.scrollTo(0, document.body.scrollHeight); return document.title }", None, {"do": "scroll", "to": "end"}),
+        ("() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' })", None, {"do": "scroll", "to": "end"}),
+        ("() => window.scrollTo({ left: 0, top: 300 })", None, {"do": "scroll", "y": 300}),
+        ("() => document.querySelector('#fees').scrollIntoView({ block: 'center' })", None,
+         {"do": "scroll", "target": [{"by": "css", "selector": "#fees"}, {"by": "first"}]}),
+        ("el => el.scrollIntoView()", [role("heading", "Fees")], {"do": "scroll", "target": [role("heading", "Fees")]}),
+        ("(el) => el.scrollIntoView({ block: 'center' })", [role("heading", "Fees")], None),
+        ("() => document.querySelector('.list').scrollTo(0, 500)", None, None), ("() => window.scrollBy(0, 100)", None, None),
+        ("() => { window.scrollTo(0, 1); window.scrollTo(0, 2) }", None, None), ("() => window.scrollTo(0, -5)", None, None),
+        ("() => window.scrollTo(0, y)", None, None), ("() => window.scrollTo(alert(1), 2)", None, None)]
+    for source, target, want in scrolls:
+        got = fr.scroll_action(source, target)
+        check(got == want and (got is None or fr.valid_action(got)), "%s -> %s" % (source[:80], got))
+    check(not any(fr.valid_action(dict({"do": "scroll"}, **a)) for a in (
+        {}, {"to": "start"}, {"y": -1}, {"y": "5"}, {"y": True}, {"x": 5}, {"y": 5, "to": "end"}, {"target": []},
+        {"y": 10 ** 9}, {"y": 1.5})), "and a scroll of any other shape is no action")
 
 
 def timing_probe_test():
@@ -625,15 +746,32 @@ def only_looked_test():
     check(got.get("steps") == [] and "place" not in got, "two places are no one place (%r)" % got)
     got = one(flow_call(9, "step_started", id="T1", name="open the refunds page"), opened(3, docs), looked(4))
     check(got.get("start") == docs and got["steps"] == [], "naming the step that opened it changes nothing (%r)" % got)
+    named = "The refunds page says who pays the fee"
     got = one(opened(3, docs), scroll(4, "", "() => window.scrollTo(0, 800)"), click(5, "Show more"))
-    check(got.get("reason") == fr.WHY_SCRIPT, "a scroll before a click may have loaded what it clicked: a page script, "
-                                              "as before (%r)" % got)
-    got = one(opened(3, docs), scroll(4, "", "() => window.scrollTo(0, 800)"), opened(5, docs + "/limits"), click(6, "More"))
-    check(got.get("replayable") and names(got) == [("The refunds page says who pays the fee", ["goto", "click"])],
-          "one on a page it then left doesn't count (%r)" % got)
+    check(names(got) == [(named, ["scroll", "click"])] and got["steps"][0]["actions"][0] == {"do": "scroll", "y": 800},
+          "a scroll before a click may have loaded what it clicked: the replay scrolls there too (%r)" % got)
     got = build(captured(opened(1, docs) + scroll(2, "", "() => window.scrollTo(0, 800)") + test_of("T1", click(
         3, "Show more")))[1], report, recorded="r")["T1"]
+    check([a["do"] for a in got.get("lead_in") or []] == ["goto", "scroll"] and names(got) == [(named, ["click"])],
+          "one from before the test leads in to it (%r)" % got)
+    by = "() => window.scrollBy(0, 800)"
+    got = one(opened(3, docs), scroll(4, "", by), click(5, "Show more"))
+    check(got.get("reason") == fr.WHY_SCRIPT, "one that doesn't say where to is a page script, as before (%r)" % got)
+    got = one(opened(3, docs), scroll(4, "", by), opened(5, docs + "/limits"), click(6, "More"))
+    check(names(got) == [(named, ["goto", "click"])], "one on a page it then left doesn't count (%r)" % got)
+    got = build(captured(opened(1, docs) + scroll(2, "", by) + test_of("T1", click(3, "Show more")))[1], report, recorded="r")["T1"]
     check(got.get("reason") == fr.WHY_SCRIPT, "nor does it matter whether the scroll came before the test (%r)" % got)
+    reads = "() => ({ h1: document.querySelector('h1').textContent, items: [...document.querySelectorAll('li')].length })"
+    got = one(opened(3, docs), scroll(4, "", reads), click(5, "Show more"), scroll(6, "", reads), scroll(
+        7, at, "(el) => el.textContent"), click(8, "Close"))
+    check(names(got) == [(named, ["click", "click"])] and got["start"] == docs,
+          "what it read between two clicks is no part of the replay (%r)" % got)
+    got = one(opened(3, docs), scroll(4, "", reads))
+    check(got.get("steps") == [] and got.get("start") == docs, "a test that only read its page opens it again (%r)" % got)
+    typed = browser(6, "browser_type", {"element": "Note", "ref": "e2", "text": "hi"},
+                    code="await page.getByRole('textbox', { name: 'Note' }).fill('hi');")
+    got = one(opened(3, docs), click(4, "New"), scroll(5, "", "() => document.activeElement.value"), typed)
+    check(names(got) == [(named, ["click", "fill"])], "reading a field's text keeps nothing of it (%r)" % got)
     for fn in ("() => { document.querySelector('#fees').remove(); window.scrollTo(0, 1) }", "() => window.scroll",
                "() => { document.body.top = 1; scrollTo(0, 1) }", "() => fetch('/x').then(() => scrollTo(0, 1))"):
         check(one(opened(3, docs), scroll(4, "", fn)).get("reason") == fr.WHY_SCRIPT, "not only a scroll: %s" % fn)
@@ -1073,7 +1211,8 @@ def reasons_test():
 
 def main():
     try:
-        for t in (parser_forms_test, parser_locators_test, parser_quoting_test, parser_rejects_test, timing_probe_test,
+        for t in (parser_forms_test, parser_locators_test, parser_quoting_test, parser_rejects_test, named_elements_test,
+                  reads_only_test, timing_probe_test,
                   capture_test, matching_test, rules_test, no_video_test, only_looked_test, no_video_secrets_test,
                   typed_by_key_test, filled_test, shape_test, setup_test, folder_test, capture_file_test,
                   mask_test, reasons_test):

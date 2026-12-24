@@ -1495,6 +1495,13 @@ def record_sig(t):
     return file_hash(path if path.exists() else t.p("test-report.md"))
 
 
+def earlier_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowearlier
+    return flowearlier
+
+
 def play_lib():
     if str(ROOT / "lib") not in sys.path:
         sys.path.insert(0, str(ROOT / "lib"))
@@ -1651,7 +1658,8 @@ def accept_pending(t, names, ran=None, kept=None):
     read half written. A test report is one pass's: its results are merged into the card's record of proof, scenario
     by scenario (merge_test_record; design.md section 19, "One record of proof"), and it takes its pass's screenshots
     and recordings with it, for the scenarios whose results join (land_test_media): they go in first, so the record
-    never lists a picture that is not there yet. `ran`: the scenarios the pass ran (None: every one its report lists);
+    never lists a picture that is not there yet. What the last run of one left that this pass didn't make goes on its
+    shelf (keep_earlier). `ran`: the scenarios the pass ran (None: every one its report lists);
     `kept`: why it did not run the others, when it chose. Returns (the record, the ids merged) for a test report, else
     None."""
     # What each scenario id meant, and what the card knew of each, before this pass's results join it (both seeded
@@ -1660,7 +1668,9 @@ def accept_pending(t, names, ran=None, kept=None):
     before = scenarios_lib().registry(t.dir) if tested else None
     out = None
     if tested:
-        out = merge_test_record(t, test_record(t), last_json(t.pending / "test-report.md"), ran, kept)
+        last = test_record(t)
+        out = merge_test_record(t, last, last_json(t.pending / "test-report.md"), ran, kept)
+        keep_earlier(t, last, *out)
         land_test_media(t, *out)
     for name in names:
         src = t.pending / name
@@ -1668,12 +1678,41 @@ def accept_pending(t, names, ran=None, kept=None):
             os.replace(str(src), str(t.p(name)))
     if tested:
         proof_lib().write(t.dir, out[0])
+        earlier_lib().keep_only(t.dir, [sc.get("id") for sc in out[0].get("scenarios") or []])
     if "test-report.md" in names:
         if before is not None:
             register_scenarios(t, before)
         keep_marks(t)
         render_test_page(t)
     return out
+
+
+def keep_earlier(t, last, record, ids):
+    """Before a pass's media land (land_test_media): what the last run of each test it gives a result for (`ids`) left
+    and this pass didn't make goes on that test's shelf (lib/flowearlier.py), marked with when that run ended, so a run
+    that took no video, no screenshots or no steps never leaves a test with nothing to look at. What this pass did make
+    replaces the shelf's. `last` is the card's record before it, `record` with its results in it. Whether it recorded
+    steps is known only once its recordings are kept (replays_settled). Never fails the pass."""
+    fe, fr = earlier_lib(), replay_lib()
+    by_id = lambda r: {str(sc.get("id")): sc for sc in r.get("scenarios") or [] if isinstance(sc, dict)}  # noqa: E731
+    was, new = by_id(last), by_id(record)
+    ran, registry = t.stage("test").get("scenario_ran") or {}, scenarios_lib().registry(t.dir)
+    for sid in map(str, ids):
+        try:
+            made = (["video"] if any((t.pending / "test-videos" / (sid + x)).is_file() for x in (".webm", ".mp4")) else []) \
+                + (["shots"] if any((t.pending / p).is_file() for p in (new.get(sid) or {}).get("screenshots") or []
+                                    if isinstance(p, str)) else [])
+            old = was.get(sid) or {}
+            video = scenario_video(t, sid, registry) if old else None
+            shots = [p for p in old.get("screenshots") or [] if isinstance(p, str) and (t.dir / p).is_file()]
+            steps = fr.load(t.p(fr.FOLDER) / (sid + ".json")) if old and fe.ID.match(sid) else None
+            at = ran.get(sid) or (steps or {}).get("recorded") or next(
+                (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime((t.dir / p).stat().st_mtime)) for p in [video] + shots if p),
+                None)
+            if at or made:
+                fe.keep(t.dir, sid, at or now(), video, shots, steps, made)
+        except Exception as e:  # noqa: BLE001 - an earlier run's pictures are worth keeping, never worth a failed pass
+            print("note: what an earlier run of %s left was not kept (%s)." % (sid, e), file=sys.stderr)
 
 
 def merge_test_record(t, record, pass_data, ran=None, kept=None):
@@ -1710,6 +1749,9 @@ def register_scenarios(t, before):
         print("note: the scenarios' ids were not recorded (%s)." % e, file=sys.stderr)
         return
     if changed:
+        # What an earlier run left under such an id is of another test.
+        for c in changed:
+            earlier_lib().drop(t.dir, c["id"])
         emit(t, "scenarios", code="renumbered", ids=[c["id"] for c in changed])
 
 
@@ -20189,6 +20231,7 @@ def cmd_finish(t, args):
     _, reran = accept_pending(t, ["finish-report.md", "test-report.md", "pr.md"] + ["pr-%s.md" % l["name"] for l in linked(t)],
                               ran=new_results(earlier, last_json(t.pending / "test-report.md")))
     results_landed(t, reran)
+    replays_settled(t, test_record(t), reran, replay_lib().WHY_FINAL)
     # The links its results make to the befores keep the run of the Before pass they had.
     stamp_before_links(t, [], None, earlier)
     pr_writing_pass(t)
@@ -22085,6 +22128,9 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     if capture is not None:
         keep_test_replays(t, data, redone, token, everything=whole, slot=slot, typed=getattr(capture, "typed", None))
     early_lib().replays_to(t.dir, t.p(replay_lib().FOLDER), early)
+    fr = replay_lib()
+    drove = capture is not None and any(r.get("k") == "browser" for r in fr.read_capture(t.p(fr.CAPTURE), token))
+    replays_settled(t, data, redone, fr.WHY_TERMINAL if capture is None else fr.WHY_UNCLEAR if drove else None)
     # Each scenario's result is as old as its own pass: the ones this pass did not run keep the code theirs ran on.
     diffs = dict(st.get("scenario_diffs") or {})
     diffs.update({i: t.diff_hash() for i in redone})
@@ -23065,6 +23111,30 @@ def keep_test_replays(t, data, redone, token, everything=False, slot=None, typed
         print("Note: the browser tests' recordings were not kept (%s)." % e)
 
 
+def replays_settled(t, data, redone, why):
+    """Once a pass's recordings are kept: each browser test it ran to a result (`redone`, of the card's record `data`)
+    and has no steps of says so, with `why` it has none (a cant_replay code), so the card gives that reason, never only
+    that there are none (None: that is all there is to say, the pass used no browser Flow reads). One it did record takes
+    the steps of an earlier run off the test's shelf (keep_earlier); any other leaves them there to replay. Never fails
+    the pass."""
+    fr = replay_lib()
+    try:
+        folder, registry = t.p(fr.FOLDER), scenarios_lib().registry(t.dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        for sc in data.get("scenarios") or []:
+            sid = str(sc.get("id"))
+            if sid not in redone:
+                continue
+            rec = fr.load(folder / (sid + ".json"))
+            if rec and rec["replayable"]:
+                earlier_lib().drop(t.dir, sid, "steps")
+            elif rec is None and why and sc.get("result") in ("pass", "fail") \
+                    and (sc.get("via") == "ui" or scenario_video(t, sid, registry)):
+                fr.write_none(folder, sid, sc.get("name"), why, now())
+    except Exception as e:  # noqa: BLE001 - why a test can't be replayed is worth keeping, never worth a failed pass
+        print("note: why some tests have no steps to replay was not kept (%s)." % e, file=sys.stderr)
+
+
 def slot_login_password(t):
     """The password in the stack's login file, which a recording never holds (lib/flowreplay.py secrets)."""
     try:
@@ -23157,7 +23227,8 @@ def cmd_replay(argv):
                   % (now_.get("name") or "a test"))
         for i, x in sorted(view["tests"].items()):
             last = (x.get("last") or {}).get("message")
-            print("%s%s%s" % (x["name"], "" if x["replayable"] else " (can't replay: %s)" % x["why"],
+            print("%s%s%s" % (x["name"], "" if x["replayable"] else " (can't replay: %s%s)" % (
+                x["why"], "; its run of %s can be" % x["earlier"]["at"][:10] if x.get("earlier") else ""),
                               " · last replay: %s" % last if last else ""))
         return 0
     return replay_play(t, sid, stay=args.stay)
@@ -23221,7 +23292,8 @@ def replay_stop(t, take_over=False, sid=None):
             ended = fp.last_ended(t.dir, sid)
             endpoint = replay_browser()[0] if ended else None
             if ended and endpoint and fp.tab_open(endpoint, ended[1]["tab"]):
-                rec = replay_lib().load(t.p(replay_lib().FOLDER) / ("%s.json" % ended[0])) or {}
+                rec = replay_lib().load(t.p(replay_lib().FOLDER) / ("%s.json" % ended[0])) \
+                    or earlier_lib().steps(t.dir, ended[0]) or {}
                 fp.set_current(folder, {"state": "yours", "task": t.dir.name, "scenario": ended[0],
                                         "name": rec.get("name") or "", "endpoint": endpoint,
                                         "tab": ended[1]["tab"], "since": time.time()})
@@ -23320,9 +23392,14 @@ def replay_play(t, sid, stay=False):
     in_page = lambda got: any(p["kind"] == "page" for p in fp.parts(got))  # noqa: E731
     rec, endpoint = kept(True), None
     if isinstance(rec, str):
-        raise Refusal(rec)
+        # Its last run left no steps to play: an earlier run's, when the card still has them.
+        why, rec = rec, earlier_lib().steps(t.dir, sid, scenarios_lib().registry(t.dir))
+        if rec is None:
+            raise Refusal(why)
     if in_page(rec):
         endpoint, why = replay_browser()
+        if not endpoint and rec.get("earlier"):
+            raise Refusal(why) if why.startswith("cant_replay.") else FlowError(why)
         if not endpoint:
             # With no browser here, a test that also ran commands plays those (`recording` still gives a test with only
             # a page its steps, for the card's list).
@@ -23339,7 +23416,8 @@ def replay_play(t, sid, stay=False):
     names = [s["name"] for s in rec["steps"]]
     # `run` tells this replay from an earlier one of the test started in the same second (`started` is to the second).
     state = {"recording": rec["recorded"], "started": now(), "run": uuid.uuid4().hex[:12], "state": "playing",
-             "pid": os.getpid(), "step": 0, "of": len(names), **({"terminal": True} if session else {})}
+             "pid": os.getpid(), "step": 0, "of": len(names), **({"terminal": True} if session else {}),
+             **({"earlier": rec["earlier"]} if rec.get("earlier") else {})}
     folder = agent_browser_dir()
     tab = {}
     # What it drives (lib/flowintent.py replay.start): the app, and the whole browser for a page; commands run the
@@ -23355,8 +23433,10 @@ def replay_play(t, sid, stay=False):
         try:
             fp.save_state(t.dir, sid, state)
             emit(t, "replay", scenario=sid, name=rec["name"], state="started", of=len(names), steps=names)
-            print("Replaying %s in Flow's browser: %d step%s." % (rec["name"], len(names),
-                                                                 "" if len(names) == 1 else "s"))
+            print("Replaying %s in Flow's browser: %d step%s.%s" % (
+                rec["name"], len(names), "" if len(names) == 1 else "s",
+                " These are the steps of an earlier run (%s): its last run has none to play." % rec["earlier"][:10]
+                if rec.get("earlier") else ""))
             ending = replay_run(t, sid, rec, endpoint, state, folder, tab)
         finally:
             replay_kill_children()
@@ -24099,6 +24179,7 @@ def hand_off_test(t):
     # The scenarios it finished link to this run's befores.
     stamp_before_links(t, done, befores_from)
     cut_test_videos(t)
+    replays_settled(t, test_record(t), done, replay_lib().WHY_TERMINAL)
     results_landed(t, done)
 
 
@@ -27777,7 +27858,9 @@ def unreplayable_lines(t, only):
     found = []
     for f in sorted(t.p(fr.FOLDER).glob("*.json")) if t.p(fr.FOLDER).is_dir() else []:
         rec = fr.load(f)
-        if rec and not rec["replayable"] and (not only or rec["id"] in only):
+        # One that ran where no steps are recorded did nothing the tester could do otherwise.
+        if rec and not rec["replayable"] and rec["reason"] not in (fr.WHY_TERMINAL, fr.WHY_FINAL) \
+                and (not only or rec["id"] in only):
             found.append("%s (%s)" % (rec["id"], reasons_lib().words(rec["reason"])))
     if not found:
         return []
@@ -28495,6 +28578,11 @@ def test_view(t):
         if before:
             item["before_screenshots"] = before
         item["video"] = scenario_video(t, sc.get("id"), registry)
+        # What an earlier run left that this result has none of (keep_earlier): shown as that run's, never as its proof.
+        earlier = earlier_lib().shown(t.dir, str(sc.get("id")), registry, video=bool(item["video"]),
+                                      shots=bool(item["screenshots"]))
+        if earlier:
+            item["earlier"] = earlier
         item.update({k: v for k, v in scenario_links(sc, links).items() if v is not None})
         item.update({k: sc[k] for k in ("steps", "states_seen", "apps", "checks", "mocks", "decisions")
                      if isinstance(sc.get(k), list)})

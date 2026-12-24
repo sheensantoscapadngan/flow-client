@@ -492,6 +492,9 @@ export interface Scenario {
   /** A replay of it couldn't do a step, and the person has not acted yet (design.md section 41, "A replay that broke";
    * read by shared/replay.ts toReplayBroke). */
   replay_broke?: unknown
+  /** What an earlier run left that this result has none of, the newest first: its recording, its pictures, and when it
+   * ran (lib/flowearlier.py shown; read by shared/earlier-run.ts toEarlier). Never proof of this result. */
+  earlier?: { at: string; video?: string; screenshots?: string[] }[]
   /** Each step a person or client waited on, with how long the app took (null: not measured). */
   steps?: { name: string; ms: number | null }[] | null
   states_seen?: string[]

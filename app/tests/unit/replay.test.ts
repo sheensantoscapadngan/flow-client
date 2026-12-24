@@ -5,7 +5,7 @@ import REASONS from '../../../lib/flowreasons.json'
 import { engineWords } from '../../src/shared/display'
 import { reasonLine } from '../../src/shared/reasons'
 import {
-  CANT_REPLAY, leftOutLine, replayControl, replayGoing, replayNote, replayOffer, replayOffers, replayPage, replayPhase, replayPlace, replayRefusal, replaySteps, replayWords, toReplayBroke,
+  CANT_REPLAY, earlierRunLine, leftOutLine, replayControl, replayGoing, replayNote, replayOffer, replayOffers, replayPage, replayPhase, replayPlace, replayPress, replayRefusal, replaySteps, replayWords, toReplayBroke,
   toReplayView, type ReplayAsk, type ReplayRead, type ReplayView
 } from '../../src/shared/replay'
 
@@ -109,7 +109,7 @@ describe('every reason a test can’t be replayed is explained (the guard)', () 
       }
       expect([null, 'test-again'], code).toContain(c.fix)
       // A fix is offered as Test again, so the words say it; with none, the words still say what there is.
-      if (c.fix === 'test-again') expect(c.then, code).toContain('Test again')
+      if (c.fix === 'test-again') expect(c.then, code).toMatch(/Test(ing it)? again/)
       // A refused Replay says the same sentence as the test shows (shared/reasons.ts).
       expect(reasonLine({ code }), code).toBe(c.say)
     }
@@ -222,6 +222,42 @@ describe('the replay tab', () => {
   })
 })
 
+describe('a test whose last run left no steps, with an earlier run’s still there', () => {
+  const EARLIER = { at: '2026-12-10T14:20:00', steps: STEPS }
+  const none = (last?: Record<string, unknown> | null, now: Record<string, unknown> | null = null, extra: Record<string, unknown> = {}) => toReplayView({
+    offered: true, every: true, now, ...extra,
+    tests: {
+      T4: { name: NAME, replayable: false, reason: { code: 'cant_replay.terminal_run', fields: {} }, why: 'x', earlier: EARLIER, ...(last ? { last: { earlier: EARLIER.at, ...last } } : {}) },
+      T5: { name: 'Cancel an invoice', replayable: false, reason: { code: 'cant_replay.terminal_run', fields: {} } },
+      T6: { name: 'Print an invoice', replayable: false, reason: { code: 'cant_replay.terminal_run', fields: {} } }
+    }
+  })!
+
+  it('says why its last run can’t be replayed, and offers that run, never as if it were the last', () => {
+    const offer = replayOffer(read(none()), 'T4')
+    expect(offer).toMatchObject({ kind: 'cant', code: 'cant_replay.terminal_run', earlier: { at: EARLIER.at, playing: false } })
+    expect(replayPress(offer)).toEqual({ name: NAME, playing: false, terminal: false })
+    expect(replayPress(replayOffer(read(none()), 'T5'))).toBeNull()
+    expect(replayOffer(read(none(null, { state: 'playing', scenario: 'T4', name: NAME })), 'T4')).toMatchObject({ earlier: { playing: true } })
+    // A machine with no browser of Flow's has nothing to play it in.
+    expect(replayPress(replayOffer(read(none(null, null, { offered: false, reason: { code: 'cant_replay.no_browser', fields: {} } })), 'T4'))).toBeNull()
+  })
+
+  it('keeps its own line beside tests with the same reason, so its press is never folded away', () => {
+    expect(replayOffers(read(none()), ['T5', 'T4', 'T6']).map((x) => [x.id, x.more])).toEqual([['T5', 1], ['T4', 0]])
+    expect(replayOffers(read(none()), ['T4', 'T5', 'T6']).map((x) => [x.id, x.more])).toEqual([['T4', 0], ['T5', 1]])
+  })
+
+  it('plays its steps, says whose they are, and one that no longer works marks nothing', () => {
+    const v = none({ run: 'b', started: '2026-12-18T11:00:00', state: 'broke', step: 2, of: 4, name: STEPS[1], message: 'Couldn\'t do step 2' })
+    expect(v.tests.T4.steps).toEqual(STEPS)
+    expect(earlierRunLine(v.tests.T4)).toMatch(/^This plays the test’s run of Dec 10(, 2026)?: its last run left no steps to replay\.$/)
+    expect(earlierRunLine(view().tests.T4)).toBeNull()
+    const p = replayPhase(v, ask, 3_000)
+    expect(replayNote(p, 'page', Boolean(v.tests.T4.last?.earlier))?.hint).toBe('These are an earlier run’s steps, so this doesn’t mark the test. Take over to look around.')
+  })
+})
+
 describe('a test that ran commands, played in a terminal', () => {
   const COMMANDS = ['./bin/shop orders export', './bin/shop orders export --format xml']
   const test = (more: Record<string, unknown> = {}) => ({ name: NAME, replayable: true, steps: ['Every order is printed', 'An unknown format is refused'], commands: COMMANDS, page: false, ...more })
@@ -289,7 +325,7 @@ describe('a test that ran commands, played in a terminal', () => {
       .toEqual(['page', 'terminal', 'terminal', 'page'])
     expect(leftOutLine(both)).toBeNull()
     const part = (p: string, code: string) => leftOutLine(cli(null, null, { left_out: { part: p, reason: { code, fields: {} } } }).tests.T4)
-    expect(part('page', 'cant_replay.script')).toBe('This plays the test’s commands only. What it did in the page can’t be replayed: it runs a script in the page.')
+    expect(part('page', 'cant_replay.script')).toBe('This plays the test’s commands only. What it did in the page can’t be replayed: it runs a script that may change the page.')
     expect(part('commands', 'cant_replay.hidden')).toBe('This plays what the test did in the page only. Its commands can’t be replayed: it ran with a password or token Flow doesn’t keep.')
   })
 

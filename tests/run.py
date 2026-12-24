@@ -17666,6 +17666,29 @@ def replay_play_test():
                 refused[sid] = (err.code, flowowner.reason_of(err)["code"])
         check(refused == {"X1": (409, "cant_replay.other"), "T9": (404, "cant_replay.not_run")},
               "POST …/replay refuses a test it can't replay with why as a code (%s)" % refused)
+        # Its last run can't be replayed, but the steps of an earlier one are still there: both the terminal and the app
+        # play those, saying so, and a step that no longer works marks nothing on the test.
+        import flowearlier
+        ran = "2026-12-15T09:00:00"
+        flowearlier.keep(folder, "X1", ran, steps=dict(t2, id="X1", name="Open an order and come back", recorded=ran))
+        listed = api.replay_view(task)["tests"]["X1"]
+        check(listed["replayable"] is False and listed["reason"]["code"] == "cant_replay.other"
+              and listed["earlier"] == {"at": ran, "steps": ["fill in the team", "create the team"]},
+              "the card still says why its last run can't be, and offers that one (%r)" % listed)
+        out = e.flow("replay", task, "X1")
+        check("the steps of an earlier run (2026-12-15)" in out and state("X1")["state"] == "done"
+              and state("X1")["earlier"] == ran and e.flow("replay", task, "--status").count("its run of 2026-12-15 can be") == 1,
+              "flow replay plays it, and says whose steps they are (%r)" % out[-300:])
+        e.flow("replay", task, "X1", env={"FAKE_PLAYER": "break:2"}, expect=1)
+        check(state("X1")["state"] == "broke" and not os.path.exists(os.path.join(folder, "replays", "broke-X1.json")),
+              "one of its steps that no longer works is said on the replay and nowhere else (%r)" % state("X1"))
+        calls = []
+        api.browser_start = lambda: calls.append("browser")
+        api.start_command = lambda *a, **k: calls.append(a[1]) or type("Started", (), {"pid": 1})()
+        check(api.replay_start(task, {"scenario": "X1"})["started"] == "replay" and calls == ["browser", ["replay", task, "X1"]],
+              "the app's route starts it as any other (%r)" % calls)
+        del api.browser_start, api.start_command
+        flowearlier.drop(folder, "X1")
         code, got = api.route("POST", "/api/tasks/%s/replay/stop" % task, {}, {})
         check(code == 200 and got == {"result": "not running"}, "POST …/replay/stop with nothing playing (%s)" % got)
         # A replay that played every step leaves its page: the person takes it over there (the app's Take over).
@@ -19733,22 +19756,40 @@ def results_kept_test():
           % sorted(os.listdir(task + "/test-shots")))
 
     # A pass that records no video of a test it ran (in the terminal, verify mode, or its recording failed): what the
-    # card shows of it is all that pass's, never the earlier pass's recording, poster or replay steps beside its result,
-    # and the test says plainly that its steps weren't kept.
+    # card shows of it is all that pass's, never the earlier pass's recording, poster or replay steps beside its result:
+    # they are the earlier run's, still there and dated, until a run makes its own.
     open(task + "/test-videos/T1.jpg", "w").write("poster")
+    ran_at, was = got["T1"]["ran_at"], open(task + "/" + video, "rb").read()
     os.makedirs(task + "/test-replays", exist_ok=True)
-    json.dump({"replay": 1, "id": "T1", "name": "average", "recorded": "2026-12-01T10:00:00", "replayable": False,
-               "reason": "cant_replay.dialog"}, open(task + "/test-replays/T1.json", "w"))
+    json.dump({"replay": 1, "id": "T1", "name": "average", "recorded": "2026-12-01T10:00:00", "replayable": True,
+               "start": "http://localhost:8101/", "lead_in": [], "steps": [{"name": "open the page", "actions": [
+                   {"do": "goto", "url": "http://localhost:8101/average"}]}]}, open(task + "/test-replays/T1.json", "w"))
     e.flow("test", "--only", "T1", env={"FAKE_NO_VIDEO": "1"})
     got = rows(status())
-    view = json.loads(e.flow("replay", "review-feature", "--status", "--json"))["tests"]
+    replays = json.loads(e.flow("replay", "review-feature", "--status", "--json"))
+    view = replays["tests"]
     check(got["T1"]["fresh"] and got["T1"]["video"] is None and got["T1"]["screenshots"] == ["test-shots/T1-1-end.png"]
           and not [f for f in os.listdir(task + "/test-videos") if f.startswith("T1.")]
           and not os.path.exists(task + "/test-replays/T1.json"),
-          "a rerun that records no video of T1 takes T1's earlier video, poster and replay steps with its result (%r, %s)"
+          "a rerun that records no video of T1 shows none of T1's earlier video, poster and replay steps as its own (%r, %s)"
           % (got["T1"].get("video"), sorted(os.listdir(task + "/test-videos"))))
     check((view.get("T1") or {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}},
-          "and its Replay says Flow didn't keep its steps (%r)" % view.get("T1"))
+          "and its Replay says no steps were recorded (%r)" % view.get("T1"))
+    older = got["T1"].get("earlier") or [{}]
+    check(len(older) == 1 and older[0]["at"] == ran_at and "screenshots" not in older[0]
+          and open(task + "/" + older[0]["video"], "rb").read() == was and "earlier" not in got["T2"]
+          and [json.load(open(f))["steps"][0]["name"] for f in glob.glob(task + "/test-earlier/T1/steps-*.json")] == ["open the page"],
+          "the run before's video and steps are still there, as that run's (%r, %r)" % (older, os.listdir(task + "/test-earlier/T1")))
+    check(replays["offered"] or "earlier" not in view["T1"], "(with no browser of Flow's here, there is nothing to play them in)")
+    ev = {x["id"]: x for x in status()["record"]["evidence"] if x.get("kind") == "test"}
+    check("test-earlier" not in json.dumps(status()["record"]) and "test-earlier" not in json.dumps(walk())
+          and not (ev["test:T1"].get("media") or {}).get("video"),
+          "and are nowhere the last result's proof is read from")
+    e.flow("test", "--only", "T1")
+    got = rows(status())
+    check(got["T1"]["video"] and "earlier" not in got["T1"]
+          and not [f for f in os.listdir(task + "/test-earlier/T1") if f.startswith("video-")],
+          "a rerun that records one replaces it (%r)" % got["T1"].get("earlier"))
 
     # A card where a Flow before this rule skipped a pass (and so before the card kept a record of its tests): the
     # report it wrote in the results' place is no result.

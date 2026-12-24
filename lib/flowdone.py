@@ -41,6 +41,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import flowearlier
 import flowpid
 import flowprogress
 import flowreasons
@@ -758,6 +759,9 @@ class Cleanup:
                 drop(path)
             elif path.suffix in (".tmp",):
                 drop(path)
+        # Of an earlier run's evidence (lib/flowearlier.py), the recordings go too; its pictures stay, as the card's do.
+        for path in sorted((self.d / flowearlier.FOLDER).glob("*/video-*")):
+            drop(path)
         videos = self.d / "test-videos"
         if videos.is_dir():
             for video in sorted(videos.iterdir()):

@@ -3846,6 +3846,28 @@ round's pass (`flow followup`), when the person starts them; Flow's own check of
 - **The person's own tests run everything.** `flow test`, `flow test --again` (Test everything again) and
   `flow review --force` run every test, as before. Test again on one test is `--only`, as before.
 
+### Nothing is deleted until something replaces it (0.6.6)
+
+A test's video, screenshots and recorded steps leave the card only when a later run of it made its own. A run that made
+none of a kind used to take the last ones with it, so a test could end with nothing to look at: retested in a terminal,
+stopped at a sign-in, or finished without a video.
+
+- **The shelf** (lib/flowearlier.py, `test-earlier/<ID>/`). Before a pass's results land (`accept_pending`,
+  `keep_earlier`), what each test it gives a result for had from its last run, and this pass didn't make, moves there,
+  with when that run ended. Each kind stands alone: a new video replaces the old one, and pictures the run didn't take
+  stay from before. Run after run without one, the last there was stays. New steps are known once the recordings are
+  written (`replays_settled`), and take the old ones off the shelf then.
+- **Never proof of the last result.** Nothing that reads a test's evidence (the record, the Behaviour page, the reviews,
+  the pull request) looks on the shelf: a test whose last run took no pictures has none there. The card shows what is on
+  it in the test's detail, under everything of the last run: "From an earlier run, Dec 15", with "The last run took no
+  video. This one is from before, and doesn't prove its result." (status `test.scenarios[].earlier`,
+  `shared/earlier-run.ts`, `Earlier.tsx`). Its steps can be replayed as that run's (section 41).
+- **When it goes.** With the test: an id that came to mean another test (`register_scenarios`, and `media_holds` where it
+  is read), or a test the card no longer has. Done removes the recordings on it with the card's own, and keeps the
+  pictures.
+
+Tests: `tests/earlier_test.py`, `app/tests/unit/earlier-run.test.ts`, `app/tests/e2e/replay-earlier.spec.mts`.
+
 ### Nothing shown is lost (0.5.6)
 
 Starting or skipping work never removes what the card already shows. What a round writes goes beside the current
@@ -3873,8 +3895,9 @@ version and takes its place only when it is complete.
   recorded), its poster (`<ID>.jpg`) and its replay steps (`test-replays/<ID>.json`) are the test's by its id, so a
   result that lands takes with it every one of them an earlier pass left (`recorded_by_id`), whether or not its own
   pass recorded one. A pass that keeps no recordings (in the terminal, the hand-off of a step, finish's verify pass)
-  or recorded no video of a test leaves no older video or steps beside its result, and the test says plainly that
-  Flow didn't keep its steps (`cant_replay.not_kept`, section 41) with Test again, which records it. What a pass took
+  or recorded no video of a test leaves no older video or steps beside its result: they go on the test's shelf
+  ("Nothing is deleted until something replaces it" below), and the test says why its last run has no steps
+  (section 41). What a pass took
   of a test whose result it doesn't give (a video under its id, a file by a name that result shows) is dropped,
   never landed over the kept result's. A rerun writes its files under the same names, so the address of every file
   the Behaviour page shows (a screenshot, its Before, a poster, a video, a command's recording) carries when the result
@@ -7035,12 +7058,19 @@ chooser's setFiles (a file in the task folder), and waits, each on a chain of ge
 getByPlaceholder, getByTestId, a CSS locator, frames, first, last, nth and filter by text. Arguments are literals.
 Checked against what @playwright/mcp 0.0.86 prints (single-quoted strings, JSON's double quotes in waits,
 multi-line click options, `exact`, regular-expression names, `contentFrame()` for frames). Anything else (a page
-script, going back, a click by position, a dialog answered, switching tabs, getByAltText) makes the test not
+script that may change the page, going back, a click by position, a dialog answered, switching tabs, getByAltText) makes the test not
 replayable, with why as a reason code (`reason`, one of lib/flowreasons.json's `cant_replay.*`: script, mouse, dialog,
 tabs, file, password, secret, other), worded by the terminal and the app, never guessed from words; it still counts
 as tested. Recordings from 0.4.2 to 0.5.7 kept the reason in words (`why`); reading one gives its code
-(`lib/flowreplay.py` load). Calls that only look (snapshots, screenshots, console) and page scripts that only read
-timings (the skill's step timings, recognised by what they may name) are left out.
+(`lib/flowreplay.py` load). Calls that only look (snapshots, screenshots, console) are left out.
+
+**A page script that only reads** is left out too, and one that only scrolls is a `scroll` step (0.6.6). A tester reads
+the page with scripts all the time (its text, a size, a style, how long something took), so a test isn't refused for
+one. `reads_only` says so of a script only when every word it calls or sets is on a short list of ones that change
+nothing (`querySelector`, `getBoundingClientRect`, `getComputedStyle`, `performance.now`, `map`, `Math`, …), it assigns to
+nothing but its own variables, and it is whole; anything else, a word not on the list included, may change the page, and
+the test isn't replayable (`script`). A name both Playwright and testers give a button, `role=button[name="Save"]` or
+`text=Save` in a `locator`, is read as `getByRole` and `getByText`, with the same matching.
 
 **Secrets.** The stack's login password is never kept: typed, it becomes a reference the replay reads from the login
 file then; in setup it is `{{login_password}}`; anywhere else the test is not replayable. A password typed into a
@@ -7067,11 +7097,13 @@ recording say only that a secret was typed there, never its characters or how ma
 the code of a page script that types is not kept.
 
 **Kept like the videos.** A pass of every scenario replaces the folder; a rerun replaces only its scenarios'
-recordings, and one that no longer used the browser loses its old one. A malformed file is dropped, never fatal, as a
+recordings, and one that no longer used the browser loses its old one; steps a run didn't replace go on the test's
+shelf (section 19, "Nothing is deleted until something replaces it"). A malformed file is dropped, never fatal, as a
 malformed login in a report is; so is a malformed `setup` or `needs` in the report (`validate_test_report`), which
 stays valid without them. Only a headless pass records: a pass in the terminal, the hand-off of a step to the person,
-and verify mode (`flow finish`, Claude in Chrome) keep none, and each test they give a result for loses the recording
-and video an earlier pass made of it (section 19, "One pass's media", 0.5.9). raise-pr never includes them.
+and verify mode (`flow finish`, Claude in Chrome) keep none. Each browser test they give a result for says so where its
+recording would be (`replays_settled`, `flowreplay.write_none`): `terminal_run` or `final_check`, and `unclear` for one
+of a headless pass whose steps couldn't be told from another test's. raise-pr never includes them.
 
 Decided here: a test that relied on an earlier test's sign-in gets the pass's last sign-in before it at the start of
 its lead-in; going back, reload, getByAltText and getByTitle are outside the accepted forms (the plan's list), so a test
@@ -7197,9 +7229,9 @@ first, as a test pass does, and says so: the test's state and the view's `now` h
 start ends the replay as a setup that didn't work ("the app didn't start. Try it starts it and shows why").
 
 **Why it can't be replayed** is a reason code, never words to read (0.5.8): a test whose recording has a step Flow
-can't repeat (its recording's own code, above), a browser test with no kept steps (`cant_replay.not_kept`: one with a
-video recorded by an older Flow, or one last run in the browser by a pass that keeps no recordings, in the terminal or
-verify mode, whose result took the earlier video and steps with it; `flowplay.no_recording`), one that looked at a page
+can't repeat (its recording's own code, above), one whose last run says why it left no steps (`terminal_run`,
+`final_check`, `unclear`, section 40), a browser test nothing was recorded of (`cant_replay.not_kept`: tested by a Flow
+from before recordings, or by a pass that used no browser Flow reads; `flowplay.no_recording`), one that looked at a page
 Flow doesn't know (`no_steps`), one whose commands Flow didn't keep or can't run again (`no_commands`, `hidden`: a
 credential it doesn't keep, `input`, `folder_gone`, `script_gone`), one that only sends requests (`requests`), one with
 no result yet (`not_run`), one that needs a terminal where there is none (`not_browser`), and a machine with no Flow
@@ -7208,6 +7240,13 @@ apps (`reason`, `why`), and the view's own when this machine can't replay at all
 (the request's reason, flowowner `reason_of`), and the terminal says lib/flowreasons.json's sentence. Test again is the
 fix where there is one: the pass that tests such a test again is told which of its tests couldn't be replayed and why
 (bin/flow `unreplayable_lines`), and records them with steps a replay can repeat where the test allows.
+
+**An earlier run's steps (0.6.6).** When the last run of a test left no steps to play, and an earlier run's are still on
+its shelf (section 19), the test says why the last run can't be replayed and offers that one, by its day: "Replay the run
+of Dec 15". The view sends it as `earlier` beside the reason, a replay of the test plays it (`flow replay` says so), and
+its state carries `earlier`. The app may have changed since that run, so how it goes says nothing of the test's last
+result: a step it can't do is said on the replay and is never called out (`save_state`), and the tab says whose steps
+they are. A replay of the last run's own steps always comes first.
 
 **On another machine** it is the same, as Try it is (section 26): the card's own Flow runs the replay with its own
 browser and stack; the routes are per-card calls, which the app forwards to the card's machine (main/homes.ts), and
@@ -7251,14 +7290,15 @@ A test that can't be replayed says why there instead, in words on the page (neve
 can do, with the button where Flow has one (0.5.8; it said only "Can't replay this test", why on hover). The words are
 the app's, one entry per reason code (shared/replay.ts `CANT_REPLAY`): what it is, what to do, and its fix:
 - a step Flow can't repeat: "Can't replay this test: it answers a dialog the page opened." then "Test again records it
-  anew, avoiding that where the test allows." (the same for a page script, a click by position, another tab, a file
+  anew, avoiding that where the test allows." (the same for a script that may change the page, a click by position, another tab, a file
   or a password from outside the test's, one Flow keeps private, anything else);
-- no kept steps: "Can't replay this test: Flow didn't keep its steps when it last tested it." then "Test again keeps
-  them.";
-- a page Flow doesn't know: "Can't replay this test: Flow didn't keep which page it looked at." then "Test again keeps
-  it.";
-- its commands: "Can't replay this test: Flow didn't keep the commands it ran." then "Test again keeps them." (the same
-  for what was piped in, a folder or a file that is gone, a password or token Flow doesn't keep);
+- nothing recorded: "No steps were recorded for this test." then "Testing it again may record them.", never a promise (it
+  said "Test again keeps them", and a run may again record none); where the run said why, that: "Can't replay this test:
+  its last run, in a terminal, recorded no steps.";
+- a page Flow doesn't know: "Can't replay this test: Flow didn't keep which page it looked at." then "Testing it again
+  may record it.";
+- its commands: "No commands were recorded for this test." then "Testing it again may record them." (and why it can't
+  run them again, a folder or a file that is gone, a password or token Flow doesn't keep);
 - it only sends requests: "Nothing to replay: this test only sends requests to the app." then "Its requests and answers
   show what it checked.", with no fix;
 - no result yet: "Nothing to replay yet: this test hasn't run to its end." then "Once it has, it can be replayed here.";

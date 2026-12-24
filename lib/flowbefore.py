@@ -314,7 +314,9 @@ def _key(action):
 
 
 def _actions(rec):
-    return [_key(a) for s in rec.get("steps") or [] for a in s.get("actions") or [] if isinstance(a, dict)]
+    """What a recording's steps did, for the comparison of two: scrolling to look at something is no part of it."""
+    return [_key(a) for s in rec.get("steps") or [] for a in s.get("actions") or [] if isinstance(a, dict)
+            and a.get("do") != "scroll"]
 
 
 def steps(task_dir, before_id, sid):
@@ -367,6 +369,9 @@ def action_line(a):
         return "choose %s in %s" % (", ".join(_quoted(v) for v in a.get("values") or []), _target(a.get("target")))
     if do == "upload":
         return "upload %s" % ", ".join(a.get("files") or [])
+    if do == "scroll":
+        return "scroll to %s" % (_target(a["target"]) if a.get("target") else "the end of the page" if a.get("to") else
+                                 "the top of the page" if not a.get("y") else "%s px down the page" % a["y"])
     if do == "wait":
         return "wait for %s" % (_target(a.get("target")) if a.get("target") else "%s s" % a.get("seconds"))
     return do or "act"

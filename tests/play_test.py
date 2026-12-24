@@ -238,8 +238,8 @@ def view_test():
           "(%r)" % got["tests"].get("X1"))
     check(got["tests"]["T2"] == {"name": "Open the orders page", "replayable": False,
                                  "reason": {"code": "cant_replay.not_kept", "fields": {}},
-                                 "why": "Flow didn't keep its steps when it last tested it"},
-          "a test with a video and no recording: Flow didn't keep its steps (%r)" % got["tests"].get("T2"))
+                                 "why": "no steps were recorded for it"},
+          "a test with a video and no recording: none were recorded (%r)" % got["tests"].get("T2"))
     check(got["tests"].get("T4", {}).get("reason") == {"code": "cant_replay.not_kept", "fields": {}},
           "a browser test whose last pass kept no recording and no video says so too (%r)" % got["tests"].get("T4"))
     # The guard: a test shows Replay or why not, whatever its kind and however far it got. A new `via`, a result or an
@@ -360,6 +360,32 @@ TEAMS = """<!doctype html><title>Teams · Acme</title>
 </script>"""
 
 
+# A long list that loads more once its end is in view, and buttons whose names only a whole match tells apart.
+ORDERS = """<!doctype html><title>Orders · Acme</title><style>html { scroll-behavior: smooth } li { height: 60px }</style>
+<h1>Orders</h1><ul id="list"></ul><p id="end">Loading more</p><p id="said"></p>
+<script>
+  const more = (from, to) => { for (let n = from; n <= to; n++) { const li = document.createElement('li')
+    li.innerHTML = '<button>Open order ' + n + '</button>'; li.firstChild.onclick = () => { said.textContent += ' opened ' + n }
+    list.append(li) } }
+  more(1, 40)
+  addEventListener('scroll', () => { if (list.children.length < 80 && end.getBoundingClientRect().top < innerHeight)
+    fetch('/teams.html').then(() => more(41, 80)) })
+</script>"""
+NAMED = """<!doctype html><title>Names · Acme</title><style>#hidden { display: none }</style>
+<button id="a">Save draft</button><button id="b">Save</button><button id="c"> save </button>
+<button id="d"><i>+</i> <span id="d2">Add</span></button><button id="hidden">Archive</button>
+<a id="e" href="#x">Orders [42]</a><a id="f" href="#y">Say "hi"</a><p id="g">Sign   out now</p><p id="h">Sign out</p>
+<input id="i" type="search" aria-label="Search"><input id="j" type="checkbox" aria-label="Paid" checked>
+<input id="k" type="checkbox" aria-label="Sent"><h2 id="l">Fees</h2><h3 id="m">Fees</h3>"""
+# How a tester may name an element of that page in the role and text engines.
+NAMES = ['role=button[name="Save"]', 'role=button[name="save"]', "role=button[name='Save draft']", 'role=button[name="+ Add"]',
+         'role=button[name="Add"]', 'role=button[name=/^save/i]', 'role=button', 'role=button[name="Archive"]',
+         'role=button[name="Archive"][include-hidden]', 'role=link[name="Orders [42]"]', 'role=link[name="Say \\"hi\\""]',
+         'role=searchbox', 'role=searchbox[name="Search"]', 'role=checkbox[checked]', 'role=checkbox[checked=false]',
+         'role=heading[level=2]', 'role=heading[name="Fees"][level=3]', 'text=Sign out', 'text=sign out now', 'text=Add',
+         'text="Sign out"', "text='Sign out now'", 'text=/^sign out$/i', 'text="Add"', 'text="Save"', 'text=nothing here']
+
+
 def chrome():
     for exe in (os.environ.get("FLOW_TEST_CHROME"), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                 shutil.which("google-chrome") or "", shutil.which("chromium") or ""):
@@ -379,6 +405,14 @@ def start_player(plan, task):
                             text=True, start_new_session=True), path
 
 
+def playwright_core():
+    """Where the Playwright the pinned Playwright MCP brings is."""
+    finder = ("const path=require('path'),fs=require('fs');for(const d of process.env.PATH.split(':')){const p="
+              "path.join(d,'..','@playwright','mcp','package.json');if(path.basename(d)==='.bin'&&fs.existsSync(p)){"
+              "console.log(require('module').createRequire(p).resolve('playwright-core'));break}}")
+    return subprocess.run(player_cmd()[:-1] + ["-e", finder], capture_output=True, text=True).stdout.strip()
+
+
 def page_text(endpoint, target):
     """The text of tab `target`, read through the same Playwright (a one-off script, not the player), or why it wasn't
     read (`error`)."""
@@ -387,13 +421,25 @@ def page_text(endpoint, target):
               "for(const pg of b.contexts()[0].pages()){const s=await b.contexts()[0].newCDPSession(pg);"
               "const {targetInfo:i}=await s.send('Target.getTargetInfo');if(i.targetId===process.argv[2]){"
               "console.log(JSON.stringify({url:pg.url(),text:await pg.innerText('body')}))}}process.exit(0)})()")
-    finder = ("const path=require('path'),fs=require('fs');for(const d of process.env.PATH.split(':')){const p="
-              "path.join(d,'..','@playwright','mcp','package.json');if(path.basename(d)==='.bin'&&fs.existsSync(p)){"
-              "console.log(require('module').createRequire(p).resolve('playwright-core'));break}}")
-    pw = subprocess.run(player_cmd()[:-1] + ["-e", finder], capture_output=True, text=True).stdout.strip()
     r = subprocess.run(["node", "-e", script, endpoint, target], capture_output=True, text=True,
-                       env=dict(os.environ, PW=pw))
+                       env=dict(os.environ, PW=playwright_core()))
     return json.loads(r.stdout) if r.stdout.strip() else {"error": r.stderr.strip()[-300:] or "no such tab"}
+
+
+def same_elements(page, names):
+    """For each selector of `names`, the ids it finds on `page` as the tester gave it, and those its recorded target finds
+    through the player's own `locate`: [[selector, [ids], [ids]]]."""
+    pairs = [[n, fr.parse_code("await page.locator(%s).hover();" % json.dumps(n))[0]["target"]] for n in names]
+    source = open(os.path.join(ROOT, "lib", fp.PLAYER)).read()
+    source = source[source.index("function matcher"):source.index("/** Why an action failed")]
+    script = ("%s\nclass Broke extends Error {}\nconst found = l => l.evaluateAll(all => all.map(e => e.id || e.tagName));"
+              "const p = require(process.env.PW);(async () => { const b = await p.chromium.launch({ executablePath: process.argv[1] });"
+              "const page = await b.newPage(); await page.goto(process.argv[2]); const out = [];"
+              "for (const [n, t] of JSON.parse(process.argv[3])) out.push([n, await found(page.locator(n)), await found(locate(page, t))]);"
+              "console.log(JSON.stringify(out)); await b.close() })()" % source)
+    r = subprocess.run(["node", "-e", script, chrome(), page, json.dumps(pairs)], capture_output=True, text=True, timeout=120,
+                       env=dict(os.environ, PW=playwright_core()))
+    return json.loads(r.stdout) if r.stdout.strip() else [["", [], [r.stderr[-600:]]]]
 
 
 def end(proc):
@@ -419,6 +465,8 @@ def player_test():
     open(os.path.join(site, "teams.html"), "w").write(TEAMS % "Create team")
     open(os.path.join(site, "v2", "teams.html"), "w").write(TEAMS % "Save team")
     open(os.path.join(site, "slow-login.html"), "w").write(SLOW_LOGIN)
+    open(os.path.join(site, "orders.html"), "w").write(ORDERS)
+    open(os.path.join(site, "named.html"), "w").write(NAMED)
 
     held, release = threading.Event(), threading.Event()
 
@@ -512,6 +560,30 @@ def player_test():
         check(evs and evs[-1]["ev"] == "done" and "Signed in as tester@example.com" in page.get("text", ""),
               "a lead-in moves on only once the sign-in's request has its answer, as when it was recorded (%s)"
               % ([evs[-1] if evs else err[-300:], page],))
+        # A list that loads more at its end: the tester scrolled there, read it, then opened what had loaded.
+        ran = lambda *code: [a for c in code for a in fr.parse_code(c)]  # noqa: E731
+        far = {"replay": 1, "id": "T2", "name": "Open a late order", "recorded": "r", "replayable": True,
+               "app": "http://localhost:8101", "start": "http://localhost:8101/orders.html", "lead_in": [],
+               "steps": [{"name": "scroll to the end", "actions": [fr.scroll_action(
+                             "() => { window.scrollTo(0, document.body.scrollHeight); return document.title }")]},
+                         {"name": "open order 72", "actions": ran(
+                             "await page.locator('role=button[name=\"Open order 72\"]').click();",
+                             "await page.getByText('opened 72').waitFor({ state: 'visible' });")},
+                         {"name": "back up", "actions": [{"do": "scroll", "target": [{"by": "css", "selector": "h1"}]},
+                                                         {"do": "scroll", "y": 300}, {"do": "scroll", "y": 0}]}]}
+        check(fr.validate(far), "a recording that scrolls holds the documented shape")
+        evs, _, path, err = run(far, app)
+        tab = next((e["target"] for e in evs if e["ev"] == "tab"), None)
+        page = page_text(endpoint, tab) if tab else {}
+        check(evs and evs[-1]["ev"] == "done" and "opened 72" in page.get("text", ""),
+              "a replay scrolls where the test did, so what loads there is there to click (%s %s)" % (evs[-1:], err[-300:]))
+        evs, _, path, err = run(dict(far, steps=far["steps"][1:]), app, action_timeout_ms=2000)
+        check(evs and evs[-1].get("reason") == "no Open order 72 button on the page", "(it isn't without the scroll: %s)" % evs[-1:])
+        found = same_elements(app + "/named.html", NAMES)
+        apart = [f for f in found if f[1] != f[2]]
+        check(len(found) == len(NAMES) and not apart and sum(bool(f[1]) for f in found) > 20,
+              "an element named in the role or text engine is found as the tester's own name finds it, for %d names (%s)"
+              % (len(found), apart or found[:3]))
         # Another tab of the browser doesn't answer: its page is stuck on a request. The replay needs only its own.
         open(os.path.join(site, "stuck.html"), "w").write(
             "<script>const r = new XMLHttpRequest(); r.open('GET', '/hold', false); r.send()</script>")

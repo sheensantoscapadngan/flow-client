@@ -356,9 +356,11 @@ Mode: test), and what the rules below say of the slot does not apply.
   lead-in, such as the sign-in. Right before each step you will list in the scenario's `steps`, call
   Flow's `step_started` with the scenario's id and the step's name as you will write it there. Drive the
   page with the browser's own actions (open an address, click, type, choose, press a key, upload a file
-  from the task folder, wait for text); a page script during the scenario that does more than read the
-  timings below or scroll to what you check, a dialog you answer, going back, or switching tabs makes the
-  test one Flow can't replay (it still counts as tested). Type only the passwords of the accounts you list
+  from the task folder, wait for text). A page script that only reads the page (its text, sizes, styles, the
+  timings below) or scrolls to what you check is fine at any point; one that may change the page (it clicks,
+  types, sets anything, stores or sends something, or waits), a dialog you answer, going back, or switching
+  tabs makes the test one Flow can't replay (it still counts as tested). Keep a reading script plain: look
+  things up, compute with `const`, `Math`, `filter` and `map`, and return the answer. Type only the passwords of the accounts you list
   in `logins` or of the login file; Flow never keeps the login file's password in a recording. Type text into
   its field (`browser_type`), not key by key; when moving by key is what you test, take a `browser_snapshot`
   after Tab and before typing, so Flow can tell the field isn't a secret one and keeps the text.
@@ -373,8 +375,7 @@ Mode: test), and what the rules below say of the slot does not apply.
     that loads a new page, whose clock starts at zero, the latest `responseEnd` among its
     `navigation` and `resource` entries; for an API call, curl's `-w '%{time_total}'`; for a CLI
     command, the time `flow rec` prints. Round to 10 ms.
-    `ms` is null when you could not measure it; never guess one. Keep these timing scripts to reading
-    `performance` and computing with it (`const`, `Math`, `filter`, `map`), so they stay out of the recording.
+    `ms` is null when you could not measure it; never guess one.
   - `states_seen`: every state the scenario met on its way, in plain words from `loading`, `empty`,
     `error`, `no permission`, `success`, or another state the screen or command names. A spinner or
     skeleton you saw counts as `loading`, even briefly. Take a screenshot of each `empty`, `error`, and

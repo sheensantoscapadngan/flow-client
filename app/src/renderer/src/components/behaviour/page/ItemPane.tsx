@@ -12,6 +12,7 @@ import { ArrowLeft, MessageSquare, MessageSquarePlus, PencilLine } from 'lucide-
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
 import { displayText } from '../../../../../shared/display'
+import { toEarlier } from '../../../../../shared/earlier-run'
 import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, RESULT_WORD, rowMedia, rowObservations, checkSays, isSaid, rowSaid, rowSaw, rowSeenOn, rowTests, stepItem, testsOf, partWaits, unseenTag, unseenWhy, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
 import { rowChoices } from '../../../../../shared/attention'
@@ -33,6 +34,7 @@ import { BeforeAfter } from '../Parts'
 import { typingIn, useEscape } from '../../../ui/escape'
 import { useFullView } from '../../../ui/tab-view'
 import { scroller } from '../../record/store'
+import { EarlierRuns } from './Earlier'
 import { FrameView } from './Frame'
 import { RunReplay } from './RunReplay'
 import { frameGroups, type FrameGroup } from '../../../../../shared/session'
@@ -221,6 +223,7 @@ function RowBody({ task, view, page, row, record, watch, ended }: { task: string
           <ObservationList task={task} obs={obs} pictures={false} said={said} label="What was checked" />
         </>
       )}
+      <EarlierOf task={task} scenarios={scenarios} />
       <Detail ids={row.items} page={page} />
       {choices.length > 0 && record && (
         <>
@@ -353,6 +356,17 @@ function useRefPlaces(refs: string[]) {
   return useCodePlaces([{ places }], '')
 }
 
+/** What earlier runs of these tests left that their last ones didn't make (Earlier.tsx); each says which test, with more
+ * than one of them. */
+function EarlierOf({ task, scenarios }: { task: string; scenarios: string[] }) {
+  const tests = useProof()?.setup.change.s.test?.scenarios
+  const runs = scenarios.flatMap((id) => {
+    const t = tests?.find((x) => x.id === id)
+    return toEarlier(t?.earlier).map((run) => ({ name: scenarios.length > 1 ? t?.name ?? null : null, run }))
+  })
+  return <EarlierRuns task={task} runs={runs} />
+}
+
 /** Your step for one test, wherever the test is on the page; nothing when it asks for none. */
 function StepOf({ task, scenario }: { task: string; scenario: string | null }) {
   const all = useProof()?.setup.steps
@@ -389,6 +403,7 @@ function UnseenBody({ task, page, u, ended }: { task: string; page: Page; u: Pag
           <ObservationList task={task} obs={held} replay={!ended} />
         </div>
       )}
+      <EarlierOf task={task} scenarios={u.scenario ? [...new Set([u.scenario, ...tests])] : tests} />
       <Detail ids={u.items} page={page} />
     </div>
   )
