@@ -8649,7 +8649,8 @@ written yet. The card's service makes it as any other (`flow discuss`, section 2
 alone**. The round's reports then still stand beside that check, so the loop goes on with them, each finding confirmed
 against the code as it is now, and a fix round's review (`delta_round`) still reads only the round's own fixes. The
 simplicity check may still find something in the change or in a fix; it is fixed in the loop, and never sends the build
-back to be written again. From a round's fixes until its reviews have read them, the build keeps the code (`fix_round`),
+back to be written again; nor does it when the build was stopped after that check had passed, the change was made
+meanwhile, and the build is started again. From a round's fixes until its reviews have read them, the build keeps the code (`fix_round`),
 so what a review reads is one set of edits. Each time it gives back the code alone (`leave_code`): it stays the card's
 one build from start to end, and another run or a Finish waits for all of it.
 

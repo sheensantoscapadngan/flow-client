@@ -507,8 +507,11 @@ class Owner:
                             by=d.by, due=d.name)
             except Exception as e:  # noqa: BLE001 - said in the service's log; the card offers its own way to ask
                 print("flow home: %s's due %s did not start: %s" % (c.name, d.name, e), file=sys.stderr, flush=True)
-        if c.waiting:
-            # A saved request held on the status (Comment on all clear defects) is looked at again from this one.
+        with c.lock:
+            held = c.waiting or any(i.get("state") == "saved" and i.get("due") for i in c.items)
+        if held:
+            # A saved request held on the status (Comment on all clear defects) is looked at again from this one; so is
+            # due work saved before the service started again, whose place in line went with the service before it.
             self.drain(c.name)
         self._keep(c.name, st[1])
 

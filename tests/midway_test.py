@@ -229,7 +229,7 @@ def unchecked_test():
         whole = c.read("whole")
         check(len(whole) == 2 and made(whole[1]["code"]) is not None and c.e.n("implement") == 1,
               "by hand: the change is in what the second whole review reads (%d)" % len(whole))
-        check("a change of yours is in it now" in c.log(), "by hand: a simplicity check that fails then never sends the build back")
+        check("it had passed and the code was changed since" in c.log(), "by hand: a simplicity check that fails then never sends the build back")
         fixer = [a for a in c.agents() if a["fixer"]]
         check(len(fixer) == 1 and made(fixer[0]["code"]) is not None, "by hand: and the fixes are made on top of it")
     finally:
@@ -306,6 +306,50 @@ def later_test():
         check((len(c.read("whole")), len(change), len(c.read("round"))) == (1, 1, 1) and c.e.n("implement") == 1
               and [x for x in change[0]["code"] if "review fix" in x], "later: reviewed once, by itself, never a whole round again (%s)"
               % [(a["of"], a["code"][2:]) for a in c.agents() if a["skill"] in ("review-security", "simplicity-gate") or a["fixer"]])
+    finally:
+        c.close()
+
+
+def resumed_test():
+    """The build is stopped, the change is made while nothing runs, and the build is started again: its simplicity check,
+    which had passed, never has it written again over that change."""
+    c = Card("resumed", 10).start(service=False)
+    try:
+        check(c.stage("gate") == "done", "resumed: its simplicity check has passed")
+        c.yes()
+        c.run.send_signal(signal.SIGINT)
+        check(c.end(60) not in (0, "never ended"), "resumed: the build is stopped")
+        quiet = dict(cwd=c.e.repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        fix = subprocess.run([rt.FLOW, "discuss", "--turn", "--edit", "--message", "Make the fixes decided in the app."],
+                             env=c.e.env, **quiet)
+        check(fix.returncode == 0 and c.e.n("implement") == 1, "resumed: the change is made while nothing runs")
+        again = subprocess.run([rt.FLOW, "run"], cwd=c.e.repo, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               env=dict(c.e.env, FAKE_AUTOFIX="applyall", FAKE_GATE_FAILS_AT="2"))
+        check(again.returncode == 0 and "it had passed and the code was changed since" in again.stdout,
+              "resumed: the check fails on it, and the build goes on (%s)" % again.returncode)
+        lines = open(c.e.repo + "/calc.js").read().splitlines()
+        check(c.e.n("implement") == 1 and len([x for x in lines if x.startswith("made ")]) == 1,
+              "resumed: never written again, with the change in it once (%d)" % c.e.n("implement"))
+    finally:
+        c.close()
+
+
+def second_run_test():
+    """A second `flow run` asked for while the build is being written waits for all of it, then finds it built: nothing
+    is written or reviewed twice."""
+    c = Card("second", 12)
+    env = dict(c.e.env, PYTHONUNBUFFERED="1", FAKE_AUTOFIX="applyall")
+    c.run = subprocess.Popen([rt.FLOW, "approve"], cwd=c.e.repo, stdout=open(c.e.count + "/run.log", "w"), stderr=subprocess.STDOUT,
+                             env=dict(env, FAKE_SLOW="implement", FAKE_SLOW_UNTIL=c.go))
+    try:
+        check(rt.wait_for(lambda: c.stage("implement") == "running", 60), "second: the build is being written")
+        other = subprocess.Popen([rt.FLOW, "run"], cwd=c.e.repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, env=env)
+        check(rt.wait_for(lambda: c.holder(other.pid).get("waits"), 30), "second: another run waits for it")
+        c.release()
+        check(c.end() == 0 and other.wait(timeout=150) == 0, "second: both end well")
+        check((c.e.n("implement"), len(c.read("whole"))) == (1, 1), "second: written once and reviewed once (%d, %d)"
+              % (c.e.n("implement"), len(c.read("whole"))))
     finally:
         c.close()
 

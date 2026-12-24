@@ -461,9 +461,10 @@ def ended_card_test():
         check(wait_for(lambda: ran("shop-ended"), 20) and find(running) == "running" and find(saved) == "saved"
               and find(flows) == "saved", "a test runs, and two more wait for it, one of them Flow's own (%s, %s, %s)"
               % (find(running), find(saved), find(flows)))
+        # As the cleanup writes it, before it stops anything (lib/flowdone.py run).
+        (folder / "done.json").write_text(json.dumps({"started": "now", "ended_ns": time.time_ns()}))
         with flowres.ended(folder, {"code": "running.other"}, command="done", grace=(2.0, 2.0, 2.0)):
-            # As the cleanup writes it before it stops anything (lib/flowdone.py run).
-            (folder / "done.json").write_text(json.dumps({"started": "now", "ended_ns": time.time_ns()}))
+            pass
         check(wait_for(lambda: {find(running), find(saved), find(flows)} == {"cancelled"}, 10),
               "all of it was taken back, and none failed (%s, %s, %s)" % (find(running), find(saved), find(flows)))
         time.sleep(0.6)
@@ -763,11 +764,50 @@ def failing_status_test():
         while time.time() < until and not api.started("shop-failing", "fix"):
             owner.tick(c)
             time.sleep(0.02)
-        check(len(api.started("shop-failing", "fix")) == 1 and c.failures == 0, "once it can be, the fix starts with nothing else moving")
+        check(len(api.started("shop-failing", "fix")) == 1 and wait_for(lambda: c.failures == 0, 5), "once it can be, the fix starts with nothing else moving")
     finally:
         if other.poll() is None:
             other.kill()
         owner.close()
+
+
+def restarted_due_test():
+    """Due work saved behind something that runs, and the service starts again (the app was updated) before it could
+    start: the new one starts it once its turn comes, whether what it waited for ended before or after."""
+    for name, ends_first in (("shop-restart-before", True), ("shop-restart-after", False)):
+        d = card(name)
+        api = DueApi(TMP / "work")
+        api.set_status(name, {"task": {"kind": "build"}, "findings": {"fixes_due": True},
+                              "discuss": {"points": [{"id": "D-1", "decision": "change", "status": "pending"}]}})
+        other = hold(d, {"code": "read"}, "running.run.reviews")
+        first = later = None
+
+        def ended():
+            other.stdin.close()
+            other.wait()
+        try:
+            api.owner = first = flowowner.Owner(api)
+            first.start()
+            first.rebuild(first.card(name))
+            check(wait_for(lambda: [i["state"] for i in first.card(name).items] == ["saved"], 5), "%s: the fix is saved" % name)
+            first.close()
+            if ends_first:
+                ended()
+            api.owner = later = flowowner.Owner(api)
+            later.start()
+            later.rebuild(later.card(name))
+            if not ends_first:
+                check(wait_for(lambda: later.card(name).waiting, 5) and not api.started(name, "fix"), "%s: it waits in line again" % name)
+                ended()
+            check(wait_for(lambda: api.started(name, "fix"), 10), "%s: the new service starts it" % name)
+            time.sleep(0.5)
+            check(len(api.started(name, "fix")) == 1, "%s: once" % name)
+        finally:
+            if other.poll() is None:
+                other.kill()
+            for o in (first, later):
+                if o is not None:
+                    o.close()
 
 
 class StreamApi(FakeApi):
@@ -901,7 +941,8 @@ def due_upkeep_test():
 try:
     for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
                   failed_reason_test, cancel_running_test, ended_card_test, post_held_test, kinds_test, due_draft_test,
-                  due_failed_test, due_unheld_test, due_fixes_test, due_late_build_test, failing_status_test, stream_intent_test,
+                  due_failed_test, due_unheld_test, due_fixes_test, due_late_build_test, failing_status_test, restarted_due_test,
+                  stream_intent_test,
                   due_together_test, due_upkeep_test, cross_card_test):
         suite()
 finally:

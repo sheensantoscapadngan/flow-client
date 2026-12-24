@@ -7861,6 +7861,7 @@ def cmd_run(t, args):
     entry = entry_of(t, label="run")
     entry.set_holds({}, "running.run")
     hold(t, conversation("build"), "running.run", label="run", begins=False)
+    t.save()  # with what the build it waited for wrote
     start_progress(t, "run")  # also when approve or next goes on to run
     if not approved(t):
         raise FlowError("the current plan.md is not approved; run `flow approve`")
@@ -7922,6 +7923,10 @@ def cmd_run(t, args):
     # The Before pass sees what the change alters on the old app while the build is written (it holds the card's app,
     # never the code); the test pass waits for it (finish_before).
     before = start_before(t)
+    # Stopped after its simplicity check had passed, and the code was changed since: a change of the person's, most often.
+    gate = t.stage("gate")
+    passed = (gate.get("status") == "done" and not gate_blocks(gate) and fresh(t, "implement") and not fresh(t, "gate")
+              and (gate.get("inputs") or {}).get("plan") == build_plan(t))
     if not fresh(t, "implement"):
         if args.restart:
             mode = "implement"
@@ -7940,6 +7945,8 @@ def cmd_run(t, args):
     # the whole change; later rounds run only DELTA_REVIEWS, on just the last round's fixes, and every finding the
     # loop has decided stays decided, so each round has less to look at and the loop ends. A change the person decides
     # meanwhile goes in between the reviews and the fixes (let_yours_in); `yours`: one did that nothing has reviewed.
+    # The simplicity check never has the build written again over a change of theirs, this run's or one made while the
+    # build was stopped (`passed`): what it asks for then goes to the fixes.
     yours = False
     while True:
         t._diff_hash = None
@@ -7970,11 +7977,11 @@ def cmd_run(t, args):
                 print("The simplicity gate still fails after %d retr%s; going on, and its findings go to the review-fix "
                       "loop." % (retries, "y" if retries == 1 else "ies"))
                 break
-            if yours:
+            if yours or passed:
                 gate.update({"accepted": True, "auto_accepted": True})
                 t.save()
-                print("The simplicity check asks for a simpler build, but a change of yours is in it now, so it is not "
-                      "written again: its findings go to the review-fix loop.")
+                print("The simplicity check asks for a simpler build, but it had passed and the code was changed since, so "
+                      "the build is not written again: its findings go to the review-fix loop.")
                 break
             if pr_now_marked(t):
                 # The person opened the PR (Open the PR now): nothing writes the code again by itself from then on, a
@@ -19792,6 +19799,7 @@ def cmd_finish(t, args):
     t.require()
     ask_while_replanning(t, args, "finish")
     hold(t, conversation("build"), "running.finish", label="run", begins=False)
+    t.save()  # with what the build it waited for wrote
     start_progress(t, "finish")
     left = walk_fixes(t)
     if left:
