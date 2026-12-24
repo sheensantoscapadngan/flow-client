@@ -10293,7 +10293,7 @@ def chat_count_test():
         check(r.returncode == 0, "the main chat answers while Flow works on the change (%s)" % r.stderr[-300:])
         # The stand-in files a main chat that opened while Flow worked (no discussion skill yet) under "other".
         return turn_prompts(e, "other")[-1]["prompt"]
-    # Flow works on the change (the build holds the card): the main chat only reads, and is told what the app counts.
+    # Flow works on the change (the build holds the card): the main chat leaves the code alone, and is told what the app counts.
     release = hold_lock(folder, "run", "run")
     checked = os.path.join(folder, "finding-confirmations")
     try:
@@ -11106,7 +11106,7 @@ def decide_queue_test():
           and mine[first]["decision"] == "change" and mine[first]["status"] == "applied",
           "once the work ends, the decision and the fix the turn made are both in the notes")
     check(done and done[-1].get("fixes_due") is False, "the check's done line says no fixes are due")
-    # A main-chat turn that only reads while the build holds the code holds nothing a decision waits for.
+    # A main-chat turn that leaves the code alone while the build holds it holds nothing a decision waits for.
     release_run = hold_lock(folder, "run", "run")
     try:
         turn = subprocess.Popen([FLOW, "discuss", "--turn", "--message", "what is left?"], cwd=e.repo,
