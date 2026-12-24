@@ -553,7 +553,7 @@ function repoAnswer(message: string, turn: number): string {
 }
 
 /** An answer streamed the way Claude streams: a file read, then the words a few at a time, then the whole message. */
-function streamText(text: string, read: string): StreamLine[] {
+export function streamText(text: string, read: string): StreamLine[] {
   const id = `msg_chat_${msg++}`
   const words = text.split(/(?<= )/)
   const lines: StreamLine[] = [{ type: 'stream_event', event: { type: 'message_start', message: { id } } }, ...readFile(id, read)]

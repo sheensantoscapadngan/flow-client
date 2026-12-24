@@ -496,6 +496,41 @@ def decide_call(m, s):
     return out
 
 
+def handled_turns(m, s):
+    """What a chat's tools did in its newest turn, from a transcript that holds the text raw and as an event's words."""
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "conversations"))
+        with open(os.path.join(d, "conversations", "c1.jsonl"), "w", errors="replace") as f:
+            f.write(s + "\n" + json.dumps({"type": "flow", "event": "step_offered", "step": s}) + "\n")
+        return m.handled(d, "c1")
+
+
+def chat_call(m, s):
+    """A chat's tool calls (lib/flowdecidemcp.py chat_tools): every argument the agent's, against titles from the card."""
+    spec = {"noun": "chat", "key": "discuss", "held": True, "steps": {"push": s}, "items": [
+        {"key": "k1", "title": s, "also": [s], "options": ["Fix it", "Drop", "Later"], "fixed": True, "open": True},
+        {"key": "rec:1", "title": "How long are exports kept? " + s, "ids": [s], "options": [s]}]}
+    out = []
+    for name, args in (("record_decision", {"about": s, "choice": "Fix it", "why": s}),
+                       ("record_decision", {"about": "How long are exports kept", "choice": s, "why": s}),
+                       ("record_decision", s), ("offer_step", {"step": s}), ("offer_step", {"step": "push"}),
+                       ("edit_later", {"edit": s}), (s, {})):
+        try:
+            out.append(m.chat_call(spec, name, args if isinstance(args, dict) else {}, now=lambda: 0))
+        except m.Refused:
+            pass
+    return out
+
+
+def filled_spec(m, s):
+    """A chat's spec as one call reads it, its file anything at all."""
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "spec.json")
+        with open(path, "w", errors="replace") as f:
+            f.write(s)
+        return m.filled(path, {"noun": "chat"}, "record_decision")
+
+
 def change_call(m, s):
     """A conversation's propose_change call (lib/flowdecidemcp.py): every word of it the agent's."""
     out = []
@@ -618,7 +653,10 @@ READERS = {
     "flowdecidemcp._one_line": decide_call,
     "flowdecidemcp._same": decide_call,
     "flowdecidemcp._shape": lambda m, s: (m._shape(s), m._shape("```json\n%s\n```" % s)),
+    "flowdecidemcp._alike": lambda m, s: (m._alike(s, s), m._alike("Totals are off by a cent", s)),
     "flowdecidemcp.change_call": change_call,
+    "flowdecidemcp.chat_call": chat_call,
+    "flowdecidemcp.filled": filled_spec,
     "flowpage.raw": lambda m, s: m.raw(s),
     "flowpage.said": lambda m, s: m.said(s, "(T1) " + s),
     "flowpage.place_of": lambda m, s: m.place_of([s, "cart.js:12"]),
@@ -701,6 +739,7 @@ READERS = {
                                               [{"key": "b1", "kind": "behaviour", "was": s, "now": s}]),
     "flowexplain.clean_title": lambda m, s: m.clean_title(s, "T1"),
     "flowdraft.turns": transcript,
+    "flowdraft.handled": lambda m, s: handled_turns(m, s),
     "flowdraft._norm": lambda m, s: m._norm(s),
     "flowdraft._quoted": lambda m, s: m._quoted({"turns": [{"turn": 1, "person": s, "claude": s}]}, s[:200], 1),
     "flowdraft.plain_mentions": lambda m, s: m.plain_mentions(s, {"turns": [{"turn": 1, "person": s, "claude": s}]}),

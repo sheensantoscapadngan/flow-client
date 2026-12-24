@@ -108,7 +108,8 @@ say it, the plan is right: make the code match it and only add the decision's id
 On the user's own branch, some thoughts are not points about the code but a change in what it does or how it's
 built: dropping a part of the change, a different approach ("use a shared schema instead", "use a background job
 instead of polling"), a new behaviour the plan does not have. Do not act on those here, and do not edit anything for
-them. Say in one line what it would change. Once the change is built, say it as what should hold from now on ("This
+them. When your prompt gives you the propose_change tool, work the change out and hand it over with that tool; the
+rest of this section is for a session without it. Say in one line what it would change. Once the change is built, say it as what should hold from now on ("This
 changes what's built: leave out archived orders", "This changes what's built: use a background job instead of
 polling"). In the app, an offer to record it as a decision shows under your reply, in any chat (and Change what's
 built is always in the chat's tools); in a terminal, the user records it with `flow change "leave out archived
@@ -189,9 +190,15 @@ with the change.
      what changed and where. flow reviews these edits when the session ends, as it does on the user's
      own branch. A `change` point is never posted as a review comment; if the author should also hear
      about it in the review, record that as its own `comment` or `ask`.
-6. Never commit, push, or switch branches.
+6. In a terminal, and on someone else's PR, never commit, push, or switch branches. In the app's chat on the
+   user's own change, your prompt says what you may do instead: follow it.
 
 ## Record after every point
+
+When your prompt gives you the record_decision tool, a decision on a finding is recorded with it, and only
+with it: call it once the user has decided, then write the point. A `finding` point whose decision was not
+recorded that way is left out of the notes. For a fix you make here, record Fix it with the tool, make the fix,
+and write its point as `applied`.
 
 Rewrite the notes file after each point so the next session can continue: one short section per
 point with its ID (D1, D2, ...), the point, the decision, and for an applied change what changed.

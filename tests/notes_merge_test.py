@@ -165,6 +165,65 @@ def commits_test():
     check([p["commit"] for p in points_of(path.read_text()) if p["id"] == "D5"] == ["c2"], "and keep a point's own")
 
 
+def undecided_test():
+    """A chat's turn never decides a finding by writing it: the decision comes through Flow, the turn's copy says how
+    the fix went (lib/flownotes.py undecided)."""
+    d = TMP / "shop-chat"
+    d.mkdir()
+    path = d / "discuss-notes.md"
+    dropped = {"id": "D2", "finding": "bugs:cart-empty", "decision": "drop", "note": "nobody sends one"}
+    turns = iter(range(1, 99))
+
+    def turn(points, before=(P1, dropped), meanwhile=None, settles=()):
+        """The file after a turn that left `points` in its copy, with `meanwhile(points)` done to the file by Flow, and
+        what the merge said it left out."""
+        path.write_text(notes("# Discussion notes", [dict(p) for p in before]))
+        name, out = "turn-%d" % next(turns), []
+        staged = fn.stage(path, name, settles=settles)
+        staged.write_text(notes("# Discussion notes", points))
+        if meanwhile:
+            fn.update(path, lambda o: dict(o, points=meanwhile(o["points"])))
+        fn.finish(path, name, left_out=out)
+        check(not list((d / fn.STAGED).iterdir()), "nothing of the turn is left beside the notes")
+        return points_of(path.read_text()), out
+
+    new = {"id": "D3", "finding": "bugs:refund-twice", "decision": "change", "status": "applied", "summary": "refunds once"}
+    got, out = turn([P1, dropped, new])
+    check(by(got, "bugs:refund-twice") is None and out == ["bugs:refund-twice"] and len(got) == 2,
+          "a decision the turn wrote itself is left out, and said")
+    got, out = turn([dict(P1, decision="drop", note="not worth it"), dropped])
+    check(by(got, "bugs:orders-total") == P1 and not out, "one it changed stays as the person made it")
+    got, _ = turn([dict(P1, status="applied", summary="the total has tax", note="reworded"), dropped])
+    one = by(got, "bugs:orders-total")
+    check(one["status"] == "applied" and one["summary"] == "the total has tax" and one["note"] == P1["note"],
+          "how a decided fix went is the turn's to say; the decision's own words are not")
+    got, _ = turn([P1])
+    check(by(got, "bugs:cart-empty") == dropped, "one it took out is still there")
+    mine = {"id": "D3", "finding": "bugs:refund-twice", "decision": "change", "note": "fix it", "status": "pending", "source": "app"}
+    got, out = turn([P1, dropped, new, {"id": "D4", "decision": "note", "note": "faster exports later"}],
+                    meanwhile=lambda ps: ps + [mine])
+    check(by(got, "bugs:refund-twice") == dict(mine, status="applied", summary="refunds once") and not out,
+          "one recorded through the tool in the same turn takes how its fix went")
+    check(by(got, "D4") and len({p["id"] for p in got}) == len(got), "and the turn's other points join as ever")
+    got, _ = turn([P1, dropped, {"id": "D3", "decision": "note", "note": "faster exports later"}],
+                  meanwhile=lambda ps: ps + [mine])
+    check({p["id"]: p.get("finding") for p in got if p["id"] in ("D3", "D4")} == {"D3": "bugs:refund-twice", "D4": None},
+          "with no two points sharing an id")
+    applied = dict(P1, status="applied", summary="the total has tax")
+    got, _ = turn([dict(applied), dropped], before=(applied, dropped),
+                  meanwhile=lambda ps: [dict(p, status="pending") if p["id"] == "D1" else p for p in ps])
+    check(by(got, "bugs:orders-total")["status"] == "pending", "a fix asked for again meanwhile is not made by an old word")
+    walked = {"id": "D3", "finding": "walk:SEC-1", "decision": "change", "status": "applied", "summary": "checks the role"}
+    got, out = turn([P1, dropped, walked], settles=["walk:SEC-1"])
+    check(by(got, "walk:SEC-1") == walked and not out, "a fix decided in the walk is recorded as made")
+    path.write_text(notes("# Discussion notes", [P1]))
+    staged = fn.stage(path, "turn-dead", settles=())
+    staged.write_text(notes("# Discussion notes", [P1, new]))
+    check(fn.pending_turns(path) == ["turn-dead"], "what it may settle is no turn of its own")
+    fn.finish(path, "turn-dead")
+    check(by(points_of(path.read_text()), "bugs:refund-twice") is None, "a turn that died is held to it too")
+
+
 def concurrent_test():
     """20 writers at once through update(): no decision is lost."""
     d = TMP / "shop-many"
@@ -184,7 +243,7 @@ def concurrent_test():
 
 
 try:
-    for suite in (table_test, prose_test, address_test, files_test, commits_test, concurrent_test):
+    for suite in (table_test, prose_test, address_test, files_test, commits_test, undecided_test, concurrent_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

@@ -10293,7 +10293,7 @@ def chat_count_test():
         check(r.returncode == 0, "the main chat answers while Flow works on the change (%s)" % r.stderr[-300:])
         # The stand-in files a main chat that opened while Flow worked (no discussion skill yet) under "other".
         return turn_prompts(e, "other")[-1]["prompt"]
-    # Flow works on the change (the build holds the card): the main chat only reads, and is told what the app counts.
+    # Flow works on the change (the build holds the card): the main chat leaves the code alone, and is told what the app counts.
     release = hold_lock(folder, "run", "run")
     checked = os.path.join(folder, "finding-confirmations")
     try:
@@ -11106,7 +11106,7 @@ def decide_queue_test():
           and mine[first]["decision"] == "change" and mine[first]["status"] == "applied",
           "once the work ends, the decision and the fix the turn made are both in the notes")
     check(done and done[-1].get("fixes_due") is False, "the check's done line says no fixes are due")
-    # A main-chat turn that only reads while the build holds the code holds nothing a decision waits for.
+    # A main-chat turn that leaves the code alone while the build holds it holds nothing a decision waits for.
     release_run = hold_lock(folder, "run", "run")
     try:
         turn = subprocess.Popen([FLOW, "discuss", "--turn", "--message", "what is left?"], cwd=e.repo,
@@ -15755,23 +15755,24 @@ def chat_browser_need_test():
         timing = flow_events(ndjson(r.stdout), "timing")
         return timing[-1]["browser"] if timing else None
 
+    # Every one of these turns has Flow's own tools (a decision, a change, a step): the browser is what it goes without.
     claude_args = lambda: open(e.count + "/chat-turn-args").read()
+    config = os.path.join(folder, "chat-browser-chat-c1.json")
     got = turn(None, "What does calc do with an empty list?")
     said = turn_prompts(e, "chat")[-1]["prompt"]
-    check(got is False and "--mcp-config" not in claude_args() and "mcp__browser" not in claude_args()
-          and "Browser: none on this turn" in said and "I need the browser for that." in said,
+    check(got is False and config not in claude_args() and "mcp__browser" not in claude_args()
+          and "record_decision" in said and "Browser: none on this turn" in said and "I need the browser for that." in said,
           "a plain question starts without the browser, told how to ask for it")
     got = turn("c1", "Click through the orders page and tell me what breaks")
-    config = os.path.join(folder, "chat-browser-chat-c1.json")
     check(got is True and "--mcp-config %s" % config in claude_args()
           and "mcp__browser__browser_run_code_unsafe" in claude_args()
           and "What you can do in the app in this chat:" in turn_prompts(e, "chat")[-1]["prompt"],
           "asked to click through the app, the turn gets it")
     got = turn("c1", "thanks")
-    check(got is False and "--mcp-config" not in claude_args(), "a turn after one that had it but never drove it does not")
+    check(got is False and config not in claude_args(), "a turn after one that had it but never drove it does not")
     turn("c1", "now try it on the settings page", env={"FAKE_TURN_BROWSER": "1"})
     got = turn("c1", "and what did you see there?")
-    check(got is True and "--mcp-config" in claude_args(), "a turn right after one that drove it keeps it")
+    check(got is True and config in claude_args(), "a turn right after one that drove it keeps it")
     # Only chat c1 has run turns so far: its record is the one there.
     use = json.load(open(os.path.join(folder, "browser-use.json")))
     sid = next(iter(use))
@@ -15795,7 +15796,7 @@ def chat_browser_need_test():
           "the browser (%s)" % flows)
     check(carried.startswith("You have the browser now; carry on with what they asked.")
           and "What you can do in the app in this chat:" in carried and "--resume" in claude_args()
-          and "--mcp-config" in claude_args()
+          and config in claude_args()
           and any(c.get("name") == "mcp__browser__browser_navigate" for l in lines if l.get("type") == "assistant"
                   for c in l["message"]["content"]),
           "the same session carries on, told it has the browser now, and drives it")
@@ -15816,8 +15817,8 @@ def chat_browser_need_test():
     with machine_settings({"agents": {"default": {"runner": "codex"}}}):
         codex_args = lambda: [json.loads(l) for l in open(e.count + "/codex-agent-args")][-1]["args"]
         got = turn(None, "What does calc do with an empty list?")
-        check(got is False and not any("mcp_servers" in a for a in codex_args()),
-              "on Codex, a plain question starts with no MCP server (%s)" % codex_args())
+        check(got is False and not any("mcp_servers.browser" in a for a in codex_args()),
+              "on Codex, a plain question starts without the browser's server (%s)" % codex_args())
         got = turn("c2", "Check the settings page in the app")
         server = [a for a in codex_args() if a.startswith("mcp_servers.browser.")]
         check(got is True and any(a.startswith("mcp_servers.browser.command=") for a in server)
@@ -15832,15 +15833,15 @@ def chat_browser_need_test():
         runs = [json.loads(l)["args"] for l in open(e.count + "/codex-agent-args")][-2:]
         flows = [l.get("event") for l in ndjson(r.stdout) if l.get("type") == "flow"]
         check(r.returncode == 0 and flows.count("browser_continue") == 1 and flows.count("turn_start") == 1
-              and not any("mcp_servers" in a for a in runs[0])
+              and not any("mcp_servers.browser" in a for a in runs[0])
               and "resume" in runs[1] and any(a.startswith("mcp_servers.browser.command=") for a in runs[1]),
               "on Codex, a reply asking for the browser is carried on in the same session with the MCP server (%s)"
               % flows)
     with machine_settings({"agents": {"default": {"runner": "gemini"}}}):
         gemini = lambda: [json.loads(l) for l in open(e.count + "/gemini-agent-args")][-1]
         got = turn(None, "What does calc do with an empty list?")
-        check(got is False and not gemini()["mcp"],
-              "on Gemini, a plain question starts with no MCP server")
+        check(got is False and "browser" not in gemini()["mcp"],
+              "on Gemini, a plain question starts without the browser's server")
         got = turn("c3", "Open the orders page in the browser")
         browser_server = gemini()["mcp"].get("browser") or {}
         check(got is True and browser_server, "a turn that needs the browser gets it in its settings")
@@ -15854,7 +15855,7 @@ def chat_browser_need_test():
         runs = [json.loads(l) for l in open(e.count + "/gemini-agent-args")][-2:]
         flows = [l.get("event") for l in ndjson(r.stdout) if l.get("type") == "flow"]
         check(r.returncode == 0 and flows.count("browser_continue") == 1
-              and not runs[0]["mcp"] and "--resume" in runs[1]["args"] and "browser" in runs[1]["mcp"],
+              and "browser" not in runs[0]["mcp"] and "--resume" in runs[1]["args"] and "browser" in runs[1]["mcp"],
               "on Gemini too, in the same session with the browser in its settings (%s)" % flows)
 
     # The heuristic itself.
@@ -19428,7 +19429,10 @@ def feed_latency_test():
             reader_app.start()
             for i in range(3):
                 wrote = time.time()
-                open(folder + "/notes.md", "w").write("the orders export, take %d\n" % i)
+                # Put in place whole: a file written in two moments is two changes, each rightly built.
+                with open(e.count + "/notes.md", "w") as f:
+                    f.write("the orders export, take %d\n" % i)
+                os.replace(e.count + "/notes.md", folder + "/notes.md")
                 wait_for(lambda l: l["type"] == "stale" and "status" in l["what"], wrote, 30)
                 time.sleep(1.5)
                 counts.append(sum(1 for at, l in list(lines)

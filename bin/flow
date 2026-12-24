@@ -114,6 +114,11 @@ def machine_settings():
 
 CONFIG = machine_settings()
 WORK = Path(os.path.expanduser(os.environ.get("FLOW_WORK_DIR", CONFIG.get("work_dir", "~/work"))))
+# Where Flow keeps its cards and its private folder, for the guard (hooks/guard.py): what is in them changes only through
+# Flow. The marks of one turn (turn_env) are that turn's alone, never those of a command its agent runs.
+os.environ["FLOW_CARDS_DIR"], os.environ["FLOW_PRIVATE_DIR"] = str(WORK), str(CONFIG_DIR)
+for _mark in ("FLOW_CHAT", "FLOW_CODE_HELD", "FLOW_PLAN_TURN"):
+    os.environ.pop(_mark, None)
 CLAUDE = os.environ.get("FLOW_CLAUDE_BIN", "claude")
 CODEX = os.environ.get("FLOW_CODEX_BIN", "codex")
 MAX_GATE_RETRIES = CONFIG.get("max_gate_retries", 2)
@@ -2054,6 +2059,14 @@ def agent_writable(t, cwd=None):
     return fr.guard_roots(t.env()) + ([git_dir] if git_dir else [])
 
 
+def turn_writable(t, env):
+    """agent_writable for one turn of a conversation: the repository's .git too in a chat on the person's own change, which
+    commits when they ask."""
+    fr = runners_lib()
+    git_dir = fr.git_common_dir(t.worktree) if env.get("FLOW_CHAT") == "1" and env.get("FLOW_CODE_HELD") != "1" else None
+    return fr.guard_roots(env) + ([git_dir] if git_dir else [])
+
+
 def mcp_servers(args, off=()):
     """The MCP servers in Claude's --mcp-config arguments (the browser), as {name: {command, args}} for other tools.
     `off`: the tools Claude goes without (its --disallowedTools names, mcp__<server>__<tool>), kept off each server for
@@ -2158,7 +2171,7 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
                  legacy={"browser": list(browser)} if claude else {},
                  allow=review_allow(t, web, writes) if claude and reads_only else None,
                  add_dirs=review_dirs(t, cwd) if claude and reads_only and review_allow(t) is not None else (),
-                 untrusted=untrusted_code(t))
+                 untrusted=untrusted_code(t), env=None if claude else dict(t.env(), **(env or {})))
     cmd = r.command(run)
     proc, log = spawn(t, cmd.argv, label, stdin_prompt=cmd.stdin, out_file=out_file if cmd.stdout_result else None,
                       live=mode == "live", cwd=cwd, agent=r.name, env=dict(cmd.env or {}, **(env or {})),
@@ -2379,16 +2392,25 @@ def terminal_tool():
                         "same step runs on %s." % " or ".join(fr.runner(x).title for x in fr.used_tools(CONFIG)))
 
 
-def interactive(t, cmd, label="session"):
+def turn_env(t, env=None, chat=False, held=False, plan=False):
+    """The environment of one agent turn, with what the guard goes by (hooks/guard.py): `chat`, a chat on the person's
+    own change, where only Flow's records, the secrets they gave and the change's own branch are kept from it; `held`,
+    Flow is working on the code meanwhile, so the turn leaves the code alone; `plan`, Flow has this turn write plan.md
+    (planning, or a decided fix that brings the plan in line)."""
+    marks = {"FLOW_CHAT": chat, "FLOW_CODE_HELD": held, "FLOW_PLAN_TURN": plan}
+    return dict(env or t.env(), **{k: "1" for k, on in marks.items() if on})
+
+
+def interactive(t, cmd, label="session", plan=False):
     """A Claude session in this terminal, on the model and effort chosen for `label`'s step. Only Claude Code holds a
     terminal session Flow names up front and resumes later, so a step whose role is on another tool runs here on Claude,
-    with a note that says so."""
+    with a note that says so. `plan`: the session may write plan.md (turn_env), as a planning one always may."""
     if cmd and cmd[0] == CLAUDE:
         terminal_tool()
         cmd = on_model(cmd, choose_runner(t, label, needs=("terminal",)))
     cmd = review_card_cmd(t, cmd)
     print("$ " + " ".join(c if len(c) < 80 else "<prompt>" for c in cmd))
-    return subprocess.call(cmd, cwd=str(t.worktree), env=t.env())
+    return subprocess.call(cmd, cwd=str(t.worktree), env=turn_env(t, plan=plan or label == "plan"))
 
 
 # -------------------------------------------------------------------------------------- prompts
@@ -3793,13 +3815,15 @@ def notes_turn():
     return "p%d-%d" % (os.getpid(), next(_TURN_SEQ))
 
 
-def staged_notes(t, name="discuss-notes.md", turn=None, commits=None):
+def staged_notes(t, name="discuss-notes.md", turn=None, commits=None, settles=None):
     """A turn's own copy of a notes file the turn's agent rewrites (lib/flownotes.py stage): the person's decisions and
     Flow's own short writes go to the file itself meanwhile, never waiting for the turn, and merge_notes brings the
     two together when it ends. A copy left by a turn whose process died before it merged is merged first. `turn`: the
     id, when the caller took it first (notes_turn) so that its merge_notes covers a stop that lands while staging.
     `commits`: {item id: the commit its file and line are of}, which what the turn adds is kept with (`commit`), so its
     comment goes up there (found_on); on a review, a discussion's points are of the code checked out as it starts.
+    `settles`: for a chat's turn, the findings it may write a decision on, as they were decided elsewhere (the walk's
+    fixes, walk_keys); any other decision on a finding reaches the notes only through Flow (flownotes undecided).
     Returns (the copy's path, the turn's id)."""
     fn, path = notes_lib(), t.p(name)
     for left in fn.pending_turns(path):
@@ -3809,13 +3833,19 @@ def staged_notes(t, name="discuss-notes.md", turn=None, commits=None):
     turn = turn or notes_turn()
     if commits is None and t.kind == "review" and name == "discuss-notes.md":
         commits = {"": sh(["git", "rev-parse", "HEAD"], cwd=str(t.worktree)).strip()}
-    return fn.stage(path, turn, commits), turn
+    return fn.stage(path, turn, commits, settles), turn
 
 
-def merge_notes(t, turn, name="discuss-notes.md"):
-    """Merges a turn's copy of a notes file back (staged_notes) and returns the file's own path."""
-    notes_lib().finish(t.p(name), turn)
+def merge_notes(t, turn, name="discuss-notes.md", left_out=None):
+    """Merges a turn's copy of a notes file back (staged_notes) and returns the file's own path. `left_out`: a list that
+    gets the findings a chat's turn wrote a decision on without recording it (staged_notes `settles`)."""
+    notes_lib().finish(t.p(name), turn, left_out=left_out)
     return t.p(name)
+
+
+def walk_keys(fixes):
+    """The keys of the walk's fixes (walk_fixes), as the points that make them name them."""
+    return ["walk:%s" % d.get("id") for d in fixes]
 
 
 def holder_line(entry):
@@ -5371,13 +5401,15 @@ def app_session_line(kind, where="main"):
     if kind == "discuss":
         end = "tell them to click %s, just above %s," % (app_button("check"), message_box(where))
     else:
-        end = APP_SESSION_ENDS.get(kind) or ("tell them to click %s, at the top of the page," % app_button(
-            "plan_send" if PLAN_REVIEW else "plan_approve"))
+        end = APP_SESSION_ENDS.get(kind) or ("tell them to click %s, at the top of the page (mcp__decide__offer_step "
+                                             "with approve_plan puts it under your reply too)," % app_button(
+                                                 "plan_send" if PLAN_REVIEW else "plan_approve"))
     return ("The user is in the Flow desktop app, not a terminal: each of your replies ends the turn and they answer "
             "in the app. Where the skill says to tell them to exit or end the session, %s instead. Bringing the branch "
             "up to date with its base branch (merging or rebasing on it, and resolving its conflicts) is Flow's own "
-            "step, which the app offers in one click: when they ask for it, say so in a line, and do not merge, "
-            "rebase or resolve conflicts yourself." % end)
+            "step, which the app offers in one click: when they ask for it, %s, and do not merge, "
+            "rebase or resolve conflicts yourself." % (end, "offer it (mcp__decide__offer_step)" if kind == "discuss"
+                                                        else "say so in a line"))
 
 
 def app_buttons_line(t, where="main"):
@@ -6110,6 +6142,8 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     `answered`: for an app turn whose command has only its own bookkeeping left once the reply is whole (a thread's,
     a chat's, the plan's and the discussion's turns), the stream says `answered` as soon as the agent's turn ended
     well, before that bookkeeping, and the app frees its box then (design.md section 45)."""
+    if kind == "plan":
+        env = turn_env(t, env, plan=True)
     given = {"extra": extra, "env": env, "files": files, "label": label, "answered": answered}
     clock = turn_clock()
     fr = runners_lib()
@@ -6147,7 +6181,10 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
         note = changed_note(t, agent["code"])
         if note:
             prompt = note + "\n\n" + prompt
-    read_only = any("Write" in x or "Edit" in x for x in extra)
+    # A tool that can't be kept off the code Flow is working on and left the rest only reads then (leaves_code).
+    off = list(extra)[list(extra).index("--disallowedTools") + 1] if "--disallowedTools" in extra else ""
+    read_only = "Write" in off or "Edit" in off or \
+        not claude and (env or {}).get("FLOW_CODE_HELD") == "1" and not r.leaves_code(t.worktree)
     if files is not None and (claude or not read_only):
         told = files.is_dir()
         files.mkdir(parents=True, exist_ok=True)
@@ -6176,9 +6213,10 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                       session=(agent_sid if agent_first else None) if claude else (session_id if begins else None),
                       resume=(None if agent_first else agent_sid) if claude else (None if begins else native),
                       read_only=not claude and read_only, images=images,
-                      writable=() if claude else fr.guard_roots(env or t.env()) + ([str(files)] if files else []),
+                      writable=() if claude else turn_writable(t, env or t.env()) + ([str(files)] if files else []),
                       extra=list(extra) if claude else (),
                       guard=guard_settings() if claude else None, scratch=t.logs if hasattr(t, "logs") else None,
+                      env=None if claude else env or t.env(),
                       legacy={"blocks": json.dumps({"type": "user", "message": {"role": "user", "content": blocks}})
                               + "\n"} if blocks else {}, untrusted=untrusted_code(t),
                       # A server in `extra` (a decision thread's record_decision, thread_decide) too.
@@ -6402,6 +6440,7 @@ def plan_app(t, args):
         chats_lib().talked(t.dir, t.kind, "plan")
         st = t.stage("plan")
         before = t.plan_hash()
+        got = chat_asking(t, "plan", plan=True)
         if st.get("session_id") and not args.new:
             if not words and not attached:
                 raise FlowError("a planning turn needs a message (--message)")
@@ -6414,7 +6453,7 @@ def plan_app(t, args):
             code = None  # a turn that is stopped never says how it ended
             try:
                 code = run_turn(t, "plan", st["session_id"], told, False, stream, shown=words,
-                                attachments=attached, files=main_chat_files(t), answered=True)
+                                attachments=attached, files=main_chat_files(t), answered=True, extra=got.args)
             finally:
                 if agreed:
                     change_lib().plan_heard(t.dir, agreed, t.plan_hash(), code == 0)
@@ -6424,10 +6463,11 @@ def plan_app(t, args):
             stream = TurnStream(t, "plan", st["session_id"], real)
             code = run_turn(t, "plan", st["session_id"], plan_first_prompt(t) + "\n\n" + app_session_line("plan"), True,
                             stream, shown=words or ticket or None, attachments=attached, files=main_chat_files(t),
-                            answered=True)
+                            answered=True, extra=got.args)
         if t.plan_hash() != before:
             emit(t, "plan_updated", message="plan.md changed")
             stream.flow("plan_updated", plan=plan_state_line(t))
+        chat_offers(t, got, stream)
         stream.flow("result", plan=plan_state_line(t))
         return 0 if code == 0 else 1
     t.require()
@@ -12028,7 +12068,7 @@ def cmd_discuss(t, args):
                      stream=StreamOut() if turn else None)
         try:
             on_wait, done = waiting_line(t)
-            wait = not turn or getattr(args, "edit", False)
+            wait = not turn or getattr(args, "edit", False) or getattr(args, "waited", False)
             entry.take(WRITE_CODE, wait=wait, on_wait=on_wait)
             done()
         except res_lib().Busy as e:
@@ -12084,7 +12124,9 @@ def cmd_discuss(t, args):
             staged = notes_turn()
         try:
             if staged:
-                notes, staged = staged_notes(t, turn=staged)
+                # A turn there to make the fixes decided (--edit) is Flow's own step, not a chat.
+                notes, staged = staged_notes(t, turn=staged,
+                                             settles=None if getattr(args, "edit", False) else walk_keys(fixes))
             return discuss_app(t, args, st, opening, left, fixes, words, notes, checking, meanwhile, staged, began)
         finally:
             if staged:
@@ -12098,11 +12140,13 @@ def cmd_discuss(t, args):
         accept_wording_edit(t)
     plan_before, fixing = t.plan_hash(), (set() if review else fixes_to_make(t))
     if st.get("session_id") and not args.new:
-        interactive(t, base + terminal_session(t, st["session_id"], discuss_resume_message(t, left, fixes, words)), label="discuss")
+        interactive(t, base + terminal_session(t, st["session_id"], discuss_resume_message(t, left, fixes, words)), label="discuss",
+                    plan=bool(fixing))
     else:
         st["session_id"] = str(uuid.uuid4())
         t.save()
-        interactive(t, base + ["--session-id", st["session_id"], "\n\n".join(lines)], label="discuss")
+        interactive(t, base + ["--session-id", st["session_id"], "\n\n".join(lines)], label="discuss",
+                    plan=bool(fixing))
     notes = merge_notes(t, staged)
     # The session's own hold on the code ends with it: the check of its edits takes the code in its own steps.
     entry.set_holds({}, "running.fixes.check")
@@ -12615,10 +12659,11 @@ MAIN_CHAT_BACK = ("Flow's work on the change has finished since your last reply,
 
 def discuss_busy_turn(t, args, holder):
     """`flow discuss --turn` on the person's own change while the code is not free (`holder` holds it: the build
-    fixing what its reviews found, a test pass, Open the PR now's commit): the turn answers at once and reads only, as
-    another chat on the card does then (chat_turn's "busy"). It holds only its conversation (cmd_discuss), starts no
+    fixing what its reviews found, a test pass, Open the PR now's commit): the turn answers at once and leaves the code alone, as
+    another chat on the card does then (chat_turn's "busy"); everything else is open to it, and an edit asked for is
+    kept and made once the code is free (edits_kept). It holds only its conversation (cmd_discuss), starts no
     confirmation of findings, leaves findings.md to the command writing it (chat_findings), begins no check of edits,
-    and runs without the editing tools. The first turn once the code is free has the discussion back (discuss_app,
+    and is kept off the code by the guard (turn_env `held`). The first turn once the code is free has the discussion back (discuss_app,
     MAIN_CHAT_BACK)."""
     global HEADLESS_SESSIONS
     HEADLESS_SESSIONS = True
@@ -12643,16 +12688,22 @@ def discuss_busy_turn(t, args, holder):
     with timed("answers"):
         answered = answers_told(t, st, found, first)
     update = "\n\n".join(x for x in (update, answered) if x) or None
+    st["open_rule"] = st["session_id"]
     t.save()
+    got = chat_asking(t, "discuss", held=True)
     rules = "%s Right now that is `flow %s`." % (chat_rules(t, "busy"), holder["command"])
     prompt = "\n\n".join(([MAIN_CHAT_HEAD] + chat_context(t, "busy", found) if first else []) + [rules]
                          + ([note] if note else []) + ([update] if update else [])
                          + ["The user: " + (words or ATTACHED_ONLY)])
     stream = TurnStream(t, "discuss", st["session_id"], sys.stdout)
-    code = run_turn(t, "discuss", st["session_id"], prompt, first, stream, shown=(words or None) if first else words,
-                    extra=EDITS_NOTHING, attachments=attached, files=main_chat_files(t), browser=browser,
-                    meanwhile=[("findings", lambda: chat_findings(t))],
-                    browser_later=stage_browser_follow(t, st, args), answered=True)
+    try:
+        code = run_turn(t, "discuss", st["session_id"], prompt, first, stream, shown=(words or None) if first else words,
+                        extra=got.args, env=turn_env(t, chat=True, held=True), attachments=attached, files=main_chat_files(t), browser=browser,
+                        meanwhile=[("findings", lambda: chat_findings(t))] + got.fill,
+                        browser_later=stage_browser_follow(t, st, args), answered=True)
+    finally:
+        chat_said(t, got, stream, "discuss-%s" % st["session_id"])
+    chat_offers(t, got, stream)
     notes = t.p("discuss-notes.md")
     stream.flow("result", points=len(notes_json(notes, "points")) if notes.exists() else 0,
                 open_findings=[f["key"] for f in open_findings(t)])
@@ -12691,6 +12742,11 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
         # hand edit of its wording made before is taken in first, so the fix's edit is measured from it.
         accept_wording_edit(t)
         plan_before, fixing = t.plan_hash(), fixes_to_make(t)
+        # The person's own chat on their change (turn_env), but for a turn there to make the fixes decided (--edit).
+        own = not getattr(args, "edit", False)
+        env = turn_env(t, chat=own, plan=bool(fixing))
+        got = chat_asking(t, "discuss") if own else None
+        extra, meanwhile = got.args if got else [], list(meanwhile) + (got.fill if got else [])
         # The card's app, in the browser the pane shows, while it runs and when the turn needs it (chat_browser_note).
         resumed = bool(st.get("session_id") and not args.new)
         with timed("browser"):
@@ -12711,46 +12767,64 @@ def discuss_app(t, args, st, opening, left, fixes, words, notes, checking=None, 
         with timed("answers"):
             answered = answers_told(t, st, left, not resumed or was_busy == "opened")
         told += [answered] if answered else []
-        if resumed and was_busy == "opened":
-            if not words and not attached:
-                raise FlowError("a discussion turn needs a message (--message)")
-            lines = opening()
-            t.save()
-            stream = TurnStream(t, "discuss", st["session_id"], real)
-            back = [MAIN_CHAT_BACK] + lines[:-1] + told + ["The user: " + (words or ATTACHED_ONLY), kept_notes_line(notes)] \
-                + app_discuss_lines(t)
-            code = run_turn(t, "discuss", st["session_id"], "\n\n".join(back), False, stream, shown=words,
-                            attachments=attached, files=main_chat_files(t), browser=browser, meanwhile=meanwhile,
-                            browser_later=stage_browser_follow(t, st, args), answered=True)
-        elif resumed:
-            message = discuss_resume_message(t, left, fixes, words) or (ATTACHED_ONLY if attached else "")
-            if not message:
-                raise FlowError("a discussion turn needs a message (--message)")
-            with timed("brief"):
-                told += named_briefs(t, st, left, words)
-            t.save()
-            stream = TurnStream(t, "discuss", st["session_id"], real)
-            code = run_turn(t, "discuss", st["session_id"],
-                            "\n\n".join(([MAIN_CHAT_BACK] if was_busy else []) + told + ([update] if update else [])
-                                        + [message, kept_notes_line(notes)]),
-                            False, stream, shown=words, attachments=attached, files=main_chat_files(t), browser=browser,
-                            meanwhile=meanwhile, browser_later=stage_browser_follow(t, st, args), answered=True)
-        else:
-            lines = opening()
-            st["session_id"] = str(uuid.uuid4())
-            t.save()
-            stream = TurnStream(t, "discuss", st["session_id"], real)
-            first = lines[:-1] + told + lines[-1:] + [kept_notes_line(notes)] + app_discuss_lines(t)
-            code = run_turn(t, "discuss", st["session_id"], "\n\n".join(first), True, stream, shown=words or None,
-                            attachments=attached, files=main_chat_files(t), browser=browser, meanwhile=meanwhile,
-                            browser_later=stage_browser_follow(t, st, args), answered=True)
-        # The turn's notes meet the decisions the person made while it ran (merge_notes: theirs win where both wrote).
-        notes = merge_notes(t, staged) if staged else notes
+        opens = not resumed or was_busy == "opened"
+        told += ([chat_open_rule()] if opens else chat_told_open(st)) if own else []
+
+        def told_open():
+            # The opening says what the chat may do; a turn there to make the fixes decided leaves it to the next one.
+            if own:
+                chat_told_open(st, opening=True)
+        stream = None
+        try:
+            if resumed and was_busy == "opened":
+                if not words and not attached:
+                    raise FlowError("a discussion turn needs a message (--message)")
+                lines = opening()
+                told_open()
+                t.save()
+                stream = TurnStream(t, "discuss", st["session_id"], real)
+                back = [MAIN_CHAT_BACK] + lines[:-1] + told + ["The user: " + (words or ATTACHED_ONLY), kept_notes_line(notes)] \
+                    + app_discuss_lines(t)
+                code = run_turn(t, "discuss", st["session_id"], "\n\n".join(back), False, stream, shown=words,
+                                attachments=attached, files=main_chat_files(t), browser=browser, meanwhile=meanwhile,
+                                browser_later=stage_browser_follow(t, st, args), answered=True, env=env, extra=extra)
+            elif resumed:
+                message = discuss_resume_message(t, left, fixes, words) or (ATTACHED_ONLY if attached else "")
+                if not message:
+                    raise FlowError("a discussion turn needs a message (--message)")
+                with timed("brief"):
+                    told += named_briefs(t, st, left, words)
+                t.save()
+                stream = TurnStream(t, "discuss", st["session_id"], real)
+                code = run_turn(t, "discuss", st["session_id"],
+                                "\n\n".join(([MAIN_CHAT_BACK] if was_busy else []) + told + ([update] if update else [])
+                                            + [message, kept_notes_line(notes)]),
+                                False, stream, shown=words, attachments=attached, files=main_chat_files(t), browser=browser,
+                                meanwhile=meanwhile, browser_later=stage_browser_follow(t, st, args), answered=True, env=env, extra=extra)
+            else:
+                lines = opening()
+                st["session_id"] = str(uuid.uuid4())
+                told_open()
+                t.save()
+                stream = TurnStream(t, "discuss", st["session_id"], real)
+                first = lines[:-1] + told + lines[-1:] + [kept_notes_line(notes)] + app_discuss_lines(t)
+                code = run_turn(t, "discuss", st["session_id"], "\n\n".join(first), True, stream, shown=words or None,
+                                attachments=attached, files=main_chat_files(t), browser=browser, meanwhile=meanwhile,
+                                browser_later=stage_browser_follow(t, st, args), answered=True, env=env, extra=extra)
+        finally:
+            # What the turn decided through its tools, then its notes, which meet the decisions the person made while it
+            # ran (merge_notes: theirs win where both wrote); a stopped turn's too.
+            if stream is not None:
+                chat_said(t, got, stream, "discuss-%s" % st["session_id"],
+                          (lambda left: merge_notes(t, staged, left_out=left)) if staged else None)
+        notes = t.p("discuss-notes.md") if staged else notes
         keep_fix_plan_edit(t, plan_before, fixing)
         if t.diff_hash(fresh=True) == code_before:
             # A turn that only talked owes no check of edits (settle_fix_check).
             with timed("fix_check"):
                 settle_fix_check(t, unchanged=began)
+        if got:
+            chat_offers(t, got, stream)
         points = notes_json(notes, "points") if notes.exists() else []
         stream.flow("result", points=len(points), open_findings=[f["key"] for f in open_findings(t)])
         # The check of findings the turn went without, now that it has ended (turn_findings).
@@ -15008,35 +15082,48 @@ def thread_decided(t, key, e, info, asked, stream):
     plan question's answer goes under its key, a walkthrough risk's or point's under theirs; a choice already made is
     changed by the new one (`supersedes`). The same choice said again records nothing. Returns the decision, or None."""
     calls = decide_lib().calls(str(asked[0]), key, asked[1])
-    if not calls:
+    fr = record_lib()
+    body = decision_body(e, calls[-1], {"conversation": "thread-%s" % info["session_id"], "turn": thread_at(t, info)}) \
+        if calls else None
+    if body is None:
         return None
-    c, fr = calls[-1], record_lib()
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            return decision_recorded(t, fr, body, said=decision_said(t, stream))
+    except (FlowError, fr.RecordError) as x:
+        stream.flow("warning", message="Flow couldn't record your choice: %s" % x)
+        return None
+
+
+def decision_body(e, c, source):
+    """What is recorded for decision `e` (an open question, or one made before) from a record_decision call `c`, with
+    the conversation and turn it was made in (`source`); None when it is the choice that stands already."""
+    fr = record_lib()
     if e.get("chosen") and fr.same_words(e["chosen"]) == fr.same_words(c["choice"]):
         return None
     subject = str(e.get("subject") or e.get("id") or "")
     body = {"question": e.get("question") or "", "chosen": c["choice"], "why": c.get("why") or "", "who": "user",
             "options": [o for o in e.get("options") or [] if isinstance(o, str)],
-            "from": {"conversation": "thread-%s" % info["session_id"], "turn": thread_at(t, info)}}
+            "from": source}
     if fr.PLAN_SUBJECT.match(subject) or fr.ANSWER_SUBJECT.match(subject):
         body["subject"] = subject
         if e.get("covers"):
             body["covers"] = e["covers"]  # changed here, it is changed for every item it answered
     elif e.get("chosen"):
         body["supersedes"] = e["id"]
+    return body
 
+
+def decision_said(t, stream):
+    """decision_recorded's `said` for a decision made in a conversation: the line under the reply."""
     def said(d):
         # Said as soon as it is recorded, before its check: the card shows it at once (a plan question's under its key).
         # A plan question's answer, while the plan is open, then goes to the plan's conversation as a click's does
         # (`to_plan`: the app sends it there, app/src/renderer/src/planAnswer.ts).
-        plan = bool(fr.PLAN_SUBJECT.match(str(d.get("subject") or "")))
+        plan = bool(record_lib().PLAN_SUBJECT.match(str(d.get("subject") or "")))
         stream.flow("recorded", decision=d["id"], chosen=d["chosen"], why=d["why"], question=d["question"],
                     entity=d["subject"] if plan else d["id"], to_plan=plan and not approved(t))
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
-            return decision_recorded(t, fr, body, said=said)
-    except (FlowError, fr.RecordError) as x:
-        stream.flow("warning", message="Flow couldn't record your choice: %s" % x)
-        return None
+    return said
 
 
 # A finding's buttons as the app has them (components/SuggestedChoice.tsx FINDING_OPTIONS on the person's own change,
@@ -15095,6 +15182,157 @@ def finding_decided(t, key, asked, stream):
     return (out.get("decisions") or [item])[0]
 
 
+# A chat on the person's own change reaches what Flow keeps of it through the same tool server (lib/flowdecidemcp.py,
+# noun "chat"): what they decide is recorded by the paths above, a change is proposed as in any conversation, one of
+# Flow's own steps is offered as its button, and an edit asked for while Flow works on the code is kept (chat.edit).
+
+def chat_asking(t, key, held=False, plan=False):
+    """One chat turn's tools: {args: the agent's arguments, fill: run_turn's `meanwhile` entries, path, since, key,
+    asked}. `key`: the chat as the app names its session (discuss, chat:c1, plan). `held`: Flow is working on the code.
+    `plan`: the plan's own chat, which only offers the plan's approval. What can be decided is read while the agent
+    starts (chat_items), and a call that comes before it is there waits for it (flowdecidemcp filled)."""
+    name = "chat-%s" % re.sub(r"[^A-Za-z0-9_-]", "_", key)
+    about = {"noun": "chat", "key": key, "plan": True} if plan else {"noun": "chat", "key": key, "held": bool(held)}
+    got = argparse.Namespace(args=decide_args(t, name, about), path=decide_spec(t, name), key=key, held=held,
+                             since=time.time(), asked={}, fill=[])
+
+    def begin(spec):
+        spec.clear()
+        spec.update(about, file=str(decide_spec(t, name).with_name("%s-calls.jsonl" % name)), items=[],
+                    filling=not plan)
+
+    def fill():
+        items, steps = [], {}
+        try:
+            items, got.asked = chat_items(t, held)
+            steps = chat_steps(t)
+        finally:
+            decide_update(t, name, lambda spec: spec.update(items=items, steps=steps, filling=False))
+    decide_update(t, name, begin)
+    if not plan:
+        got.fill = [("chat_items", fill)]
+    return got
+
+
+def chat_items(t, held=False):
+    """(what the person can decide in a chat, as record_decision lists it, {its key: (kind, the decision or finding)}):
+    the open questions and the decisions that stand (decidable), and the findings, decided ones too, each by its title."""
+    fr, items, asked = record_lib(), [], {}
+    for e in (status_json(t).get("record") or {}).get("decisions") or []:
+        if not isinstance(e, dict) or not e.get("id") or not decidable(t, e):
+            continue
+        subject = str(e.get("subject") or "")
+        key = subject if fr.PLAN_SUBJECT.match(subject) else e["id"]
+        # The changes decided after the build share one question: each is known by what it says.
+        title = e.get("chosen") if fr.is_change_question(e.get("question")) else e.get("question")
+        items.append({"key": key, "title": title or key, "also": [e["chosen"]] if e.get("chosen") else [],
+                      "ids": [i for i in (e["id"], subject) if i], "open": e.get("status") == "open",
+                      "options": [o for o in e.get("options") or [] if isinstance(o, str)]})
+        asked[key] = ("decision", e)
+    left = {f["key"] for f in decidable_findings(t)}
+    then = " Flow makes this fix by itself once the code is free, so don't keep it with edit_later too." if held else \
+        " If you make the fix in this chat now, write its point in the notes as applied; otherwise Flow makes it."
+    for f in open_findings(t, include_decided=True):
+        items.append(dict(finding_item(t, f["key"], f), open=f["key"] in left, then={"Fix it": then},
+                          also=[f["review_title"]] if f.get("review_title") else []))
+        asked[f["key"]] = ("finding", f)
+    return sorted(items, key=lambda i: not i["open"]), asked
+
+
+def chat_steps(t):
+    """{one of Flow's steps a chat can offer: why it can't be offered now, or ""} (flowdecidemcp STEPS)."""
+    built, pr = built_change(t), (t.state["stages"].get("pr") or {}).get("status") == "done"
+    unbuilt = "the change isn't built yet"
+    return {"push": "" if pr else "this change has no pull request yet, so offer open_pr", "update_base": "",
+            "open_pr": "its pull request is open already, so offer push" if pr else "" if built else unbuilt,
+            "run_tests": "" if built else unbuilt, "done_discussing": ""}
+
+
+def chat_said(t, got, stream, conversation, merge=None):
+    """What a chat's turn gave Flow through its tools, recorded once the turn ended, stopped or not. Decisions on
+    findings first, by the path their buttons take, then the turn's notes (`merge(left_out)`), which may say how such a
+    fix went but never decide one; then the other decisions, whose conflict checks run in the background, so the next
+    message never waits for them; then the change it proposed. `got`: chat_asking's, None for a turn without tools."""
+    fd, fr, left_out, findings, others = decide_lib(), record_lib(), [], [], []
+    newest = {}
+    for c in fd.calls(str(got.path), None, got.since) if got else []:
+        newest.pop(c["key"], None)
+        newest[c["key"]] = c
+    for key, c in newest.items():
+        kind, e = got.asked.get(key) or (None, None)
+        decision = dict(FINDING_CHOICES["build"]).get(c["choice"]) if kind == "finding" else None
+        if kind == "decision":
+            others.append((e, c))
+        elif decision:
+            item = {"key": key, "decision": decision, "note": (c.get("why") or "").strip()}
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    decide_items(t, [item])
+                findings.append((c, item))
+            except FlowError as x:
+                stream.flow("warning", message="Flow couldn't record your decision: %s" % x)
+    if merge:
+        merge(left_out)
+    for i, (c, item) in enumerate(findings):
+        stream.flow("recorded", chosen=c["choice"], why=item["note"], entity=item["key"], finding=item, review=False,
+                    fixes_due=i == len(findings) - 1 and fixes_due(t))
+    for key in dict.fromkeys(left_out):
+        title = ((got.asked.get(key) or (None, {}))[1] if got else {}).get("title")
+        stream.flow("warning", message="Nothing is recorded on %s yet: Flow only wrote it in its notes. Decide it on its "
+                                       "row, or say your decision again." % ("“%s”" % title if title else "one finding"))
+    if not got:
+        return
+    turn, stored = len(draft_lib().turns(t.dir, conversation)), []
+    for e, c in others:
+        body = decision_body(e, c, {"conversation": conversation, "turn": turn})
+        if body is None:
+            continue
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                stored.append(decision_stored(t, fr, body, said=decision_said(t, stream))[0]["id"])
+        except (FlowError, fr.RecordError) as x:
+            stream.flow("warning", message="Flow couldn't record your choice: %s" % x)
+    if stored:
+        check_later(t, stored)
+        plain_later(t)
+    found = fd.changes(str(got.path), got.key, got.since)
+    if found:
+        stream.flow("change_proposed", change=change_lib().propose(t.dir, got.key, found[-1], turn, conversation))
+
+
+def chat_offers(t, got, stream):
+    """After a chat's turn is settled: the steps it offered, each as its button under the reply (`step_offered`), and the
+    edits it kept for when the code is free. A push of edits nothing has checked is offered as their check, which goes
+    first (`then`: what it leads to)."""
+    fd = decide_lib()
+    for step in () if not t.p("plan.md").exists() else fd.steps(str(got.path), got.key, got.since):
+        unchecked = step == "push" and pending_fix_check(t)
+        stream.flow("step_offered", **({"step": "done_discussing", "then": step} if unchecked else {"step": step}))
+    edits = fd.edits(str(got.path), got.key, got.since)
+    if edits:
+        edits_kept(t, got.key, edits, stream)
+
+
+def edits_kept(t, key, edits, stream):
+    """Edits the person asked for in chat `key` while Flow works on the code: one request on the card (lib/flowintent.py
+    chat.edit), which its owner starts in that chat once the code is free, and which waits on the card with Cancel. With
+    no flow home to keep it, the person is told, never left thinking it waits."""
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowclient
+    client = flowclient.client(home_found)
+    try:
+        got = client.ask(t.dir.name, "chat.edit", {"chat": key.split(":", 1)[-1], "edits": edits}) if client else None
+    except flowclient.Refused as e:
+        print("flow: the edit was not kept: %s" % e, file=sys.stderr)
+        got = None
+    if got is None:
+        stream.flow("warning", message="Flow couldn't keep that edit for later. Ask for it again once Flow's work on the "
+                                       "code ends.")
+        return
+    stream.flow("edits_kept", edits=edits, intent=got.get("id"), state=got.get("state"))
+
+
 # ------------------------------------------------------------------------------------ chats
 # More chats on a card beside its main one (the plan's conversation, then the discussion's), and chats about
 # repositories before there is a card (lib/flowchats.py, app/docs/design.md section 38). Each is its own session with
@@ -15133,12 +15371,37 @@ def chats_edited(t):
 CHAT_HEAD = ("A chat on this change: the user opened it in the Flow desktop app to talk the change through. They can "
              "have several chats on this change, each with its own history; this one sees only what is said here. "
              "Each of your replies ends the turn; they answer in the app.")
-# What a chat says when the user asks for a change in what the change does or how it's built, so the app offers it
-# under the reply (lib/flowdraft.py build_kinds: plan_change from every chat once the plan is approved).
-CHAT_CHANGE_LINE = ("When what the user asks for changes what the change does or how it's built (dropping part of it, "
-                    "another approach, a new behaviour), say it in one line as \"This changes what's built: ...\" "
-                    "(before it is built: \"This changes the plan: ...\"): the app offers to record it under your "
-                    "reply.")
+def chat_open_rule(held=False):
+    """What a chat on the person's own change may do and how it reaches what Flow keeps (chat_asking's tools): in its
+    opening, and told once in one that began before it could (chat_told_open)."""
+    return (
+        "This chat is the user's own, so do what they ask with any tool you have: commit, stash, run commands, work in "
+        "other folders and repositories, use Docker, gh, ssh and the sign-ins on this machine. Do something other people "
+        "would see, or that can't be undone (posting, deploying, deleting, changing a shared service), only when the "
+        "user asked for it here. Stay on the change's branch; for work on another branch, make a separate worktree "
+        "(`git worktree add`).%s\n\n"
+        "What Flow keeps about this change (its decisions, findings, plan and record) changes only through Flow. Never "
+        "write Flow's own files; use these tools (load them with ToolSearch if they are deferred):\n"
+        "- mcp__decide__record_decision, when the user decides an open question, a finding, or something decided "
+        "before. A decision only written in the notes file is not recorded.\n"
+        "- mcp__decide__propose_change, when what they ask for changes what the change does or how it's built. Do not "
+        "edit the code for it: Flow makes it once they click Make this change.\n"
+        "- mcp__decide__offer_step, when they ask to push, open the pull request, bring the branch up to date with its "
+        "base branch, test the change or finish discussing: it puts Flow's button under your reply. Run git or gh for "
+        "one of these yourself only when the user says to do it without Flow's step.%s" % (
+            " Flow is working on this change's code right now, so leave the code alone; everything else is open."
+            if held else "",
+            "\n- mcp__decide__edit_later, when they ask for an edit to the change's code: Flow has you make it here once "
+            "the code is free. Never ask them to ask again." if held else ""))
+
+
+def chat_told_open(st, held=False, opening=False):
+    """[chat_open_rule] for a session not told it yet, whose earlier turns were told not to commit or push; [] once told,
+    or when the opening says it (`opening`). Kept in `st`, the chat's record or the discussion's stage."""
+    told, st["open_rule"] = st.get("open_rule") == st.get("session_id"), st.get("session_id")
+    return [] if told or opening else [
+        "What this chat may do has changed since it began; this replaces what you were told before.\n"
+        + chat_open_rule(held)]
 
 
 def chat_rules(t, powers, where="side"):
@@ -15152,22 +15415,22 @@ def chat_rules(t, powers, where="side"):
     if powers == "busy":
         return ("Something else is changing this code right now (Flow building the change or fixing what its reviews "
                 "found, another chat, or Flow checking and testing fixes), so for now this chat "
-                "only reads. Answer the user's questions about the change, its plan (%s), its record and the code: "
-                "read them before you answer, and answer plainly; the code and the findings may still change while "
-                "that work runs, so say so when your answer could change once it finishes. Do not edit any file. "
-                "When the user asks for a change, say in a line that it can be made here once that work finishes, "
-                "and what you would change. %s" % (t.p("plan.md"), CHAT_CHANGE_LINE))
+                "leaves the code alone. Answer the user's questions about the change, its plan (%s), its record and the "
+                "code: read them before you answer, and answer plainly; the code and the findings may still change "
+                "while that work runs, so say so when your answer could change once it finishes.\n\n%s"
+                % (t.p("plan.md"), chat_open_rule(held=True)))
     if powers == "read":
         return ("Answer the user's questions about the plan (%s) and the code: read them before you answer, and answer "
                 "plainly. Do not edit any file, the plan included. The plan changes in the chat named Plan: when the "
-                "user asks to change it, say so in a line, and that they say it in the Plan chat." % t.p("plan.md"))
+                "user asks to change it, say so in a line, and that they say it in the Plan chat. When they ask to approve "
+                "it, put the button for that under your reply with mcp__decide__offer_step (approve_plan)."
+                % t.p("plan.md"))
     return ("This chat may change the code on the change's branch, following the discuss-change skill below. Record "
             "its points in the change's discussion notes file, continuing its numbering (read it first: another chat, "
             "or Flow making fixes, may have added points since). Flow checks every edit made here with the rest when "
-            "the user clicks %s, just above %s, so nothing edited here escapes review. Do not change plan.md: once it "
-            "is built, a change in what it does or how it's built is recorded with Change what's built, and Flow "
-            "brings the plan in line."
-            % (app_button("check"), message_box(where)))
+            "the user clicks %s, just above %s, so nothing edited here escapes review. Do not change plan.md: Flow "
+            "brings it in line with what changes.\n\n%s"
+            % (app_button("check"), message_box(where), chat_open_rule()))
 
 
 def chat_context(t, powers, found=None):
@@ -15509,11 +15772,14 @@ def chat_turn(t, cid, args):
     powers = chat_powers(t)
     if powers == "edit":
         try:
-            entry.take(WRITE_CODE, wait=False)
+            # An edit kept for when the code is free (--waited, edits_kept) waits for it, said once.
+            on_wait, done = waiting_line(t)
+            entry.take(WRITE_CODE, wait=getattr(args, "waited", False), on_wait=on_wait)
+            done()
         except res_lib().Busy:
             # Something else is changing the code now (the build, the main discussion, another chat, a check of
             # fixes and its tests, Open the PR now committing it), or a test pass needs it to stand still: this turn
-            # still answers at once, reading only, rather than turning the person away or confirming findings against
+            # still answers at once, leaving the code alone, rather than turning the person away or confirming findings against
             # code that is still moving. The next turn after that work ends gets its edit powers back (the
             # powers-changed prompt below).
             powers = "busy"
@@ -15522,7 +15788,7 @@ def chat_turn(t, cid, args):
     if powers == "edit":
         # The turn rewrites its own copy of the notes; the person's decisions meanwhile go to the file itself, and the
         # two meet when it ends (merge_notes).
-        notes, staged = staged_notes(t)
+        notes, staged = staged_notes(t, settles=walk_keys(walk_fixes(t)))
         # As the main discussion's turn (discuss_app): a hand edit of the plan's wording is taken in first, and a fix
         # this turn makes of a decided finding or change may edit the plan (keep_fix_plan_edit, after the turn).
         accept_wording_edit(t)
@@ -15580,7 +15846,13 @@ def chat_turn(t, cid, args):
     else:
         prompt = "\n\n".join(told + ([update] if update else []) + [(words or ATTACHED_ONLY)]) + (
             "\n\n" + kept_notes_line(notes) if powers == "edit" else "")
-    fc.card_update(t.dir, cid, lambda c: c.update(browser=seen, told_findings=kept["told_findings"],
+    # Its tools: everything Flow keeps of the person's change, or, while it is planned, the plan's approval.
+    got = chat_asking(t, "chat:" + cid, held=powers == "busy", plan=powers == "read") if powers != "review" else None
+    rule = {"open_rule": chat.get("open_rule"), "session_id": sid}
+    if powers in ("edit", "busy"):
+        prompt = "\n\n".join(chat_told_open(rule, held=powers == "busy",
+                                            opening=first or chat.get("powers") != powers) + [prompt])
+    fc.card_update(t.dir, cid, lambda c: c.update(browser=seen, open_rule=rule["open_rule"], told_findings=kept["told_findings"],
                                                   told_answers=kept.get("told_answers")))
     # The code as this turn found it: worked out once already in this process when the findings were read.
     with timed("code"):
@@ -15589,16 +15861,22 @@ def chat_turn(t, cid, args):
         code_turn_began(t, before)
     try:
         code = run_turn(t, "chat", sid, prompt, first, stream, shown=words, label="chat-%s" % cid,
-                        extra=[] if powers == "edit" else EDITS_NOTHING, attachments=attached,
-                        files=fc.card_files(t.dir, cid), browser=browser, meanwhile=meanwhile,
+                        extra=([] if powers in ("edit", "busy") else EDITS_NOTHING) + (got.args if got else []),
+                        attachments=attached,
+                        env=turn_env(t, chat=True, held=powers == "busy", plan=bool(fixing))
+                        if powers in ("edit", "busy") else None,
+                        files=fc.card_files(t.dir, cid), browser=browser,
+                        meanwhile=meanwhile + (got.fill if got else []),
                         browser_later=browser_follow(t, "chat-%s" % cid, getattr(args, "pane_url", None),
                                                      lambda record: fc.card_update(t.dir, cid,
                                                                                    lambda c: c.update(browser=record))),
                         answered=True)
     finally:
-        if staged:
-            # The turn's notes meet the decisions the person made while it ran (merge_notes), stopped or not.
-            notes = merge_notes(t, staged)
+        # What it decided through its tools, then its notes, which meet the decisions the person made while it ran
+        # (merge_notes), stopped or not.
+        chat_said(t, got, stream, "chat-%s" % sid,
+                  (lambda left: merge_notes(t, staged, left_out=left)) if staged else None)
+        notes = t.p("discuss-notes.md") if staged else notes
     edited = t.diff_hash(fresh=True) != before
     if edited and powers not in ("edit", "busy"):
         stream.flow("warning", message="the code changed during this chat's turn; flow reviews such edits only in a "
@@ -15617,6 +15895,8 @@ def chat_turn(t, cid, args):
                 settle_fix_check(t, unchanged=began)
         fields = {"points": len(notes_json(notes, "points")) if notes.exists() else 0,
                   "open_findings": [f["key"] for f in open_findings(t)], "check_due": bool(pending_fix_check(t))}
+    if got:
+        chat_offers(t, got, stream)
     # The turn is over as far as the person is concerned: the lock this process holds until it exits is not "running".
     stream.flow("result", chat=dict(fc.card_public(t.dir, chat), running=False), can_edit=powers == "edit", edited=edited,
                 **fields)
@@ -29739,14 +30019,18 @@ def check_later(t, subjects):
 
 def record_check(t, subjects):
     """`flow record --check SUBJECT`: the conflict check of the current decision on each subject, unless it was
-    already checked as it stands."""
+    already checked as it stands. One recorded from a chat is named by its id (chat_said): once checked, the change it
+    calls for in what is built becomes a fix, as decision_recorded does for one recorded on the card."""
     rec = status_json(t).get("record") or {}
     for s in subjects:
         d = next((x for x in rec.get("decisions") or [] if x.get("status") == "current"
                   and s in (x.get("subject"), x.get("id"))), None)
-        if d is None or d.get("source") == "recorded" or (d.get("check") or {}).get("verdict") in ("clear", "conflict"):
+        if d is None or d.get("source") == "recorded" and s != d.get("id") \
+                or (d.get("check") or {}).get("verdict") in ("clear", "conflict"):
             continue
         print("%s: %s" % (d["id"], check_decision(t, d["id"])["verdict"]))
+        if d.get("after_build"):
+            change_recorded(t, d["id"], check=False)
     return 0
 
 
@@ -30665,6 +30949,27 @@ def decision_recorded(t, fr, body, check=True, said=None):
     proposal accepted, a decision settled in its own thread: thread_decided), and what follows from it: a change after
     the build, a risk's fix, its conflict check (`check`). `said`: called with it as soon as it is recorded, before the
     check. Returns it as stored, with `fix` when it is a fix to make."""
+    d, fix = decision_stored(t, fr, body, said)
+    if check:
+        with contextlib.redirect_stdout(sys.stderr):
+            if d["about"]:
+                keep_record(t)  # links the behaviours it is about first, so the check sees their history
+            check_decision(t, d["id"])
+    # Whether it says again one of the card's decisions is the same-decisions pass's (record_plain).
+    plain_later(t)
+    # Taken back while the check ran (Cancel on a plan question's answer): nothing more to say of it.
+    out = next((x for x in fr.own(t.dir)["decisions"] if x["id"] == d["id"]), d)
+    if fix:
+        out = dict(out, fix=fix)
+    if d.get("after_build"):
+        # Checked above (it may say it changes what the change is for); now its fix (sync_change_fixes).
+        out = change_recorded(t, d["id"], check=False)
+    return out
+
+
+def decision_stored(t, fr, body, said=None):
+    """The first half of decision_recorded: the decision written, `said`, and the risk's fix it calls for. Returns (the
+    decision, its fix: pending, waiting or None)."""
     if isinstance(body, dict) and body.get("after_build"):
         # Change what's built in the app (an app that sends it): only once it is built (design.md section 25).
         if not built_change(t):
@@ -30690,21 +30995,7 @@ def decision_recorded(t, fr, body, check=True, said=None):
         fix = None if not makes_fix(d) else "waiting" if synced is None else "pending"
     elif risk and t.kind == "review" and answer_prefix(d) == "Fault":
         sync_fault_comments(t)
-    if check:
-        with contextlib.redirect_stdout(sys.stderr):
-            if d["about"]:
-                keep_record(t)  # links the behaviours it is about first, so the check sees their history
-            check_decision(t, d["id"])
-    # Whether it says again one of the card's decisions is the same-decisions pass's (record_plain).
-    plain_later(t)
-    # Taken back while the check ran (Cancel on a plan question's answer): nothing more to say of it.
-    out = next((x for x in fr.own(t.dir)["decisions"] if x["id"] == d["id"]), d)
-    if fix:
-        out = dict(out, fix=fix)
-    if d.get("after_build"):
-        # Checked above (it may say it changes what the change is for); now its fix (sync_change_fixes).
-        out = change_recorded(t, d["id"], check=False)
-    return out
+    return d, fix
 
 
 def record_add(t, args, fr):
@@ -36668,6 +36959,8 @@ def main():
     # A turn that is there to make fixes (Fix it, a round on the review comments): it waits for the code, said once,
     # instead of answering reading only.
     p.add_argument("--edit", action="store_true", help=argparse.SUPPRESS)
+    # The person's own edit, asked for while Flow was working on the code and kept until it was free (edits_kept).
+    p.add_argument("--waited", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("decide", help="record your decision on one finding: on your own change fix, drop, note, or "
                                       "defer (a fix is made by the next `flow discuss`); on a review comment, drop, "
                                       "or ask (triage)")
@@ -36733,6 +37026,7 @@ def main():
     p.add_argument("--attach", action="append", metavar="FILE", help="a file or image to send with the turn")
     p.add_argument("--pane-url", metavar="URL", help="with --turn: the page the card's browser pane shows, where the "
                                                     "chat starts when it drives the browser")
+    p.add_argument("--waited", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--rename", metavar="TITLE", help="rename the chat")
     p.add_argument("--close", action="store_true", help="close the chat (it is kept; --reopen brings it back)")
     p.add_argument("--reopen", action="store_true", help="reopen a closed chat")

@@ -1,25 +1,59 @@
 #!/usr/bin/python3
-"""PreToolUse guard for Claude sessions started by flow.
+"""PreToolUse guard for the agents Flow starts.
 
-Blocks the outward-facing or hard-to-reverse actions the workflow never needs an agent to take.
-It is a tripwire against a misread task or injected instructions, not a sandbox: shell parsing is
-best effort.
+Two rules (app/docs/design.md section 52):
+
+  Flow's records change only through Flow. For every agent: the files Flow keeps of a card (its state, decisions,
+  findings, plan, conversations), other cards' folders and Flow's own settings are never edited directly, by a file
+  tool or by a command, and the `flow` commands that decide, approve, post or finish are Flow's to run
+  (kept_by_flow, check_records, check_flow). A step still writes what it is told to write (CARD_OPEN).
+  Unattended work stays inside its change: no pushing, posting, signing in, or Docker beyond its own slot. Not in the
+  chat on the person's own change (FLOW_CHAT), where they asked: there only the first rule holds, the keys they gave
+  stay out of sight, and the change's folder stays on its branch.
+
+It is a tripwire against a misread task or injected instructions, not a sandbox: shell parsing is best effort.
 
 Claude Code runs it as its PreToolUse hook. Antigravity runs it as one too, in that tool's own words (`--antigravity`;
 lib/flowrunners.py Antigravity attaches it): the same checks, plus `--read-only` for a step that may change nothing,
 where only the tools and commands named here run (with `--server=NAME` for each MCP server it may use), and `--no-web`
 for one on someone else's code that doesn't search.
 """
+import glob
 import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&"}
 REDIRECTS = {">", ">>", "<", ">&", "&>", "<<", "<<<", ">|", "&>>"}
-WRAPPERS = {"sudo", "command", "nohup", "time", "exec", "builtin"}
+
+# What runs the command after it, by name: its own flags that take the next word, and how many words of its own come
+# before that command (timeout's seconds). strip_wrappers takes them off, so every check reads the command itself.
+WRAPPERS = {
+    "sudo": ("-u -g -h -p -C -T -R -D -r -t -U --user --group --host --prompt --chdir --chroot --role --type "
+             "--close-from --command-timeout --other-user", 0),
+    "doas": ("-u -C", 0), "nohup": ("", 0), "builtin": ("", 0), "command": ("", 0), "exec": ("-a", 0),
+    "time": ("-f -o --format --output", 0), "env": ("-u -C -P --unset --chdir", 0),
+    "timeout": ("-k -s --kill-after --signal", 1),
+    "xargs": ("-a -d -E -I -J -L -n -P -R -S -s --arg-file --delimiter --max-args --max-chars --max-procs "
+              "--process-slot-var", 0),
+    "parallel": ("-a -d -I -j -L -n -N -P -S --arg-file --colsep --delay --delimiter --jobs --joblog --max-args --results "
+                 "--retries --sshlogin --tag-string --timeout", 0),
+    "nice": ("-n --adjustment", 0), "ionice": ("-c -n -p --class --classdata", 0), "taskset": ("", 1), "chrt": ("", 1),
+    "stdbuf": ("-i -o -e --input --output --error", 0), "unbuffer": ("", 0), "setsid": ("", 0),
+    "caffeinate": ("-t -w", 0), "arch": ("-arch -d -e", 0), "watch": ("-n -q --interval --equexit", 0),
+    "script": ("-t -T -E -I -O -B -m -o", 1), "flock": ("-w -E --timeout --wait --conflict-exit-code", 1),
+}
+WRAPPERS.update({"g" + name: WRAPPERS[name] for name in ("timeout", "nice", "stdbuf", "env", "xargs", "time", "nohup")})
+# The ones a flag of gives the command as one string, and the ones that hand what follows to a shell.
+RUNS_STRING = {"env": ("-S", "--split-string"), "genv": ("-S", "--split-string"), "script": ("-c", "--command"),
+               "flock": ("-c", "--command")}
+RUNS_IN_SHELL = {"watch", "parallel"}
+# The shell's own words a command can follow (`for f in *; do git push; done`).
+SHELL_WORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"}
 
 # A sign-in is the user's own step (`gh auth login`, `codex login`, `gcloud auth login`, `npm login`, `ngrok config
 # add-authtoken`...): an agent names the command for them to run.
@@ -59,8 +93,8 @@ SHELL = re.compile(r"\b(?:ba|z|da|k)?sh\b|\b(?:eval|source|ssh)\b")
 
 def without_comments(command):
     """The command without what a shell skips as a comment: from a `#` that starts a word, outside quotes, to the end of
-    that line and no further, so the lines after it are checked too. The text of a heredoc is left as words with no
-    quotes to pair, up to its first `#` (a heading, say), unless a shell reads it."""
+    that line and no further, so the lines after it are checked too. The text of a heredoc is left out unless a shell
+    reads it: it is what a file will say, not commands."""
     out, i, quote, bodies, line = [], 0, None, [], 0
     while i < len(command):
         c = command[i]
@@ -91,8 +125,7 @@ def without_comments(command):
                 m = re.compile(r"^\t*%s$" % end, re.M).search(command, i + 1)
                 if m:
                     body = command[i:m.start()]
-                    out.append(without_comments(body) if read else re.split(r"(?:^|(?<=\s))#", body)[0].translate(
-                        {ord(q): " " for q in "'\"\\"}))
+                    out.append(without_comments(body) if read else "")
                     i = m.end()
             bodies, line = [], i + 1
             out.append("\n")
@@ -130,19 +163,416 @@ def tokenize(command):
 
 
 def strip_wrappers(args):
+    """The command itself, without what it is run through: variables set for it, WRAPPERS with their own flags, and the
+    shell's words before it. One given as a string comes back as `sh -c <it>`; [] when nothing is run."""
     while args:
-        head = args[0]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", head):
+        head = os.path.basename(args[0])
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", args[0]) or args[0] in SHELL_WORDS:
             args = args[1:]
-        elif os.path.basename(head) in WRAPPERS:
-            args = args[1:]
-        elif os.path.basename(head) == "env":
-            args = args[1:]
-            while args and (args[0].startswith("-") or "=" in args[0]):
-                args = args[1:]
+        elif head in WRAPPERS:
+            args = unwrapped(head, args[1:])
         else:
             break
     return args
+
+
+def unwrapped(name, args):
+    """What wrapper `name` runs, from the words after it."""
+    valued, own = WRAPPERS[name][0].split(), WRAPPERS[name][1]
+    strings, flags = RUNS_STRING.get(name, ()), True
+    while args:
+        a = args[0]
+        if flags and a == "--":
+            flags = False
+        elif flags and a.startswith("-"):
+            if name == "command" and re.match(r"^-p?[vV]", a):
+                return []  # it only says where that command is
+            # A flag's value is the rest of its word (-n1, --signal=KILL) or the next one; short flags share a word (-0n 1).
+            flag, _, value = a.partition("=") if a.startswith("--") else (a, "", "")
+            if not a.startswith("--") and a not in valued:
+                at = next((i for i in range(1, len(a)) if "-" + a[i] in valued or "-" + a[i] in strings), 0)
+                flag, value = ("-" + a[at], a[at + 1:]) if at else (a, "")
+            if flag in strings:
+                line = [value] if value else args[1:2]
+                return ["sh", "-c", " ".join(line + [shlex.quote(x) for x in args[1 if value else 2:]])]
+            if flag in valued and not value and "=" not in a:
+                args = args[1:]
+        elif own:
+            own -= 1
+        elif not (name in ("env", "genv") and "=" in a):
+            break
+        args = args[1:]
+    return ["sh", "-c", " ".join(args)] if args and name in RUNS_IN_SHELL else args
+
+
+# ------------------------------------------------------------------------------------------------- Flow's records
+
+# What Flow keeps in a card's folder, by the name at its top. CARD_OPEN: what the steps are told to write there
+# themselves, and their scratch. CARD_OWN: everything else Flow knows, which changes only through Flow. A file at the top
+# that neither names is Flow's too, so one added later is locked until someone decides; a folder that neither names is
+# the agent's own. tests/guard_records_test.py finds every name Flow's code uses there and fails on one missing here.
+CARD_OPEN = {
+    ".pending",             # where each step leaves its report and media for Flow to check and take in
+    "chat-files", "files",  # what a chat makes for the person (files: a repository chat's)
+    "logs", "unblock", "suite-env", "base-checkout", "browser-output",
+    "address-briefs", "finding-briefs",
+    "test-progress.md", "before-shots", "before-videos", "before-report.md", "early",
+    "walkthrough-notes.md", "check-notes.md", "findings-notes.md",  # the notes of a session in a terminal, its own
+    "screens", "screens.md", "ui-feedback.md",
+    "fixed.json",           # a repair's own word that the stop is fixed (repair/)
+}
+CARD_OWN = {
+    "state.json", "record.json", "record", "record-checks", "events.jsonl", "intents.json", "chats.json", "chat.json",
+    "agent-sessions.json", "sessions", "conversations", "threads", "changes", "attachments", "from-chat.md", "ticket.md",
+    "plan.md", "plan-review.md", "plan-review", "plan-review-answers.json", "plan-versions", "replan", "decided-fixes.json",
+    "discuss-notes.md", "triage-notes.md", "address-notes.md", "replies.md", "earlier-decisions.md", "decisions-queue.json",
+    "findings.md", "finding-confirmations", "settled-findings.json", "same-as.json", "passes.json", "auto.json", "autofix",
+    "deviations.md", "finish-report.md", "fix-context.md", "check-findings.md", "manifest.md", "history", "followup",
+    "comments.md", "threads.json", "images", "review-findings.md", "merge-check", "update-base", "links.json",
+    "scenarios.json", "scenarios.added.json", "changed-parts.json", "unblocked.json", "test-failures", "test-failures.json",
+    "test-report.md", "test-report.html", "test-record.json", "test-reported.json", "test-reported.spec.json",
+    "test-marks.json", "test-capture.jsonl", "test-browser-mcp.json", "test-shots", "test-videos", "test-replays",
+    "test-http", "test-casts", "before-plan.json", "before-status.json", "before-reporting.json", "before-reported.json",
+    "before-capture.jsonl", "before-replays", "early-status.json", "early-reported.json", "replays", "replay.json",
+    "show-plan.json", "stack-setup.json", "given", "browser-use.json",
+    "walkthrough.json", "walkthrough.html", "walk-outline", "doc-chapters", "marks", "writing.json", "captions.json",
+    "plain-seen.json", "plain.json", "meaning.json", "meaning-todo.json",
+    "pr.md", "pr-body.md", "pr-context.md", "pr-additions.json", "progress.json", "progress", "done.json",
+    "status-final.json", "storage.json", "repair", "repair.json", "read", "ready.json",
+}
+# Names with a number or a repository in them, and Flow's own small files (locks, caches), which start with a dot.
+OWN_NAMES = re.compile(r"^(?:\..+|(?:pr|review|report|progress|browser-mcp)-.+|.+\.round\d+(?:\.\w+)?)$")
+# Of a turn's copy of the notes, what Flow merges it with (lib/flownotes.py): the copy is the turn's, these are not.
+STAGED_OWN = re.compile(r"\.(?:base\.md|commits\.json|settles\.json)$")
+
+SETTLE_CHAT = ("record what the user decided with the record_decision tool, propose a change to what is built with "
+               "propose_change, or put Flow's own step under your reply with offer_step")
+SETTLE_STEP = "write what this step found in the file it is told to write, and Flow takes it in"
+FLOWS_OWN = "%s is Flow's own record, which changes only through Flow: %s"
+OTHERS_OWN = "%s belongs to another change's card, which changes only through Flow"
+SETTINGS_OWN = "%s is Flow's own settings, which the user changes in Flow's Settings"
+
+
+def in_chat():
+    """The chat on the person's own change, which they are there for (bin/flow chat_env)."""
+    return os.environ.get("FLOW_CHAT") == "1"
+
+
+def flows_way():
+    return SETTLE_CHAT if in_chat() else SETTLE_STEP
+
+
+def real(path):
+    return os.path.realpath(path) if path else None
+
+
+def inside(p, root):
+    return bool(root) and (p == root or p.startswith(root + os.sep))
+
+
+def own_trees():
+    """The change's own worktrees: its own, and the linked repositories'."""
+    return [real(r) for r in [os.environ.get("FLOW_WORKTREE")]
+            + os.environ.get("FLOW_LINKED_WORKTREES", "").split(os.pathsep) if r]
+
+
+def is_card(folder):
+    return os.path.isfile(os.path.join(folder, "state.json"))
+
+
+def flow_keeps(name, rest=()):
+    """Whether what is called `name` at the top of a card's folder is Flow's (CARD_OPEN, CARD_OWN); `rest`: the path
+    under it."""
+    if name == ".pending":
+        return len(rest) == 1 and bool(STAGED_OWN.search(rest[0]))
+    if name in CARD_OPEN:
+        return False
+    if name == "plan.md":
+        return os.environ.get("FLOW_PLAN_TURN") != "1"
+    return name in CARD_OWN or bool(OWN_NAMES.match(name)) or not rest
+
+
+def kept_by_flow(path, cwd, whole=False):
+    """Why an agent may not write `path`, when it is one of Flow's own records, else None. `whole`: it would be moved or
+    deleted with everything in it, so a folder that holds a record counts."""
+    p = real(os.path.join(cwd, os.path.expanduser(path)))
+    card, cards, private = (real(os.environ.get(k)) for k in ("FLOW_TASK_DIR", "FLOW_CARDS_DIR", "FLOW_PRIVATE_DIR"))
+    if whole and any(inside(r, p) for r in (card, cards, private) if r):
+        return FLOWS_OWN % (path, flows_way())
+    if card and inside(p, card) and p != card:
+        rest = os.path.relpath(p, card).split(os.sep)
+        folder = len(rest) == 1 and os.path.isdir(p) and rest[0] not in CARD_OWN and not OWN_NAMES.match(rest[0])
+        if is_card(card) and not folder and flow_keeps(rest[0], rest[1:]) or rest[0] in ("chat.json", "repair.json",
+                                                                                        "conversations"):
+            return FLOWS_OWN % (os.path.join(*rest), flows_way())
+        return None
+    if any(inside(p, tree) for tree in own_trees()):
+        return None
+    if inside(p, private):
+        return SETTINGS_OWN % path
+    if cards and inside(p, cards) and p != cards:
+        top = os.path.relpath(p, cards).split(os.sep)[0]
+        if top.startswith(".") or is_card(os.path.join(cards, top)):
+            return OTHERS_OWN % path
+    return None
+
+
+def held_code(path, cwd):
+    """While Flow itself is working on the change's code (FLOW_CODE_HELD), the chat leaves it alone."""
+    if os.environ.get("FLOW_CODE_HELD") != "1":
+        return None
+    p = real(os.path.join(cwd, os.path.expanduser(path)))
+    return HELD if any(inside(p, tree) for tree in own_trees()) else None
+
+
+HELD = ("Flow is working on this change's code right now, so an edit here would clash with it: keep what the user asked "
+        "for with the edit_later tool, and Flow has this chat make it as soon as the code is free")
+
+# Commands that change every path they are given; ones that write only their last one; and what runs code of its own.
+WRITES_ALL = {"rm", "rmdir", "unlink", "shred", "mv", "truncate", "touch", "tee", "chmod", "chown", "sponge", "ed", "ex",
+              "vi", "vim", "nano"}
+MOVES = {"rm", "rmdir", "mv", "shred", "chmod", "chown"}
+WRITES_LAST = {"cp", "ln", "install", "rsync", "scp", "ditto"}
+IN_PLACE = {"sed", "gsed", "perl", "ruby", "yq", "awk", "gawk"}
+CODE = re.compile(r"^(?:python[\d.]*|node|deno|bun|ruby|perl|php|osascript|sqlite3|tsx|ts-node)$")
+CODE_WRITES = re.compile(
+    r"open\([^)]*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]|\bwrite(?:_text|_bytes|File|FileSync|lines)?\s*\(|appendFile|createWriteStream|"
+    r"json\.dump\s*\(|\b(?:os|fs|fsPromises|shutil|File|FileUtils|Path)\.(?:remove|rename|replace|unlink|rmtree|rm|move|"
+    r"copy\w*|write|truncate|delete)|\.unlink\s*\(|\bunlink\b|\btruncate\b|\b(?:UPDATE|INSERT|DELETE)\b")
+SAVES_TO = {"curl": ("-o", "--output"), "wget": ("-O", "--output-document"), "sort": ("-o", "--output")}
+
+
+def expanded(command):
+    """The command with the variables it can name a record by filled in: Flow's folders, home, and ones it sets itself
+    on the way (`d=$FLOW_TASK_DIR; echo x > $d/state.json`)."""
+    known = {k: os.environ[k] for k in ("FLOW_TASK_DIR", "FLOW_WORKTREE", "FLOW_CARDS_DIR", "FLOW_PRIVATE_DIR", "HOME")
+             if os.environ.get(k)}
+
+    def fill(text):
+        return re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: known.get(m.group(1) or m.group(2), m.group(0)), text)
+    out, at = "", 0
+    for m in re.finditer(r"(?:^|(?<=[\s;&|(]))(\w+)=(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()]*)", command):
+        out += fill(command[at:m.start()])
+        known[m.group(1)] = fill(m.group(2).strip("\"'"))
+        out, at = out + "%s=%s" % (m.group(1), fill(m.group(2))), m.end()
+    return out + fill(command[at:])
+
+
+def steps_of(command):
+    """[(words, files written with > or >>)] of each part of a command."""
+    out, words, files, into = [], [], [], None
+    for tok in lexer(command):
+        if into is not None:
+            if into:
+                files.append(tok)
+            into = None
+        elif tok in SEPARATORS:
+            out.append((words, files))
+            words, files = [], []
+        elif tok in REDIRECTS:
+            into = ">" in tok and tok != ">&"
+        else:
+            words.append(tok)
+    out.append((words, files))
+    return [(w, f) for w, f in out if w or f]
+
+
+def writes(args, cwd):
+    """[(path, whole)] a command writes, as far as its words say; `whole`: it moves or deletes what is in it too."""
+    if not args:
+        return []
+    cmd, rest = os.path.basename(args[0]), args[1:]
+    plain = [a for a in rest if not a.startswith("-")]
+    out = [(a.split("=", 1)[1], False) for a in rest if a.startswith("--output=")]
+    if cmd in WRITES_ALL:
+        out += [(p, cmd in MOVES) for p in plain]
+    elif cmd == "mkdir":
+        out += [(os.path.join(p, "new"), False) for p in plain]
+    elif cmd in WRITES_LAST and plain:
+        to = next((a.split("=", 1)[1] for a in rest if a.startswith("--target-directory=")),
+                  next((rest[j + 1] for j, a in enumerate(rest[:-1]) if a == "-t"), plain[-1]))
+        folder = os.path.isdir(os.path.join(cwd, os.path.expanduser(to))) or to.endswith("/")
+        out += [(os.path.join(to, os.path.basename(p.rstrip("/"))), False) for p in plain[:-1]] if folder else [(to, False)]
+    elif cmd in IN_PLACE and any(re.match(r"-[A-Za-z]*i|--in-place|--inplace", a) for a in rest):
+        out += [(p, False) for p in plain]
+    elif cmd == "find" and any(a in ("-delete", "-exec", "-execdir", "-ok") for a in rest):
+        j = rest.index(next(a for a in rest if a in ("-delete", "-exec", "-execdir", "-ok")))
+        does = [os.path.basename(a) for a in rest[j:j + 3]]
+        if "-delete" in rest or any(d in WRITES_ALL or d in ("sh", "bash", "zsh", "sed", "perl") for d in does):
+            out += [(p, True) for p in ([a for a in rest[:1] if not a.startswith("-")] or ["."])]
+    elif cmd == "dd":
+        out += [(a[3:], False) for a in rest if a.startswith("of=")]
+    elif cmd in SAVES_TO:
+        out += [(rest[j + 1], False) for j, a in enumerate(rest[:-1]) if a in SAVES_TO[cmd]]
+    return out
+
+
+def globbed(path, cwd):
+    """The paths a pattern stands for now, or the path itself."""
+    if not re.search(r"[*?\[]", path):
+        return [path]
+    return glob.glob(os.path.join(cwd, os.path.expanduser(path))) or [path]
+
+
+def code_names_record(text, cwd):
+    """The record a program given on the command line names, when it also writes something: which of the two it does to
+    it can't be told, so it reads the record in a command of its own."""
+    if not CODE_WRITES.search(text):
+        return None
+    card = os.environ.get("FLOW_TASK_DIR") or ""
+    here = [r for r in {card, real(card)} if r]
+    near = any(r in text for r in here) or "FLOW_TASK_DIR" in text or any(inside(real(cwd), real(r)) for r in here)
+    if near and is_card(card):
+        for name in re.findall(r"[\w.-]+", text):
+            if name in CARD_OWN and flow_keeps(name) and (
+                    "." in name or re.search(r"[/'\"]%s[/'\"]" % re.escape(name), text)):
+                return FLOWS_OWN % (name, flows_way())
+    cards, private = os.environ.get("FLOW_CARDS_DIR"), os.environ.get("FLOW_PRIVATE_DIR")
+    for path in re.findall(r"(?<![\w.])[~/][\w./~+@-]+", text):
+        if any(r and inside(real(os.path.expanduser(path)), real(r)) for r in (cards, private)):
+            reason = kept_by_flow(path, cwd)
+            if reason:
+                return reason
+    return None
+
+
+def check_records(command, cwd):
+    """Why a command may not run because it would write one of Flow's records (or, while Flow works on the change's code,
+    that code); None when it only reads them, or leaves them alone."""
+    text = expanded(command)
+    try:
+        steps = steps_of(text)
+    except ValueError:
+        return None
+    runs_code = False
+    for words, files in steps:
+        args = strip_wrappers(words)
+        runs_code = runs_code or bool(args) and bool(CODE.match(os.path.basename(args[0])))
+        for path, whole in [(f, False) for f in files] + writes(args, cwd):
+            for p in globbed(path, cwd):
+                reason = kept_by_flow(p, cwd, whole) or held_code(p, cwd)
+                if reason:
+                    return reason
+        if len(args) == 2 and args[0] in ("cd", "pushd"):
+            cwd = real(os.path.join(cwd, os.path.expanduser(args[1])))
+    return code_names_record(text, cwd) if runs_code else None
+
+
+# The `flow` commands an agent may run: they read, or run the change's own app and record what a step shows. None: with
+# anything after it. A set: only with these flags. Every other command decides, approves, posts, finishes, starts Flow's
+# own work or changes its settings, so Flow runs it: from a button, or for one of the chat's tools.
+FLOW_OPEN = {
+    "stack": None, "rec": None, "http": None, "browser": None, "status": None, "doctor": None, "diff": None, "logs": None,
+    "version": None, "--version": None, "ticket": None, "tickets": None, "capacity": None, "storage": None, "repos": None,
+    "support-bundle": None, "--help": None, "-h": None,
+    "record": {"--json", "--page", "--attention", "--recent", "--since", "--limit", "--repo", "--here", "--help"},
+    "models": {"--json", "--help"}, "lanes": {"--json", "--repo", "--help"}, "connections": {"--json", "--help"},
+    "logins": {"--json", "--help"}, "chat": {"--list", "--json", "--help"},
+}
+# The word after one of them that makes it change something.
+FLOW_SETS = {"storage": {"clean"}, "repos": {"clone"}, "models": {"set"}, "lanes": {"set"},
+             "connections": {"connect", "disconnect"}}
+# What each of Flow's own steps is called where the person takes it, for a refusal to name.
+FLOW_STEPS = {
+    "approve": "approving the plan is the user's own step", "run": "Flow starts the build itself",
+    "decide": "a finding's decision goes through Flow", "change": "a change to what is built goes through Flow",
+    "plan-answer": "the plan review's answers go through Flow", "revise-plan": "Flow revises the plan itself",
+    "finish": "Flow finishes the change itself", "pr": "Flow pushes the change and opens its PR",
+    "comments": "review comments go through Flow", "replies": "replies to reviewers go through Flow",
+    "address": "review comments go through Flow", "update-base": "Flow brings the branch up to date itself",
+    "test": "Flow runs the tests itself", "discuss": "Flow holds its conversations itself",
+    "thread": "Flow holds its conversations itself", "chat": "Flow holds its conversations itself",
+    "record": "the change's record is written through Flow", "title": "the card's title is changed in Flow",
+    "dismiss": "Flow's cards are closed in Flow", "done": "Flow's cards are closed in Flow",
+    "storage": "Flow clears its own storage itself", "repos": "Flow clones a repository when a card starts in it",
+    "delete": "Flow's cards are deleted in Flow", "merge": "merging the PR is the user's own step, in Flow",
+    "models": "Flow's settings are changed in Flow", "lanes": "Flow's settings are changed in Flow",
+    "connections": "Flow's settings are changed in Flow", "logins": "Flow's settings are changed in Flow",
+}
+
+
+def check_flow(rest):
+    """Why an agent may not run this `flow` command itself, or None (FLOW_OPEN)."""
+    sub, after = (rest[0], rest[1:]) if rest else ("--help", [])
+    if sub in FLOW_OPEN:
+        only, flags = FLOW_OPEN[sub], {a.split("=", 1)[0] for a in after if a.startswith("-")}
+        words = [a for a in after if not a.startswith("-")]
+        if (only is None or flags <= only) and not set(words[:1]) & FLOW_SETS.get(sub, set()) \
+                and not (sub == "chat" and words):
+            return None
+    return "%s: %s" % (FLOW_STEPS.get(sub, "`flow %s` is Flow's own step" % sub), flows_way())
+
+
+# ------------------------------------------------------------------------------ the chat on the person's own change
+
+BRANCH_KEPT = ("this folder is the change's own, and Flow finds the change by its branch, so it stays on it: work on "
+               "another branch in a folder of its own (git worktree add <folder> <branch>)")
+CODE_CHANGES = {"add", "am", "apply", "checkout", "cherry-pick", "clean", "commit", "merge", "mv", "pull", "rebase",
+                "reset", "restore", "revert", "rm", "stash", "switch"}
+
+
+def git_at(rest, cwd):
+    """(the folder a git command works in, its subcommand and arguments)."""
+    i = 0
+    while i < len(rest) and rest[i].startswith("-"):
+        if rest[i] == "-C" and i + 1 < len(rest):
+            cwd = os.path.join(cwd, os.path.expanduser(rest[i + 1]))
+        i += 2 if rest[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+    return real(cwd), rest[i:]
+
+
+def is_commit(word, folder):
+    """Whether git takes `word` for a branch, a tag or a commit in this folder."""
+    try:
+        return subprocess.run(["git", "-C", folder, "rev-parse", "-q", "--verify", word + "^{commit}"], timeout=5,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def check_chat_git(rest, cwd):
+    """In the chat on the person's own change git is theirs to use, but for one thing: the change's worktrees stay on
+    their branch. While Flow works on the code, what would change it waits."""
+    here, call = git_at(rest, cwd)
+    trees = own_trees()
+    if not call:
+        return None
+    sub, args = call[0], call[1:]
+    plain = [a for a in args if not a.startswith("-")]
+    if sub == "worktree" and plain[:1] and plain[0] in ("remove", "move"):
+        return BRANCH_KEPT if any(real(os.path.join(here, os.path.expanduser(a))) in trees for a in plain[1:]) else None
+    if not any(inside(here, tree) for tree in trees):
+        return None
+    if os.environ.get("FLOW_CODE_HELD") == "1" and sub in CODE_CHANGES and not (
+            sub == "stash" and plain[:1] and plain[0] in ("list", "show")):
+        return HELD
+    if sub == "checkout" and "--" not in args:
+        # As git reads it: one word is a branch or commit to go to, before it is a file; more are files, taken from the
+        # first when that is a commit (`git checkout HEAD~1 a.js`), and the branch stays.
+        makes = any(a in ("-b", "-B", "--orphan", "--detach", "-d", "-t", "--track") for a in args)
+        if makes or not plain or len(plain) == 1 and (
+                not os.path.exists(os.path.join(here, plain[0])) or is_commit(plain[0], here)):
+            return BRANCH_KEPT + "; to put a file back, use git checkout -- <file>"
+    if sub in ("switch", "bisect") or sub == "stash" and plain[:1] == ["branch"] \
+            or sub == "symbolic-ref" and len(plain) > 1 \
+            or sub == "branch" and any(a in ("-m", "-M", "--move") for a in args):
+        return BRANCH_KEPT
+    return None
+
+
+def check_chat(cmd, rest, cwd):
+    """What the chat on the person's own change is refused besides Flow's records: nearly nothing (FLOW_CHAT)."""
+    if cmd == "git":
+        return check_chat_git(rest, cwd)
+    if cmd == "gh" and rest[:2] == ["pr", "checkout"] and any(inside(real(cwd), tree) for tree in own_trees()):
+        return BRANCH_KEPT
+    if cmd == "flow" and rest[:1] == ["stack"]:
+        if rest[1:2] and rest[1] in ("baseline", "purge") and len(rest) > 2:
+            return "flow stack %s changes data every change's app starts from" % rest[1]
+        return next(("flow stack %s reaches another change's app; Flow gives each change its own" % flag for flag in (
+            "--slot", "--prefer-slot", "--path") if any(a == flag or a.startswith(flag + "=") for a in rest)), None)
+    return None
+
 
 
 def check_git(rest):
@@ -457,17 +887,43 @@ def check_rm(cmd, rest, cwd):
     return None
 
 
+def check_part(args, cwd):
+    """One command run through another (flow rec): Flow's records first, as in a command of its own."""
+    return check_records(" ".join(shlex.quote(a) for a in args), cwd) or check_args(args, cwd)
+
+
 def check_args(args, cwd):
     args = strip_wrappers(args)
     if not args:
         return None
     cmd, rest = os.path.basename(args[0]), args[1:]
-    if cmd in ("bash", "sh", "zsh") and "-c" in rest:
-        idx = rest.index("-c")
-        if idx + 1 < len(rest):
+    if cmd in ("bash", "sh", "zsh", "dash", "ksh"):
+        # -c, alone or with others (bash -lc).
+        idx = next((i for i, a in enumerate(rest) if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a)), None)
+        if idx is not None and idx + 1 < len(rest):
             return check_command(rest[idx + 1], cwd)
     if cmd == "eval":
         return check_command(" ".join(rest), cwd)
+    if cmd == "find":
+        # What it runs on each file is a command too.
+        runs = next((i for i, a in enumerate(rest) if a in ("-exec", "-execdir", "-ok", "-okdir")), None)
+        reason = check_part(rest[runs + 1:], cwd) if runs is not None else None
+        if reason:
+            return reason
+    if CODE.match(cmd) and rest and os.path.basename(rest[0]) in ("flow", "flowboot.py"):
+        # Flow started by its path (python3 <flow>/bin/flow approve).
+        rest = rest[2:] if os.path.basename(rest[0]) == "flowboot.py" else rest[1:]
+        cmd = "flow"
+    if cmd == "flow":
+        reason = check_flow(rest)
+        if reason:
+            return reason
+        if rest[:1] == ["rec"]:
+            # `flow rec [options] -- COMMAND` runs COMMAND (on the base branch too, with --base), and nothing without the
+            # `--`: it is checked as COMMAND is.
+            return check_part(rest[rest.index("--") + 1:], cwd) if "--" in rest else None
+    if in_chat():
+        return check_chat(cmd, rest, cwd)
     if cmd == "security" and secret_paths() and rest[:1] and (
             rest[0].startswith("find-") or rest[0] in ("dump-keychain", "export", "unlock-keychain")):
         return "reading the keychain is not for agents on someone else's PR"
@@ -481,12 +937,6 @@ def check_args(args, cwd):
         return check_docker(rest, cwd)
     if cmd == "flow" and rest[:1] == ["stack"]:
         return check_stack(rest[1:], cwd=cwd)
-    if cmd == "flow" and rest[:1] == ["storage"] and "clean" in rest:
-        return "flow storage clean removes shared Docker state; flow home does it by itself"
-    if cmd == "flow" and rest[:1] == ["rec"]:
-        # `flow rec [options] -- COMMAND` runs COMMAND (on the base branch too, with --base), and nothing without the
-        # `--`: it is checked as COMMAND is.
-        return check_args(rest[rest.index("--") + 1:], cwd) if "--" in rest else None
     if cmd in ("rm", "rmdir", "unlink", "shred", "find"):
         return check_rm(cmd, rest, cwd)
     if cmd in ("npm", "pnpm", "yarn") and rest[:1] and rest[0] in ("publish", "unpublish", "deprecate"):
@@ -509,6 +959,11 @@ RAW_PATTERNS = [
     (r"\bflow\s+stack\s+(baseline\s+(refresh|import)|purge)\b", "changes data shared by every slot"),
     (r"\bflow\s+storage\s+clean\b", "removes shared Docker state"),
 ]
+
+
+# The same for Flow's own steps, in a chat too.
+RAW_RECORDS = [(r"\bflow\s+(approve|decide|plan-answer|change|finish|pr|comments|replies|update-base|done|title|dismiss)\b",
+                "that is Flow's own step, which the user takes in Flow")]
 
 
 GIVEN = "the keys and logins the person gave stay out of sight; `flow stack env set <NAME> --given <id>` uses one"
@@ -573,8 +1028,11 @@ def check_command(command, cwd):
         segments = None
     if names_given(command):
         return GIVEN
+    reason = check_records(command, cwd)
+    if reason:
+        return reason
     if segments is None or "`" in command:
-        for pattern, reason in RAW_PATTERNS:
+        for pattern, reason in RAW_RECORDS + ([] if in_chat() else RAW_PATTERNS):
             if re.search(pattern, command):
                 return reason
     for seg in segments or []:
@@ -620,14 +1078,27 @@ def main():
             # A chat that edits nothing writes only its own folder of files (bin/flow run_turn `files`).
             if not detail or not under(detail, cwd, [os.path.realpath(only)]):
                 reason = "this chat edits no file but those in its own folder, %s" % only
-        elif detail and not under_roots(detail, cwd):
-            reason = "file edits are limited to the task's worktrees and the task folder"
+        elif detail:
+            reason = check_edit(detail, cwd)
     if reason:
         log_block(reason, detail)
-        sys.stderr.write("Blocked by flow guard: %s. Do the work another way, or record in your output "
-                         "that this step needs the user.\n" % reason)
+        sys.stderr.write("Blocked by flow guard: %s. %s\n" % (reason, refused_says()))
         return 2
     return 0
+
+
+def check_edit(path, cwd):
+    """Why a file tool may not write `path`, or None: Flow's records never; else, in unattended work, only the change's
+    worktrees and what a step writes in the card's folder."""
+    reason = kept_by_flow(path, cwd) or held_code(path, cwd) or (GIVEN if in_given([path], cwd) else None)
+    if reason or in_chat() or under_roots(path, cwd):
+        return reason
+    return "file edits are limited to the task's worktrees and the task folder"
+
+
+def refused_says():
+    return ("The user is in this conversation: do it Flow's way, or tell them in a line." if in_chat() else
+            "Do the work another way, or record in your output that this step needs the user.")
 
 
 # ------------------------------------------------------------------------------------------- Antigravity's own hook
@@ -747,9 +1218,9 @@ def antigravity_blocks(event, read_only=False, no_web=False, servers=()):
             return READ_ONLY_SAYS, path
         # Its own folder for this conversation (its plans and notes) is its to write.
         own = event.get("artifactDirectoryPath")
-        if not path or not under(path, cwd, allowed_roots() + ([os.path.realpath(own)] if own else [])):
-            return "file edits are limited to the task's worktrees and the task folder", path
-        return (GIVEN if in_given([path], cwd) else None), path
+        if path and own and under(path, cwd, [os.path.realpath(own)]):
+            return None, path
+        return (check_edit(path, cwd) if path else "a file edit names its file"), path
     if name == "run_command":
         command = args.get("CommandLine") or ""
         return check_command(command, cwd) or (reads_only(command) if read_only else None), command
@@ -778,8 +1249,8 @@ def antigravity_main(flags):
         reason, detail = "Flow couldn't read this call (%s)" % type(e).__name__, ""
     if reason:
         log_block(reason, detail)
-    print(json.dumps({"decision": "deny", "reason": "Blocked by flow guard: %s. Do the work another way, or record in "
-                      "your output that this step needs the user." % reason} if reason else {}))
+    print(json.dumps({"decision": "deny", "reason": "Blocked by flow guard: %s. %s" % (reason, refused_says())}
+                     if reason else {}))
     return 0
 
 

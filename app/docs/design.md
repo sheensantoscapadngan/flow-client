@@ -4548,7 +4548,7 @@ findings it names, as the stops do, so a command run later never asks again abou
 What keeps it from racing the code: it takes the code for reading (section 43), so it waits for whatever changes
 the code (a round of fixes, the build, a chat turn) once before it writes the PR text and again right before it
 commits, saying so once, and runs beside the reviews and tests; while it holds the code, a chat's or the main
-discussion's turn only reads, as while the build runs; and from the moment it is chosen nothing writes the build again by itself (the simplicity check's retry and a
+discussion's turn leaves the code alone, as while the build runs (section 52); and from the moment it is chosen nothing writes the build again by itself (the simplicity check's retry and a
 run whose build is not current stop with a quiet line, `build_after_pr`; `flow run --restart` is refused). It is not
 offered while `flow finish` runs, which opens the PR itself; asked for then, it says so and leaves it to the finish.
 `flow pr` and Open the PR now share `conversation:pr`, so one waits for the other. Whether the PR is open is read from the PR, never from how far the command got: `flow pr` keeps the stage the
@@ -6127,10 +6127,11 @@ A machine's own page keeps an *AI tools* section: its tools' state, a line for e
 ("Small jobs · Codex isn't set up on mini · Set up", never again for the steps that follow it) and Choose models in
 Settings. Provider and model names appear on these sections only; everywhere else stays provider-neutral.
 
-**What the other tools can't do yet.** Codex: no Flow guard hook (its workspace sandbox keeps writes to the change's
-folders, the task folder and the repository's git folder; network on), no Terminal session Flow can come back to, no
-Claude in Chrome; its `exec --json` events were checked against a stand-in that speaks the documented format, not a
-live run. Antigravity: no fork, no Claude in Chrome, no Terminal session. Gemini: no guard and no sandbox (edits run with `--approval-mode yolo`), no fork (a fork continues the
+**What the other tools can't do yet.** Codex: no Flow guard hook (it has hooks, but runs one only once the person has
+approved it in Codex itself). Its own sandbox keeps Flow's records out of its reach (section 52; network on), and nothing
+but its instructions keeps it from pushing, posting or switching the branch. No Terminal session Flow can come back to,
+no Claude in Chrome. Antigravity: no fork, no Claude in Chrome, no Terminal session. Gemini: no guard and no sandbox
+(edits run with `--approval-mode yolo`), so Flow's records are kept from it by its instructions alone; no fork (a fork continues the
 session itself), no effort setting, no Terminal session.
 
 **How Flow runs Antigravity** (`Antigravity.job`, `run_antigravity`). Google's `agy`, run as it is and signed in by
@@ -6653,10 +6654,11 @@ What one may do follows where the card is, worked out on each turn (`chat_powers
   box").
 - **Busy, on a build card**: while other work holds the code (the build's implementing or fixing steps, the main
   discussion, another chat's editing turn, a check of fixes, Open the PR now; section 43), a chat that could edit
-  answers at once and reads only, as on a review. It is told something else is changing the code (the build named first) and that the
-  code and findings may still change, starts no confirmation of the findings, leaves `findings.md` to the command
-  holding the card (`chat_findings`), begins no check of edits, and runs without the editing tools. The first turn
-  after that work ends gets its edit powers back (the chat is told it moved on, with the discussion's opening).
+  answers at once and leaves the code alone; the rest of what it does goes on, and an edit asked for is kept and made by
+  itself once the code is free (section 52). It is told something else is changing the code (the build named first) and
+  that the code and findings may still change, starts no confirmation of the findings, leaves `findings.md` to the
+  command holding the card (`chat_findings`), and begins no check of edits. The first turn after that work ends may edit
+  again (the chat is told it moved on, with the discussion's opening).
 - **A review**: read-only, and it records nothing by itself.
 On a review, the main chat is read-only too (`flow discuss --turn`, `review_chat_turn`): it answers at once, also while
 the review runs, from what is there so far (the PR, its diff, the reports already written), and is told when the
@@ -6664,7 +6666,7 @@ review is still running or has finished since. It takes only its own conversatio
 no check. What the person settles is offered for the record after the turn, as from every conversation; editing
 someone else's PR is `flow discuss` in a terminal. The main chat of a build card does the same while other work
 holds the code for writing (`flow discuss --turn`, `discuss_busy_turn`; the app does not hold the main chat back while
-the build runs): the turn answers at once, reading only, told which command holds the code, and starts no
+the build runs): the turn answers at once, leaving the code alone, told which command holds it, and starts no
 confirmation and no check. It holds only its conversation (`conversation:discuss`), so a decision on a finding made
 while it answers is written at once; Stop finds it in the registry, the status lists it under `running` (command
 `discuss`), and a second turn waits for it to end. The first turn
@@ -8707,3 +8709,65 @@ held up, hanging, out of time, can't start, stopped, tried by the person, one AI
 change before the fixes, none, no service, one not checked, one that fails, slow, stuck, late; the one build of a card), `tests/owner_test.py`,
 `app/tests/unit/early.test.ts`, `app/tests/unit/notices.test.ts`, `app/tests/e2e/first-tests.spec.mts`. Screenshots:
 `docs/ux/first-tests-{running,done,none}-{light,dark}.png`.
+
+## 52. What a chat may do, and Flow's records
+
+A chat on your own change is you at work, so it does what you ask: commit, stash, edit another repository, use Docker,
+`gh` or `ssh`. The one thing kept from every agent, that chat included, is what Flow knows about a change. That moves
+only the way Flow moves it: the agent calls Flow's step, or you click its button. There is no Allow to answer and no
+setting.
+
+**The lock, for every agent** (`hooks/guard.py`). Refused, by a file tool or in a command that doesn't only read: the
+files Flow keeps of a card (state, record, findings, plan, conversations, requests), other cards' folders, and Flow's own
+folder of settings (a session that sets Flow up, or repairs it, writes there). So are the `flow` commands that decide,
+approve, post, push or finish. Each refusal names Flow's way. A step still writes what it is told to: `CARD_OPEN` lists
+it, `plan.md` only where Flow has the plan written (`FLOW_PLAN_TURN`). A file or command nobody has decided about is
+locked, and a test fails until someone does.
+
+**The chat on your own change** (`FLOW_CHAT`: the main chat and side chats, once they may edit). Besides the lock, only
+two things: the secrets you gave stay out of sight, and the change's folder stays on its branch (it suggests a worktree of
+its own). It is told to do what reaches others, or can't be undone, only when you asked. Steps nobody watches, a chat on
+someone else's PR, a repository chat and a discussion in a terminal keep the limits they had.
+
+**Flow's ways, from the chat** (`lib/flowdecidemcp.py`, noun `chat`):
+- `record_decision`: what you decided on an open question, a finding or an earlier decision, by its title. The reply
+  shows it, with Change, as in an item's own thread.
+- `propose_change`: a change to what it does or how it's built, offered with Make this change (section 49).
+- `offer_step`: push, open the PR, update from the base, approve the plan, run the tests or Done discussing, as that
+  step's real button under the reply (`shared/chatsteps.ts`) until it is clicked or you say something else. A push of
+  edits nothing has checked offers the check first.
+
+What a tool recorded or offered in a turn, the pass that reads the conversation after it doesn't offer again
+(`flowdraft.handled`).
+
+**Notes never decide.** A turn's notes could once decide a finding by what they said of it. A decision there that didn't
+come through the tool is now left out when they are merged (`undecided`, lib/flownotes.py), and the chat says nothing was
+recorded. How a decided fix went (made, its summary) still comes from the notes.
+
+**While Flow works on the code**, the chat leaves the code alone and does the rest. An edit you ask for is kept as one
+request on the card (`edit_later`, intent `chat.edit`), shown over that chat's box with Cancel, and the card's service
+makes it in that chat once the code is free. With no service running, the chat says the edit wasn't kept.
+
+**What each tool enforces.**
+
+| Tool | Flow's records | The code while Flow works on it | The branch, and what a step may not do |
+|---|---|---|---|
+| Claude Code | the guard | the guard | the guard |
+| Antigravity | the guard | the guard | the guard |
+| Codex | its own sandbox | the same on a Mac; else it only reads | its instructions |
+| Gemini | its instructions | it only reads | its instructions |
+
+Codex holds its commands to folders, so Flow gives it folders without the records (`card_rules`, `writable_for`,
+lib/flowrunners.py). A chat or a planning turn gets a permission profile, which can also say "anywhere but": on a Mac,
+from Codex 0.138. An older Codex, or settings of the person's own that choose a sandbox (`sandbox_mode`), gets the plain
+list of folders, where a chat can't write outside the change and a planning turn can still write the whole card. On Linux
+it always gets the list, and since that takes only folders that are there, a step nobody watches can write the whole card
+there too.
+
+Codex cancels a call to a server's tool that it would have asked about, as nobody is there to answer, so Flow marks the
+tools it gives as approved (`default_tools_approval_mode`). Without that it cancelled a decision, and any tool marked as
+changing something.
+
+Tests: `tests/guard_records_test.py` (every `flow` command and every file of a card, decided), `tests/chat_tools_test.py`
+(the tools; a kept edit made by a running service), `tests/notes_merge_test.py`, `tests/chats_test.py`,
+`tests/runners_test.py` (`records_test`), `app/tests/unit/chatsteps.test.ts`, `app/tests/e2e/chat-steps.spec.mts`.

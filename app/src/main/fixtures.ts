@@ -107,7 +107,8 @@ import { DemoReplay } from './fixtures-replay'
 import { DemoCommandReplay } from './fixtures-replay-cli'
 import { DemoDue } from './fixtures-due'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
-import { DemoChats, demoChatBranches, demoChatRepo, demoPull, FIX_MESSAGE, flowRound, oldDiscussion } from './fixtures-chats'
+import { DemoChats, demoChatBranches, demoChatRepo, demoPull, FIX_MESSAGE, flowRound, oldDiscussion, streamText } from './fixtures-chats'
+import { chatAsk, gaveSomething, type ChatAsk } from './fixtures-chatsteps'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
@@ -530,6 +531,8 @@ export class FixtureSource implements DataSource {
   private show = new DemoShow()
   /** Two things running on every card at once (FLOW_APP_DEMO_BUSY, fixtures-busy.ts). */
   private busyDemo = new DemoBusy()
+  /** The chats whose edits wait for their check (fixtures-chatsteps.ts). */
+  private chatEdited = new Set<string>()
   /** Test again asked while the card was busy (fixtures-retest.ts). */
   private retests = new DemoRetest()
   /** The steps a test pass left for the person (FLOW_APP_DEMO_STEP, fixtures-step.ts). */
@@ -1188,6 +1191,11 @@ export class FixtureSource implements DataSource {
       }
       return
     }
+    // What it asks for that is Flow's own to do: a step's button, a decision, a change, or an edit kept for later.
+    const ask = c.kind === 'build' && (session === 'plan' || session === 'discuss' || session.startsWith('chat:'))
+      ? chatAsk(message, await this.task(name), session, this.chatEdited.has(stopKey), this.busyDemo.holdsCode(name)) : null
+    if (ask) return this.askTurn(c, session, ask, push, play, end)
+    if (session.startsWith('chat:') && /^fix\b/i.test(message)) this.chatEdited.add(stopKey)
     if (reply) {
       if (await play(reply, 12)) end()
       return
@@ -1209,6 +1217,24 @@ export class FixtureSource implements DataSource {
       c.at = AT['2-plan-ready']
     }
     end()
+  }
+
+  /** A chat's turn that asks for something of Flow's own (fixtures-chatsteps.ts): the reply, then what its tools gave. */
+  private async askTurn(c: Card, session: string, ask: ChatAsk, push: (l: StreamLine) => void, play: (turn: StreamLine[], pause: number) => Promise<boolean>, end: () => void) {
+    if (!(await play(streamText(ask.say, 'src/members/export.ts'), 12))) return
+    end()
+    const flowSays = (event: string, more: Record<string, unknown>) => push({ type: 'flow', event, ...more, at: new Date().toISOString() } as unknown as StreamLine)
+    if (ask.decide) {
+      const { key, decision, note } = ask.decide
+      const out = await this.decide(c.name, key, decision, note)
+      flowSays('recorded', { chosen: decision === 'fix' ? 'Fix it' : 'Drop it', why: note, entity: key, review: false, finding: { key, decision, note }, fixes_due: Boolean(out?.fixes_due) })
+    }
+    if (ask.change) flowSays('change_proposed', { change: this.changeThis.propose(c.name, session, `Change this: ${ask.change}`, '', []) })
+    if (ask.offer) flowSays('step_offered', ask.offer)
+    if (ask.edit) {
+      this.busyDemo.keepEdit(c.name, session.replace(/^chat:/, ''), ask.edit)
+      flowSays('edits_kept', { edits: [ask.edit], state: 'saved' })
+    }
   }
 
   /**
@@ -1432,6 +1458,7 @@ export class FixtureSource implements DataSource {
       onLine({ type: 'flow', event: 'check_started' })
       await sleep(400 / this.speed)
       onLine({ type: 'flow', event: 'done', outcome: 'checked', code: 0 })
+      this.chatEdited.delete(`${name}\u0000${session}`)
       return
     }
     if (session === 'plan') {
@@ -2363,6 +2390,8 @@ export class FixtureSource implements DataSource {
       decisions: (rec.decisions ?? []).filter((d) => (d.status ?? 'current') === 'current' && d.chosen).map((d) => ({ id: d.id, question: d.question ?? '', chosen: d.chosen! }))
     }
     await new Promise((r) => setTimeout(r, 600 / this.speed))
+    // What the turn's own tools gave is never proposed a second time (lib/flowdraft.py handled).
+    if (!ask.said && !ask.hint && !ask.item && gaveSomething(c.transcript[ask.session] ?? [])) return toDraft({ proposals: [], from_turn: 0 })
     const draft = fixtureDraft(c.kind, c.transcript[ask.session] ?? [], known, ask)
     return toDraft(ask.item ? draft : this.pendingDemo.keep(name, ask.session, draft, ask.hint ? ask.proposal?.id : undefined))
   }

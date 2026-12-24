@@ -8,6 +8,7 @@
 // the engine's (bin/flow thread_change). No I/O: unit tested.
 import { changeStatus, CHANGE_QUESTION, isBuilt } from './change'
 import type { BehaviourRef } from './behaviour'
+import { isChatSession, PLAN_CHAT } from './chats'
 import { asked } from './intent'
 import { conversationName, followedOf, passageKey, type CardRecord, type DecisionRequest } from './record'
 import type { StreamLine, TaskStatus } from './types'
@@ -92,6 +93,10 @@ export function offerOf(p: { change: ProposedChange; last: boolean } | null, all
  * is and its words. Ask and Change share it. */
 export const threadKey = (q: { text: string; where: string; about?: BehaviourRef | null; thread?: string | null }): string =>
   q.thread ?? (q.about ? passageKey(`behaviour ${q.about.id}`, '') : passageKey(q.where, q.text))
+
+/** The session a change's conversation is (`key`): an item's own thread, or a chat on the change (design.md section 52),
+ * whose key is the session itself. */
+export const changeSession = (key: string): string => (key === 'discuss' || key === PLAN_CHAT || isChatSession(key) ? key : `thread:${key}`)
 
 // ------------------------------------------------------------------------------------------------ where it stands
 
@@ -200,7 +205,7 @@ export function changeAnswerRequest(task: string, c: Pick<ItemChange, 'id' | 'ke
   return {
     task, thread_change: { id: c.id, answer, ...(answer === 'make' ? { about } : {}) },
     ...(made ? { question: CHANGE_QUESTION, settles: null, options: [], chosen: c.summary, why: '', who: 'user', about, after_build: 'asked',
-      from: { conversation: conversationName(`thread:${c.key}`), turn: null, quote: null } } : {})
+      from: { conversation: conversationName(changeSession(c.key)), turn: null, quote: null } } : {})
   } as DecisionRequest
 }
 

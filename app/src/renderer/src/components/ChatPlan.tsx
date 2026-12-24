@@ -10,7 +10,7 @@
 // to it.
 import { ChevronRight, GitPullRequest, Sparkles, X } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { ChatProposal, PlanChangeProposal, PullRequestProposal, UpdateBaseProposal } from '../../../shared/draft'
+import type { ChatProposal, PlanChangeProposal, PullRequestProposal } from '../../../shared/draft'
 import { REPLAN_OPENING } from '../../../shared/replan'
 import { CHANGE_LABEL, isBuilt } from '../../../shared/change'
 import { couldnt } from '../../../shared/errors'
@@ -24,6 +24,7 @@ import { showsDone } from '../../../shared/chats'
 import { recordChange, type ChangeRecorded } from './ChangeWhatItDoes'
 import { waitingWords, type BaseUpdate } from '../../../shared/base'
 import { Confirm } from '../ui/confirm'
+import { useOffered } from '../chatSteps'
 import { useMenu } from '../ui/menu'
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms))
@@ -89,7 +90,9 @@ export function ChatTools({ task, s, session, edits, onChanged }: { task: string
   // Done discussing on a chat that may edit, whatever the card is doing (testing, in review, its PR open): Claude names
   // it whenever the discussion is done (bin/flow app_session_line), so it is never missing when the chat says to click
   // it (shared/chats.ts showsDone).
-  const done = showsDone(s, session, edits)
+  // A reply that offers that check has the button under it: this one steps aside, so it shows once.
+  const offered = useOffered(task, session).some((o) => o.step === 'done_discussing')
+  const done = showsDone(s, session, edits) && !offered
   if (!waiting.length && !change && !done && !error) return null
   const reopen = async () => {
     setOpening(true)
@@ -163,7 +166,7 @@ export function ChatProposalCard({ task, session, p, done, onChanged, base, wait
   /** The change is built: a plan change is a change after the build, recorded as a decision (design.md section 25). */
   built?: boolean
   onChangeRecorded?: (c: ChangeRecorded) => void }) {
-  if (p.kind === 'update_base') return <UpdateBaseCard task={task} p={p} done={done} onChanged={onChanged} base={base ?? 'its base branch'} waiting={waiting ?? null} />
+  if (p.kind === 'update_base') return <UpdateBaseCard task={task} done={done} onChanged={onChanged} base={base ?? 'its base branch'} waiting={waiting ?? null} />
   if (p.kind === 'plan_change' && built) return <BehaviourChangeCard task={task} session={session} p={p} done={done} onChanged={onChanged} onRecorded={onChangeRecorded} />
   return p.kind === 'plan_change'
     ? <PlanChangeCard task={task} p={p} done={done} onChanged={onChanged} />
@@ -173,7 +176,7 @@ export function ChatProposalCard({ task, session, p, done, onChanged, base, wait
 /** "Bring this change up to date with main? · Update / Not now": Flow's own step, from the person's own words
  * (design.md section 36). Update starts it as the card's Update does; the card's line shows it running. While the last
  * update waits for the person, its Push it and Undo it stand in place of Update (never a refusal). */
-function UpdateBaseCard({ task, p, done, onChanged, base, waiting }: { task: string; p: UpdateBaseProposal; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void; base: string; waiting: BaseUpdate | null }) {
+export function UpdateBaseCard({ task, done, onChanged, base, waiting }: { task: string; done: (answer: 'accepted' | 'dismissed') => void; onChanged: () => void; base: string; waiting: BaseUpdate | null }) {
   const [busy, setBusy] = useState<'update' | 'push' | 'undo' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [undoing, setUndoing] = useState(false)

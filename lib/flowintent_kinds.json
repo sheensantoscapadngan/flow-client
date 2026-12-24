@@ -51,6 +51,10 @@
   "records_only": true,
   "card": true
  },
+ "chat.edit": {
+  "records_only": false,
+  "card": true
+ },
  "chat.new": {
   "records_only": true,
   "card": true

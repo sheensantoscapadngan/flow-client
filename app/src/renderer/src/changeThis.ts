@@ -5,7 +5,7 @@
 // (planAnswer.ts): its turn there is what the item's line reads.
 import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
 import { DRAFT_SESSION, PLAN_CHAT } from '../../shared/chats'
-import { cardLines, changeAnswerRequest, changeTurnKey, changesOf, keptLines, offerOf, planChangeMessage, proposedIn, withChangeAnswered, type CardLines, type ChangeAnswer, type ItemChange, type PlanTurn, type ProposedChange } from '../../shared/changethis'
+import { cardLines, changeAnswerRequest, changeSession, changeTurnKey, changesOf, keptLines, offerOf, planChangeMessage, proposedIn, withChangeAnswered, type CardLines, type ChangeAnswer, type ItemChange, type PlanTurn, type ProposedChange } from '../../shared/changethis'
 import { answerTurnOf } from '../../shared/planquestions'
 import type { CardRecord } from '../../shared/record'
 import type { TaskStatus } from '../../shared/types'
@@ -92,7 +92,7 @@ export async function undoChange(task: string, c: One): Promise<string | null> {
  * nothing. */
 export function useOffer(task: string, thread: string | null): { p: ProposedChange; change: ItemChange; adjusting: boolean } | null {
   const s = usePublished(task)?.s
-  const { lines, running } = useChatSession(task, thread === null ? DRAFT_SESSION : `thread:${thread}`)
+  const { lines, running } = useChatSession(task, thread === null ? DRAFT_SESSION : changeSession(thread))
   const p = useMemo(() => (thread === null ? null : proposedIn(lines)), [thread, lines])
   const c = thread === null ? null : offerOf(p, changesOf(s)[thread] ?? [])
   return thread !== null && p && c ? { p: p.change, change: { ...c, key: thread }, adjusting: c.state === 'open' && running && !p.last } : null
