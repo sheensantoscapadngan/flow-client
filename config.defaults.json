@@ -78,7 +78,6 @@
   ],
   "doc_verify": true,
   "before_pass": true,
-  "early_tests": false,
   "test_interactive": false,
   "playwright_mcp": "@playwright/mcp@0.0.86",
   "doc_shell_fences": [

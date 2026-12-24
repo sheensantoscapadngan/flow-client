@@ -68,7 +68,6 @@ Shared (`config.json`) or per repository (`repo.json`):
 | `formatters` | `[{"dir", "package", "files", "args"}]`: an npm formatter flow runs on changed files under `dir` (matching `files`) after implementing and after each fix round, at the version in that folder's `package-lock.json`. |
 | `doc_verify`, `test_interactive` | Whether the walkthrough is checked by the main reviewer (Code review's tool), and whether the test pass runs as an interactive session in the terminal (default `false`: it runs unattended and leaves the steps only you can do for `flow test`). |
 | `before_pass` | (also per repository, in its repo.json) Whether a build or a review first sees the existing behavior its change alters on the app as it was (the Before pass), in the card's slot before the change's app starts (default `true`). `flow before` runs it whenever you ask. |
-| `early_tests` | (also per repository, in its repo.json) `true`: a build runs the main few of its plan's tests (three at most) beside its reviews, once the simplicity check passes, so the card shows whether the change works while the reviews still read it. The app then closes again, and the test pass at the end runs as ever: it keeps those results only where no file changed since, and runs them again otherwise. Default `false`. |
 | `stack` | In `repo.json` only: `{"use": "<other repo>"}` borrows another repository's stack. |
 
 Machine-only (`machine.json`):

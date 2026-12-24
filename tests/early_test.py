@@ -167,11 +167,11 @@ PORT_LOCK = threading.Lock()
 class Card:
     """An approved-to-be card whose app runs in a stand-in stack, with settings of its own."""
 
-    def __init__(self, name, on=True, **settings):
+    def __init__(self, name, **settings):
         self.e = e = rt.Env("early-" + name)
         config = os.path.join(rt.TMP, "early-" + name, "config")
         shutil.copytree(rt.CONFIG, config)
-        json.dump(dict({"early_tests": on}, **settings), open(os.path.join(config, "repos", "repo", "repo.json"), "w"))
+        json.dump(settings, open(os.path.join(config, "repos", "repo", "repo.json"), "w"))
         self.stack = os.path.join(e.count, "stack")
         os.makedirs(self.stack)
         open(self.stack + "/delay", "w").write("0")
@@ -274,9 +274,10 @@ class Card:
         check(5 in self.held and all(self.held[n] == {True} for n in self.held if n and n > 1),
               "%s: it is the card's one build at every step, its tests too (%s)" % (what, self.held))
         marks = [json.loads(x) for x in open(os.path.join(self.e.count, "test-marks"))]
-        # Up to the final pass, whose own marks reach the write-up beside it as they always did.
+        # Up to the final pass, whose own marks reach the write-up beside it as they always did (its agents may start
+        # first); the write-up starts only once the first tests are over.
         marks = marks[:next((n for n, m in enumerate(marks) if m["final"]), len(marks))]
-        wrong = [m for m in marks if m["marked"] and not m["tests"]]
+        wrong = [m for m in marks if m["marked"] and not m["tests"] and m["who"] != "walkthrough-doc"]
         check(not wrong, "%s: no other agent is marked a tester (%s)" % (what, wrong))
         asked = [x for x in self.events("needs_you")]
         check(not asked, "%s: nothing is asked of the person (%s)" % (what, asked))
@@ -294,15 +295,26 @@ class Card:
                 pass
 
 
-def off_test(c=None):
-    """Off, as every repository is until it asks: a build is what it was."""
-    c = Card("off", on=False)
+def nowhere_test():
+    """The repository's app was never set up to run: there is nowhere to try anything, and a build is what it was."""
+    c = Card("nowhere")
+    shutil.rmtree(os.path.join(c.e.env["FLOW_CONFIG_DIR"], "repos", "repo", "stack"))
     try:
         c.start(held=None)
-        c.as_today("off")
-        check(c.e.n("test-early") == 0 and c.ups() == ["baseline"] and not c.events("early")
-              and not [x for x in c.events("background") if x.get("what") == "early-tests"] and "Leave out" not in c.prompt()
-              and "first look" not in c.prompt(), "off: nothing of them runs, and the app starts once")
+        check(c.end() == 0 and c.stage("test").get("status") == "done", "nowhere: the build ends as ever")
+        check(c.e.n("test-early") == 0 and not c.events("early") and not c.status()["early"]
+              and not [x for x in c.events("background") if x.get("what") == "early-tests"], "nowhere: nothing of them runs")
+    finally:
+        c.close()
+
+
+def old_setting_test():
+    """A repository that turned them off while that was a setting (0.6.2, 0.6.3): it is no setting now, and they run."""
+    c = Card("setting", early_tests=False)
+    try:
+        c.start()
+        check(rt.wait_for(lambda: c.early().get("status") == "done", 60), "setting: they run (%s)" % c.early())
+        c.release().as_today("setting")
     finally:
         c.close()
 
@@ -549,7 +561,7 @@ def tried_test():
 
 
 UNIT = (few_test, join_test, alive_test, tile_test, over_test)
-BUILDS = (off_test, stands_test, fixed_test, broken_test, held_up_test, hangs_test, limit_test, cannot_test, stopped_test,
+BUILDS = (nowhere_test, old_setting_test, stands_test, fixed_test, broken_test, held_up_test, hangs_test, limit_test, cannot_test, stopped_test,
           person_test, tried_test, one_tool_test)
 
 
