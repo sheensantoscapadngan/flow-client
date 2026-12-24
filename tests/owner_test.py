@@ -726,6 +726,50 @@ def due_late_build_test():
         owner.close()
 
 
+def failing_status_test():
+    """A request waits, and the card's status can't be built: tried again, further and further apart, not at each look."""
+    d = card("shop-failing")
+    api = DueApi(TMP / "work")
+    owner = flowowner.Owner(api, poll=60, follow=60)  # looked at by hand only
+    api.owner = owner
+    api.set_status("shop-failing", {"task": {"kind": "build"}, "findings": {"fixes_due": True},
+                                    "discuss": {"points": [{"id": "D-1", "decision": "change", "status": "pending"}]}})
+    other = hold(d, {"code": "read"}, "running.run.reviews")
+    tries, broken, plain = [], [True], api.status_fns
+
+    def status_fns(name):
+        stamp, build = plain(name)
+
+        def counted():
+            tries.append(time.time())
+            if broken[0]:
+                raise ValueError("a file it reads is half written")
+            return build()
+        return stamp, counted
+    try:
+        c = owner.card("shop-failing")
+        owner.rebuild(c)
+        check(wait_for(lambda: c.waiting and not c.building, 5), "the fix waits in line")
+        api.status_fns, c.status_fns = status_fns, None
+        other.stdin.close()
+        other.wait()
+        until = time.time() + 4
+        while time.time() < until:
+            owner.tick(c)
+            time.sleep(0.02)
+        check(2 <= len(tries) <= 4, "a status that can't be built is tried a few times in 4 s, not at each of its looks (%d)" % len(tries))
+        broken[0] = False
+        until = time.time() + 12
+        while time.time() < until and not api.started("shop-failing", "fix"):
+            owner.tick(c)
+            time.sleep(0.02)
+        check(len(api.started("shop-failing", "fix")) == 1 and c.failures == 0, "once it can be, the fix starts with nothing else moving")
+    finally:
+        if other.poll() is None:
+            other.kill()
+        owner.close()
+
+
 class StreamApi(FakeApi):
     """A route that answers a stream and does its work on a thread of its own (flowapi.Api.background), as Fix it does:
     its command takes what the request reserved."""
@@ -857,7 +901,7 @@ def due_upkeep_test():
 try:
     for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
                   failed_reason_test, cancel_running_test, ended_card_test, post_held_test, kinds_test, due_draft_test,
-                  due_failed_test, due_unheld_test, due_fixes_test, due_late_build_test, stream_intent_test,
+                  due_failed_test, due_unheld_test, due_fixes_test, due_late_build_test, failing_status_test, stream_intent_test,
                   due_together_test, due_upkeep_test, cross_card_test):
         suite()
 finally:

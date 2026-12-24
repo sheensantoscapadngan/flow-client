@@ -8619,7 +8619,8 @@ steps never jump, `build_test_due` still holds, and the test pass at the end alw
 - They run on the Testing step's tool; one that has no browser skips them.
 
 **However they end, the build ends as it would have.** Not started, failed, hung, stopped or out of time, they make no
-stop, no step for the person, no finding, and nothing for the fixes to work on. The card says why they didn't run in one
+stop, no step for the person, no finding, and nothing for the fixes to work on; an error in ending them never reaches the
+build. The card says why they didn't run in one
 quiet line, and that they run at the end as usual.
 
 **What the test pass at the end keeps.** A test that worked early stands only when not one file changed since, nothing
@@ -8649,19 +8650,22 @@ alone**. The round's reports then still stand beside that check, so the loop goe
 against the code as it is now, and a fix round's review (`delta_round`) still reads only the round's own fixes. The
 simplicity check may still find something in the change or in a fix; it is fixed in the loop, and never sends the build
 back to be written again. From a round's fixes until its reviews have read them, the build keeps the code (`fix_round`),
-so what a review reads is one set of edits.
+so what a review reads is one set of edits. Each time it gives back the code alone (`leave_code`): it stays the card's
+one build from start to end, and another run or a Finish waits for all of it.
 
 An edit nobody checked (by hand, or a check that failed) is not taken as reviewed: a whole round runs, as before. The
-build waits for the person's change as long as it is worked on, 30 minutes at most, and not at all for one that nobody
-starts. Past that it goes on, and the change goes in when the code is next free, as it always could.
+build waits for the person's change while it is worked on, 30 minutes at most, and 45 seconds for one that nobody starts.
+Past that it takes its own place in line for the code again, so it still never writes under a change being made, and one
+not begun goes in when the code is next free, as it always could.
 
 **Work that comes due always starts.** The card's service (lib/flowowner.py) looked for due work when a status arrived
 that was read after the last change it saw. A status read just before the change was noticed, and already showing it,
 counted for neither, so on a card where nothing else moved the work waited until something did. Such a status now counts,
-and one read too early is read again.
+and one read too early is read again; one that can't be built is tried again after 2 seconds, then further and further
+apart, to a minute (`RETRY_S`).
 
 Tests: `tests/early_test.py` (which tests, joining the results, whole builds: off, standing, fixed since, failing early,
 held up, hanging, out of time, can't start, stopped, tried by the person, one AI tool alone), `tests/midway_test.py` (a
-change before the fixes, none, no service, one not checked, one that fails, slow, stuck, late), `tests/owner_test.py`,
+change before the fixes, none, no service, one not checked, one that fails, slow, stuck, late; the one build of a card), `tests/owner_test.py`,
 `app/tests/unit/early.test.ts`, `app/tests/unit/notices.test.ts`, `app/tests/e2e/first-tests.spec.mts`. Screenshots:
 `docs/ux/first-tests-{running,done,none}-{light,dark}.png`.
