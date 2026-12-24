@@ -22501,13 +22501,15 @@ def early_over(t, proc):
         if time.time() >= until:
             break
         time.sleep(0.2)
+    # Stopped already, by what the person asked for most often: why is theirs to say, not that the build waited.
+    stopped = fe.status(t.dir).get("status") == "stopped"
     if proc.poll() is None:
         for sig, wait in ((signal.SIGINT, fe.STOP_S), (signal.SIGTERM, 5), (signal.SIGKILL, 5)):
             early_signal(proc, sig)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=wait)
                 break
-        if fe.status(t.dir).get("status") in (None, "stopped"):
+        if not stopped and fe.status(t.dir).get("status") in (None, "stopped"):
             fe.set_status(t.dir, status="stopped", why="time" if until else "reviews_done")
             emit(t, "early", state="stopped")
 

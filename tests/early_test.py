@@ -155,6 +155,30 @@ def over_test():
         done.append(e)
     check(done == ["reviews", "fixes"] and signals == [signal.SIGINT], "an error as they are ended stops them, never the build (%s)" % done)
 
+    class Ending:
+        """Their process, still there as the build comes to end it; stopped, it says so as any does."""
+        pid = 0
+        gone = False
+
+        def poll(self):
+            return 0 if self.gone else None
+
+        def wait(self, timeout=None):
+            self.gone = True
+            if fe.status(card).get("status") != "stopped":
+                fe.set_status(card, status="stopped", why="stopped")
+    loader.exec_module(flow)
+    flow.early_signal, flow.emit = lambda proc, sig: None, lambda *a, **k: None
+    said = {}
+    for how in ("stopped", "waiting"):
+        # `running`: held, so that what waits reads as waiting (a status with no process behind it reads stopped).
+        with fe.running(card):
+            fe.set_status(card, status=how, why=how if how == "stopped" else None)
+            flow.early_over(T(), Ending())
+        said[how] = fe.status(card).get("why")
+    check(said == {"stopped": "stopped", "waiting": "reviews_done"},
+          "stopped by what the person asked for, they say so; ended by the build, that the reviews were done (%s)" % said)
+
 
 # ------------------------------------------------------------------------------------------------ whole builds
 
