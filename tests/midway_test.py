@@ -10,6 +10,7 @@ tests/change_test.py's.
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -39,7 +40,7 @@ class Card:
         self.api = None
 
     def start(self, held="review-security", service=True, service_env=None, **env):
-        env = dict(self.e.env, **dict({"FAKE_AUTOFIX": "applyall"}, **env))
+        env = dict(self.e.env, PYTHONUNBUFFERED="1", **dict({"FAKE_AUTOFIX": "applyall"}, **env))
         if held:
             env.update(FAKE_SLOW=held, FAKE_SLOW_UNTIL=self.go)
         self.run = subprocess.Popen([rt.FLOW, "approve"], cwd=self.e.repo, stdout=open(self.e.count + "/run.log", "w"),
@@ -65,6 +66,10 @@ class Card:
             self.api.route("GET", "/api/tasks/%s" % self.branch, {}, None)
             check(rt.wait_for(lambda: [h for h in flowres.holders(self.dir) if h.get("kind") == "fix.make"], 30), "it is in line")
         return out
+
+    def holder(self, pid):
+        """What a command holds on the card now, and waits for: its registry entry, or {}."""
+        return next((h for h in flowres.holders(self.dir) if h.get("pid") == pid and not h.get("reserve")), {})
 
     def release(self):
         open(self.go, "w").close()
@@ -142,6 +147,61 @@ def none_test():
         c.close()
 
 
+def one_build_test():
+    """The build is the card's one build from its start to its end, whatever step it is on and whatever it gives back in
+    between: another `flow run`, or a `flow finish`, waits for all of it."""
+    c = Card("one", 9).start(service=False)
+    seen, stop, others = [], threading.Event(), []
+
+    def look():
+        while not stop.is_set():
+            e = c.holder(c.run.pid)
+            if e:
+                try:
+                    step = json.load(open(c.dir + "/progress.json")).get("step")
+                except (OSError, ValueError):
+                    step = None
+                rounds = c.stage("autofix") == "done" and step == 4
+                seen.append(("write-up" if e.get("label") == "doc" else "fixes' review" if rounds else step,
+                             "conversation:build" in (e.get("holds") or {})))
+            time.sleep(0.02)
+    threading.Thread(target=look, daemon=True).start()
+    try:
+        c.release()
+        check(rt.wait_for(lambda: c.stage("autofix") == "running", 60) and not os.remove(c.go), "one: the fixes are made")
+        check(rt.wait_for(lambda: c.read("round"), 60), "one: and being reviewed")
+        others = [subprocess.Popen([rt.FLOW, x], cwd=c.e.repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, env=c.e.env) for x in ("run", "finish")]
+        check(rt.wait_for(lambda: all(c.holder(o.pid).get("waits") for o in others), 30), "one: a second run and a finish wait for it")
+        started = []
+
+        def early_start():
+            while c.run.poll() is None:
+                has = [o.args[1] for o in others if "conversation:build" in (c.holder(o.pid).get("holds") or {})]
+                # Looked at after them: a build that has just let go of everything as it ends is not there any more.
+                if has and c.holder(c.run.pid):
+                    started.extend(has)
+                time.sleep(0.02)
+        watching = threading.Thread(target=early_start, daemon=True)
+        watching.start()
+        c.release()
+        code = c.end()
+        stop.set()
+        watching.join(5)
+        check(code == 0 and not started, "one: and neither starts before it ends (%s)" % sorted(set(started)))
+        steps = {k for k, _ in seen}
+        # Its test pass, on an app of its own: tests/early_test.py as_today.
+        check({3, 4, "fixes' review", "write-up"} <= steps, "one: seen at its reviews, fixes, their review and write-up (%s)" % steps)
+        lost = sorted({str(k) for k, held in seen if not held and k not in (None, 1)})
+        check(not lost, "one: it holds its place at each of them (lost at %s)" % lost)
+    finally:
+        stop.set()
+        for o in others:
+            if o.poll() is None:
+                o.kill()
+        c.close()
+
+
 def no_service_test():
     """Nobody makes it (the service is not running): the build never waits for it."""
     c = Card("alone", 3).start(service=False)
@@ -163,7 +223,7 @@ def unchecked_test():
         c.yes()
         fix = subprocess.Popen([rt.FLOW, "discuss", "--turn", "--edit", "--message", "Make the fixes decided in the app."],
                                cwd=c.e.repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=c.e.env)
-        time.sleep(3)
+        check(rt.wait_for(lambda: c.holder(fix.pid).get("waits"), 30), "by hand: it waits for the reviews that read the code")
         c.release()
         check(c.end() == 0 and fix.wait() == 0, "by hand: both end well")
         whole = c.read("whole")
@@ -188,11 +248,21 @@ def fails_test():
 
 
 def slow_test():
-    """Making it takes far longer than it should: the build stops waiting for it, and ends."""
-    c = Card("slow", 7).start(service_env={"FAKE_TURN_SLEEP": "25"}, FLOW_YOURS_LIMIT_S="3")
+    """Making it takes far longer than it should: the build stops waiting for it while it still runs, takes its own place
+    in line for the code, and ends. In line before the reviews end, so how soon a busy machine starts it tells nothing."""
+    c = Card("slow", 7).start(service=False, FLOW_YOURS_LIMIT_S="6")
     try:
         c.yes()
+        fix = subprocess.Popen([rt.FLOW, "discuss", "--turn", "--edit", "--message", "Make the fixes decided in the app."],
+                               cwd=c.e.repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(c.e.env, FAKE_TURN_SLEEP="60"))
+
+        def making():
+            return c.holder(fix.pid).get("holds", {}).get("code") == "write"
+        check(rt.wait_for(lambda: c.holder(fix.pid).get("waits"), 30), "slow: it waits for the reviews that read the code")
         c.release()
+        check(rt.wait_for(making, 30), "slow: it is being made")
+        check(rt.wait_for(lambda: "taking long" in c.log(), 50) and making(), "slow: the build stops waiting while it is still being made")
+        fix.send_signal(signal.SIGINT)
         check(c.end() == 0 and c.e.n("implement") == 1, "slow: the build ends well")
     finally:
         c.close()

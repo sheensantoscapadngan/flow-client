@@ -4965,6 +4965,13 @@ YOURS_LIMIT_S = float(os.environ.get("FLOW_YOURS_LIMIT_S") or 1800)
 YOURS_GAP_S = float(os.environ.get("FLOW_YOURS_GAP_S") or 45)
 
 
+def leave_code(entry, reading=False):
+    """Gives back the code a step of the build held (`reading`: keeps it to read), and nothing else: what the entry holds
+    beyond that is the build's for its whole run, its place as the one build of the card (conversation:build) above all."""
+    held = {k: v for k, v in entry.entry["holds"].items() if k not in WRITE_CODE}
+    entry.set_holds(dict(held, **(READ_CODE if reading else {})), "running.run")
+
+
 def fix_round(t):
     """run_autofix, with the code kept from other writers from its fixes until the reviews have read them: a change the
     person decided meanwhile goes in after that (let_yours_in), so what each review reads is one set of edits."""
@@ -4974,7 +4981,7 @@ def fix_round(t):
         changed = run_autofix(t)
         return changed
     finally:
-        entry.set_holds(READ_CODE if changed else {}, "running.run")
+        leave_code(entry, reading=changed)
 
 
 def let_yours_in(t, entry):
@@ -4984,7 +4991,7 @@ def let_yours_in(t, entry):
     stand beside that check, so its findings go on to the fixes, each confirmed against the code as it is now, and
     delta_round stays the last round's fixes. False when the code is now one that nothing has reviewed (the check
     failed or never ran, or someone edited the code by hand): a whole round is due."""
-    entry.set_holds({}, "running.run")  # what fix_round kept
+    leave_code(entry)  # what fix_round kept
     if t.kind != "build" or pr_now_marked(t) or not all(fresh(t, n) for n in report_stages(t)):
         return True
     read = t.diff_hash(fresh=True)
@@ -4998,7 +5005,7 @@ def let_yours_in(t, entry):
     early_release(t)
     if not code_reviewed(t):
         print("The code changed while its reviews ran, by an edit that was not checked.")
-        entry.set_holds({}, "running.run")
+        leave_code(entry)
         return False
     fixes = t.stage("autofix")
     if fixes.get("after_diff") == read:
@@ -7982,7 +7989,7 @@ def cmd_run(t, args):
                   % (retries + 1, MAX_GATE_RETRIES))
             # Another build attempt, with its reason, inside the step the card is on (never "Build it" again).
             progress_round("build", retries + 2, "simplicity", "building", of=MAX_GATE_RETRIES + 1, why="simplicity")
-            entry.set_holds({}, "running.run")  # what fix_round kept, before the code is written again
+            leave_code(entry)  # what fix_round kept, before the code is written again
             run_implement(t, "gate-retry", str(kept))
         settle_choices(t)
 
@@ -8002,7 +8009,7 @@ def cmd_run(t, args):
         else:
             print("The review fixes changed the code; running the gate and the reviews on it again.")
 
-    entry.set_holds({}, "running.run")
+    leave_code(entry)
     # The code has settled (the test pass never edits it), so the page is written beside the test pass.
     doc = start_doc(t) if (RUN_DOC or getattr(args, "doc", False)) and not args.no_doc else None
     if build_test_due(t):
@@ -22462,7 +22469,11 @@ def beside_reviews(t, first):
             early_signal(proc, signal.SIGINT)  # it stops its app by itself; this command ends now
         raise
     if proc is not None:
-        early_over(t, proc)
+        try:
+            early_over(t, proc)
+        except Exception as e:  # noqa: BLE001 - the reviews are done: nothing of the first tests may stop the build now
+            early_signal(proc, signal.SIGINT)
+            print("note: the first tests were let go: %s" % e)
 
 
 def early_signal(proc, sig):

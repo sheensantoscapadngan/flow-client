@@ -97,6 +97,14 @@ def alive_test():
     json.dump({"scenarios": {"T1": {"result": "pass", "summary": "It shows 3."}}}, open(os.path.join(card, fe.REPORTED), "w"))
     got = fe.results(card)[0]
     check((got["trying"], got["result"], got["saw"], got["name"]) == (False, "pass", "It shows 3.", "average"), "and each result as it comes")
+    os.makedirs(os.path.join(card, fe.FOLDER))
+
+    def report(result):
+        sc = {"id": "T1", "name": "average", "result": result, "actual": "200, body 3", "checks": [{"result": result, "seen": "It showed 4"}]}
+        open(os.path.join(card, fe.FOLDER, fe.REPORT), "w").write("```json\n%s\n```\n" % json.dumps({"scenarios": [sc]}))
+        return fe.results(card)[0]["saw"]
+    check([report("pass"), report("fail")] == ["It shows 3.", "It showed 4"],
+          "its report keeps the line it was told in, unless the result it gave then changed")
     fe.clear(card)
     check(fe.status(card) == {} and not [n for n in os.listdir(card) if n.startswith("early") and not n.endswith(".lock")], "cleared, nothing is left")
 
@@ -115,6 +123,37 @@ def tile_test():
     quiet = [None, dict(early, status="running", finished=None), dict(early, status="failed"), dict(early, status="skipped", tests=[]),
              dict(early, tests=[{"id": "T1", "result": "untestable"}])]
     check(all(tile(v) is None for v in quiet), "and nothing while they run, when they gave nothing, or could not tell")
+
+
+def over_test():
+    """Whatever goes wrong as the reviews end and the first tests are ended, the build goes on."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("flow_for_early", rt.FLOW)
+    flow = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(flow)
+    signals, card = [], tempfile.mkdtemp(dir=rt.TMP)
+
+    class T:
+        dir = card
+
+        def diff_hash(self):
+            return "d1"
+
+    def broken(t, proc):
+        raise OSError("no space left on the disk")
+    flow.early_due = lambda t: [("T1", "average")]
+    flow.start_background = lambda *a, **k: "the first tests"
+    flow.early_signal = lambda proc, sig: signals.append(sig)
+    flow.early_over = broken
+    done = []
+    try:
+        with flow.beside_reviews(T(), first=True):
+            done.append("reviews")
+        done.append("fixes")
+    except OSError as e:
+        done.append(e)
+    check(done == ["reviews", "fixes"] and signals == [signal.SIGINT], "an error as they are ended stops them, never the build (%s)" % done)
 
 
 # ------------------------------------------------------------------------------------------------ whole builds
@@ -144,7 +183,7 @@ class Card:
         rt.new_card(e, "TEST-1")
         self.dir = os.path.join(e.work, "TEST-1")
         self.go = os.path.join(e.count, "go")
-        self.steps, self.run_proc = [], None
+        self.steps, self.held, self.run_proc = [], {}, None
 
     def start(self, held="review-security", **env):
         """The build, held at a review until release() (None: not held)."""
@@ -161,15 +200,21 @@ class Card:
         return (self.stage("implement").get("status") or "pending") != "pending"
 
     def watch(self):
-        """Every step the build's progress shows, in order."""
+        """Every step the build's progress shows, in order, and at which of them it held its place as the card's one
+        build (conversation:build)."""
         while self.run_proc.poll() is None:
             try:
                 p = json.load(open(os.path.join(self.dir, "progress.json")))
             except (OSError, ValueError):
                 p = {}
+            if p.get("pid") != self.run_proc.pid:
+                p = {}  # what an earlier build that was stopped left there
             at = (p.get("command"), p.get("step"))
             if p.get("step") is not None and (not self.steps or self.steps[-1] != at):
                 self.steps.append(at)
+            mine = next((h for h in flowres.holders(self.dir) if h.get("pid") == self.run_proc.pid), None)
+            if mine and p.get("command") == "run":
+                self.held.setdefault(p.get("step"), set()).add("conversation:build" in (mine.get("holds") or {}))
             time.sleep(0.05)
 
     def release(self):
@@ -225,6 +270,8 @@ class Card:
               "%s: the build ends as ever, its own test pass run once (%s, %s)" % (what, got, test.get("status")))
         run = [s for c, s in self.steps if c == "run"]
         check(run == sorted(run), "%s: the progress only goes forward (%s)" % (what, self.steps))
+        check(5 in self.held and all(self.held[n] == {True} for n in self.held if n and n > 1),
+              "%s: it is the card's one build at every step, its tests too (%s)" % (what, self.held))
         marks = [json.loads(x) for x in open(os.path.join(self.e.count, "test-marks"))]
         # Up to the final pass, whose own marks reach the write-up beside it as they always did.
         marks = marks[:next((n for n, m in enumerate(marks) if m["final"]), len(marks))]
@@ -500,7 +547,7 @@ def tried_test():
         c.close()
 
 
-UNIT = (few_test, join_test, alive_test, tile_test)
+UNIT = (few_test, join_test, alive_test, tile_test, over_test)
 BUILDS = (off_test, stands_test, fixed_test, broken_test, held_up_test, hangs_test, limit_test, cannot_test, stopped_test,
           person_test, tried_test, one_tool_test)
 

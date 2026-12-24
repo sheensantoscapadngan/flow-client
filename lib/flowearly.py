@@ -212,10 +212,12 @@ def results(task_dir):
                         "saw": live.get("summary"), "shots": [], "video": None})
             continue
         failed = next((c for c in sc.get("checks") or [] if isinstance(c, dict) and c.get("result") == "fail"), None)
+        # Its one line to the person, as the card showed it while they ran; the report's own words are for the record.
+        said = live.get("summary") if live.get("result") == sc.get("result") else None
         shots = [p for p in dict.fromkeys(sc.get("screenshots") or []) if isinstance(p, str) and _media(p) and _there(folder, p)]
         video = "test-videos/%s.webm" % x["id"]
         out.append({"id": x["id"], "name": sc.get("name") or x.get("name"), "result": sc.get("result"), "trying": False,
-                    "saw": (failed or {}).get("seen") or sc.get("actual") or sc.get("note"),
+                    "saw": said or (failed or {}).get("seen") or sc.get("actual") or sc.get("note"),
                     "shots": ["%s/%s" % (FOLDER, p) for p in shots],
                     "video": "%s/%s" % (FOLDER, video) if _there(folder, video) else None})
     return out
