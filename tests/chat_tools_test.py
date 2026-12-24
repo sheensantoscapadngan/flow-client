@@ -1,15 +1,18 @@
 #!/usr/bin/python3
 """Tests what a chat on the person's own change hands Flow through its tools (app/docs/design.md section 53):
-python3 tests/chat_tools_test.py [unit|cli]
+python3 tests/chat_tools_test.py [unit|cli|kept]
 
 The unit part calls the tools (lib/flowdecidemcp.py, noun "chat") as an agent would; the cli part runs chat turns with
-the stand-in agent, which calls the tools Flow gave it (tests/fake_agent.py FAKE_CHAT_CALLS), and reads the card after."""
+the stand-in agent, which calls the tools Flow gave it (tests/fake_agent.py FAKE_CHAT_CALLS), and reads the card after; the kept part has an
+edit asked for while Flow works on the code made by the running service."""
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
+import urllib.request
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -237,6 +240,62 @@ def cli_test():
           "a kept edit waits for the code, then is made in its chat with the whole of its powers")
 
 
+def kept_test():
+    """An edit asked for while Flow works on the code, kept by the running service and made by itself once it is free."""
+    print("== a kept edit, with Flow running")
+    import chats_test as ct
+    e = rt.Env("chat-kept")
+    rt.new_card(e, "TEST-98")
+    task = os.path.join(e.work, "TEST-98")
+    e.run("approve", expect=None)
+    c = e.json("chat", "--new", "--json")["id"]
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    machine = os.path.join(rt.CONFIG, "machine.json")
+    before = open(machine).read()
+    json.dump(dict(json.loads(before), home_port=port), open(machine, "w"))
+    calc = os.path.join(e.repo, "calc.js")
+    holder = None
+    try:
+        token = json.loads(e.run("home", "start", "--json").stdout.strip().splitlines()[-1])["token"]
+
+        def kept(states):
+            return [x for x in flowintent.load(task) if x["kind"] == "chat.edit" and x["state"] in states]
+
+        def ask(words, edit):
+            json.dump([["edit_later", {"edit": edit}]], open(os.path.join(e.count, "chat-calls.json"), "w"))
+            return named(flow_lines(e.run("chat", c, "--turn", "--message", words)), "edits_kept")
+        holder = ct.Holder(task, ".lock-discuss", "discuss")
+        was = open(calc).read()
+        told = ask("Use a tab there", "Use a tab in calc.js")
+        check(told and told[0]["edits"] == ["Use a tab in calc.js"] and rt.wait_for(lambda: kept(("saved",)), 20),
+              "an edit asked for while Flow works on the code is kept on the card, and the chat says so (%s)" % told)
+        got = kept(("saved",))[0]
+        req = urllib.request.Request("http://127.0.0.1:%d/api/tasks/TEST-98/intents/%s" % (port, got["id"]), method="DELETE",
+                                     headers={"Authorization": "Bearer " + token})
+        urllib.request.urlopen(req, timeout=60).close()
+        check(rt.wait_for(lambda: not kept(("saved",)), 20), "Cancel drops it")
+        turns = len(ct.prompts(e, "chat"))
+        ask("Use two spaces there", "Use two spaces in calc.js")
+        rt.wait_for(lambda: kept(("saved",)), 20)
+        open(os.path.join(e.count, "chat-edit"), "w").close()
+        time.sleep(3)
+        check(open(calc).read() == was and len(ct.prompts(e, "chat")) == turns + 1, "nothing is made while the code is held")
+        holder.end()
+        check(rt.wait_for(lambda: open(calc).read() != was, 60), "the edit is made by itself once the code is free")
+        last = ct.prompts(e, "chat")[-1]["prompt"]
+        check("make what I asked for: Use two spaces in calc.js" in last and "Use a tab" not in last.split("make what I asked for")[-1],
+              "in the chat it was asked in, without the one that was cancelled")
+        check(rt.wait_for(lambda: not kept(("saved", "running")), 60)
+              and open(calc).read().count("chat edit") == 1, "once, and nothing is left waiting")
+    finally:
+        if holder:
+            holder.end()
+        e.run("home", "stop", expect=None)
+        open(machine, "w").write(before)
+
+
 if __name__ == "__main__":
     part = sys.argv[1] if len(sys.argv) > 1 else None
     if part in (None, "unit"):
@@ -245,5 +304,9 @@ if __name__ == "__main__":
     if part in (None, "cli"):
         rt.setup_home()
         cli_test()
+    if part in (None, "kept"):
+        if part:
+            rt.setup_home()
+        kept_test()
     print("\n%s" % ("ALL PASSED" if not rt.failures else "%d FAILED:\n  %s" % (len(rt.failures), "\n  ".join(rt.failures))))
     sys.exit(1 if rt.failures else 0)
