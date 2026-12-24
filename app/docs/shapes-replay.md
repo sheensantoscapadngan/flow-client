@@ -36,7 +36,10 @@ and the next pass removes it. Nothing in a file is code: every action is data a 
 - `lead_in`: the browser actions before the video, since the previous scenario's video ended (typically the sign-in
   and opening the page). When neither the lead-in nor the steps type a password, the pass's last sign-in before it
   (from its last page opened before the password to the click or key that sent the form) comes first, so a test
-  that relied on an earlier test's sign-in still starts signed in. A replay plays the lead-in quickly, not as steps.
+  that relied on an earlier test's sign-in still starts signed in; so it does for a test that did something else
+  (signed out) before signing in as part of its steps. Actions done on a page an earlier test left open start with
+  opening that page (0.6.6). A replay plays the lead-in quickly, not as steps, and gets to its sign-in form whoever the
+  browser is signed in as (design.md section 41).
 - `steps`: the actions between the video's start and its end, grouped under the step names the tester gave with
   Flow's `step_started` (in the report's spelling when it names the same step). An action before the first named
   step joins it; a named step with no actions is left out. A tester that named no steps gives one step named as the
@@ -229,7 +232,7 @@ an earlier one of the test started in the same second (`started` is to the secon
 replay whose `run` differs from the one before it was asked for. `tab` (once it ended) is
 the tab of Flow's browser it left its page in, which the person may still take over (`flowplay.last_ended`); never
 shown.
-`replays/setup-<ID>.json` is the setup agent's answer (`{"ready": true}` or `{"ready": false, "why": "..."}`), and
+`.pending/replay-setup-<ID>.json` is the setup agent's answer (`{"ready": true}` or `{"ready": false, "why": "..."}`), and
 `replays/.play-*.json` the player's plan while it starts (readable only by the user, removed once read).
 
 ### A replay that broke, called out (replays/broke-<ID>.json; 0.4.2 step 4)

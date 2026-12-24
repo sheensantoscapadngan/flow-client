@@ -1566,6 +1566,18 @@ def _signin(actions):
     return actions[start:end + 1]
 
 
+def signin_at(actions):
+    """Where the first sign-in in a test's actions (its lead-in's, then its steps') starts: the position of the first
+    field it fills after the last page it opened before typing a password, so of its sign-in form. None when it types no
+    password, or into no field of its own."""
+    p = next((i for i, a in enumerate(actions) if _password_fill(a)), None)
+    if p is None:
+        return None
+    page = max([i for i in range(p) if actions[i].get("do") == "goto"] or [-1])
+    return next((i for i in range(page + 1, p + 1) if actions[i].get("do") in ("fill", "type")
+                 and actions[i].get("target")), None)
+
+
 def _strings_in(value):
     if isinstance(value, str):
         yield value
@@ -1634,22 +1646,36 @@ def segment(records):
             copies.update(r.get("videos") or {})
     # `recs`: every browser call so far. `floor`: where the last test's ended, so what comes after is the next one's
     # lead-in. `video` and `test`: the video recording now, and the test started and not yet reported.
+    # `pages`: the page each of `recs` was made on.
     found, recs, floor, video, test, current, done = {}, [], 0, None, None, None, set()
-    last_url, signin = None, None
+    last_url, signin, pages = None, None, []
+
+    def alone(stretch):
+        """A stretch's actions as a tab of their own can play them: the page the first was done on is opened first. The
+        tester's own tab was there already, from the test before."""
+        page = pages[stretch.items[0][0]] if stretch.items and stretch.actions[0].get("do") != "goto" else None
+        opens = page and re.match(r"^https?://", page)
+        return ([{"do": "goto", "url": page}] if opens else []) + stretch.actions
 
     def ended(lead=(0, 0), body=None):
         """Everything so far is a test's (or gone with its browser): what follows leads in to the next one."""
         nonlocal floor, signin
         body = body or (floor, len(recs))
-        signin = _signin(_Stretch(recs, *lead).actions) or _signin(_Stretch(recs, *body).actions) or signin
+        signin = _signin(alone(_Stretch(recs, *lead))) or _signin(alone(_Stretch(recs, *body))) or signin
         floor = len(recs)
 
     def recorded(sid, start, lo, at, hi, marks, by_video):
         lead = _Stretch(recs, lo, at, lead=True)
         body = _Stretch(recs, at, hi, scrolled=lead.scrolled)
-        own = _signin(lead.actions) or _signin(body.actions)
+        before, own = alone(lead), _signin(lead.actions)
+        if not own and _signin(body.actions):
+            # It signs in as part of the test. When it did something else first (it signed out), with nothing but pages
+            # opened before it, it started as the test before left it: signed in.
+            form = signin_at(body.actions) or 0
+            own = any(a.get("do") != "goto" for a in lead.actions) or not any(
+                a.get("do") not in ("goto",) + LOOKING for a in body.actions[:form])
         got = dict({"id": sid, "video": by_video, "bad": lead.bad or body.bad,
-                    "lead": lead.actions if own or not signin else signin + lead.actions},
+                    "lead": before if own or not signin else signin + before},
                    **_steps(recs[at:hi], body.items, marks, start, by_video))
         found.pop(sid, None)
         found[sid] = got
@@ -1737,6 +1763,7 @@ def segment(records):
                     test["closed"] = len(recs)
         else:
             recs.append(r)
+            pages.append(last_url)
         if r.get("url"):
             last_url = r["url"]
     return list(found.values())

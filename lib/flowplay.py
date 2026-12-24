@@ -28,9 +28,11 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import flowcommands
 import flowpid
+import flowreplay
 from flowcommands import NO_COMMANDS
 
 VERSION = 1
@@ -317,6 +319,8 @@ def prepare(recording, app=None, api=None, rng=random):
                            for step, was in zip(played["steps"], recording["steps"])]
     if "setup" in recording:
         played["setup"] = substitute(recording["setup"], moved("api", api))
+    if origin(app) and recording.get("app"):
+        played["app"] = origin(app)
     return dict(recording, **played), made
 
 
@@ -415,11 +419,19 @@ def player_plan(recording, endpoint, task_dir, secrets, pace=PACE_S, first=1, of
     """What lib/flowplay.js plays: the browser's debugging address, the start page, the lead-in and the steps (the
     recording's validated actions), the folder an upload's files are in, the secrets an action names (`secret`) and
     the pace. Its steps are the test's `first` and on, `of` them in all. `tab`: it goes on in the tab the test's earlier
-    steps left, with no start or lead-in of its own. Written to a file only this user can read, which the player reads
-    once and Flow then removes."""
-    steps = recording.get("steps") or []
-    return {"endpoint": endpoint, "start": None if tab else recording.get("start"),
-            "lead_in": [] if tab else recording.get("lead_in") or [], "tab": tab, "first": first,
+    steps left, with no start or lead-in of its own. `signin`: where in the lead-in its sign-in form is first filled
+    (its end, for one in the steps), the field, and the app's host, so the player gets to that form whoever the browser is
+    signed in as (reach). Written to a file only this user can read, which the player reads once and Flow then removes."""
+    steps, start = recording.get("steps") or [], None if tab else recording.get("start")
+    lead = [] if tab else recording.get("lead_in") or []
+    if lead and lead[0].get("do") != "goto" and start:
+        # A recording from before 0.6.6 can begin in the middle of the page the test before left.
+        lead = [{"do": "goto", "url": start}] + lead
+    acts = lead + [a for s in steps for a in s.get("actions") or []]
+    at = None if tab else flowreplay.signin_at(acts)
+    signin = {"at": min(at, len(lead)), "field": acts[at]["target"], "in_steps": at >= len(lead),
+              "host": urlsplit(recording.get("app") or start or "").hostname} if at is not None else None
+    return {"endpoint": endpoint, "start": start, "lead_in": lead, "signin": signin, "tab": tab, "first": first,
             "of": len(steps) if of is None else of, "steps": steps,
             "place": None if tab or steps else recording.get("place"), "files": str(task_dir),
             "secrets": {k: v for k, v in (secrets or {}).items() if v}, "pace_ms": int(round(pace * 1000)),

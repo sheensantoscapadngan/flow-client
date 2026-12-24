@@ -23776,7 +23776,8 @@ def replay_agent_setup(t, sid, played, made, slot, endpoint, failed, runs_in=Non
     API and Flow's browser; for a change with no app to run (`slot` empty), on this machine, where the test's commands
     run (`runs_in`). Returns (True, None), or (False, why in plain words)."""
     fp = play_lib()
-    answer = t.p(fp.FOLDER) / ("setup-%s.json" % sid)
+    # Where every step leaves what it found: `replays/` is Flow's own, which the guard keeps an agent out of.
+    answer = t.pending / ("replay-setup-%s.json" % sid)
     answer.parent.mkdir(parents=True, exist_ok=True)
     try:
         answer.unlink()
@@ -27160,9 +27161,11 @@ def doc_after_test(t):
     results. The Feel part comes from the report's timings and states, and walkthrough.json links the pass; every
     other part stays as written. A card with no walkthrough for this code gets none here, and one whose walkthrough
     another command is writing now is left to it: that write-up ends with Feel from the report as it is then, and
-    is never held up or cut short by a pass."""
+    is never held up or cut short by a pass. Another pass's own rewrite of Feel is waited for instead: it is from the
+    results before these."""
     outline, folder = doc_paths(t)
-    if not outline.exists() or not folder.is_dir() or holding_res(t, "walkthrough"):
+    if not outline.exists() or not folder.is_dir() \
+            or any(res_lib().command_of(e) != "test" for e in holding_res(t, "walkthrough")):
         return
     with step(t, WALKTHROUGH, "running.doc"):
         DocBuilder(t).feel()
@@ -27173,8 +27176,12 @@ def pass_alone(t, **how):
     """The end-to-end pass run by itself, because the person asked for it and nothing else (`flow test`, the app's
     Run the tests and Test again, Run their code on a card already reviewed): the pass (run_test, `how`), then only
     what the walkthrough says from test results (doc_after_test). No review runs, and no finding, decision or other
-    part of the walkthrough is written again: the reviews the card has stay as they are, current or not."""
+    part of the walkthrough is written again: the reviews the card has stay as they are, current or not. The app and
+    the browser are given back as the pass ends: writing takes minutes and uses neither, and a replay, another test or
+    a chat turn that needs them starts at once."""
     run_test(t, **how)
+    entry = entry_of(t)
+    entry.set_holds({res: mode for res, mode in entry.entry["holds"].items() if res not in ("app", "browser")})
     doc_after_test(t)
 
 

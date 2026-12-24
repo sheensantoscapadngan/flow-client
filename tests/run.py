@@ -19894,6 +19894,10 @@ def tests_alone_test():
           and prog[0]["steps"] == ["Start the app", "Try each scenario"],
           "its progress is a run of its own, with the pass's own steps (%r)" % (prog and prog[0].get("steps")))
     check(e.n("doc-feel") == feel + 1, "and the walkthrough's part written from the results is written from the new ones")
+    held = json.load(open(e.count + "/doc-feel-holds"))
+    check(held.get("walkthrough") == "x" and "app" not in held and "browser" not in held,
+          "while that part is written the pass holds neither the app nor the browser, so a replay or another test asked "
+          "right after it starts at once (%r)" % held)
     feel = e.n("doc-feel")
     e.flow("test", "--only", "T2", env=slower)
     d = status(e)

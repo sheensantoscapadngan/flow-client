@@ -636,6 +636,58 @@ def names(rec):
     return [(s["name"], [a["do"] for a in s["actions"]]) for s in rec["steps"]]
 
 
+def starts_test():
+    print("== a recording starts from a page and an account of its own, never from what the test before left")
+    desk, report = "http://localhost:8101", {"scenarios": [{"id": i, "name": "scenario %s" % i} for i in (
+        "T1", "T2", "T3", "T4", "T5")], "logins": [{"where": "x", "user": "other@example.com", "password": "flow-test-Kd82qx",
+                                                   "made_by": "T2"}]}
+
+    def video(*calls):
+        return browser(50, "browser_start_video", {}) + [l for c in calls for l in c] + browser(
+            51, "browser_stop_video", {}, text="### Result\n- [Video](/tmp/out/v.webm)\n")
+
+    def signs_in(email, password):
+        return browser(60, "browser_type", {}, code="await page.getByLabel('Email').fill('%s');" % email) + browser(
+            61, "browser_type", {}, code="await page.getByLabel('Password').fill('%s');" % password) + click(
+                62, "Sign in", url=desk + "/orders")
+
+    def did(acts):
+        return [a.get("url", "").replace(desk, "") or a.get("text") or a.get("secret") or a["target"][-1].get("name")
+                for a in acts]
+    lines = (opened(3, desk + "/sign-in") + signs_in("tester@example.com", SECRET)
+             + test_of("T1", video(click(10, "Older", url=desk + "/orders?page=2")))
+             # T2 signs out of T1's account, on the page T1 left, and in as someone else.
+             + click(20, "Sign out", url=desk + "/sign-in") + signs_in("other@example.com", "flow-test-Kd82qx")
+             + test_of("T2", video(click(21, "Filters", url=desk + "/orders?filter=1")))
+             # T3 starts on another page, reached from the one T2 left.
+             + click(30, "Members", url=desk + "/members") + test_of("T3", video(click(31, "Invite")))
+             # T4 signs out before its video, and in as part of the test.
+             + click(40, "Sign out", url=desk + "/sign-in")
+             + test_of("T4", video(signs_in("tester@example.com", SECRET), click(41, "New order", url=desk + "/orders/new")))
+             # T5 signs out as part of the test, then in as someone else.
+             + test_of("T5", video(click(70, "Sign out", url=desk + "/sign-in"),
+                                   signs_in("other@example.com", "flow-test-Kd82qx"))))
+    out = build(captured(lines)[1], report, secrets={"login": SECRET}, recorded="r")
+    lead = {i: did(r.get("lead_in") or []) for i, r in out.items()}
+    first = ["/sign-in", "tester@example.com", "login", "Sign in"]
+    second = ["/orders?page=2", "Sign out", "other@example.com", "flow-test-Kd82qx", "Sign in"]
+    check(len(out) == 5 and all(r["replayable"] for r in out.values()) and lead["T1"] == first,
+          "(the first test signs in first: %r)" % lead.get("T1"))
+    check(lead["T2"] == second,
+          "one that signs out first opens the page it did that on: a replay's own tab starts empty (%r)" % lead["T2"])
+    check(lead["T3"] == second + ["/orders?filter=1", "Members"] and out["T3"]["start"] == desk + "/members",
+          "one that signs in nowhere gets the last sign-in, page and all, then the page its own lead-in began on (%r)"
+          % lead["T3"])
+    check(lead["T4"] == ["/members", "Sign out"] and out["T4"]["start"] == desk + "/sign-in",
+          "one that signs in as part of the test keeps that in its steps (%r)" % lead["T4"])
+    check(lead["T5"] == first and out["T5"]["start"] == desk + "/orders/new",
+          "one that signs out as part of the test is signed in first, as the test before left it (%r)" % lead["T5"])
+    at = [fr.signin_at(r["lead_in"] + [a for s in r["steps"] for a in s["actions"]]) for r in out.values()]
+    check(at == [1, 2, 2, 2, 1], "the first field of its sign-in form is known: its email, wherever the form is (%r)" % at)
+    check(fr.signin_at(fr.parse_code("await page.getByRole('searchbox').fill('unpaid');")) is None,
+          "none when it signs in nowhere")
+
+
 def no_video_test():
     print("== a test with no video is recorded too: what the browser did between its start and its result")
     report = {"scenarios": [{"id": i, "name": "scenario %s" % i} for i in ("T1", "T2", "T3")]}
@@ -1213,7 +1265,7 @@ def main():
     try:
         for t in (parser_forms_test, parser_locators_test, parser_quoting_test, parser_rejects_test, named_elements_test,
                   reads_only_test, timing_probe_test,
-                  capture_test, matching_test, rules_test, no_video_test, only_looked_test, no_video_secrets_test,
+                  capture_test, matching_test, rules_test, starts_test, no_video_test, only_looked_test, no_video_secrets_test,
                   typed_by_key_test, filled_test, shape_test, setup_test, folder_test, capture_file_test,
                   mask_test, reasons_test):
             t()
