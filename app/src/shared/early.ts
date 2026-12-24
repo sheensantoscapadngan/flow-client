@@ -1,5 +1,5 @@
-// The first tests (design.md section 51): the main few of the plan's tests, run beside the reviews where the repository
-// asks for it, so the change is seen working, or not, before the build ends. Read from the status's `early` (bin/flow
+// The first tests (design.md section 51): the main few of the plan's tests, run beside the reviews of a build whose app
+// can run, so the change is seen working, or not, before the build ends. Read from the status's `early` (bin/flow
 // early_view), which is only there while they say something the test pass at the end has not: a card without it, an
 // older Flow's too, shows nothing. Always quiet: nothing here asks anything of the person, and the build never waits on
 // what they saw. No DOM, no Node: unit-tested.

@@ -39,6 +39,8 @@ describe('Try it', () => {
   it('knows what is still missing: a change not built yet, a review whose code Flow may not run yet', () => {
     expect(tryHeld({ kind: 'build', stage: 'planning' })).toBe('not_built')
     expect(tryHeld({ kind: 'build', stage: 'building' })).toBe('not_built')
+    expect(tryHeld({ kind: 'build', stage: 'building', firstSeen: true })).toBe('being_built')
+    expect(tryHeld({ kind: 'build', stage: 'discussion', firstSeen: true })).toBeNull()
     expect(tryHeld({ kind: 'build', stage: 'discussion' })).toBeNull()
     expect(tryHeld({ kind: 'build', stage: 'in_review' })).toBeNull()
     expect(tryHeld({ kind: 'review', codeNotRun: true })).toBe('not_allowed')

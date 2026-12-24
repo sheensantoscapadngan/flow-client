@@ -30,16 +30,18 @@ export type TryState = 'loading' | 'running' | 'testing' |'starting' | 'not_set_
  * way on when there is one.
  * `not_built`: a change Flow has not built yet (there is something to try from Discussion until it is merged, In
  * review too, when a reviewer's comment most needs checking, QA fresh P2; its stack stays until the change is done,
- * lib/flowdone.py). `not_allowed`: a review whose PR's code Flow may not run until Run their code (lib/flowtrust.py).
+ * lib/flowdone.py). `being_built`: the same change once its first tests are in (early.ts): it runs, and may still change.
+ * `not_allowed`: a review whose PR's code Flow may not run until Run their code (lib/flowtrust.py).
  */
-export type TryHeld = 'not_built' | 'not_allowed'
+export type TryHeld = 'not_built' | 'being_built' | 'not_allowed'
 
-export function tryHeld(card: { kind: 'build'; stage: BuildStage } | { kind: 'review'; codeNotRun: boolean }): TryHeld | null {
+export function tryHeld(card: { kind: 'build'; stage: BuildStage; firstSeen?: boolean } | { kind: 'review'; codeNotRun: boolean }): TryHeld | null {
   if (card.kind === 'review') return card.codeNotRun ? 'not_allowed' : null
-  return card.stage === 'discussion' || card.stage === 'in_review' ? null : 'not_built'
+  if (card.stage === 'discussion' || card.stage === 'in_review') return null
+  return card.firstSeen ? 'being_built' : 'not_built'
 }
 
-const HELD_WORDS: Record<TryHeld, string> = { not_built: 'Not built yet', not_allowed: 'Not allowed yet' }
+const HELD_WORDS: Record<TryHeld, string> = { not_built: 'Not built yet', being_built: 'Still being built', not_allowed: 'Not allowed yet' }
 
 /** Whether what holds Try it back shows now, on the button and in the pane, in place of the app's own state. A PR's
  * code that may not run: whenever the app is not running or starting anyway (one started while it was still allowed),

@@ -69,6 +69,7 @@ test('waiting for the app, then results as they come in', async () => {
   await expect(row('T2').getByTestId('first-test-mark')).toHaveText('Trying it now')
   await expect(row('T3').getByTestId('first-test-mark')).toHaveText('Next')
   await expect(notes()).toHaveCount(1)
+  await expect(page.getByTestId('try-it-state')).toContainText('Not built yet')
   await shoot('running')
 })
 
@@ -84,6 +85,14 @@ test('once they are in, one quiet line leads to them, and each can be looked at,
   await expect(row('T3').getByTestId('first-test-mark')).toHaveText("Didn't work yet")
   await expect(row('T3').getByTestId('first-test-picture').locator('img')).toBeVisible()
   await shoot('done')
+
+  // It runs, so there is something to try, and Try it says that it may still change.
+  await expect(page.getByTestId('try-it-state')).toContainText('Still being built')
+  await page.getByTestId('try-it-header').click()
+  await expect(page.getByTestId('try-held')).toContainText('it may change')
+  await expect(page.getByTestId('try-held').getByTestId('start-app')).toBeVisible()
+  await page.getByTestId('try-it-header').click()
+  await expect(page.getByTestId('try-held')).toHaveCount(0)
 
   await row('T1').getByTestId('first-test-picture').click()
   const viewer = page.getByTestId('media-viewer')
