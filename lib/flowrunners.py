@@ -415,6 +415,8 @@ class Run:
     of a session to continue; fork: continue a copy of it. read_only: it may read, never edit. web: it may search
     the web. mcp: MCP servers it gets ({name: {command, args}}), chrome: Claude in Chrome. images: image paths sent
     with the prompt. writable: folders beside cwd it may write in. extra: Claude flags a step passes through as is.
+    env: the run's environment, whose marks say what the guard would keep from it (card_rules): Codex, which has no guard
+    hook, leaves that out of the folders in `writable`.
     guard: Claude's settings file with Flow's guard hook. scratch: a folder for files the adapter writes.
     allow: for a step that only reads someone else's code, the tools Claude may use, checked by Claude's permission
     rules (`--permission-mode dontAsk`) in place of skipping them; None skips them as before. add_dirs: folders
@@ -423,13 +425,13 @@ class Run:
 
     def __init__(self, prompt, cwd, model=None, effort=None, mode="log", out_file=None, session=None, resume=None,
                  fork=False, read_only=False, web=False, mcp=None, chrome=False, images=(), writable=(), extra=(),
-                 guard=None, scratch=None, network=True, legacy=None, allow=None, add_dirs=(), untrusted=False):
+                 guard=None, scratch=None, network=True, legacy=None, allow=None, add_dirs=(), untrusted=False, env=None):
         self.prompt, self.cwd, self.model, self.effort, self.mode = prompt, cwd, model, effort, mode
         self.out_file, self.session, self.resume, self.fork = out_file, session, resume, fork
         self.read_only, self.web, self.mcp, self.chrome = read_only, web, mcp or {}, chrome
         self.images, self.writable, self.extra, self.guard = list(images), list(writable), list(extra), guard
         self.scratch, self.network = scratch, network
-        self.allow, self.add_dirs, self.untrusted = allow, list(add_dirs), untrusted
+        self.allow, self.add_dirs, self.untrusted, self.env = allow, list(add_dirs), untrusted, env or {}
         # A step's exact flags from before runners, kept so the commands Flow runs for Claude do not change.
         self.legacy = legacy or {}
 
@@ -474,6 +476,11 @@ class Runner:
 
     def installed(self):
         return bool(shutil.which(self.bin()))
+
+    def leaves_code(self, cwd):
+        """Whether this tool can be held off the change's code while Flow works on it and left the rest (FLOW_CODE_HELD).
+        One that can't only reads meanwhile (bin/flow run_turn)."""
+        return False
 
     def command(self, run):
         raise NotImplementedError
@@ -610,6 +617,53 @@ def guard_roots(env):
     return [r for r in roots if r]
 
 
+# What the `flow` commands an agent may run keep in a card's folder themselves (flow rec, flow http), which a tool that
+# holds its commands to some paths holds them to as well.
+KEPT_BY_COMMANDS = ("test-casts", "test-http", "before-http")
+
+
+def card_rules(env):
+    """What Flow's guard keeps from an agent (hooks/guard.py), for a tool that holds its own commands to some paths instead
+    of asking it: {path: "read" | "write" | "deny"}, the more specific one counting. None when `env` names no card, or a
+    session that sets up Flow's own folder, which writes there."""
+    real = lambda k: os.path.realpath(env[k]) if env.get(k) else None  # noqa: E731
+    card, cards, private = real("FLOW_TASK_DIR"), real("FLOW_CARDS_DIR"), real("FLOW_PRIVATE_DIR")
+    trees = [os.path.realpath(r) for r in [env.get("FLOW_WORKTREE")]
+             + (env.get("FLOW_LINKED_WORKTREES") or "").split(os.pathsep) if r]
+    if not card or not os.path.isfile(os.path.join(card, "state.json")) \
+            or private and any(os.path.commonpath([private, tree]) == private for tree in trees):
+        return None
+    rules = {p: "read" for p in (cards, private, card) if p}
+    held = env.get("FLOW_CODE_HELD") == "1"
+    rules.update((tree, "read" if held else "write") for tree in trees)
+    if held:
+        # What each worktree has staged and is on lives in the repository's .git, in a folder of its own.
+        rules.update((d, "read") for d in map(git_own_dir, trees) if d)
+    names = sorted(guard_list("CARD_OPEN")) + list(KEPT_BY_COMMANDS) + (["plan.md"] if env.get("FLOW_PLAN_TURN") == "1" else [])
+    rules.update((os.path.join(card, n), "write") for n in names)
+    rules[os.path.join(card, "given")] = "deny"
+    return rules
+
+
+def writable_for(env, platform=None):
+    """The folders a tool with a sandbox of its own may write in on this run, where it takes only a list of them: the
+    change's worktrees and, of its card's folder, what a step is told to write. The whole card's folder, records and
+    all, only where a list can't do better: a planning turn, whose plan.md stands beside them, and an unattended step on
+    Linux, whose sandbox takes no file that is not there yet."""
+    rules, platform = card_rules(env), sys.platform if platform is None else platform
+    chat = env.get("FLOW_CHAT") == "1"
+    if rules is None or env.get("FLOW_PLAN_TURN") == "1" or not (chat or platform == "darwin"):
+        return guard_roots(env)
+    roots = [p for p, how in rules.items() if how == "write"]
+    if platform == "darwin":
+        return roots
+    card = os.path.realpath(env["FLOW_TASK_DIR"])
+    for name in (".pending",) + KEPT_BY_COMMANDS[:2]:
+        with contextlib.suppress(OSError):
+            os.makedirs(os.path.join(card, name), exist_ok=True)
+    return [p for p in roots if os.path.isdir(p)]
+
+
 def runs_as_root(platform=None, euid=None):
     """Whether Flow runs as root on Linux (a cloud server's default user). Never on a Mac."""
     platform = sys.platform if platform is None else platform
@@ -636,6 +690,15 @@ def git_common_dir(cwd):
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
+def git_own_dir(cwd):
+    """A worktree's own folder in the repository's .git (its index, its HEAD), or the .git of a plain checkout."""
+    try:
+        r = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--absolute-git-dir"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+
+
 CODEX_REFUSAL = "flagged for possible cybersecurity risk"
 
 
@@ -657,11 +720,31 @@ def codex_user_defaults():
     return out
 
 
+# From this Codex on, a permission profile says for each path whether its commands may read or write it.
+CODEX_PROFILES = (0, 138)
+
+
+def codex_sets_sandbox(cwd):
+    """Whether the person's Codex settings, or the repository's own, choose a sandbox mode: Codex then ignores a permission
+    profile (https://learn.chatgpt.com/docs/permissions)."""
+    for folder in (os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), os.path.join(str(cwd or "."), ".codex")):
+        try:
+            with open(os.path.join(folder, "config.toml")) as f:
+                if re.search(r"(?m)^\s*(?:sandbox_mode\s*=|\[?sandbox_workspace_write\b)", f.read()):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
 class Codex(Runner):
     """OpenAI's Codex CLI (`codex exec`): names its own sessions (`codex exec resume <id>`), streams JSONL with
-    --json, and runs in its own sandbox: it writes only in the run's folder and the ones Flow's guard allows. Flow's
-    guard hook does not run inside it, so the command checks (no pushing, no posting, no sign-ins) are not enforced:
-    that is the gap `guard` marks."""
+    --json, and runs in its own sandbox: it writes only in the run's folder and the ones Flow gives it, without Flow's own
+    records (roots). Flow's guard hook does not run inside it, so the command checks (no pushing, no
+    posting, no sign-ins, no switching the change's branch) are not enforced: that is the gap `guard` marks.
+
+    A chat on the person's own change, and a planning turn, run under a permission profile instead where Codex has them
+    (profile_args): the chat may write anywhere but Flow's records and the code Flow is working on."""
     name, title, env, binary = "codex", "Codex", "FLOW_CODEX_BIN", "codex"
     caps = frozenset({"resume", "fork", "stream", "sandbox", "browser", "images", "web", "read_only"})
     efforts = ["low", "medium", "high", "xhigh"]
@@ -710,10 +793,56 @@ class Codex(Runner):
         for name, server in sorted(run.mcp.items()):
             out += ["-c", "mcp_servers.%s.command=%s" % (name, toml_str(server.get("command", "")))]
             out += ["-c", "mcp_servers.%s.args=%s" % (name, toml_list(server.get("args") or []))]
+            # Flow's own servers: nobody is there to approve a call in `codex exec`, which then cancels it.
+            out += ["-c", 'mcp_servers.%s.default_tools_approval_mode="approve"' % name]
             if server.get("disabled_tools"):
                 # The server's tools Claude goes without (its --disallowedTools): Codex's own per-server list.
                 out += ["-c", "mcp_servers.%s.disabled_tools=%s" % (name, toml_list(server["disabled_tools"]))]
         return out
+
+    def version(self):
+        """(major, minor), or (0, 0) when it doesn't say."""
+        if not hasattr(self, "_version"):
+            try:
+                said = subprocess.run([self.bin(), "--version"], capture_output=True, text=True, timeout=10,
+                                      stdin=subprocess.DEVNULL).stdout
+            except (OSError, subprocess.SubprocessError):
+                said = ""
+            m = re.search(r"(\d+)\.(\d+)", said)
+            self._version = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+        return self._version
+
+    def leaves_code(self, cwd):
+        # On a Mac only: how it holds these rules on Linux has not been tried.
+        return sys.platform == "darwin" and self.version() >= CODEX_PROFILES and not codex_sets_sandbox(cwd)
+
+    def roots(self, run):
+        """The folders of `run.writable` as its sandbox gets them: what a step may write of the card's folder, never the
+        whole of it (writable_for)."""
+        if card_rules(run.env) is None:
+            return list(run.writable)
+        whole = {os.path.realpath(r) for r in guard_roots(run.env)}
+        return writable_for(run.env) + [w for w in run.writable if w and os.path.realpath(str(w)) not in whole]
+
+    def profile_args(self, run):
+        """The permission profile of a turn the person is there for, or None where the sandbox's list of folders is used: a
+        chat on their own change writes anywhere but what the guard keeps from it, a planning turn only where a step does,
+        plan.md among it."""
+        chat = run.env.get("FLOW_CHAT") == "1"
+        if run.read_only or run.untrusted or not (chat or run.env.get("FLOW_PLAN_TURN") == "1"):
+            return None
+        rules = card_rules(run.env)
+        if rules is None or not self.leaves_code(run.cwd):
+            return None
+        if chat:
+            rules = dict(rules, **{":root": "write"})
+        else:
+            rules = dict({":root": "read", ":tmpdir": "write", ":slash_tmp": "write"}, **rules)
+        rules.update((os.path.realpath(str(w)), "write") for w in run.writable if w and os.path.realpath(str(w)) not in rules
+                     and not os.path.realpath(str(w)).startswith(os.path.realpath(run.env["FLOW_TASK_DIR"]) + os.sep))
+        table = ", ".join("%s = %s" % (toml_str(p), toml_str(how)) for p, how in sorted(rules.items()))
+        return ["-c", 'default_permissions="flow"', "-c", "permissions.flow.filesystem={%s}" % table,
+                "-c", "permissions.flow.network.enabled=%s" % ("true" if run.network else "false")]
 
     def command(self, run):
         top = ["--search"] if run.web else []
@@ -723,10 +852,10 @@ class Codex(Runner):
                 "-C", str(run.cwd), "-s", "read-only" if run.read_only else "workspace-write", "--ignore-rules"] + \
                 self.untrusted_args(run) + ["-o", str(run.out_file), "-"]
             return Command(argv, stdin=run.prompt, watch="stderr")
-        sandbox = "read-only" if run.read_only else "workspace-write"
-        conf = ["-c", 'sandbox_mode="%s"' % sandbox]
-        if not run.read_only:
-            roots = [w for w in run.writable if w and str(w) != str(run.cwd)]
+        sandbox, profile = "read-only" if run.read_only else "workspace-write", self.profile_args(run)
+        conf = profile or ["-c", 'sandbox_mode="%s"' % sandbox]
+        if not run.read_only and not profile:
+            roots = [w for w in self.roots(run) if w and str(w) != str(run.cwd)]
             if roots:
                 conf += ["-c", "sandbox_workspace_write.writable_roots=%s" % toml_list(roots)]
             if run.network:
@@ -848,6 +977,9 @@ class Antigravity(Runner):
     # What `agy models` offered when this was written; it has no moving names.
     fallback_models = [model_entry("gemini-4-neon", name="Gemini 4 Neon"), model_entry("gemini-4-carbon", name="Gemini 4 Carbon"),
                        model_entry("gemini-4-hydrogen", name="Gemini 4 Hydrogen")]
+
+    def leaves_code(self, cwd):
+        return True  # Flow's guard reads every call it makes (run_antigravity)
 
     def ask_models(self, timeout):
         """`agy models`: a line per model and effort, "gemini-4-neon-high<tab>Gemini 4 Neon (High)", each model once here

@@ -510,6 +510,8 @@ def adapters_test():
     cmd = codex.command(fr.Run("p", TMP, mode="log", read_only=True, mcp={"browser": {"command": "npx", "args": ["a b"]}}))
     check('sandbox_mode="read-only"' in cmd.argv and 'mcp_servers.browser.args=["a b"]' in cmd.argv
           and not any("writable_roots" in a for a in cmd.argv), "read-only Codex gets no writable folders; MCP servers by -c")
+    check('mcp_servers.browser.default_tools_approval_mode="approve"' in cmd.argv,
+          "Codex runs the tools Flow gives it without asking: nobody could answer, and it would cancel the call")
     cmd = claude.command(fr.Run("p", TMP, mode="result", session="s", guard="/g.json", allow=["Read", "Edit(//t/o.md)"],
                                 add_dirs=["/w", "/t"]))
     check(cmd.argv[1:] == ["-p", "--session-id", "s", "--permission-mode", "dontAsk", "--allowedTools",
@@ -950,10 +952,98 @@ def root_env_test():
           and not fr.runs_as_root("darwin", 0), "a regular user, or a Mac even as root: nothing")
 
 
+def records_test():
+    """What Flow's guard keeps from an agent (hooks/guard.py), for the tools that hold their own commands to some paths."""
+    print("== Flow's records, for a tool with a sandbox of its own")
+    base = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+    at = lambda *names: os.path.join(base, *names)  # noqa: E731
+    for d in ("shop", "api", "elsewhere", "cards/ABC-1/.pending", "cards/ABC-2", "private/stack", "codex-home"):
+        os.makedirs(at(*d.split("/")))
+    for card in ("ABC-1", "ABC-2"):
+        open(at("cards", card, "state.json"), "w").write("{}")
+    subprocess.run(["git", "init", "-q", at("shop")], check=True)
+    env = {"FLOW_WORKTREE": at("shop"), "FLOW_LINKED_WORKTREES": at("api"), "FLOW_TASK_DIR": at("cards", "ABC-1"),
+           "FLOW_CARDS_DIR": at("cards"), "FLOW_PRIVATE_DIR": at("private")}
+    chat, held, plan = dict(env, FLOW_CHAT="1"), dict(env, FLOW_CHAT="1", FLOW_CODE_HELD="1"), dict(env, FLOW_PLAN_TURN="1")
+    rules = fr.card_rules(chat)
+    check(rules[at("cards")] == rules[at("cards", "ABC-1")] == rules[at("private")] == "read"
+          and rules[at("shop")] == rules[at("api")] == rules[at("cards", "ABC-1", ".pending")]
+          == rules[at("cards", "ABC-1", "test-casts")] == "write" and rules[at("cards", "ABC-1", "given")] == "deny",
+          "the cards and Flow's own folder are read, the change's worktrees and what a step leaves for Flow written, a "
+          "secret the person gave neither")
+    check(at("cards", "ABC-1", "plan.md") not in rules and fr.card_rules(plan)[at("cards", "ABC-1", "plan.md")] == "write",
+          "plan.md is written only where Flow has the plan written")
+    got = fr.card_rules(held)
+    check(got[at("shop")] == got[at("api")] == got[at("shop", ".git")] == "read",
+          "while Flow works on the code, the worktrees and what they have staged are read")
+    check(fr.card_rules({}) is None and fr.card_rules({"FLOW_WORKTREE": at("shop")}) is None
+          and fr.card_rules(dict(env, FLOW_WORKTREE=at("private", "stack"))) is None,
+          "no rules without a card, nor for a session that sets up Flow's own folder")
+
+    task = at("cards", "ABC-1")
+    mac = fr.writable_for(env, "darwin")
+    check(at("shop") in mac and at("api") in mac and os.path.join(task, ".pending") in mac and task not in mac
+          and not [p for p in mac if os.path.basename(p) in ("state.json", "record.json", "plan.md", "given")],
+          "a step's list of folders leaves Flow's records out")
+    check(task in fr.writable_for(plan, "darwin") and task in fr.writable_for(env, "linux"),
+          "the whole card's folder only where a list can't do better: a planning turn, and a step on Linux")
+    linux = fr.writable_for(chat, "linux")
+    check(task not in linux and os.path.join(task, "test-casts") in linux and all(os.path.isdir(p) for p in linux),
+          "a chat on Linux gets only folders that are there")
+    check(at("shop") not in fr.writable_for(held, "darwin"), "nor the code Flow is working on")
+
+    codex, was = fr.Codex(), (sys.platform, os.environ.get("CODEX_HOME"))
+    os.environ["CODEX_HOME"] = at("codex-home")
+    codex._version, sys.platform = (0, 177), "darwin"
+    try:
+        def conf(env, **kw):
+            argv = codex.command(fr.Run("p", at("shop"), mode="turn", env=env,
+                                         writable=fr.guard_roots(env) + [at("shop", ".git")], **kw)).argv
+            got = dict(a.split("=", 1) for a in argv if "=" in a)
+            return got, got.get("permissions.flow.filesystem", "")
+        got, files = conf(chat)
+        check(got.get("default_permissions") == '"flow"' and "sandbox_mode" not in got and '":root" = "write"' in files
+              and '"%s" = "read"' % task in files and '"%s" = "deny"' % os.path.join(task, "given") in files,
+              "a chat on Codex writes anywhere but Flow's records")
+        check('"%s" = "read"' % at("shop") in conf(held)[1], "nor the code while Flow works on it")
+        got, files = conf(plan)
+        check('":root" = "read"' in files and '"%s" = "write"' % os.path.join(task, "plan.md") in files
+              and '"%s" = "read"' % task in files, "a planning turn on Codex writes plan.md and no other record")
+        got = conf(env)[0]
+        roots = json.loads(got["sandbox_workspace_write.writable_roots"])
+        check(task not in roots and os.path.join(task, ".pending") in roots and at("shop", ".git") in roots and at("api") in roots,
+              "a step's own folders reach Codex's sandbox without the card's whole folder (%s)" % roots)
+        check(got["sandbox_mode"] == '"workspace-write"' and conf(chat, read_only=True)[0]["sandbox_mode"] == '"read-only"',
+              "a step, and a turn that only reads, keep Codex's own sandbox")
+        said = {}
+        for name, text in (("codex-home", 'sandbox_mode = "workspace-write"\n'), ("codex-home", "[sandbox_workspace_write]\n"),
+                           ("shop/.codex", 'sandbox_mode = "read-only"\n')):
+            path = at(*(name + "/config.toml").split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").write(text)
+            said[name + text] = codex.leaves_code(at("shop")) or "sandbox_mode" not in conf(chat)[0]
+            os.remove(path)
+        check(not any(said.values()) and codex.leaves_code(at("shop")),
+              "settings that choose a sandbox win over the rules, so the chat keeps to the list of folders (%r)" % said)
+        codex._version = (0, 120)
+        check(not codex.leaves_code(at("shop")) and "sandbox_mode" in conf(chat)[0], "so it does on a Codex without them")
+        codex._version, sys.platform = (0, 177), "linux"
+        check(not codex.leaves_code(at("shop")), "and on Linux, where they have not been tried")
+    finally:
+        sys.platform = was[0]
+        os.environ.pop("CODEX_HOME") if was[1] is None else os.environ.update(CODEX_HOME=was[1])
+    agy = fr.runner("antigravity").job(fr.Run("p", at("shop"), read_only=True, env=chat, writable=fr.guard_roots(chat)))
+    gemini = " ".join(fr.runner("gemini").command(fr.Run("p", at("shop"), scratch=TMP, env=chat, writable=fr.guard_roots(chat))).argv)
+    check(task in agy["reads"] and task + "," in gemini.replace(" ", ",") + ",",
+          "the others still read the card's whole folder, which is what their list of folders is for")
+    check(fr.runner("antigravity").leaves_code(TMP) and not fr.runner("gemini").leaves_code(TMP),
+          "Flow's guard reads every call Antigravity makes; Gemini has nothing that holds it, so it only reads meanwhile")
+
+
 try:
     for suite in (roles_test, nothing_set_test, groups_test, steps_test, effort_test, at_test, tools_test, one_tool_test,
                   second_look_test, explicit_tools_test, view_test, patch_test, existing_machine_test, adapters_test,
-                  gemini_test, antigravity_test, stop_heard_test, skeleton_test, root_env_test):
+                  gemini_test, antigravity_test, stop_heard_test, skeleton_test, root_env_test, records_test):
         suite()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

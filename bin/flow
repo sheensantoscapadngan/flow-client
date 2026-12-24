@@ -2059,6 +2059,14 @@ def agent_writable(t, cwd=None):
     return fr.guard_roots(t.env()) + ([git_dir] if git_dir else [])
 
 
+def turn_writable(t, env):
+    """agent_writable for one turn of a conversation: the repository's .git too in a chat on the person's own change, which
+    commits when they ask."""
+    fr = runners_lib()
+    git_dir = fr.git_common_dir(t.worktree) if env.get("FLOW_CHAT") == "1" and env.get("FLOW_CODE_HELD") != "1" else None
+    return fr.guard_roots(env) + ([git_dir] if git_dir else [])
+
+
 def mcp_servers(args, off=()):
     """The MCP servers in Claude's --mcp-config arguments (the browser), as {name: {command, args}} for other tools.
     `off`: the tools Claude goes without (its --disallowedTools names, mcp__<server>__<tool>), kept off each server for
@@ -2163,7 +2171,7 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
                  legacy={"browser": list(browser)} if claude else {},
                  allow=review_allow(t, web, writes) if claude and reads_only else None,
                  add_dirs=review_dirs(t, cwd) if claude and reads_only and review_allow(t) is not None else (),
-                 untrusted=untrusted_code(t))
+                 untrusted=untrusted_code(t), env=None if claude else dict(t.env(), **(env or {})))
     cmd = r.command(run)
     proc, log = spawn(t, cmd.argv, label, stdin_prompt=cmd.stdin, out_file=out_file if cmd.stdout_result else None,
                       live=mode == "live", cwd=cwd, agent=r.name, env=dict(cmd.env or {}, **(env or {})),
@@ -6173,10 +6181,10 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
         note = changed_note(t, agent["code"])
         if note:
             prompt = note + "\n\n" + prompt
-    # Only Claude's hook keeps a turn off code Flow is working on and leaves it the rest: another tool only reads then.
+    # A tool that can't be kept off the code Flow is working on and left the rest only reads then (leaves_code).
     off = list(extra)[list(extra).index("--disallowedTools") + 1] if "--disallowedTools" in extra else ""
     read_only = "Write" in off or "Edit" in off or \
-        not claude and (env or {}).get("FLOW_CODE_HELD") == "1"
+        not claude and (env or {}).get("FLOW_CODE_HELD") == "1" and not r.leaves_code(t.worktree)
     if files is not None and (claude or not read_only):
         told = files.is_dir()
         files.mkdir(parents=True, exist_ok=True)
@@ -6205,9 +6213,10 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                       session=(agent_sid if agent_first else None) if claude else (session_id if begins else None),
                       resume=(None if agent_first else agent_sid) if claude else (None if begins else native),
                       read_only=not claude and read_only, images=images,
-                      writable=() if claude else fr.guard_roots(env or t.env()) + ([str(files)] if files else []),
+                      writable=() if claude else turn_writable(t, env or t.env()) + ([str(files)] if files else []),
                       extra=list(extra) if claude else (),
                       guard=guard_settings() if claude else None, scratch=t.logs if hasattr(t, "logs") else None,
+                      env=None if claude else env or t.env(),
                       legacy={"blocks": json.dumps({"type": "user", "message": {"role": "user", "content": blocks}})
                               + "\n"} if blocks else {}, untrusted=untrusted_code(t),
                       # A server in `extra` (a decision thread's record_decision, thread_decide) too.
