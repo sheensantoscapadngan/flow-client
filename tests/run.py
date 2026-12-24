@@ -174,7 +174,9 @@ def build_tests():
     e.flow("approve")
     check(e.n("plan-review") == 1, "approve reuses the review of an unchanged plan")
     out = e.flow("run", env={"FAKE_GATE_FAILS": "1"})
-    check("--setting-sources" not in open(e.count + "/test-last-args").read(),
+    logs = os.path.join(e.work, "TEST-1", "logs")
+    heads = [open(os.path.join(logs, f)).readline() for f in os.listdir(logs) if f.startswith("implement-") and f.endswith(".log")]
+    check(len(heads) == 2 and all("/claude " in h and "--setting-sources" not in h for h in heads),
           "work on the person's own change keeps the repository's Claude settings")
     check(e.n("implement") == 2 and e.n("simplicity-gate") == 2, "a gate failure goes back to implement once, then passes")
     check(all(e.n(r) == 1 for r in ("review-bugs", "review-bugs-codex", "review-security", "review-conventions", "review-impact", "review-usability",
@@ -182,7 +184,7 @@ def build_tests():
           "every review ran, including integration, and the writing review was skipped for a code-only change")
     check("found by pattern; a hint, not a complete list" in open(e.count + "/integration-prompt").read(),
           "the integration review gets the pattern matches as a hint, not as its trigger")
-    check("ready for you" in out and "Read it in the Flow app (Behaviour, How it's built)" in out
+    check("ready for you" in out and "Read it in the Flow app (Behavior, How it's built)" in out
           and "walkthrough.html" not in out, "run ends ready for you, saying where to read the walkthrough")
     logs = os.path.join(e.work, "TEST-1", "logs")
     heads = {f.split("-2")[0]: open(os.path.join(logs, f)).readline() for f in os.listdir(logs) if f.endswith(".log")}
@@ -7711,7 +7713,7 @@ def activity_stream_test():
     # The whole build, end to end: every agent run of `flow run` leaves an activity file that ends on Finished, and
     # the run ends as it always did.
     e.git("checkout", "-qb", "TEST-80")
-    e.flow("plan", "TEST-80", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("plan", "TEST-80", env={"FAKE_PLAN_ANSWER": "yes", "FAKE_CODEX_SAYS": "1"})
     e.flow("approve")
     out = e.flow("run", env={"FAKE_CODEX_SAYS": "1", "FAKE_AUTOFIX": "none"})
     logs = os.path.join(e.work, "TEST-80", "logs")
@@ -7719,7 +7721,7 @@ def activity_stream_test():
                   and open(os.path.join(logs, f)).readline().startswith(("$ %s/claude" % BIN, "$ %s/codex" % BIN)))
     files = {f: activity_lines(os.path.join(logs, f)) for f in runs}
     labels = {f.rsplit("-", 2)[0] for f in runs}
-    check({"implement", "gate", "review-bugs", "review-security", "doc-flows"} <= labels
+    check({"plan-review", "implement", "gate", "review-bugs", "review-security", "doc-flows"} <= labels
           and all(files[f] and files[f][-1]["kind"] == "done" and activity_sound(files[f]) for f in runs),
           "every agent run of a build has its activity file, ending on Finished (%s)"
           % [(f, [x.get("text") for x in files[f]]) for f in runs if not (files[f] and activity_sound(files[f]))])

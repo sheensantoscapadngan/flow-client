@@ -9972,8 +9972,9 @@ DOC_SKILL_SIGS = "skill.json"
 # Changes to the walkthrough-doc skill after which a part written before still holds everything Flow reads from it,
 # oldest first: per part, (the hashes a part had before the change, the hash it has as the change left it), by
 # doc_skill_sig. While the skill reads as a change left it, a part written under a hash from before it is current (and
-# so on back through the earlier changes), so an older card writes again only what is missing. A later change to the
-# skill rewrites it as usual.
+# so on back through the earlier changes), so an older card writes again only what is missing. Every change to the skill
+# gets an entry here (tests/unit_test.py fails until it has one): one after which the parts written before it are to be
+# written again names no hash from before, `()`.
 DOC_SIG_CARRIES = (
     # The 0.5.3 cut of the walkthrough to what Flow shows: the hashes as 0.5.2 released it and as the 0.5.3 work
     # stood. The cut only took instructions away, for prose and keys nothing reads, so a part did not get worse because
@@ -9997,6 +9998,15 @@ DOC_SIG_CARRIES = (
      "risk": (("dfe6cc02799df921",), "7a7e36b46313dae6"),
      "raise": (("76ff568b3e9fc6a9",), "27dc47dd1183a094"),
      "Chapter": (("01fecbe6ca71e2ab",), "f9605e5fd3d0ffff")},
+    # 0.6.0 spelled "Behavior page" as the app does; nothing else changed.
+    {"surface": (("ba2ae85533ecd929",), "39b4e5896b249573"),
+     "flows": (("03f9542f1ffc666e",), "184e6ed4a92e5fc9"),
+     "rules": (("fd19ee9e59977bd8",), "35a430144af4dcb3"),
+     "underneath": (("ec20d4cecc7e9ee1",), "16bc64b7849ad204"),
+     "feel": (("259359a296f7a6bf",), "9e878a42f59f2b8b"),
+     "risk": (("7a7e36b46313dae6",), "4495853c197db17c"),
+     "raise": (("27dc47dd1183a094",), "addaf95b99f39c2f"),
+     "Chapter": (("f9605e5fd3d0ffff",), "f1da19677f34980c")},
 )
 
 
