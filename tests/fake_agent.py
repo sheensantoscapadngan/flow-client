@@ -1320,6 +1320,23 @@ def fake_echo():
         sys.exit(int(os.environ["FAKE_ECHO_EXIT"]))
 
 
+def plan_review_says():
+    """The plan review's final message, counted and kept as any step's."""
+    n = bump("plan-review")
+    open(os.path.join(C, "plan-review-prompt"), "w").write(prompt)
+    open(os.path.join(C, "plan-review-args"), "w").write(" ".join(args[:-1]))
+    mode = os.environ.get("FAKE_PLAN_REVIEW", "")
+    revise = mode == "revise" or (mode == "revise_once" and n == 1)
+    findings = [{"id": "PLAN-1", "severity": "high", "status": "open" if revise else "resolved",
+                 "title": "misses the empty list", "problem": "...", "consequence": "...", "suggestion": "..."}] \
+        if mode else []
+    # FAKE_PLAN_FINDINGS: the review's findings as given (JSON), such as ones `answered_by` what the change settled.
+    if os.environ.get("FAKE_PLAN_FINDINGS"):
+        findings = json.loads(os.environ["FAKE_PLAN_FINDINGS"])
+    return "# Plan review\n\n```json\n%s\n```" % json.dumps(
+        {"review": "plan-review", "round": n, "verdict": "revise" if revise else "approve", "findings": findings})
+
+
 def fake_claude():
     task = os.environ.get("FLOW_TASK_DIR")
     if "--include-partial-messages" in args:
@@ -1526,19 +1543,7 @@ def fake_claude():
             {"id": i, "name": names.get(i, i), "result": "pass"} for i in waited]})
         return
     if "-p" in args and "skills/review-plan/SKILL.md" in prompt:
-        n = bump("plan-review")
-        open(os.path.join(C, "plan-review-prompt"), "w").write(prompt)
-        open(os.path.join(C, "plan-review-args"), "w").write(" ".join(args[:-1]))
-        mode = os.environ.get("FAKE_PLAN_REVIEW", "")
-        revise = mode == "revise" or (mode == "revise_once" and n == 1)
-        findings = [{"id": "PLAN-1", "severity": "high", "status": "open" if revise else "resolved",
-                     "title": "misses the empty list", "problem": "...", "consequence": "...", "suggestion": "..."}] \
-            if mode else []
-        # FAKE_PLAN_FINDINGS: the review's findings as given (JSON), such as ones `answered_by` what the change settled.
-        if os.environ.get("FAKE_PLAN_FINDINGS"):
-            findings = json.loads(os.environ["FAKE_PLAN_FINDINGS"])
-        print("# Plan review\n\n```json\n%s\n```" % json.dumps(
-            {"review": "plan-review", "round": n, "verdict": "revise" if revise else "approve", "findings": findings}))
+        print(plan_review_says())
         return
     if "-p" in args and "address-comments/SKILL.md" in prompt and "Brief mode" in prompt:
         bump("address-brief")
@@ -2008,6 +2013,10 @@ def codex_says(cwd):
     sys.stderr.flush()
 
 
+SMALL_JOBS = {"check-decision", "draft-build", "draft-record", "draft-scenario", "explain-failure", "glance-pr",
+              "link-behaviours", "plain-words", "same-finding", "same-meaning", "second-look"}
+
+
 def fake_codex():
     if args[0] == "exec" and "--json" in args:
         foreign_agent("codex")
@@ -2018,6 +2027,13 @@ def fake_codex():
             open(args[args.index("-o") + 1], "w").write(ECHO + "\n")
             print(ECHO)
             return
+        used = re.search(r"skills/([a-z-]+)/SKILL\.md", prompt)
+        if used.group(1) in SMALL_JOBS if used else "Change only the flagged sentences" in prompt:
+            # The small jobs (and a wording fix, which has no skill of its own) say the same on any tool: answered as
+            # the Claude stand-in does.
+            said, code = as_claude(["-p", "--output-format", "text", prompt])
+            open(args[args.index("-o") + 1], "w").write(said)
+            sys.exit(code)
         fake_exec(args[args.index("-o") + 1])
     else:
         fake_session()
@@ -2058,6 +2074,15 @@ def as_claude_exec(tmp):
     return text, code
 
 
+def gemini_servers():
+    """The MCP servers this Gemini run was given: the ones in its home's settings (lib/flowrunners.py run_gemini)."""
+    home = os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~")
+    try:
+        return json.load(open(os.path.join(home, ".gemini", "settings.json"))).get("mcpServers") or {}
+    except (OSError, ValueError):
+        return {}
+
+
 def foreign_agent(tool):
     """Codex (`codex exec --json`, `exec resume`/`fork`) or Gemini (`gemini --output-format stream-json`) running
     one of Flow's steps: the Claude stand-in does the work, and what it said comes out in that tool's own event
@@ -2082,8 +2107,8 @@ def foreign_agent(tool):
     json.dump(threads, open(path, "w"))
     n = bump("%s-agent" % tool)
     with open(os.path.join(C, "%s-agent-args" % tool), "a") as f:
-        f.write(json.dumps({"n": n, "args": args, "env": {k: os.environ.get(k) for k in (
-            "GEMINI_CLI_SYSTEM_SETTINGS_PATH",) if os.environ.get(k)}, "prompt": prompt[:400]}) + "\n")
+        f.write(json.dumps({"n": n, "args": args, "mcp": gemini_servers() if tool == "gemini" else None,
+                            "prompt": prompt[:400]}) + "\n")
     start = ["--resume", entry["sid"]] if native else ["--session-id", entry["sid"]]
     review = LENS_REVIEW.search(prompt)
     mode = re.search(r"- Mode: (\S+)", prompt)
@@ -2239,6 +2264,10 @@ def fake_exec(out):
              "title": "the new code misses what the %s lane looks for" % name}]})
         return
     skill = re.search(r"skills/([a-z-]+)/SKILL\.md", prompt).group(1)
+    if skill == "review-plan":
+        # A checker other than Claude Code reviewing the plan: the same words, as its final message.
+        open(out, "w").write(plan_review_says() + "\n")
+        return
     if skill == "review-merge":
         bump(skill)
         open(os.path.join(C, "review-merge-last-prompt"), "w").write(prompt)

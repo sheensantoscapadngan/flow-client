@@ -611,10 +611,10 @@ export function TopTerminalButton({ here }: { here: TermHere }) {
 }
 
 /** The panel's "in…" menu: a terminal in one of the open chat's repositories, in the home folder, or in another
- * repository Flow knows on this computer. It opens toward the side with more room, and scrolls when that isn't enough. */
+ * repository Flow knows on this computer. */
 function PlaceMenu({ here, onPick }: { here: TermHere; onPick: (w: TermWhere) => void }) {
-  const { open, setOpen, toggle, menu } = useMenu()
-  const [room, setRoom] = useState({ up: true, height: 400 })
+  // As tall as it may get, from the start: its repositories arrive after it opened, and it stays on its side.
+  const { open, setOpen, toggle, menu, list } = useMenu({ want: 480, width: 256, from: 'end', prefer: 'up' })
   const { search, reading } = useRepos('', open)
   const repos = useMemo(() => {
     if (!search) return reading ? null : []
@@ -631,22 +631,15 @@ function PlaceMenu({ here, onPick }: { here: TermHere; onPick: (w: TermWhere) =>
   const chat = here.repos.length + here.away.length > 0
   const heading = 'flex-none px-2 pt-1.5 pb-1 text-[11px] font-medium text-muted'
   return (
-    <div {...menu} className="relative flex-none">
-      <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label="New terminal in…" title="New terminal in…"
-        onClick={(e) => {
-          const b = e.currentTarget.getBoundingClientRect()
-          const [above, below] = [b.top - 48, window.innerHeight - b.bottom - 12]
-          setRoom({ up: above >= below, height: Math.max(above, below) })
-          toggle(e)
-        }}
+    <div {...menu} className="flex-none">
+      <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label="New terminal in…" title="New terminal in…" onClick={toggle}
         className="inline-flex h-6 flex-none items-center gap-1 rounded-md px-1.5 text-xs text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5"
         data-testid="terminal-place">
         <Plus strokeWidth={1.75} /><ChevronDown strokeWidth={1.75} className="-ml-1 !size-3" />
       </button>
       {open && (
-        <div role="menu" style={{ maxHeight: room.height }} data-testid="terminal-place-menu"
-          className={cn('absolute right-0 z-30 flex w-64 flex-col overflow-y-auto rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]',
-            room.up ? 'bottom-[calc(100%+4px)]' : 'top-[calc(100%+4px)]')}>
+        <div {...list} role="menu" data-testid="terminal-place-menu"
+          className="flex flex-col rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
           {chat && (
             <>
               <div className={heading}>This chat</div>

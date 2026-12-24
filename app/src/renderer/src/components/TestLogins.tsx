@@ -3,7 +3,7 @@
 // accounts and values Flow's tests used on this change's own app, read from the card's test record (test-record.json)
 // (shared/test-logins.ts).
 import { Check, Copy, Eye, EyeOff, KeyRound, LogIn, Pencil, Plus, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { couldnt } from '../../../shared/errors'
 import { hasTestAccess, madeByWords, testAccess, usedInWords, type SavedLogin, type SavedLogins, type TestAccess, type TestLogin, type TestValue } from '../../../shared/test-logins'
 import type { Scenario, TaskStatus } from '../../../shared/types'
@@ -11,6 +11,7 @@ import { fileUrl, flow, READ_EACH_TIME } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
+import { useFloat } from '../ui/float'
 
 /** The card's test logins and values, read again whenever a test pass ends or reruns a scenario. */
 export function useTestAccess(task: string, status: TaskStatus | null): TestAccess | null {
@@ -62,11 +63,12 @@ export function TestLogins({ task, access, scenarios, wide, onFill }: {
   const [editing, setEditing] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [said, setSaid] = useState<string | null>(null)
-  const box = useRef<HTMLDivElement>(null)
-  const panel = useRef<HTMLDivElement>(null)
+  // Under its button: the panel, or the line that says what Fill did.
+  const { field, list } = useFloat(open ? 'panel' : said ? 'said' : false, open ? { want: 560, width: 360, from: 'end' } : { width: 'content', from: 'end' })
+  const box = field.ref
   useEffect(() => {
     if (!open) return
-    panel.current?.focus()
+    list.ref.current?.focus()
     const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
     document.addEventListener('mousedown', away)
     return () => document.removeEventListener('mousedown', away)
@@ -99,18 +101,18 @@ export function TestLogins({ task, access, scenarios, wide, onFill }: {
   }
   const label = 'Test logins'
   return (
-    <div ref={box} className="relative flex-none">
+    <div {...field} className="flex-none">
       <Button variant="ghost" size="sm" onClick={() => setOpen(!open)} data-testid="test-logins" aria-haspopup="dialog" aria-expanded={open}
         aria-label={label} title="Test logins: the ones you saved for this repository, and the ones Flow’s tests used"
         className={cn(!wide && 'w-7 px-0', open && 'bg-hover text-text')}>
         <KeyRound strokeWidth={1.75} />{wide && label}
       </Button>
       {said && !open && (
-        <div className="absolute top-8 right-0 z-30 whitespace-nowrap rounded-md border border-border bg-surface-raised px-2 py-1 text-xs text-muted shadow-[var(--shadow-raised)]" data-testid="test-logins-said">{said}</div>
+        <div {...list} className="whitespace-nowrap rounded-md border border-border bg-surface-raised px-2 py-1 text-xs text-muted shadow-[var(--shadow-raised)]" data-testid="test-logins-said">{said}</div>
       )}
       {open && (
-        <div ref={panel} role="dialog" aria-label={label} tabIndex={-1} data-testid="test-logins-panel"
-          className="absolute top-8 right-0 z-30 flex max-h-[min(560px,75vh)] w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-3 shadow-[var(--shadow-raised)] outline-none">
+        <div {...list} role="dialog" aria-label={label} tabIndex={-1} data-testid="test-logins-panel"
+          className="flex flex-col rounded-xl border border-border-strong bg-surface-raised p-3 shadow-[var(--shadow-raised)] outline-none">
           <div className="text-[13px] font-medium text-text">{label}</div>
           <div className="mt-3 flex flex-col gap-3">
             {saved && (

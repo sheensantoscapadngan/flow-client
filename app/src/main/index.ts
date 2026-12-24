@@ -34,7 +34,7 @@ import { sendIntent } from './intents'
 import { startsWork, type IntentBody, type IntentKind } from '../shared/intent'
 import { flowRun, loginEnv, type RunResult } from './flow'
 import { cachedFlight, checkEnv, DOCTOR_MAX_AGE, forgetDoctor, localDoctor } from './doctor'
-import { resolveEngine, shouldLink, terminalCheckout, type Engine } from './engine'
+import { linkNewSkills, resolveEngine, shouldLink, terminalCheckout, type Engine } from './engine'
 import { filesToWatch, watchForUpdate } from './updated'
 import { AutoUpdate, developerIdSigned, FakeUpdater, updatesOff, type Updater } from './autoupdate'
 import { autoUpdater } from 'electron-updater'
@@ -46,7 +46,8 @@ import type { BehaviourWant, CommentAbout } from '../shared/behaviour'
 import { askpassPath, SetupRunner, type SetupInput } from './setup'
 import { registerRemoteSetupIpc } from './setup-remote'
 import { LinuxSetupRunner } from './setup-linux'
-import { forTerminalCheckout, onlyStopped, type SetupLine, type SetupStepId } from '../shared/setup'
+import { DemoSetup } from './fixtures-setup'
+import { forTerminalCheckout, onlyStopped, type SetupLine, type SetupRunId } from '../shared/setup'
 import type { DecisionRequest, EvidenceRequest } from '../shared/record'
 import type { DraftAsk } from '../shared/draft'
 import type { CaseOp } from '../shared/tests'
@@ -134,14 +135,19 @@ function getEngine(): Engine | null {
   // Flow isn't in Terminal yet, or is linked to another copy than this one (an earlier build's, say) that is not the
   // person's own checkout: link this one (install.sh is safe to rerun), then check the Mac again so a review or run is
   // not held back by the old answer. flow home sees the new links by itself (flowapi.install_stamp).
-  if (engine?.origin === 'bundled' && shouldLink(home(), engine.root))
-    execFile('/bin/sh', [join(engine.root, 'install.sh')], () => forgetDoctor())
+  if (engine?.origin === 'bundled') {
+    if (shouldLink(home(), engine.root)) execFile('/bin/sh', [join(engine.root, 'install.sh')], () => forgetDoctor())
+    // The person's own checkout keeps Terminal; the skills it gained since it was linked are linked for them.
+    else linkNewSkills(home(), engine.root)
+  }
   return engine
 }
 
 /** python3 is a stub that pops up Apple's installer until the Command Line Tools are here, so nothing runs flow before.
  * On Linux there is no such stub: flow can run once python3 is there (setup's system packages bring it). */
 let clt = false
+/** Setting up an AI tool with demo data, which only acts it out. */
+let demoSetup: DemoSetup | null = null
 /** What flow waits on before anything runs it, said when it isn't there yet. */
 const NEEDS_FIRST = process.platform === 'darwin' ? "Flow needs Apple's Command Line Tools first." : 'Flow needs Python 3 first (setup installs it).'
 async function hasCommandLineTools(): Promise<boolean> {
@@ -155,6 +161,7 @@ async function connect(): Promise<DataSource> {
   sourceNote = ''
   if (demo()) {
     const f = new FixtureSource(join(app.getAppPath(), 'fixtures'), Number(process.env.FLOW_APP_SPEED || 1))
+    demoSetup = new DemoSetup((tool, state) => f.haveTool(tool, state), Number(process.env.FLOW_APP_SPEED || 1))
     // The e2e tests read what the stand-in agent was sent.
     if (process.env.FLOW_APP_DATA === 'fixtures') (globalThis as { __flowFixtures?: FixtureSource }).__flowFixtures = f
     // The e2e tests' slow and failing calls (fixtures-net.ts), on the test data only.
@@ -448,8 +455,15 @@ app.whenReady().then(() => {
   // FLOW_APP_SETUP=0 (tests of the boards on a stand-in Mac that is not set up).
   const setsUp = process.env.FLOW_APP_SETUP !== '0' && !demo()
   ipcMain.handle('setup-auto', () => setsUp)
-  ipcMain.handle('setup-run', (e, id: string, step: SetupStepId, input: SetupInput) =>
+  ipcMain.handle('setup-ai-tools', () => process.env.FLOW_APP_SETUP !== '0')
+  ipcMain.handle('setup-run', (e, id: string, step: SetupRunId, input: SetupInput) =>
     streamed(e.sender, id, async (onLine) => {
+      if (demo()) {
+        await ds()
+        const r = await demoSetup!.run(step, input ?? {}, onLine as unknown as (l: SetupLine) => void)
+        if (!r.ok) throw new Error(r.error ?? 'That step did not finish.')
+        return {}
+      }
       const r = await setup.run(step, input ?? {}, onLine as unknown as (l: SetupLine) => void)
       logError(logFile(), 'setup', setupLine(null, step, r.ok, r.error))
       // The step changed the Mac (or tried to): the checklist's next look runs doctor again.
@@ -458,8 +472,8 @@ app.whenReady().then(() => {
       source = null
       return {}
     }))
-  ipcMain.handle('setup-input', (_e, step: string, text: string) => setup.input(step, text))
-  ipcMain.handle('setup-stop', (_e, step: string) => setup.stop(step))
+  ipcMain.handle('setup-input', (_e, step: string, text: string) => (demo() ? demoSetup?.input(step, text) ?? false : setup.input(step, text)))
+  ipcMain.handle('setup-stop', (_e, step: string) => (demo() ? demoSetup?.stop(step) ?? false : setup.stop(step)))
   ipcMain.handle('setup-identity', () => setup.identityDefaults())
   ipcMain.handle('reconnect', async () => {
     source = null

@@ -34,9 +34,10 @@ another. The short code is what a finding's ID starts with:
   in a reuse ledger.
 - **Bugs (`BUG`):** Claude's `/code-review` when the main reviewer is Claude Code; an open bug review on any other
   tool.
-- **Bugs, second look (`CDX`):** a second bug review on another tool than the main reviewer's (the Second look role),
+- **Bugs, second look (`CDX`):** a second bug review on another model than the main reviewer's (the second look),
   with no checklist: whatever would break or surprise a user that the focused reviews would miss. A different model
-  finds a different set. With only one AI tool set up it is skipped, and the review says so.
+  finds a different set. With one AI tool it runs on another of its models; where that tool
+  names no other (Codex, Gemini CLI), it is skipped, and the review says so.
 - **Security (`SEC`):** authorization, tenant scoping, input validation, secrets, SSRF, and a field exposure ledger:
   which roles can read each new response field, and whether they should.
 - **Conventions (`CON`):** the documented rules, and precedent at two levels: the existing feature the change is most
@@ -332,7 +333,7 @@ four things:
    confirmed and kept, and the round's page names the one that did not finish; `--force` runs the round again.
 3. **Judges every comment you posted**, in any round, against the new code and the author's replies: addressed, partly
    addressed, not addressed, pushed back (with their reason), or reopened. The comments come from what `flow comments`
-   recorded when it posted, as posted. The main reviewer (Code review's tool) checks every verdict against the code,
+   recorded when it posted, as posted. The main reviewer (what checks the work) checks every verdict against the code,
    alongside the walkthrough edits below.
 4. **Brings the walkthrough up to date.** Each chapter the round touched (its files changed, or one of your points
    names it) gets a short list of edits with reasons, applied by flow so nothing else is reworded; chapters the round

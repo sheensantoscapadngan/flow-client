@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
-import { whole } from '../helpers/whole.mts'
+import { expectWhole, whole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -306,6 +306,7 @@ test("a card's chats: Plan while it plans, + New chat, a turn in it, back to Pla
   await expect(chips().first()).toHaveAttribute('data-active', 'true')
   await page.getByTestId('chat-closed-menu').click()
   await expect(closedItem('plan')).toContainText('Reopen')
+  await expectWhole(page.getByRole('menu'))
   await closedItem('plan').click()
   await expect(chips().first()).toHaveAttribute('data-id', 'plan')
   await expect(chip('plan')).toHaveAttribute('data-active', 'true')

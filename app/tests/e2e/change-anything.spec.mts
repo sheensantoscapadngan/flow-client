@@ -224,8 +224,10 @@ test('an opened behavior, and any words highlighted, can be changed; its tile sa
   await expect(list.getByTestId('page-item').filter({ hasText: title }).first().getByTestId('item-changing')).toHaveText('Changing')
   await shoot('page')
   // Any words highlighted: Ask or Change.
-  await page.getByTestId('page-headline').or(page.getByTestId('shift-now')).first().selectText()
-  await page.getByTestId('page-headline').or(page.getByTestId('shift-now')).first().dispatchEvent('mouseup', { bubbles: true })
+  const words = page.getByTestId('page-headline').or(page.getByTestId('shift-now')).first()
+  await words.scrollIntoViewIfNeeded()
+  await words.selectText()
+  await words.dispatchEvent('mouseup', { bubbles: true })
   await expect(page.getByTestId('selection-ask').getByRole('button')).toHaveText(['Ask', 'Change'])
   await page.getByTestId('change-selection').click()
   await expect(panel().getByTestId('inline-change')).toBeVisible()

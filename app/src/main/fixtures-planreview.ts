@@ -173,11 +173,11 @@ export class DemoPlanReview {
           due: !needed.length && !revising, revise: revising ? { round, status: 'running' } : null, answered: false, agreed: {}, synced: a.synced,
           folded: a.folded ?? {}, asks: a.asks ?? {}, kept_text: a.keptText ?? {}, changed: a.changed ?? [],
           earlier: Object.fromEntries(Object.entries(a.earlier ?? {}).filter(([id]) => !a.answers[id])) } },
-      needs_you: [...(revising ? [] : [{ code: 'plan_revise', title: 'Fable asked for changes to the plan', action: 'plan',
+      needs_you: [...(revising ? [] : [{ code: 'plan_revise', title: 'The plan review asked for changes', action: 'plan',
         detail: open.map((f) => f.id).join(', '), findings: open.map((f) => f.id), items: open.map((f) => ({ key: f.id, label: f.title ?? f.id })) }]),
       ...rest],
       ...(revising ? { running: [{ lock: 'run', command: 'revise-plan', pid: 1 }], next: { action: 'wait', why: 'revise-plan is running' } }
-        : { next: { action: 'plan', why: 'Fable asked for changes to the plan (plan-review.md)' } })
+        : { next: { action: 'plan', why: 'The plan review asked for changes (plan-review.md)' } })
     } as TaskStatus
   }
 

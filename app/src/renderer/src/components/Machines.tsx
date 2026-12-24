@@ -636,7 +636,7 @@ export function MachineLabel({ name }: { name: string }) {
  * of the board's cards run there. Shown only once there is more than this Mac.
  */
 export function MachineFilter({ options, value, onChange }: { options: MachineOption[]; value: string | null; onChange: (id: string | null) => void }) {
-  const { open, setOpen, toggle, menu } = useMenu()
+  const { open, setOpen, toggle, menu, list } = useMenu({ width: 240, from: 'end' })
   if (options.length < 2) return null
   const on = options.find((o) => o.id === value)
   const pick = (id: string | null) => {
@@ -654,7 +654,7 @@ export function MachineFilter({ options, value, onChange }: { options: MachineOp
     </button>
   )
   return (
-    <div {...menu} className="relative" data-testid="machine-filter">
+    <div {...menu} data-testid="machine-filter">
       <Button variant="ghost" size="sm" className={cn(!on && 'text-muted')} aria-haspopup="menu" aria-expanded={open} onClick={toggle}
         title="Show the cards on one machine" data-testid="machine-filter-button">
         {on ? <MachineIcon local={on.this} /> : <Server aria-hidden />}
@@ -662,7 +662,7 @@ export function MachineFilter({ options, value, onChange }: { options: MachineOp
         <ChevronDown className="size-3" aria-hidden />
       </Button>
       {open && (
-        <div role="menu" className="absolute top-[calc(100%+4px)] right-0 z-30 w-60 rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
+        <div {...list} role="menu" className="rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
           {item(null, 'All machines', null)}
           {options.map((o) => item(o.id, o.name, o.count, o.this))}
         </div>

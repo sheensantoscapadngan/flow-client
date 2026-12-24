@@ -15,6 +15,7 @@ import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { usePublished } from './record/store'
 import { useEscape } from '../ui/escape'
+import { Select } from '../ui/select'
 
 export interface Mocks {
   list: MockReport[]
@@ -211,9 +212,9 @@ function AddAsEvidence({ task, repo, text, page, line, onClose, onRecorded }: {
       {editing && (behaviours.length ? (
         <label className="flex flex-col gap-1 text-[12px] text-muted">
           Shows that
-          <select className={cn(field, 'h-8')} value={proves} onChange={(e) => setProves(e.target.value)} data-testid="mock-evidence-behaviour">
+          <Select className="h-8 text-[13px]" value={proves} onChange={(e) => setProves(e.target.value)} data-testid="mock-evidence-behaviour">
             {behaviours.map((b) => <option key={b.id} value={b.id}>{b.statement}</option>)}
-          </select>
+          </Select>
         </label>
       ) : (
         <p className="m-0 text-[12px] text-muted">This change has no behaviors to prove yet.</p>

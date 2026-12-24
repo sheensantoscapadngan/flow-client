@@ -33,6 +33,7 @@ import { walkthrough } from '../../resources'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, Skeleton } from '../../ui/feedback'
+import { Pill, pillAt } from '../../ui/pill'
 import { useCardChanges } from '../../changeThis'
 import { useCardEngine } from '../Machines'
 import { usePublished } from '../record/store'
@@ -214,10 +215,8 @@ function SelectionAsk({ root, kind, onAsk }: { root: React.RefObject<HTMLDivElem
       const sel = window.getSelection()
       const text = sel?.toString().trim() ?? ''
       if (!sel || sel.rangeCount === 0 || text.length < 3 || !el.contains(sel.anchorNode)) return setAt(null)
-      const r = sel.getRangeAt(0).getBoundingClientRect()
-      const host = el.getBoundingClientRect()
       const part = (sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement)?.closest('[data-part]')?.getAttribute('data-part')
-      setAt({ x: r.left + r.width / 2 - host.left, y: r.top - host.top, q: { text, where: part ?? 'Behavior' } })
+      setAt({ ...pillAt(sel.getRangeAt(0).getBoundingClientRect(), el), q: { text, where: part ?? 'Behavior' } })
     }
     const clear = () => !window.getSelection()?.toString().trim() && setAt(null)
     el.addEventListener('mouseup', up)
@@ -230,11 +229,10 @@ function SelectionAsk({ root, kind, onAsk }: { root: React.RefObject<HTMLDivElem
   if (!at) return null
   const go = (k: AskKind) => (onAsk(at.q, k), window.getSelection()?.removeAllRanges(), setAt(null))
   return (
-    <div className="absolute z-20 flex -translate-x-1/2 -translate-y-full gap-1 rounded-[10px] border border-border bg-surface-raised p-1 shadow-[var(--shadow-raised)]"
-      style={{ left: Math.max(at.x, 80), top: at.y - 6 }} data-testid="selection-ask" onMouseDown={(e) => e.preventDefault()}>
+    <Pill at={at} testid="selection-ask">
       <Button variant="ghost" size="sm" onClick={() => go('ask')}><MessageSquare />Ask about this</Button>
       {kind === 'review' && <Button variant="ghost" size="sm" onClick={() => go('comment')} data-testid="raise-finding"><MessageSquarePlus />Raise as finding</Button>}
-    </div>
+    </Pill>
   )
 }
 

@@ -123,7 +123,7 @@ AUTOPILOT = CONFIG.get("autopilot", True)
 # desktop app's service turns it on for the runs it starts (FLOW_RUN_DOC=1): its tabs read that walkthrough.
 RUN_DOC = {"1": True, "0": False}.get(os.environ.get("FLOW_RUN_DOC", ""), CONFIG.get("run_doc", False))
 REVIEW_FIX_ROUNDS = CONFIG.get("review_fix_rounds", 3)
-# Fable reviews each finished plan before `flow approve` accepts it; the plan is revised until it approves.
+# Each finished plan is reviewed before `flow approve` accepts it; it is revised until the review approves it.
 PLAN_REVIEW = CONFIG.get("plan_review", True)
 # The writing check (lib/flowwriting.py, skills/writing-rules.md) gives each writer of what people read one revision
 # pass with what it flags; a second miss is a note, never a stop.
@@ -152,8 +152,8 @@ REWORK_ALARM_ROUNDS = CONFIG.get("rework_alarm_rounds", 2)
 # rule then decides only in a follow-up round, whose review covers just the author's new commits. `lists`: the prompt
 # lists what the rule found, and the lens reviews only that. `hint` names another rule whose matches the prompt gets
 # as a hint, never as the reason to run or not.
-# Every lane runs on the main reviewer, Code review's tool (lib/flowrunners.py), but `second`: the second look, on
-# another model than Code review's, skipped where none is set up here (lane_cannot_run).
+# Every lane runs on the main reviewer, the AI that checks the work (lib/flowrunners.py), but `second`: the second
+# look, on another model than that one, skipped where there is none here (lane_cannot_run).
 GATE = {"skill": "simplicity-gate", "file": "review-simplicity.md", "prefix": "SIM", "when": "code", "full": True}
 REVIEWS = {
     # The bug review reads every change at full depth, in a round too: it has no rule.
@@ -2007,16 +2007,6 @@ def models_lib():
 os.environ.update(runners_lib().root_env())
 
 
-def claude_model_args(label):
-    """The `--model` and `--effort` flags for a Claude stage, from `claude_models` in the settings: the entry named
-    exactly as the stage's label (without a linked repo's `@name`), else the longest entry the label starts with.
-    A stage with no entry runs on the user's default model. A revision continues its writer's session, and the
-    prompt cache belongs to one model, so a writer and its revisions must share an entry (both are `doc-...`)."""
-    spec = runners_lib().longest(CONFIG.get("claude_models") or {}, label) or {}
-    return (["--model", spec["model"]] if spec.get("model") else []) + \
-        (["--effort", spec["effort"]] if spec.get("effort") else [])
-
-
 # Steps that ran on another tool than the one chosen for them, in this command: each is noted once in the terminal.
 FELL_BACK = set()
 
@@ -2113,7 +2103,7 @@ def review_allow(t, web=False, writes=()):
 
 def untrusted_code(t):
     """Whether this card holds a PR whose code Flow does not run (lib/flowtrust.py): Codex then loads no config.toml,
-    so the PR's own .codex/config.toml stays unloaded."""
+    so the PR's own .codex/config.toml stays unloaded, and Gemini starts outside the PR's folder, so its .gemini does."""
     return getattr(t, "kind", None) == "review" and not code_trust(t)["allowed"]
 
 
@@ -2144,7 +2134,9 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
     resume_id = None
     if resume:
         owner, resume_id = session_owner(t, resume)
-        if owner != choice.runner:
+        if owner != choice.runner and tool_gone(owner):
+            prompt, resume, resume_id, fork = told_before(t, resume, owner) + prompt, None, None, False
+        elif owner != choice.runner:
             # A conversation lives with the tool that started it: it carries on there, on that tool's own model.
             choice = fr.fallback(dict(CONFIG, agent_tools=[owner]), label, ())
     r = fr.runner(choice.runner)
@@ -2169,9 +2161,9 @@ def start_agent(t, label, prompt, mode="log", out_file=None, session_id=None, re
                       live=mode == "live", cwd=cwd, agent=r.name, env=dict(cmd.env or {}, **(env or {})),
                       convert=None if claude or not (cmd.events or cmd.watch == "events") else r.events,
                       watch=cmd.watch, tap=tap)
-    # The role it ran as: a lane of one's own on the second look is the Second look's, though its label is Code
-    # review's.
-    PROC_INFO[proc].update(asked=choice["model"], effort=choice["effort"], role=choice["role"])
+    # The step it ran as (a lane of one's own on the second look is the second look's, though its label is Code
+    # review's), and the step or group its model is set on (refused_words).
+    PROC_INFO[proc].update(asked=choice["model"], role=choice["role"], at=choice["at"])
     if session_id and not claude:
         session_started(t, session_id, r.name, log)
     return proc, log
@@ -2220,6 +2212,55 @@ def session_owner(t, sid):
         if native:
             update_sessions(t, lambda data: data.__setitem__(sid, dict(entry, native=native)))
     return name, native
+
+
+def tool_gone(name):
+    """Whether this tool is no longer on this machine."""
+    return shutil.which(runners_lib().runner(name).bin()) is None
+
+
+def told_before(t, sid, was):
+    """What a conversation came to, for the tool that carries it on when the one it was with is gone: how it began, what
+    was decided on the change, and its last exchanges word for word. "" when nothing of it was kept."""
+    fb, exchanges, summary = briefs_lib(), [], None
+    folder = t.p(CONVERSATIONS) if getattr(t, "dir", None) is not None else None
+    for path in sorted(folder.glob("*-%s.jsonl" % sid)) if folder else ():
+        earlier, since = fb.since_summary(path)
+        summary, exchanges = earlier or summary, exchanges + since
+    if not exchanges and not summary:
+        return ""
+    try:
+        entry = json.loads((t.dir / SESSIONS_FILE).read_text()).get(sid) or {}
+    except (OSError, ValueError, AttributeError):
+        entry = {}
+    began = first_message(entry.get("native") or sid) if was == "claude" else ""
+    if entry.get("log") and not began:
+        # Another tool's first run: Flow's log of it holds what it was sent.
+        with contextlib.suppress(OSError):
+            began = Path(entry["log"]).read_text(errors="replace").partition("--- prompt ---\n")[2].partition("--- stderr ---")[0]
+    record, tail = decided_so_far(t), last_exchanges(exchanges)
+    return "\n\n".join(x for x in [
+        "Flow: this conversation was with another tool, %s, which is no longer on this machine, so it carries on with you. "
+        "Below are how it began, what was decided on the change, and its last exchanges word for word. The user still sees "
+        "the whole conversation; carry on from where it stopped, and never mention this note."
+        % runners_lib().runner(was).title,
+        "How it began:\n\n" + began.strip() if began.strip() else "",
+        "Decided on this change so far:\n" + "\n".join("- " + r for r in record) if record else "",
+        "Summary of what was said before:\n" + summary if summary else "",
+        "The last exchanges, word for word:\n\n" + "\n\n---\n\n".join(tail) if tail else "",
+        "What the user says now:"] if x) + "\n\n"
+
+
+def carry_over(t, sid, was, name):
+    """Moves conversation `sid` to the tool `name`: a new session there, under the same id of Flow's. Returns what its
+    first message starts with (told_before)."""
+    fr, note = runners_lib(), told_before(t, sid, was)
+    update_sessions(t, lambda data: data.__setitem__(sid, dict(
+        {"runner": name}, **({"native": str(uuid.uuid4()), "started": False} if name == "claude" else {"native": None, "log": ""}))))
+    emit(t, "notice", code="runner_fallback", message="This conversation carries on with another of your tools",
+         detail="%s isn't on this machine any more, so it carries on with %s." % (fr.runner(was).title, fr.runner(name).title),
+         chosen=was, used=name)
+    return note
 
 
 def claude_headless(t, label, prompt, session_id, chrome=False, live=False, cwd=None, browser=None, tap=None,
@@ -2321,11 +2362,27 @@ def wait_quiet(procs):
             CHILDREN.remove(proc)
 
 
+def on_model(cmd, choice):
+    """A Claude command with the model and effort of `choice` (choose_runner's)."""
+    run = runners_lib().Run("", None, model=choice["model"], effort=choice["effort"])
+    return cmd[:1] + runners_lib().runner("claude").model_args(run) + cmd[1:]
+
+
+def terminal_tool():
+    """Says so before a session in this terminal begins that it needs Claude Code, when it isn't installed."""
+    if shutil.which(CLAUDE) is None:
+        fr = runners_lib()
+        raise FlowError("A session in the terminal runs on Claude Code, which isn't installed here. In the Flow app the "
+                        "same step runs on %s." % " or ".join(fr.runner(x).title for x in fr.used_tools(CONFIG)))
+
+
 def interactive(t, cmd, label="session"):
-    """A Claude session in this terminal. Only Claude Code holds a terminal session Flow names up front and resumes
-    later, so a step whose role is on another tool runs here on Claude, with a note that says so."""
+    """A Claude session in this terminal, on the model and effort chosen for `label`'s step. Only Claude Code holds a
+    terminal session Flow names up front and resumes later, so a step whose role is on another tool runs here on Claude,
+    with a note that says so."""
     if cmd and cmd[0] == CLAUDE:
-        choose_runner(t, label, needs=("terminal",))
+        terminal_tool()
+        cmd = on_model(cmd, choose_runner(t, label, needs=("terminal",)))
     cmd = review_card_cmd(t, cmd)
     print("$ " + " ".join(c if len(c) < 80 else "<prompt>" for c in cmd))
     return subprocess.call(cmd, cwd=str(t.worktree), env=t.env())
@@ -3476,7 +3533,7 @@ def next_action(t):
         if unanswered:
             return "plan", "the plan has open decisions (%s): settle them in `flow plan`" % ", ".join(unanswered)
         if PLAN_REVIEW and plan_review_verdict(t) == "revise" and not plan_review_answered(t):
-            return "plan", ("Fable asked for changes to the plan (plan-review.md): answer each finding with `flow "
+            return "plan", ("The plan review asked for changes (plan-review.md): answer each finding with `flow "
                             "plan-answer`, or go through them in `flow plan`")
         return "approve", "plan.md needs your approval (`flow approve`), or more work in `flow plan`"
     imp = t.state["stages"].get("implement", {})
@@ -3930,7 +3987,7 @@ def failed_reviews(t):
 
 
 def refused_run(proc, why):
-    """For a run that failed (`why`, lib/flowfailure.py explain): {role, label, tool, model, effort} when its tool
+    """For a run that failed (`why`, lib/flowfailure.py explain): {role, label, tool, model} when its tool
     refused the model its role is set to (the run's own events said so, or the line it ended on), else None. As
     note_models reads it for the command's stop."""
     info = PROC_INFO.get(proc) or {}
@@ -3938,26 +3995,29 @@ def refused_run(proc, why):
     if not info.get("asked") or not (getattr(said, "rejected", False) or why.get("cause") == "model"):
         return None
     return {"role": info.get("role") or runners_lib().role_of(info["label"]), "label": info["label"],
-            "tool": info["runner"], "model": info["asked"], "effort": info.get("effort")}
+            "tool": info["runner"], "model": info["asked"]}
 
 
 def refused_model(ms):
-    """A model a tool refused ({role, label, tool, model, effort}: a command's stop, a review's failure) as the card
-    says it, or None once the role is set to something else: {"says": the plain reason naming the tool, the model and
-    the role, "model": {role, label, tool, model, switch, to}} with what the role would switch to (lib/flowmodels.py
-    switch)."""
+    """A model a tool refused ({role, label, tool, model}: a command's stop, a review's failure) as the card
+    says it, or None once that step runs on something else: {"says": the plain reason naming the tool, the model and
+    the step or group it is set for, "model": {role, label, tool, model, switch, to}} with what to switch that one to
+    (lib/flowmodels.py switch)."""
     if not (isinstance(ms, dict) and ms.get("model")):
         return None
     fm, fr = models_lib(), runners_lib()
-    # Still what that step would run on (a lane of one's own on the second look runs as the Second look): a role since
-    # set to another model has nothing left to switch.
+    # Still what that step would run on (a lane of one's own on the second look runs as the second look): one since set
+    # to another model has nothing left to switch.
     settings = machine_settings()
     now_on = fr.resolve(settings, ms.get("label") or "", second=ms.get("role") == "second_look")
     if ms.get("tool") not in fr.TOOLS or not now_on or (now_on.runner, now_on["model"]) != (ms["tool"], ms["model"]):
         return None
-    role = fr.role(ms["role"] if ms.get("role") in fr.ROLE_IDS else "default")
-    to = fm.switch(stack_dirs()[0].parent, ms["tool"], ms["model"], ms.get("effort"))
-    return {"says": fm.refused_words(ms["tool"], role["label"], ms["model"]),
+    # The one whose setting it is: a step set on its own, else its group (every step of it is refused the same).
+    role = fr.role(now_on["at"])
+    # Only the model moves: the effort stays as that one is set, never the one Flow or its group gave this run.
+    own = fr.setting_of((settings.get("agents") or {}).get(role["id"])) or {}
+    to = fm.switch(stack_dirs()[0].parent, ms["tool"], ms["model"], own.get("effort"))
+    return {"says": fm.refused_words(ms["tool"], role["id"], ms["model"]),
             "model": {"role": role["id"], "label": role["label"], "tool": ms["tool"], "model": ms["model"],
                       "switch": to["spec"], "to": to["words"]}}
 
@@ -4489,7 +4549,10 @@ def lens_skip(t, name, matches):
     """Why review lens `name` is not run on this change, or None when it runs: the one place a lens's rule is read.
     `matches` holds what each rule found ({rule: [...]}, lens_matches). A lens with no rule always runs. One whose
     rule found nothing is not relevant, unless it is one a review of a whole change runs regardless (`full`): then its
-    rule decides only in a follow-up round, which reviews just the new commits (round_review)."""
+    rule decides only in a follow-up round, which reviews just the new commits (round_review). The second look at bugs
+    is not run while the person has it off."""
+    if second_look_off(name):
+        return SECOND_OFF
     spec = STAGE_SPECS[name]
     rule = spec.get("when")
     if not rule or matches[rule] or (spec.get("full") and not round_review(t)):
@@ -4497,17 +4560,26 @@ def lens_skip(t, name, matches):
     return TRIGGERS[rule][2]
 
 
-# Why a lane on the second look is not run where no other tool than Code review's is set up (lane_cannot_run).
+# Why a lane on the second look is not run where no other model than the main reviewer's is set up (lane_cannot_run).
 NO_SECOND_TOOL = "it needs a second AI tool, and none is set up here"
+SECOND_OFF = "the second look is off in Settings"
 
 
 def lane_cannot_run(name):
-    """Why a lane can't run on this machine, or None: one on the second look (`second`) where no other tool than Code
-    review's is set up (lib/flowrunners.py resolve). Unlike lens_skip's, the person turned it on and it is needed: the
-    stage says so (`skipped_code` "second_tool"), and the review's progress lists it."""
+    """Why a lane can't run on this machine, or None: one on the second look (`second`) where no other model than the
+    main reviewer's is set up (lib/flowrunners.py resolve). Unlike lens_skip's, the person turned it on and it is
+    needed: the stage says so (`skipped_code` "second_tool"), and the review's progress lists it."""
+    if second_look_off(name):
+        return None
     if (STAGE_SPECS.get(name) or {}).get("second") and runners_lib().resolve(CONFIG, name, second=True) is None:
         return NO_SECOND_TOOL
     return None
+
+
+def second_look_off(name):
+    """Whether a lane is the second look at bugs and the person turned that off under Models: it isn't needed then, as
+    a lane turned off isn't. (A lane of one's own set to run on the second look runs on the main reviewer instead.)"""
+    return runners_lib().role_of(name) == "second_look" and runners_lib().second_off(CONFIG.get("agents") or {})
 
 
 def lens_matches(t, names):
@@ -4710,7 +4782,7 @@ def run_reviews(t, names, delta_ok=True, on_report=None):
                 data = validate_findings(t.pending / spec["file"], spec["prefix"], need_verdict=name == "gate")
             accept_pending(t, [spec["file"]])
             suites = (st.get("suites") or []) if in_delta(name) else []
-            # The review's record says which tool ran it (`ran_on`): Code review's, the second look's, or Claude's
+            # The review's record says which tool ran it (`ran_on`): the main reviewer's, the second look's, or Claude's
             # after another refused the content (`fallback`). Never `runner`: that names the process holding a
             # running stage (Task.save).
             st.update({"status": "done", "findings": len(data["findings"]), "inputs": current_inputs(t, name),
@@ -5062,6 +5134,7 @@ def cmd_plan(t, args):
             return 0
     if getattr(args, "turn", False) or getattr(args, "done", False):
         return plan_app(t, args)
+    terminal_tool()
     words = " ".join(args.request).strip()
     if replanning(t):
         # The plan's request stays what it was; the person's words go to the conversation.
@@ -5112,12 +5185,12 @@ def cmd_plan(t, args):
             emit(t, "ready", code="plan_ready", message="the plan is ready to approve")
             return 0
         before = t.plan_hash()
-        print("\nReopening the planning session to go through Fable's findings. Exit without changing plan.md to stop.")
+        print("\nReopening the planning session to go through the plan review's findings. Exit without changing plan.md to stop.")
         interactive(t, base + terminal_session(t, st["session_id"], plan_review_prompt(t)), label="plan")
         if t.plan_hash() == before:
-            print("\nplan.md did not change, so Fable's review stands (%s). Continue with `flow plan`, or approve "
+            print("\nplan.md did not change, so its review stands (%s). Continue with `flow plan`, or approve "
                   "anyway with `flow approve --skip-plan-review`." % t.p("plan-review.md"))
-            emit(t, "needs_you", code="plan_revise", message="Fable asked for changes to the plan")
+            emit(t, "needs_you", code="plan_revise", message="The plan review asked for changes")
             return 0
         try:
             data = validate_plan(t.p("plan.md"))
@@ -5345,8 +5418,8 @@ def note_browser_use(t, session_id, used, asked):
 
 
 def browser_tool(name):
-    """Whether a tool call (by its name in Claude's shape) drives the chat's browser: the Playwright MCP's tools, as
-    Claude and Codex name them (mcp__browser__browser_click) or as Gemini does (browser_click)."""
+    """Whether a tool call (by its name in Claude's shape) drives the chat's browser: the Playwright MCP's tools
+    (mcp__browser__browser_click, whichever tool runs it: lib/flowrunners.py gives Gemini's that name too)."""
     return bool(re.search(r"(^|__)browser_", str(name or "")))
 
 
@@ -5537,6 +5610,24 @@ def first_message(session):
     return ""
 
 
+def decided_so_far(t):
+    """What the person decided on this card, a line each."""
+    return ["%s -> %s" % (" ".join(str(a.get("question") or a.get("id")).split()), " ".join(str(a["answer"]).split()))
+            for a in card_answers(t) if a.get("answer")]
+
+
+def last_exchanges(exchanges):
+    """The last exchanges word for word, as many as fit, for a session that carries a conversation on."""
+    tail, used = [], 0
+    for q, a in reversed(exchanges[-ROLLOVER_TAIL:]):
+        text = "The user: %s\n\nYou: %s" % (q.strip(), a.strip())
+        if used + len(text) > ROLLOVER_TAIL_CHARS:
+            break
+        tail.insert(0, text)
+        used += len(text)
+    return tail
+
+
 def session_rollover(t, kind, sid):
     """Moves conversation `sid` (and every conversation sharing its agent session, a pass's items) to a new session
     whose first message, sent with the person's next one, holds what the old one knew: how it began, the card's
@@ -5558,9 +5649,7 @@ def session_rollover(t, kind, sid):
         exchanges += since
     if not exchanges:
         return 0
-    answers = card_answers(t)
-    record = ["%s -> %s" % (" ".join(str(a.get("question") or a.get("id")).split()), " ".join(str(a["answer"]).split()))
-              for a in answers if a.get("answer")]
+    record = decided_so_far(t)
     folder = t.p("sessions")
     folder.mkdir(exist_ok=True)
     given = folder / ("%s.rollover.json" % old)
@@ -5582,13 +5671,7 @@ def session_rollover(t, kind, sid):
         return 1
     summary = " ".join(str(got.get("summary") or "").split()) if isinstance(got, dict) else ""
     prefs = [str(x) for x in (got.get("preferences") or []) if isinstance(x, str)] if isinstance(got, dict) else []
-    tail, used = [], 0
-    for q, a in reversed(exchanges[-ROLLOVER_TAIL:]):
-        text = "The user: %s\n\nYou: %s" % (q.strip(), a.strip())
-        if used + len(text) > ROLLOVER_TAIL_CHARS:
-            break
-        tail.insert(0, text)
-        used += len(text)
+    tail = last_exchanges(exchanges)
     new = str(uuid.uuid4())
     seed = folder / ("%s.seed.md" % new)
     seed.write_text("\n\n".join(x for x in [
@@ -5907,9 +5990,14 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     choice = choose_runner(t, step, legacy_models=False,
                            needs=("images",) if any(a["kind"] == "image" for a in attachments) else ())
     name, native = (choice.runner, None) if first else session_owner(t, session_id)
+    # A conversation whose tool is no longer on this machine begins again on the one there is, told what was said.
+    begins = first or name != choice.runner and tool_gone(name)
+    if begins and not first:
+        prompt = carry_over(t, session_id, name, choice.runner) + prompt
+        name, native = choice.runner, None
     if name != choice.runner:
         # The person chose another tool since this conversation started: it carries on where it lives.
-        choice = fr.Choice(runner=name, model=None, effort=None, role=choice["role"])
+        choice = fr.Choice(runner=name, model=None, effort=fr.effort_for(CONFIG, choice["role"], name), role=choice["role"])
     r = fr.runner(name)
     claude = name == "claude"
     card = getattr(t, "dir", None) is not None
@@ -5958,8 +6046,8 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
 
     def made(mode):
         return fr.Run(prompt, t.worktree, model=choice["model"], effort=choice["effort"], mode=mode,
-                      session=(agent_sid if agent_first else None) if claude else (session_id if first else None),
-                      resume=(None if agent_first else agent_sid) if claude else (None if first else native),
+                      session=(agent_sid if agent_first else None) if claude else (session_id if begins else None),
+                      resume=(None if agent_first else agent_sid) if claude else (None if begins else native),
                       read_only=not claude and read_only, images=images,
                       writable=() if claude else fr.guard_roots(env or t.env()) + ([str(files)] if files else []),
                       extra=list(extra) if claude else (),
@@ -5969,7 +6057,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                       # A server in `extra` (a decision thread's record_decision, thread_decide) too.
                       mcp=None if claude else mcp_servers(list(browser) + list(extra),
                                                           off=CHAT_BROWSER_OFF if browser else ()))
-    if not claude and not first and not native:
+    if not claude and not begins and not native:
         raise FlowError("this conversation's %s session can't be found; start a new one" % r.title)
     command = r.command(made("kept" if live else "turn"))
     cmd = review_card_cmd(t, command.argv)
@@ -6059,7 +6147,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
                         # the agent's process ends and Flow's bookkeeping runs.
                         told_answered = True
                         stream.flow("answered")
-                if not claude and first and state.get("session") and not native:
+                if not claude and begins and state.get("session") and not native:
                     native = state["session"]
                     update_sessions(t, lambda data: data.__setitem__(session_id, {"runner": name, "native": native}))
             code = proc.wait()
@@ -6109,11 +6197,11 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
         "ok": code == 0 and not reported.rejected}])
     refused = turn_signin(name, said, log) if code != 0 and not unaccepted else None
     if unaccepted:
-        # The tool refused the model this conversation's role is set to: said plainly, with the role and the model,
+        # The tool refused the model set for this conversation: said plainly, with the model and where it is set,
         # and where to choose another (the card's own stop offers the switch in one click, stopped_view).
         stream.flow("error", message="%s. Choose another in Settings, under Models, then send your message again."
-                    % models_lib().refused_words(name, fr.role(choice["role"])["label"], choice["model"]),
-                    log=str(log), model={"role": choice["role"], "tool": name, "model": choice["model"]})
+                    % models_lib().refused_words(name, choice["at"], choice["model"]),
+                    log=str(log), model={"role": choice["at"], "tool": name, "model": choice["model"]})
     elif refused:
         # Not signed in, or the sign-in ended: say so plainly, with which tool; the app adds which machine and the way to
         # sign in there. doctor and the app's banner learn it too (signins.json), as from any other refused run.
@@ -6155,7 +6243,7 @@ def plan_state_line(t):
 
 def plan_app(t, args):
     """`flow plan --turn` (one turn of the planning conversation) and `flow plan --done` (what ending the terminal
-    session does: check plan.md, then Fable's review, reopening the conversation with its findings on revise)."""
+    session does: check plan.md, then the plan review, reopening the conversation with its findings on revise)."""
     global HEADLESS_SESSIONS
     HEADLESS_SESSIONS = True
     real = sys.stdout
@@ -6260,17 +6348,17 @@ def plan_app(t, args):
         stream.flow("review_done", verdict=verdict, round=t.stage("plan-review").get("round"))
         if verdict == "approve":
             emit(t, "ready", code="plan_ready", message="the plan is ready to approve")
-            return finish("ready", message="Fable approved the plan. It is ready to approve.")
+            return finish("ready", message="The plan review found nothing left to change. It is ready to approve.")
         if plan_review_answered(t):
             emit(t, "ready", code="plan_ready", message="the plan is ready to approve")
             return finish("ready", message="The plan review stands only on findings you kept. It is ready to approve.")
-        emit(t, "needs_you", code="plan_revise", message="Fable asked for changes to the plan")
+        emit(t, "needs_you", code="plan_revise", message="The plan review asked for changes")
         # The person answers each finding on its own row (Decisions' Plan review): the conversation is not walked
         # through them; it answers questions about them (plan_review_told).
         if reviewed_before == "revise":
-            return finish("revise_unchanged", message="plan.md did not change, so Fable's review stands. Answer each "
+            return finish("revise_unchanged", message="plan.md did not change, so its review stands. Answer each "
                           "of its findings on the Decisions tab.")
-        return finish("revise", message="Fable asked for changes. Answer each of its findings on the Decisions tab.")
+        return finish("revise", message="The plan review asked for changes. Answer each of its findings on the Decisions tab.")
 
 
 def plan_review_prompt(t):
@@ -6279,7 +6367,7 @@ def plan_review_prompt(t):
     rnd = (t.state["stages"].get("plan-review") or {}).get("round") or 1
     t.stage("plan")["review_told"] = rnd
     t.save()
-    return ("Fable reviewed plan.md and asked for changes: %s (round %d). Follow the plan-task skill's \"Plan review\" "
+    return ("The plan review read plan.md and asked for changes: %s (round %d). Follow the plan-task skill's \"Plan review\" "
             "section: check each open finding against the code, then go through them with me one at a time. For each, "
             "say the finding in a sentence or two, what you found, and what you propose, then stop and wait for my "
             "answer before the next one. Name each finding, and the parts of the plan it touches, in words, never by "
@@ -6369,7 +6457,7 @@ def plan_review_told(t, told):
     st["review_told"] = rnd
     t.save()
     return "%s\n\n%s" % (told, (
-        "Fable reviewed plan.md and asked for changes: %s (round %s). The user answers each of its findings with the "
+        "The plan review read plan.md and asked for changes: %s (round %s). The user answers each of its findings with the "
         "finding's own buttons on the app's Decisions tab: Change the plan (with a line on how, when they want), Keep "
         "the plan (with a short reason, which the next round reads; a finding kept with a reason counts as answered "
         "when they approve), or Ask (a thread about that one finding). Once every serious finding has an answer, Flow "
@@ -6399,7 +6487,7 @@ def validate_plan_review(path):
 
 
 def plan_review_verdict(t):
-    """Fable's verdict on the current plan.md (approve or revise), or None when it has not reviewed this version."""
+    """The plan review's verdict on the current plan.md (approve or revise), or None when it has not reviewed this version."""
     st = t.state["stages"].get("plan-review", {})
     return st.get("verdict") if st.get("status") == "done" and st.get("plan") == t.plan_hash() else None
 
@@ -7283,7 +7371,7 @@ def cmd_revise_plan(t, args):
     elif plan_review_answered(t):
         emit(t, "ready", code="plan_ready", message="the plan is ready to approve: you kept it on the review's findings")
     else:
-        emit(t, "needs_you", code="plan_revise", message="Fable asked for changes to the plan")
+        emit(t, "needs_you", code="plan_revise", message="The plan review asked for changes")
     return 0
 
 
@@ -7316,8 +7404,8 @@ def plan_review_thread_prompt(t, f):
     keep = {k: f.get(k) for k in ("id", "severity", "status", "title", "problem", "consequence", "suggestion")
             if f.get(k)}
     return "\n\n".join([
-        "Plan review thread: the user wants to talk through one finding of the plan review (Fable's review of the plan "
-        "before anything is built), in the Flow desktop app. Each of your replies ends the turn; they answer in the "
+        "Plan review thread: the user wants to talk through one finding of the plan review (another model's review of the "
+        "plan before anything is built), in the Flow desktop app. Each of your replies ends the turn; they answer in the "
         "app.",
         "The finding:\n```json\n%s\n```" % json.dumps(keep, indent=1),
         "Context:\n" + context_lines(t, ["- The plan: %s" % t.p("plan.md"),
@@ -7394,7 +7482,7 @@ def reworded_plan(markdown, data, answer):
 
 
 def plan_writing_pass(t):
-    """Before Fable reviews a plan, once per version of it: the criteria the writing check flags as not a behaviour (a
+    """Before the plan review, once per version of it: the criteria the writing check flags as not a behaviour (a
     label, a quoted message) are reworded, in the Markdown and the JSON block alike, since the app shows them as the
     change's behaviours. The rest of plan.md is the agents' working document (the plan review and the build read it;
     the person opens it at most through Read the plan): what the check flags there is kept as a note (writing.json),
@@ -7440,7 +7528,7 @@ def plan_writing_pass(t):
 
 
 def run_plan_review(t):
-    """Has Fable review plan.md unless it already reviewed this version, and returns its verdict. Each round is a fresh
+    """Has plan.md reviewed unless the plan review already read this version, and returns its verdict. Each round is a fresh
     session given the earlier review, so a revision is judged on the code rather than on the last round's reasoning."""
     if plan_review_verdict(t):
         return plan_review_verdict(t)
@@ -7466,7 +7554,7 @@ def run_plan_review(t):
     plan = t.plan_hash()
     t.pending.mkdir(parents=True, exist_ok=True)
     out = t.pending / ("plan-review-%s.md" % uuid.uuid4().hex)
-    print("\nFable is reviewing plan.md (round %d)..." % rnd)
+    print("\nReviewing plan.md (round %d)..." % rnd)
     proc, log = claude_exec(t, "plan-review", prompt, out, extra=["--disallowedTools", "Edit,Write,NotebookEdit"])
     if PROGRESS is not None:
         PROGRESS.poke()  # the review's step shows as it starts, not at the next tick
@@ -7509,7 +7597,7 @@ def run_plan_review(t):
     t.save()
     still_open = [f for f in data["findings"] if f["status"] == "open" and f["id"] not in syncs
                   and plan_finding_checked(f, checks) is not None]
-    print("\nFable's verdict: %s%s" % ("approved" if verdict == "approve" else "changes needed",
+    print("\nThe plan review's verdict: %s%s" % ("approved" if verdict == "approve" else "changes needed",
                                        ", %d open finding%s" % (len(still_open), "" if len(still_open) == 1 else "s")
                                        if still_open else ""))
     for f in still_open:
@@ -7551,7 +7639,7 @@ def plan_review_refusal(t):
         "review checks it again" % revise["title"] if revise else \
         "Answer its findings (`flow plan-answer`, or the Plan review rows in the app), and Flow revises the plan with " \
         "your answers (`flow revise-plan`)"
-    return "Fable has not approved this plan.md: see %s. %s, or approve anyway with `flow approve " \
+    return "The plan review has not approved this plan.md: see %s. %s, or approve anyway with `flow approve " \
            "--skip-plan-review`." % (t.p("plan-review.md"), said)
 
 
@@ -9884,8 +9972,9 @@ DOC_SKILL_SIGS = "skill.json"
 # Changes to the walkthrough-doc skill after which a part written before still holds everything Flow reads from it,
 # oldest first: per part, (the hashes a part had before the change, the hash it has as the change left it), by
 # doc_skill_sig. While the skill reads as a change left it, a part written under a hash from before it is current (and
-# so on back through the earlier changes), so an older card writes again only what is missing. A later change to the
-# skill rewrites it as usual.
+# so on back through the earlier changes), so an older card writes again only what is missing. Every change to the skill
+# gets an entry here (tests/unit_test.py fails until it has one): one after which the parts written before it are to be
+# written again names no hash from before, `()`.
 DOC_SIG_CARRIES = (
     # The 0.5.3 cut of the walkthrough to what Flow shows: the hashes as 0.5.2 released it and as the 0.5.3 work
     # stood. The cut only took instructions away, for prose and keys nothing reads, so a part did not get worse because
@@ -9909,6 +9998,15 @@ DOC_SIG_CARRIES = (
      "risk": (("dfe6cc02799df921",), "7a7e36b46313dae6"),
      "raise": (("76ff568b3e9fc6a9",), "27dc47dd1183a094"),
      "Chapter": (("01fecbe6ca71e2ab",), "f9605e5fd3d0ffff")},
+    # 0.6.0 spelled "Behavior page" as the app does; nothing else changed.
+    {"surface": (("ba2ae85533ecd929",), "39b4e5896b249573"),
+     "flows": (("03f9542f1ffc666e",), "184e6ed4a92e5fc9"),
+     "rules": (("fd19ee9e59977bd8",), "35a430144af4dcb3"),
+     "underneath": (("ec20d4cecc7e9ee1",), "16bc64b7849ad204"),
+     "feel": (("259359a296f7a6bf",), "9e878a42f59f2b8b"),
+     "risk": (("7a7e36b46313dae6",), "4495853c197db17c"),
+     "raise": (("27dc47dd1183a094",), "addaf95b99f39c2f"),
+     "Chapter": (("f9605e5fd3d0ffff",), "f1da19677f34980c")},
 )
 
 
@@ -11842,6 +11940,7 @@ def cmd_discuss(t, args):
             if staged:
                 # Stopped or failed: what the turn wrote is kept all the same (merging twice does nothing).
                 merge_notes(t, staged)
+    terminal_tool()
     notes, staged = staged_notes(t)
     lines = opening()
     base = [CLAUDE, "--dangerously-skip-permissions", "--settings", guard_settings()]
@@ -11849,11 +11948,11 @@ def cmd_discuss(t, args):
         accept_wording_edit(t)
     plan_before, fixing = t.plan_hash(), (set() if review else fixes_to_make(t))
     if st.get("session_id") and not args.new:
-        interactive(t, base + terminal_session(t, st["session_id"], discuss_resume_message(t, left, fixes, words)))
+        interactive(t, base + terminal_session(t, st["session_id"], discuss_resume_message(t, left, fixes, words)), label="discuss")
     else:
         st["session_id"] = str(uuid.uuid4())
         t.save()
-        interactive(t, base + ["--session-id", st["session_id"], "\n\n".join(lines)])
+        interactive(t, base + ["--session-id", st["session_id"], "\n\n".join(lines)], label="discuss")
     notes = merge_notes(t, staged)
     # The session's own hold on the code ends with it: the check of its edits takes the code in its own steps.
     entry.set_holds({}, "running.fixes.check")
@@ -27306,7 +27405,7 @@ def fill_answered_questions(t):
 
 
 def plan_view(t):
-    """The plan as data: title, open decisions with the recommended answer, scenarios, Fable's review, and the
+    """The plan as data: title, open decisions with the recommended answer, scenarios, the plan review, and the
     responses to it. The JSON block is the source; plans written before it carried `recommended` and
     `plan_review_responses` fall back to their Markdown lines."""
     path = t.p("plan.md")
@@ -27935,7 +28034,7 @@ def needs_you_view(t, plan, run, findings, blocking, opened=None):
         rev = review.get("revise") or {}
         failed = bool(review.get("due")) and rev.get("status") in ("failed", "stopped")
         stops.append(dict({"code": "plan_revise", "title": "Flow couldn't revise the plan with your answers" if failed
-                           else "Fable asked for changes to the plan",
+                           else "The plan review asked for changes",
                            "detail": ", ".join(f.get("id") for f in still), "findings": [f.get("id") for f in still],
                            "action": "plan", "items": [stop_item(i["id"], i["title"], "A point on the plan") for i in asked],
                            "needed": [i["id"] for i in asked], "due": bool(review.get("due"))},
@@ -28558,7 +28657,7 @@ def status_snapshot(t):
             item["status"] = {"approve": "done", "revise": "revise"}.get(verdict) or ("stale" if st else "pending")
         if name == "approve":
             item["status"] = "done" if approved(t) else ("stale" if st else "pending")
-        # `ran_on`: the tool a review lane ran on (Code review's, or the Second look's), as its stage recorded it.
+        # `ran_on`: the tool a review lane ran on (the main reviewer's, or the second look's), as its stage recorded it.
         for key in ("error", "skipped", "skipped_code", "findings", "verdict", "url", "started", "finished", "ran_on"):
             if st.get(key) not in (None, ""):
                 item[key] = str(st[key]).splitlines()[0][:300] if key == "error" else st[key]
@@ -30866,7 +30965,7 @@ def cmd_next(t, args):
 
 GUIDE = [
     ("flow plan [TICKET|\"what to build\"]", "you + Claude", "plan.md: problem, approaches, reuse list, test scenarios"),
-    ("flow approve", "you", "lock in the plan once every open decision is answered and Fable approves it"),
+    ("flow approve", "you", "lock in the plan once every open decision is answered and the plan review approves it"),
     ("flow run", "unattended", "implement + test, gate, %d reviews, fix what they confirm, review again, "
                                "write the walkthrough" % len(REVIEWS)),
     ("read it, flow discuss", "you + Claude", "read the card in the Flow app; talk through what you'd change and Claude "
@@ -32421,7 +32520,7 @@ def note_models(t, command, failed):
                 rejected = failure_lib().cause(signin_lib().tail_text(info["log"]), info["runner"])[0] == "model"
             run = {"role": info.get("role") or fr.role_of(info["label"]), "runner": info["runner"], "asked": info.get("asked"),
                    "model": said.model, "ok": code == 0 and not rejected, "label": info["label"],
-                   "effort": info.get("effort")}
+                   "at": info.get("at") or fr.role_of(info["label"])}
             runs.append(run)
             if rejected and run["asked"] and refused is None:
                 refused = run
@@ -32431,8 +32530,7 @@ def note_models(t, command, failed):
     if not (failed and refused and t is not None and t.state):
         return None
     t.state["model_stop"] = {"command": command, "role": refused["role"], "label": refused["label"],
-                             "tool": refused["runner"], "model": refused["asked"], "effort": refused["effort"],
-                             "at": now()}
+                             "tool": refused["runner"], "model": refused["asked"], "at": now()}
     t.save()
     return refused
 
@@ -33533,9 +33631,12 @@ def agent_session(skill, prompt, workdir, label):
     the folder is backed up first so `flow fix --undo` can put it back."""
     backup = ops().backup_private_folder(CONFIG_DIR, label)
     env = dict(os.environ, FLOW_WORKTREE=str(CONFIG_DIR), FLOW_TASK_DIR=str(workdir))
+    terminal_tool()
     body = agent_body(skill, prompt, backup)
-    cmd = [CLAUDE, "--dangerously-skip-permissions", "--settings", guard_settings(), "--session-id",
-           str(uuid.uuid4()), body]
+    fr = runners_lib()
+    choice = fr.resolve(CONFIG, "repair")
+    cmd = on_model([CLAUDE, "--dangerously-skip-permissions", "--settings", guard_settings(), "--session-id",
+                    str(uuid.uuid4()), body], choice if choice.runner == "claude" else fr.fallback(CONFIG, "repair", ("terminal",)))
     print("$ claude ... (%s)" % skill)
     return subprocess.call(cmd, cwd=str(workdir), env=env)
 
@@ -35301,20 +35402,19 @@ MODELS_USAGE = """Usage: flow models [--json]
        flow models check '{"runner": "...", "model": "..."}' [--json]
        flow models refresh [<tool>...] [--json]
 
-Which AI tool runs each part of Flow's work on this machine (design.md section 33). Seven roles: default (chat and
-anything not listed), build (planning, building, review fixes, the final check), testing (the test pass, the Before
-pass on the old app, setting up replays), plan_review, code_review (the main reviewer: every review lane and the
-check of what they find), second_look (the bug review's second look, and lanes of your own set to run there: another
-tool than code_review's) and writeups (the walkthrough, drafted comments and records, wording passes). Each is
-{"runner": "claude"|"codex"|"gemini", "model": ..., "effort": ...}; a role left unset is the same as default, testing
-left unset runs as build (and replay setup as writeups) did before it was split from them, code_review left unset
-runs on a tool set up here other than build's (else build's), and second_look left unset on the first tool set up
-here that isn't code_review's (none: those lanes are skipped, saying so).
+Which AI runs each part of Flow's work on this machine (design.md section 33). Three groups, each with its steps:
+default, which does the work (build: planning and building; testing; chat; setup: setup and repairs); code_review,
+which checks it (plan_review; review_lanes: every review lane and the check of what they find; walkthrough_check;
+second_look: one more look at bugs, by another model than the one that checks); and writeups, the small jobs
+(walkthrough; drafts; small_checks). Each is {"runner": "claude"|"codex"|"gemini", "model": ..., "effort": ...}, or only
+{"effort": ...}, which leaves the model as it is. A step left unset follows its group, and one with only a model takes
+its group's effort. A group left unset is Flow's pick: the work on your main tool, the checks on another tool than the
+one that builds where there is one, the small jobs on a light model. A choice reaches its own group only.
 
-`set` takes {"roles": {"<role>": {...} | null}, "tools": ["claude", "codex", ...]}: null puts a role back to its
-default, and "tools" says which AI tools you use (setup and doctor ask only for those; unset, the ones installed
-here). It writes machine.json's "agents" and "agent_tools"; nothing else changes. With --json, both print the Models
-page's view.
+`set` takes {"roles": {"<id>": {...} | null}, "tools": ["claude", "codex", ...]}: null puts a step back to its group,
+or a group back to Flow's pick; second_look also takes {"runner": "off"}. "tools" says which AI tools you use (setup and
+doctor ask only for those; unset, the ones installed here). It writes machine.json's "agents" and "agent_tools";
+nothing else changes. With --json, both print the Models section's view.
 
 Flow keeps no list of models: each tool is asked what it offers (`refresh`, also done behind the page when its answer
 is some hours old), and a model can be the tool's own moving name ("opus": the newest Opus the day the tool has it) or
@@ -35336,7 +35436,7 @@ def write_machine_settings(change):
 
 
 def models_view(settings):
-    """The Models page, from what is kept; a tool whose answer has grown old is asked again behind it."""
+    """The Models section, from what is kept; a tool whose answer has grown old is asked again behind it."""
     fm, state_dir = models_lib(), stack_dirs()[0].parent
     ask_models_behind(state_dir)
     return fm.view(settings, ops().agent_tool_status(settings), state_dir)
@@ -35360,7 +35460,7 @@ def ask_models_behind(state_dir):
 
 
 def cmd_models(argv):
-    """`flow models`: which tool runs each role here (lib/flowrunners.py); `flow models set`: change it."""
+    """`flow models`: which AI runs each group and step here (lib/flowrunners.py); `flow models set`: change it."""
     fr = runners_lib()
     if argv[:1] in (["help"], ["-h"], ["--help"]):
         print(MODELS_USAGE)
@@ -35421,8 +35521,8 @@ def cmd_models(argv):
     for row in view["roles"]:
         eff = row["effective"]
         what = " · ".join(x for x in (fr.runner(eff["runner"]).title, eff["model"], eff["effort"]) if x) if eff else \
-            "not run: %s" % NO_SECOND_TOOL
-        print("%-12s %s%s" % (row["label"], what, "  (set here)" if row["set"] else ""))
+            "off" if row.get("off") else "not run: %s" % NO_SECOND_TOOL
+        print("%-26s %s%s" % (("  " if row["group"] else "") + row["label"], what, "  (set here)" if row["set"] else ""))
     print("\nTools you use: %s" % ", ".join(fr.runner(x).title for x in view["used"]))
     return 0
 
@@ -35438,7 +35538,7 @@ for every repository and for one, and lanes of your own. Nothing set runs the St
   {"on": ["review-bugs", "gate", ...], "scope": ...}       the lanes that run there
   {"inherit": true, "scope": "owner/name"}                  that repository follows the default again
   {"add": {"name": "Rate limits", "look_for": "Every new endpoint ..."}, "scope": ...}
-      with "runs_on": "second" to run it on the second look (another tool than Code review's), else the main reviewer
+      with "runs_on": "second" to run it on the second look (another model than the main reviewer's), else the main reviewer
   {"edit": {"id": "review-lane-rate-limits", "look_for": "...", "runs_on": "main"}}
   {"remove": "review-lane-rate-limits"}
 It writes machine.json's "review_lanes"; a review keeps the lanes it started with, so a change applies from the next
@@ -35975,8 +36075,8 @@ def main():
                    help="open the approved plan to change it; the build waits until you approve the new plan")
     p.add_argument("--keep", action="store_true", help="keep the approved plan as it was, after --reopen")
     p.add_argument("--open-only", action="store_true", help=argparse.SUPPRESS)
-    p = sub.add_parser("approve", help="approve the current plan.md once Fable's plan review approves it")
-    p.add_argument("--skip-plan-review", action="store_true", help="approve without Fable's approval")
+    p = sub.add_parser("approve", help="approve the current plan.md once the plan review approves it")
+    p.add_argument("--skip-plan-review", action="store_true", help="approve without the plan review's approval")
     p.add_argument("--no-run", action="store_true", help="only approve; do not start `flow run`")
     p = sub.add_parser("change", help="after the change is built, say what should be different, in what it does or how "
                                       "it's built: recorded as a decision, which Flow makes the code follow as a fix, "
@@ -36409,9 +36509,9 @@ def main():
             # For the service: the reason as its code, which the app words (flowapi.flow_error reads it).
             print("flow-reason: %s" % json.dumps({"code": e.code, "fields": e.fields}), file=sys.stderr)
         if unaccepted:
-            print("flow: %s. Set it to another model (Settings, under Models, in the app; or `flow models set`), then "
+            print("flow: %s. Choose another there (Settings, under Models, in the app; or `flow models set`), then "
                   "run `flow %s` again." % (models_lib().refused_words(
-                      unaccepted["runner"], runners_lib().role(unaccepted["role"])["label"], unaccepted["asked"]),
+                      unaccepted["runner"], unaccepted["at"], unaccepted["asked"]),
                       args.command), file=sys.stderr)
         if refused:
             print("flow: %s's sign-in on this machine has ended. Sign in again (`%s`), then run `flow %s` again to carry "

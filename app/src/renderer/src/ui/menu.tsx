@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type 
 import { Button } from './button'
 import { cn } from './cn'
 import { useEscape } from './escape'
+import { useFloat, type FloatOptions } from './float'
 
 export interface MenuItem {
   label: string
@@ -20,10 +21,13 @@ export interface MenuItem {
  * A dropdown's open state, with the keys a menu has: Enter, Space or ↓ on its button opens it at the first item; ↓ ↑
  * Home End move between the items; Esc closes it and puts focus back on the button; a click outside, or Tab out of
  * it, closes it. Spread `menu` on the element holding the button and the menu; the button carries `aria-expanded`.
+ * Spread `list` on the menu itself, and it opens at the button over everything around it (ui/float.ts, `at` says how);
+ * a menu that opens in the page's own flow (RunsOn) leaves it out.
  */
-export function useMenu() {
+export function useMenu(at?: FloatOptions) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
+  const { field, list } = useFloat(open, at, root)
   const atFirst = useRef(false)
   const items = () => [...(root.current?.querySelectorAll<HTMLElement>('[role^=menuitem]:not(:disabled)') ?? [])]
   useEffect(() => {
@@ -50,31 +54,31 @@ export function useMenu() {
       if (e.key === 'ArrowDown' && (e.target as HTMLElement).hasAttribute('aria-expanded')) (e.preventDefault(), (atFirst.current = true), setOpen(true))
       return
     }
-    const list = items()
-    const i = list.indexOf(document.activeElement as HTMLElement)
-    const n = list.length
+    const all = items()
+    const i = all.indexOf(document.activeElement as HTMLElement)
+    const n = all.length
     const to = e.key === 'ArrowDown' ? (i < 0 ? 0 : (i + 1) % n) : e.key === 'ArrowUp' ? (i <= 0 ? n - 1 : i - 1)
       : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : -1
     if (to < 0 || !n) return
     e.preventDefault()
-    list[to].focus()
+    all[to].focus()
   }
   const onBlur = (e: FocusEvent<HTMLElement>) => {
     if (open && e.relatedTarget && !root.current?.contains(e.relatedTarget as Node)) setOpen(false)
   }
-  return { open, setOpen, toggle, closeToButton, menu: { ref: root, onKeyDown, onBlur } }
+  return { open, setOpen, toggle, closeToButton, menu: { ref: root, onKeyDown, onBlur, style: field.style }, list }
 }
 
 export function MoreMenu({ items, label = 'More', testid = 'more' }: { items: MenuItem[]; label?: string; testid?: string }) {
-  const { open, setOpen, toggle, menu } = useMenu()
+  const { open, setOpen, toggle, menu, list } = useMenu({ width: 'content', least: 176, from: 'end' })
   if (!items.length) return null
   return (
-    <div {...menu} className="relative">
+    <div {...menu}>
       <Button variant="ghost" size="icon" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={toggle} data-testid={testid}>
         <Ellipsis />
       </Button>
       {open && (
-        <div role="menu" className="absolute top-[calc(100%+4px)] right-0 z-30 min-w-44 rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
+        <div {...list} role="menu" className="rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
           {items.map((it) => (
             <button key={it.label} role="menuitem" type="button" data-testid={it.testid}
               onClick={() => (setOpen(false), it.onSelect())}

@@ -88,7 +88,7 @@ export interface DataSource {
   /** The person is about to write in a conversation (its box took focus): Flow gets its next turn and its agent ready,
    * with no message and so no tokens (POST .../warm, design.md section 45). Nothing from an engine without it. */
   warmTurn?(name: string, session: SessionKind | `thread:${string}`): Promise<void>
-  /** What leaving a session does in the terminal: validate the plan and run Fable's review, or the fixes check. */
+  /** What leaving a session does in the terminal: validate the plan and run the plan review, or the fixes check. */
   done(name: string, session: SessionKind, onLine: (l: StreamLine) => void): Promise<void>
   action(name: string, action: ActionName, opts?: ActionOptions): Promise<void>
   /**

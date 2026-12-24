@@ -208,24 +208,26 @@ describe('which AI tools a person uses (design.md section 33)', () => {
       const s = setupState(probe({ doctor: [{ ...chosen('ok', used), roles }, ...ready] }))
       return Object.fromEntries(s.steps.filter((x) => ['claude', 'codex', 'gemini'].includes(x.id)).map((x) => [x.id, x.why]))
     }
-    const all = ['default', 'build', 'testing', 'plan_review', 'writeups']
-    expect(why({ claude: [...all, 'second_look'], codex: ['code_review'] })).toEqual({
+    const all = ['default', 'build', 'testing', 'chat', 'setup', 'writeups']
+    const checks = ['code_review', 'plan_review', 'review_lanes', 'walkthrough_check']
+    expect(why({ claude: [...all, 'second_look'], codex: checks })).toEqual({
       claude: 'Claude Code plans, builds and gives every change a second look at bugs, with your Anthropic account.',
-      codex: 'Codex reviews every change, as the main reviewer, with your OpenAI account.'
+      codex: 'Codex checks every plan and change, with your OpenAI account.'
     })
-    // Code review set to Claude Code: Codex is the second look.
-    expect(why({ claude: [...all, 'code_review'], codex: ['second_look'] })).toEqual({
-      claude: 'Claude Code plans, builds and reviews every change, as the main reviewer, with your Anthropic account.',
+    // The checks set to Claude Code: Codex is the second look.
+    expect(why({ claude: [...all, ...checks], codex: ['second_look'] })).toEqual({
+      claude: 'Claude Code plans, builds and checks every plan and change, with your Anthropic account.',
       codex: 'Codex gives every change a second look at bugs, with your OpenAI account.'
     })
-    // One tool: it reviews, with no "main" and no second look claimed.
-    expect(why({ codex: [...all, 'code_review'] }).codex).toBe('Codex plans, builds and reviews every change, with your OpenAI account.')
-    expect(why({ claude: [...all, 'second_look'], codex: ['code_review'], gemini: [] }).gemini)
-      .toBe('Nothing runs on Gemini CLI until you pick it for a role in Settings. It signs in with your Google account.')
+    // One tool, with no second look claimed; and one from before the groups, where the plan review was the builder's.
+    expect(why({ codex: [...all, ...checks] }).codex).toBe('Codex plans, builds and checks every plan and change, with your OpenAI account.')
+    expect(why({ claude: ['default', 'build', 'plan_review'], codex: ['code_review'] }).codex).toBe('Codex reviews every change, with your OpenAI account.')
+    expect(why({ claude: [...all, 'second_look'], codex: checks, gemini: [] }).gemini)
+      .toBe('Nothing runs on Gemini CLI until you pick it in Settings, under Models. It signs in with your Gemini API key.')
   })
   it('the question itself says what a second tool adds, true whichever are chosen', () => {
     const s = setupState(probe({ doctor: [chosen('fail', ['claude']), ...bare] }))
-    expect(s.steps.find((x) => x.id === 'agents')!.why).toMatch(/With two or more, every change also gets a second look at its bugs/)
+    expect(s.steps.find((x) => x.id === 'agents')!.why).toMatch(/With two or more, one checks what another built/)
   })
 })
 
@@ -274,6 +276,16 @@ describe('whether a sign-in holds', () => {
     const out = `Opening browser to sign in…\r\nIf the browser didn't open, visit:\r\n\x1b]8;;${u}\x07${u}\x1b]8;;\x07\r\nPaste code here if prompted > `
     expect(parseLogin(out, 'claude')).toEqual({ url: u, code: undefined, asksCode: true })
   })
+  it("reads Gemini's company sign-in: Google's page, then the code asked for; no other page counts", () => {
+    const u = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&state=x'
+    expect(parseLogin(`Please visit the following URL to authorize the application:\n\n${u}\n\nEnter the authorization code: `, 'gemini'))
+      .toEqual({ url: u, code: undefined, asksCode: true })
+    // Nothing until it asks, so half a page's address is never opened; a wrong code gets a new page.
+    expect(parseLogin(`Please visit the following URL to authorize the application:\n\n${u.slice(0, 60)}`, 'gemini')).toEqual({ url: undefined, code: undefined, asksCode: false })
+    expect(parseLogin(`${u}\nEnter the authorization code: 4/x\nFailed to authenticate\n${u}2\nEnter the authorization code: `, 'gemini'))
+      .toEqual({ url: `${u}2`, code: undefined, asksCode: true, again: true })
+    expect(parseLogin('Read https://geminicli.com/docs/get-started/authentication/', 'gemini')).toEqual({ url: undefined, code: undefined, asksCode: false })
+  })
   it('reads each status command as flow doctor does', () => {
     expect(signedIn('github', 0, 'github.com\n  ✓ Logged in to github.com account tess (keyring)')).toBe(true)
     expect(signedIn('github', 1, 'You are not logged into any GitHub hosts.')).toBe(false)
@@ -282,6 +294,8 @@ describe('whether a sign-in holds', () => {
     expect(signedIn('codex', 0, 'Not logged in')).toBe(false)
     expect(signedIn('claude', 0, '{"loggedIn": true, "authMethod": "claude.ai"}')).toBe(true)
     expect(signedIn('claude', 0, '{"loggedIn": false}')).toBe(false)
+    expect(signedIn('gemini', 0, '{"signed_in": true, "method": "api-key"}')).toBe(true)
+    expect(signedIn('gemini', 0, '{"signed_in": false, "method": null}')).toBe(false)
   })
 })
 

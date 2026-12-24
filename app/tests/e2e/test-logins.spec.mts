@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -81,6 +82,7 @@ test('a build card: the accounts and values its tests used, the password masked 
   await button.click()
   await expect(panel()).toBeVisible()
   await expect(button).toHaveAttribute('aria-expanded', 'true')
+  await expectWhole(panel())
   await expect(panel()).toContainText('What Flow’s tests signed in with')
   // Nothing saved for the repository yet: it says what saving one does.
   await expect(panel().getByTestId('saved-login')).toHaveCount(0)

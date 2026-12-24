@@ -15,6 +15,7 @@ import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
 import type { Toast } from '../intent'
 import type { MenuItem } from '../ui/menu'
+import { Select } from '../ui/select'
 import type { RecordSummary } from '../../../shared/record'
 import { MERGE_WAIT, mergeAfterCheck } from '../../../shared/waiting'
 import { useCardEngine } from './Machines'
@@ -263,10 +264,10 @@ export function FinishDialog({ t, mode, onClose, onFinished, onMerged, toast }: 
               {(ready?.methods.length ?? 0) > 1 && (
                 <label className="flex items-center gap-2 text-[12px]">
                   <span>Method</span>
-                  <select className="h-7 rounded-md border border-border bg-surface px-2 text-[12px] text-text" value={method ?? ready?.method ?? ''}
+                  <Select value={method ?? ready?.method ?? ''}
                     onChange={(e) => setMethod(e.target.value as MergeMethod)} disabled={Boolean(run)} data-testid="merge-method">
                     {ready!.methods.map((m) => <option key={m} value={m}>{METHOD_LABEL[m]}</option>)}
-                  </select>
+                  </Select>
                 </label>
               )}
               <p className="m-0">{what}</p>

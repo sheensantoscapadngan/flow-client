@@ -1,5 +1,6 @@
-// Settings (design.md section 34): one setup for every machine. Models (which AI runs each step) and Review lanes
-// (which reviews run on a change, for every repository or one, and lanes of one's own); Testing (whether Flow sets up a
+// Settings (design.md section 34): one setup for every machine. AI tools (what Flow works with here, set up in place),
+// Models (which of them does what) and Review lanes (which reviews run on a change, for every repository or one, and
+// lanes of one's own); Testing (whether Flow sets up a
 // blocked test by itself, design.md section 19); then Notifications (this computer's own,
 // components/Notifications.tsx); then Troubleshooting (Flow's own
 // logs for its developer, components/Troubleshooting.tsx); last, About Flow (this app's version and its update, section 35). Each change saves on This Mac
@@ -16,7 +17,9 @@ import type { TaskSummary } from '../../../shared/types'
 import { flow } from '../api'
 import { useResource } from '../resource'
 import { lanes as lanesRead, models, reposKey, testing as testingRead, THIS_MAC } from '../settings-data'
-import { useMachines, useOpenMachine } from '../components/Machines'
+import { onAiToolAdded, setUpTool } from '../ai-setup'
+import { useSetsUpTools } from '../components/AiTools'
+import { reloadMachines, useMachines } from '../components/Machines'
 import { DisclosureRow, PANEL, Section } from '../components/MachinePage'
 import { ModelsSection } from '../components/Models'
 import { Notifications } from '../components/Notifications'
@@ -26,6 +29,7 @@ import { Button } from '../ui/button'
 import { Checkbox } from '../ui/checkbox'
 import { cn } from '../ui/cn'
 import { Page, PageHeader } from '../ui/page'
+import { Select } from '../ui/select'
 import { THIS_MACHINE } from '../os'
 
 const FIELD = 'rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60'
@@ -90,10 +94,18 @@ export function useSettingsEverywhere(enabled: boolean) {
     // `due` is read through `key`: it changes exactly when a machine is new to this session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, key])
+  // A tool set up here joins the choice whatever page shows by then (ai-setup.ts), so it goes to every machine from here.
+  const now = useRef(others)
+  now.current = others
+  useEffect(() => onAiToolAdded((view) => {
+    void reloadMachines(true)
+    if (enabled) void giveEveryMachine(now.current, { models: view }).then((failed) => {
+      now.current.filter((m) => failed.some((f) => f.name === m.name)).forEach((m) => given.current.delete(m.id))
+    })
+  }), [enabled])
 }
 
 export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
-  const setUpHere = useSetUpHere()
   const [machines] = useMachines()
   const others = useMemo(() => otherMachines(machines), [machines])
   const [failed, setFailed] = useState<{ name: string; error: string }[]>([])
@@ -129,7 +141,7 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
           <Button size="sm" loading={retrying} onClick={() => void retry()} data-testid="settings-retry">Try again</Button>
         </div>
       )}
-      <ModelsSection machine={null} where={THIS_MACHINE} onSaved={(models) => void give({ models })} onSetUp={setUpHere} />
+      <ModelsSection machine={null} where={THIS_MACHINE} onSaved={(models) => void give({ models })} />
       <LanesSection tasks={tasks} onSaved={(lanes) => void give({ lanes })} />
       <TestingSection onSaved={(testing) => void give({ testing })} />
       <Notifications />
@@ -231,11 +243,10 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
       <ul className={PANEL}>
         <li className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 text-[13px]" data-testid="lanes-scope-row">
           <span className="flex-none text-muted">For</span>
-          <select className="h-7 max-w-[260px] min-w-0 rounded-md border border-border bg-surface px-2 text-[12px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            value={scope} onChange={(e) => (setScope(e.target.value), setRowError(null))} aria-label="Which repositories" data-testid="lanes-scope">
+          <Select className="max-w-[260px]" value={scope} onChange={(e) => (setScope(e.target.value), setRowError(null))} aria-label="Which repositories" data-testid="lanes-scope">
             <option value="default">Every repository</option>
             {repoChoices.map((r) => <option key={r.repo} value={r.repo}>{r.repo}{r.own ? ' · its own' : ''}</option>)}
-          </select>
+          </Select>
           <span className="min-w-0 flex-1 truncate text-[12px] text-muted" data-testid="lanes-choice">
             {scope === 'default'
               ? `${choiceLine(view, choice)}, unless a repository has its own`
@@ -295,48 +306,26 @@ function LanesSection({ tasks, onSaved }: { tasks: TaskSummary[] | undefined; on
   )
 }
 
-// Set up from Settings (design.md section 33): This Mac's own setup, as Set up on its page. Whether the app sets
-// This Mac up at all (not demo data) is asked once.
-let appSetsUp: Promise<boolean> | null = null
-
-/** Opens This Mac's page on its setup, its state asked fresh so the checklist asks for a tool now used here that isn't
- * there yet; undefined where the app can't set This Mac up (demo data). */
-function useSetUpHere(): (() => void) | undefined {
-  const open = useOpenMachine()
-  const [can, setCan] = useState(false)
-  useEffect(() => {
-    let live = true
-    void (appSetsUp ??= flow().setup.auto().catch(() => false)).then((v) => live && setCan(v))
-    return () => void (live = false)
-  }, [])
-  return can && open ? () => void flow().setup.state(true).catch(() => null).then(() => open(THIS_MAC)) : undefined
-}
-
-/** The Second look on This Mac (shared/models.ts secondLook), for the lanes that run on it, and its Set up: the tool
- * it needs joins the ones used here, then This Mac's setup opens. Said at once; what failed says why. */
+/** The second look on This Mac (shared/models.ts secondLook), for the lanes that run on it, and its Set up: the tool it
+ * needs, set up in its row under AI tools (ai-setup.ts). */
 function useSecondLook() {
   const view = useResource(models, THIS_MAC, { every: null, arg: undefined }).value
-  const setUpHere = useSetUpHere()
+  const can = useSetsUpTools()
   const look = secondLook(view)
-  const [state, setState] = useState<{ doing: boolean; error: string | null }>({ doing: false, error: null })
   const tool = look.setUp
-  const setUp = setUpHere && view && tool ? async () => {
-    setState({ doing: true, error: null })
-    if (!view.used.includes(tool)) {
-      const r = await flow().setModels(null, { tools: [...view.used, tool] })
-      if (!r.ok || !r.value) return setState({ doing: false, error: r.error ?? 'That was not saved.' })
-      models.seed(THIS_MAC, r.value, { own: true })
-    }
-    setState({ doing: false, error: null })
-    setUpHere()
-  } : undefined
-  return { ...look, title: AI_TOOLS.find((t) => t.id === tool)?.title ?? null, setUp, ...state }
+  return { ...look, title: AI_TOOLS.find((t) => t.id === tool)?.title ?? null, setUp: can && view && tool ? () => setUpTool(tool) : undefined }
 }
 
-/** Where a lane runs that runs on the Second look, in words: the tool, or that it needs a second one. Its Set up is the
- * one under the presets (SkippedHere), never one per lane. */
-function SecondLookLine({ says }: { says: string }) {
+/** Where a lane runs that runs on the second look, in words: the model, that it needs a second tool, or that it is
+ * turned off under Models (a lane of one's own then runs on the main reviewer). Its Set up is the one under the
+ * presets (SkippedHere), never one per lane. */
+function SecondLookLine({ says, own }: { says: string; own: boolean }) {
   const look = useSecondLook()
+  if (look.off) return (
+    <span className="text-[12px] text-muted" data-testid="lane-runs-on">
+      {own ? `The second look is off, under Models: runs on ${look.main ?? 'the main reviewer'}` : 'Turned off, under Models'}
+    </span>
+  )
   if (look.ready) return <span className="text-[12px] text-muted" data-testid="lane-runs-on">{says}{look.on ? `: ${look.on}` : ''}</span>
   return <span className="text-[12px] text-needs" data-testid="lane-needs-second">Needs a second AI tool: a review skips it until one is set up</span>
 }
@@ -352,12 +341,11 @@ function SkippedHere({ lanes }: { lanes: Lane[] }) {
       {look.setUp && (
         <>
           <span aria-hidden>·</span>
-          <Button variant="link" className="h-auto p-0 text-[12px]" loading={look.doing} onClick={() => void look.setUp!()} data-testid="lane-set-up">
+          <Button variant="link" className="h-auto p-0 text-[12px]" onClick={look.setUp} data-testid="lane-set-up">
             Set up {look.title}
           </Button>
         </>
       )}
-      {look.error && <span className="text-failed">{look.error}</span>}
     </span>
   )
 }
@@ -384,7 +372,7 @@ function LaneItem({ lane, on, last, busy, onToggle, onEdit, onRemove }: {
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className={cn('font-medium', !on && 'text-muted')}>{lane.name}{lane.custom && <span className="ml-1.5 text-[12px] font-normal text-muted">Yours</span>}</span>
           <span className="line-clamp-2 text-[12px] text-muted">{lane.says}</span>
-          {lane.runs_on === 'second' && <SecondLookLine says="Runs on the Second look" />}
+          {lane.runs_on === 'second' && <SecondLookLine says="Runs on the second look" own={Boolean(lane.custom)} />}
         </span>
       </label>
       {onEdit && onRemove && (removing ? (
@@ -424,7 +412,7 @@ function LaneForm({ action, name: name0 = '', lookFor: look0 = '', runsOn: on0 =
       <textarea className={cn(FIELD, 'resize-y')} rows={3} value={look} maxLength={1000} aria-label="What it looks for"
         placeholder="What it should look for, e.g. Every new public endpoint has a rate limit, and a test that hits it."
         onChange={(e) => setLook(e.target.value)} data-testid="lane-look-for" />
-      {/* Where it runs: the main reviewer, with Flow's own lanes, or the Second look's other model. */}
+      {/* Where it runs: the main reviewer, with Flow's own lanes, or the second look's other model. */}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px]">
         <span className="text-muted">Runs on</span>
         <div className="segmented" role="radiogroup" aria-label="Runs on">
@@ -435,7 +423,7 @@ function LaneForm({ action, name: name0 = '', lookFor: look0 = '', runsOn: on0 =
         </div>
         {runsOn === 'main'
           ? <span className="min-w-0 text-muted" data-testid="lane-runs-on">{main ? `On ${main}, with Flow's own lanes` : "With Flow's own lanes"}</span>
-          : <SecondLookLine says="Another model than the main reviewer's" />}
+          : <SecondLookLine says="Another model than the main reviewer's" own />}
       </div>
       <div className="flex items-center gap-2">
         <Button variant="default" size="sm" loading={busy} disabled={!ready} onClick={keep} kbd="⌘↵" data-testid="lane-keep">{action}</Button>

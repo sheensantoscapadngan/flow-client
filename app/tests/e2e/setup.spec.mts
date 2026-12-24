@@ -169,7 +169,7 @@ for (const theme of ['light', 'dark'] as const) {
       // Codex: a browser sign-in; the page can be opened again from here. Each sign-in says what that tool does, by
       // Flow's rule for the tools chosen (Code review on Codex, the second look on Claude Code), never a fixed mix.
       await expect(step('codex')).toHaveClass(/expanded/)
-      await expect(step('codex').locator('.setup-why')).toHaveText('Codex reviews every change, as the main reviewer, with your OpenAI account.')
+      await expect(step('codex').locator('.setup-why')).toHaveText('Codex checks every plan and change, with your OpenAI account.')
       await shot('06-codex')
       await go('codex').click()
       await done('codex')

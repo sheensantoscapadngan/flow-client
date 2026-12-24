@@ -895,17 +895,18 @@ require(process.argv[1])({ page }).then(() => page.ariaSnapshot({ mode: 'ai' }))
 def claude_models_test():
     print("== Claude model per stage")
     flow = load_flow()
-    flow.CONFIG["claude_models"] = {"doc-": {"model": "sonnet"}, "doc-revise-": {"model": "haiku"},
-                                    "confirm-findings": {"model": "opus", "effort": "high"}}
-    args = flow.claude_model_args
+    models = {"doc-": {"model": "sonnet"}, "doc-revise-": {"model": "haiku"}, "confirm-findings": {"model": "opus", "effort": "high"}}
+
+    def args(label, given=models):
+        c = flow.runners_lib().resolve({"agent_tools": ["claude"], "claude_models": given}, label, here=("claude",))
+        return flow.on_model([flow.CLAUDE], c)[1:]
     check(args("doc-chapter-2") == ["--model", "sonnet"], "a label takes the entry it starts with")
     check(args("doc-revise-G1") == ["--model", "haiku"], "the longest matching entry wins")
     check(args("confirm-findings-retry") == ["--model", "opus", "--effort", "high"], "effort is passed with the model")
     check(args("confirm-findings@sdk") == ["--model", "opus", "--effort", "high"],
           "a linked repo's @name does not change the entry")
     check(args("review-bugs") == [], "a stage with no entry keeps the default model")
-    flow.CONFIG.pop("claude_models")
-    check(args("doc-flows") == [], "no claude_models passes no flags")
+    check(args("doc-flows", {}) == [], "no claude_models passes no flags")
 
 
 def rework_test():
@@ -1500,6 +1501,13 @@ def skill_description_test():
               "a later change to a part's section rewrites the parts written before it, and leaves the others current")
     finally:
         flow.SKILLS, flow.DOC_SIG_CARRIES = real
+    # A word changed in the skill once made every older card write its whole walkthrough again, unnoticed.
+    last = flow.DOC_SIG_CARRIES[-1]
+    undecided = {k: flow.doc_skill_sig(k) for k in list(flow.DOC_PART_SKILL) + ["Chapter"]
+                 if k not in last or last[k][1] != flow.doc_skill_sig(k)}
+    check(not undecided, "every change to the walkthrough skill says whether the parts written before it are still good: "
+          "a new entry in DOC_SIG_CARRIES (bin/flow), with these hashes as it leaves them: %r" % undecided)
+
 
 def plan_behaviour_wording_test():
     print("== the plan's writing pass rewords a criterion that is a label, in the Markdown and the JSON alike")

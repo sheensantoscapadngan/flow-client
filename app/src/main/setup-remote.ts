@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { homedir, hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { ipcMain, type WebContents } from 'electron'
-import { packageWords, setupState, stripAnsi, type RemoteFacts, type SetupLine, type SetupProbe, type SetupState, type SetupStepId } from '../shared/setup'
+import { packageWords, setupState, stripAnsi, type RemoteFacts, type SetupLine, type SetupProbe, type SetupRunId, type SetupState, type SetupStepId, type SignInStep } from '../shared/setup'
 import type { DoctorItem, StreamLine } from '../shared/types'
 import { SetupRunner, toolsArgs, type ExecOpts, type SetupInput } from './setup'
 import { flowKeyPath, identityArgs, lastLine, shellQuote } from './ssh'
@@ -169,8 +169,13 @@ export class RemoteSetup extends SetupRunner {
   /** gh with its prompts on asks the terminal for its colours and cursor, then whether to set git up, before showing
    * its code; nothing answers over ssh, so on a Linux machine (no git credential helper) it waited there for good.
    * Without prompts it shows the code at once and waits for the browser; Enter, sent anyway, does nothing. */
-  protected override signInEnv(step: 'github' | 'codex' | 'claude'): Record<string, string> {
+  protected override signInEnv(step: SignInStep): Record<string, string> {
     return step === 'github' ? { GH_BROWSER: 'true', GH_PROMPT_DISABLED: '1' } : {}
+  }
+
+  /** The Flow there runs it, with the Python that runs that Flow. */
+  protected override async geminiArgv(what: 'status' | 'key' | 'google'): Promise<string[]> {
+    return ['/usr/bin/python3', '~/flow/lib/flowsignin.py', 'gemini', what]
   }
 
   private async ssh(command: string, onText?: (t: string) => void, o: { key?: string; tty?: boolean; input?: string } = {}) {
@@ -288,7 +293,7 @@ export class RemoteSetup extends SetupRunner {
     return null
   }
 
-  override async run(step: SetupStepId, input: SetupInput & { password?: string }, emit: (l: SetupLine) => void): Promise<{ ok: boolean; error?: string }> {
+  override async run(step: SetupRunId, input: SetupInput & { password?: string }, emit: (l: SetupLine) => void): Promise<{ ok: boolean; error?: string }> {
     const log = (t: string) => {
       const text = stripAnsi(t)
       if (text.trim()) emit({ type: 'log', text })
@@ -326,11 +331,8 @@ export class RemoteSetup extends SetupRunner {
         const res = await this.exec(['~/flow/bin/flow', ...args], log)
         return res.code === 0 ? { ok: true } : { ok: false, error: `Couldn't save your AI tools on ${this.host}; see Details.` }
       }
-      case 'gemini': {
-        // Gemini signs in inside its own session, in a terminal there; this only checks again.
-        const again = setupState(await this.probe(), false).steps.find((s) => s.id === 'gemini')
-        return again?.status === 'done' ? { ok: true } : { ok: false, error: `Gemini isn't signed in on ${this.host} yet. Run gemini there and choose Sign in with Google, then check again.` }
-      }
+      case 'gemini':
+        return this.signInGemini(input, emit, log)
       case 'tools':
         return this.installAll(todo, emit, log)
       case 'containers': {

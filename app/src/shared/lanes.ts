@@ -10,7 +10,7 @@ export interface Lane {
   says: string
   custom: boolean
   look_for?: string
-  /** Where it runs: on the main reviewer (Code review's tool), or on the Second look's other tool (Bugs, second look,
+  /** Where it runs: on the main reviewer (what checks the work), or on the second look's other model (Bugs, second look,
    * and a lane of one's own set there). Absent from an older engine: the main reviewer. */
   runs_on?: LaneRunsOn
 }
@@ -86,8 +86,8 @@ export function choiceSays(view: LanesView, c: LaneChoice): string {
   return view.presets.find((p) => p.id === c.preset)?.says ?? `${c.on.length} ${c.on.length === 1 ? 'lane' : 'lanes'}, picked one by one.`
 }
 
-/** The lanes a choice runs on the Second look (Bugs, second look, and one's own set there), which a review skips where
- * no second AI tool is set up (shared/models.ts secondLook). */
+/** The lanes a choice runs on the second look (Bugs, second look, and one's own set there), which a review skips where
+ * no other model is set up (shared/models.ts secondLook). */
 export function onSecondLook(view: LanesView, c: LaneChoice): Lane[] {
   return view.lanes.filter((l) => l.runs_on === 'second' && c.on.includes(l.id))
 }

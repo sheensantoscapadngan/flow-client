@@ -17,6 +17,7 @@ import { faviconUrl, fileUrl, flow, READ_EACH_TIME } from '../api'
 import { Dot, type Tone } from '../ui/badge'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
+import { useFloat } from '../ui/float'
 
 // ------------------------------------------------------------------------------------------------ tabs
 
@@ -480,7 +481,8 @@ function charWidth(el: HTMLElement): number {
 export function Overflow({ url, wc }: { url: string | null; wc: number | null }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const box = useRef<HTMLDivElement>(null)
+  const float = useFloat(open, { width: 192, from: 'end' })
+  const box = float.field.ref
   useEffect(() => {
     if (!open) return
     const close = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
@@ -491,10 +493,10 @@ export function Overflow({ url, wc }: { url: string | null; wc: number | null })
   const web = url != null && /^https?:\/\//.test(url)
   const item = 'flex h-8 w-full cursor-default items-center gap-2 rounded-md px-2 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover [&_svg]:size-3.5 [&_svg]:text-muted'
   return (
-    <div ref={box} className="relative flex-none">
+    <div {...float.field} className="flex-none">
       <IconButton label="More" onClick={() => setOpen(!open)}><MoreHorizontal /></IconButton>
       {open && (
-        <div role="menu" className="absolute top-8 right-0 z-30 w-48 rounded-xl border border-border-strong bg-surface p-1 shadow-lg" data-testid="browser-menu">
+        <div {...float.list} role="menu" className="rounded-xl border border-border-strong bg-surface p-1 shadow-lg" data-testid="browser-menu">
           {web && (
             <>
               <button role="menuitem" className={item} onClick={() => {

@@ -295,12 +295,13 @@ def check_tools(report, ctx):
                             "raise the memory in Docker Desktop's settings", id="docker.memory")
 
 def check_gemini_signin(report, ctx, used):
-    """Gemini has no sign-in status command: its credentials file or an API key (lib/flowsignin.py), and what its
-    runs said. Its sign-in happens in Gemini itself (`gemini`, then Sign in with Google), which the app explains."""
+    """Gemini has no sign-in status command: whether the way it would sign in has its credential here
+    (lib/flowsignin.py gemini_method), and what its runs said. The app signs it in, with an API key or a company
+    account (`flowsignin.py gemini key`, `google`)."""
     meta = {"id": "signin.gemini", "required": used,
             "action": {"kind": "signin", "step": "gemini", "argv": ["gemini"], "manual": True}}
     ends = flowsignin.view("gemini", None, ctx.get("state_dir") or STATE_DIR)
-    fix = "run `gemini` and sign in with Google, or set GEMINI_API_KEY"
+    fix = "it takes a Gemini API key, or a company Google account with Gemini Code Assist"
     if not flowsignin.gemini_signed_in():
         (report.fail if used else report.warn)("tools", "gemini is not signed in", fix, **meta)
     elif ends and ends["state"] == "expired":
@@ -366,16 +367,39 @@ def check_install(report, ctx):
     if own:
         link = dict(link, action={"kind": "command", "argv": [str(own / "install.sh")]})
     for dest in (Path.home() / ".claude" / "skills", Path.home() / ".codex" / "skills"):
-        missing = [s.name for s in (source / "skills").iterdir() if s.is_dir()
-                   and not ((dest / s.name).is_symlink() and (dest / s.name).resolve() == s.resolve())]
+        linked, elsewhere, absent = skill_links(source, dest)
+        missing = sorted(elsewhere + absent)
         meta = dict(link, id="install.skills.%s" % dest.parent.name.lstrip("."))
-        if missing:
-            report.warn("install", "%d skills not linked into %s (%s)" % (len(missing), dest, ", ".join(missing[:4])),
-                        "run %s/install.sh" % source, **meta)
+        # Connected is whether Flow is linked there, not whether every skill of today's version is: ones it gained
+        # since are Flow's to link (app/src/main/engine.ts linkNewSkills, `flow update`), never the person's to-do,
+        # and hold no work back. More links into another copy than into this one is that copy connected, not this one.
+        if missing and len(linked) <= len(elsewhere):
+            report.warn("install", "%d skill%s not linked into %s (%s)" % (
+                len(missing), "" if len(missing) == 1 else "s", dest, ", ".join(missing[:4])),
+                "run %s/install.sh" % source, **meta)
             # How many of them are links into another copy of Flow, rather than not there at all.
-            report.items[-1]["elsewhere"] = sum(1 for n in missing if (dest / n).is_symlink())
+            report.items[-1]["elsewhere"] = len(elsewhere)
         else:
-            report.ok("install", "skills linked into %s" % dest, **meta)
+            report.ok("install", "skills linked into %s%s" % (dest, "; not linked yet: %s (%s/install.sh links them)" % (
+                ", ".join(missing), source) if missing else ""), **meta)
+
+
+def skill_links(source, dest):
+    """The skills of the copy of Flow at `source`, by where a tool's skills folder `dest` has them: (linked to this
+    copy, a link that leads elsewhere, not there). A folder of the person's own by a skill's name is in none:
+    install.sh leaves it alone, so there is nothing to link. engine.ts skillLinks reads them the same way."""
+    linked, elsewhere, absent = [], [], []
+    for skill in (source / "skills").iterdir():
+        at = dest / skill.name
+        if not skill.is_dir():
+            continue
+        if at.resolve() == skill.resolve():
+            linked.append(skill.name)
+        elif at.is_symlink():
+            elsewhere.append(skill.name)
+        elif not at.exists():
+            absent.append(skill.name)
+    return linked, elsewhere, absent
 
 
 def app_copy(root):
@@ -391,7 +415,7 @@ def app_copy(root):
 def own_copy(root, found):
     """The person's own git checkout of Flow that the terminal's `flow` (`found`, resolved) comes from, when `root` is
     the app's copy and not that checkout: a developer Mac, or Flow installed from git before the app. The app leaves
-    it alone (app/src/main/engine.ts terminalCheckout), so its links are as intended. None otherwise."""
+    `flow` on it (app/src/main/engine.ts terminalCheckout), so its links are as intended. None otherwise."""
     if not found or not app_copy(root):
         return None
     checkout = found.parent.parent
@@ -844,7 +868,11 @@ def bundled(root):
 # before it cleans up, and says nothing meanwhile, so there the app says that it waits.
 # 32: a change worked out in a conversation about anything a card shows (POST /api/decisions {task, thread_change: {id,
 # answer: make|dismiss|undo}}, and the status's `changes`). An older Flow has neither, so there the rows offer Ask alone.
-API_LEVEL = 32
+# 33: the Models section's three groups (Does the work, Checks the work, Small jobs) with the steps under each, a choice
+# reaching its own group only, and the second look off ({"runner": "off"}). An older Flow has the seven roles, where the
+# plan review and the write-ups follow the work and the second look can't be off, and refuses a setting naming a step it
+# doesn't have: Settings gives it the same choice in the roles it has (shared/models.ts wholeModels).
+API_LEVEL = 33
 
 
 def version(root):

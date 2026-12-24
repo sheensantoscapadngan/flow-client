@@ -77,7 +77,7 @@ export function AskDock({ here, cards, machines, onGo }: {
     else delete next[k]
     return next
   }), [])
-  const m = useMenu()
+  const m = useMenu({ width: 320, from: shown > 0 ? 'end' : 'start', prefer: 'up' })
   if (!any) return null
   const rest = threads.slice(shown)
   const restNew = rest.some((t) => marks[t.ask.key]?.unread)
@@ -91,7 +91,7 @@ export function AskDock({ here, cards, machines, onGo }: {
       <div ref={row} className="flex h-full min-w-0 flex-1 items-center gap-1.5">
         {threads.slice(0, shown).map((t) => chip(t, false))}
         {rest.length > 0 && (
-          <div {...m.menu} className="relative flex-none">
+          <div {...m.menu} className="flex-none">
             <button type="button" aria-haspopup="menu" aria-expanded={m.open} onClick={m.toggle} data-testid="ask-dock-more"
               aria-label={`${rest.length} more ${rest.length === 1 ? 'conversation' : 'conversations'}${restNew ? '. New reply' : ''}`}
               className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
@@ -99,9 +99,8 @@ export function AskDock({ here, cards, machines, onGo }: {
               {restNew && <span className="size-2 flex-none rounded-full bg-[var(--running)]" aria-hidden data-testid="ask-dock-more-unread" />}
             </button>
             {/* Kept mounted while closed, so each thread keeps watching for a reply. */}
-            <div role="menu" aria-label="More conversations" hidden={!m.open}
-              className={cn('absolute bottom-full z-40 mb-1 flex max-h-[60vh] w-[320px] flex-col gap-0.5 overflow-y-auto rounded-[10px] border border-border bg-surface-raised p-1 shadow-[var(--shadow-raised)]',
-                shown > 0 ? 'right-0' : 'left-0')}>
+            <div {...m.list} role="menu" aria-label="More conversations" hidden={!m.open}
+              className="flex flex-col gap-0.5 rounded-[10px] border border-border bg-surface-raised p-1 shadow-[var(--shadow-raised)]">
               {rest.map((t) => chip(t, true))}
             </div>
           </div>

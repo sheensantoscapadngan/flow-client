@@ -1,6 +1,6 @@
 ---
 name: review-plan
-description: Review a flow plan before anything is built, against the code it will change, for what it would break, edge cases it misses, and anything left unaccounted for, and say whether it is ready to implement; on a plan changed after the change was built or discussed, mark what the change already settled as a sync of the plan instead of a question. Runs on Fable after each `flow plan` session and before `flow approve`; the plan is revised until this review approves it.
+description: Review a flow plan before anything is built, against the code it will change, for what it would break, edge cases it misses, and anything left unaccounted for, and say whether it is ready to implement; on a plan changed after the change was built or discussed, mark what the change already settled as a sync of the plan instead of a question. Runs after each `flow plan` session and before `flow approve`; the plan is revised until this review approves it.
 ---
 
 # Review plan

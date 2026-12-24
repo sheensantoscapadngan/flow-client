@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const [W, H] = [1100, 800]
@@ -56,6 +57,8 @@ async function askAt(el: Locator, where: 'top' | 'bottom') {
   }, where)
   await el.selectText()
   await el.dispatchEvent('mouseup')
+  // The words at the very top of the scroll area too: its buttons come up whole.
+  await expectWhole(page.getByTestId('selection-ask'))
   await page.getByTestId('selection-ask').getByRole('button', { name: 'Ask' }).click()
   await expect(thread()).toBeVisible()
   await page.waitForTimeout(100)
@@ -128,6 +131,21 @@ test('near the top and near the bottom of the window, the box shows whole', asyn
   await askAt(words, 'top')
   await composerWhole('the change at the top')
   await thread().getByTestId('inline-close').click()
+})
+
+test('a passage longer than the page shows keeps its buttons in sight, over the part that shows', async () => {
+  await page.getByTestId('tab-behaviour').click()
+  const area = page.locator('.content').first()
+  const all = page.getByTestId('evidence-page')
+  await expect(all).toBeVisible()
+  await expect.poll(() => all.evaluate((el, h) => el.getBoundingClientRect().height > h, 900)).toBe(true)
+  await all.selectText()
+  await area.evaluate((el) => (el.scrollTop = 600))
+  expect(await all.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(await area.evaluate((el) => el.getBoundingClientRect().top))
+  await all.dispatchEvent('mouseup')
+  await expectWhole(page.getByTestId('selection-ask'))
+  await page.evaluate(() => window.getSelection()?.removeAllRanges())
+  await expect(page.getByTestId('selection-ask')).toHaveCount(0)
 })
 
 test('a long thread scrolls in the panel, opens on its newest message, and the wheel moves it', async () => {

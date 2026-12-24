@@ -41,13 +41,18 @@ async function readShellEnv(shell: string, flags: string): Promise<NodeJS.Proces
  * interactive login shell: nvm, fnm and Claude Code's installer put their PATH lines in ~/.zshrc, which a login shell
  * alone skips, so Node, npx and npm-installed tools like Codex looked missing. A login shell is the fallback when the
  * interactive one fails. FLOW_APP_INHERIT_ENV=1 keeps the app's own environment instead: tests run flow on stand-ins
- * first on PATH, which a login shell would reorder. */
+ * first on PATH, which a login shell would reorder.
+ *
+ * The folders setup installs into come after it (installedBins), there or not: everything the app starts, Flow's service
+ * included, then finds a tool installed while the app is open, with no restart. */
 export async function loginEnv(): Promise<NodeJS.ProcessEnv> {
   if (shellEnv) return shellEnv
   if (process.env.FLOW_APP_INHERIT_ENV === '1') return (shellEnv = { ...process.env })
   const shell = process.env.SHELL || '/bin/zsh'
   const env = (await readShellEnv(shell, '-ilc')) ?? (await readShellEnv(shell, '-lc'))
   shellEnv = { ...process.env, ...(env ?? {}) }
+  const path = (shellEnv.PATH ?? '').split(':').filter(Boolean)
+  shellEnv.PATH = [...path, ...installedBins(shellEnv.HOME || homedir()).filter((d) => !path.includes(d))].join(':')
   return shellEnv
 }
 
@@ -58,10 +63,11 @@ export interface RunResult {
 }
 
 /** Where setup installs tools that a login shell may not have on PATH yet, added after the login PATH: Homebrew's
- * folders on a Mac; on Linux ~/.local/bin (Claude Code's installer) and /usr/local/bin. ~/bin (flow) on both. */
+ * folders on a Mac, /usr/local/bin on Linux; on both ~/.local/bin (Claude Code's installer, and npm's tools where npm's
+ * own folder takes none) and ~/bin (flow). */
 export function installedBins(home: string, platform: string = process.platform): string[] {
   if (process.env.FLOW_APP_INHERIT_ENV === '1') return [join(home, 'bin')]
-  return platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin', join(home, 'bin')] : ['/usr/local/bin', join(home, '.local', 'bin'), join(home, 'bin')]
+  return [...(platform === 'darwin' ? ['/opt/homebrew/bin'] : []), '/usr/local/bin', join(home, '.local', 'bin'), join(home, 'bin')]
 }
 
 /** For `flow doctor`: the PATH a person runs flow from, with ~/bin first. install.sh links flow there, and the app

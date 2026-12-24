@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const ux = process.env.FLOW_APP_UX_SHOTS || join(root, 'test-results', 'shots', 'browser')
@@ -244,6 +245,7 @@ test('new-window links open as tabs, outside sign-ins stay in the pane, mailto g
 test('the menu holds Copy link, Open in browser and Developer tools, and nothing else', async () => {
   await pane().getByRole('button', { name: 'More' }).click()
   await expect(pane().getByTestId('browser-menu').getByRole('menuitem')).toHaveText(['Copy link', 'Open in browser', 'Developer tools'])
+  await expectWhole(pane().getByTestId('browser-menu'))
   await shot('browser-menu')
   await pane().getByRole('menuitem', { name: 'Open in browser' }).click()
   await expect.poll(async () => app.evaluate(() => (globalThis as { __opened?: string[] }).__opened!.at(-1))).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/signed-in$/)

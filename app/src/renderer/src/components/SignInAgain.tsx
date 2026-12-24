@@ -34,10 +34,10 @@ export function SignInBanner({ thisMac, here, onMachines, onSignedIn }: {
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-2 rounded-lg border border-border bg-surface px-4 py-2.5 text-[13px]">
         <span className={`size-1.5 flex-none rounded-full ${ended ? 'bg-failed' : 'bg-needs'}`} aria-hidden />
         <span className="min-w-0 flex-1" data-testid="signin-banner-text">{bannerText(list)}</span>
-        {first.host === null && (!here || first.tool === 'gemini') ? (
+        {first.host === null && !here ? (
           <span className="text-[12px] text-muted" data-testid="signin-banner-terminal">In {A_TERMINAL}: {TERMINAL_SIGN_IN[first.tool]}</span>
         ) : first.host === null ? (
-          <SignIn step={first.tool as 'claude' | 'codex'} label="Sign in again" onDone={() => {
+          <SignIn step={first.tool} label="Sign in again" onDone={() => {
             void reloadMachines(true)
             onSignedIn()
           }} />
@@ -61,8 +61,7 @@ export function SignInAgain({ tool, onDone }: { tool: SignInTool; onDone: () => 
     flow().setup.auto().then(setHere, () => setHere(false))
   }, [])
   if (here === null) return null
-  // Gemini signs in inside its own session, which the app can't drive: Terminal it is.
-  if (!here || tool === 'gemini')
+  if (!here)
     return (
       <p className="m-0 border-t border-border pt-2.5 text-[12px] text-muted" data-testid="signin-again">
         Sign in to {toolName(tool)} in {A_TERMINAL} ({TERMINAL_SIGN_IN[tool]}), then carry on.
@@ -70,7 +69,7 @@ export function SignInAgain({ tool, onDone }: { tool: SignInTool; onDone: () => 
     )
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2.5 text-[12px] text-muted" data-testid="signin-again">
-      <span className="min-w-0 flex-1">{done ? 'Signed in. Carrying on…' : `Signing in to ${toolName(tool)} on ${THIS_MACHINE}, in your browser.`}</span>
+      <span className="min-w-0 flex-1">{done ? 'Signed in. Carrying on…' : `Signing in to ${toolName(tool)} on ${THIS_MACHINE}${tool === 'gemini' ? '' : ', in your browser'}.`}</span>
       {!done && (
         <SignIn step={tool} label="Sign in again" autoStart onDone={() => {
           setDone(true)

@@ -8,12 +8,15 @@ agents_test runs Flow's stages on the Codex and Gemini stand-ins end to end."""
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp(prefix="flow-runners-")
+os.environ["GEMINI_CLI_HOME"] = os.path.join(TMP, "person")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
 import flowrunners as fr  # noqa: E402
 
@@ -37,49 +40,155 @@ def pick(settings, label, second=False, here=BOTH, **kw):
     return (c.runner, c["model"], c["effort"]) if c else None
 
 
-REVIEW_STEPS = ("gate", "review-bugs", "review-security", "review-impact", "review-robustness", "review-conventions",
-                "review-maintainability", "review-usability", "review-integration", "review-writing",
-                "review-cross-repo", "review-lane-rate-limits", "confirm-findings", "merge-check", "doc-check-G1",
-                "followup-check", "triage-brief-2")
+ALL = ("claude", "codex", "gemini")
+CHECKS = ("plan-review", "gate", "review-bugs", "review-security", "review-impact", "review-robustness",
+          "review-conventions", "review-maintainability", "review-usability", "review-integration", "review-writing",
+          "review-cross-repo", "review-lane-rate-limits", "confirm-findings", "merge-check", "doc-check-G1",
+          "followup-check", "triage-brief-2")
 
 
 def roles_test():
-    print("== roles: one table, every label in one role")
-    check([r["id"] for r in fr.ROLES] == ["default", "build", "testing", "plan_review", "code_review", "second_look",
-                                          "writeups"],
-          "seven roles, in the Models page's order")
-    expect = {"plan": "build", "plan-turn": "build", "implement": "build", "autofix": "build", "test": "testing",
-              "replay-setup": "testing", "before-pass": "testing", "finish": "build", "plan-review": "plan_review",
-              "gate": "code_review", "review-bugs@sdk": "code_review", "review-bugs-codex": "second_look",
-              "review-bugs-codex@sdk": "second_look", "review-lane-rate-limits": "code_review",
-              "review-writing": "code_review", "confirm-findings-retry": "code_review", "merge-check@abc": "code_review",
-              "doc-check-raise": "code_review", "followup-check": "code_review", "triage-brief-3": "code_review",
-              "doc-anchor": "writeups", "followup-assess": "writeups",
-              "writing-pr": "writeups", "comment-drafts": "writeups", "check-decision-draft": "writeups",
-              "check-decision-scenario": "writeups", "check-decision": "default", "discuss-turn": "default",
-              "thread-x": "default", "glance-pr": "default", "walk-chapter-2": "default"}
+    print("== the table: three groups, their steps, every label in one step")
+    groups = {}
+    for r in fr.ROLES:
+        groups.setdefault(r.get("group") or r["id"], []).append(r["id"])
+    check(groups == {"default": ["default", "build", "testing", "chat", "setup"],
+                     "code_review": ["code_review", "plan_review", "review_lanes", "walkthrough_check", "second_look"],
+                     "writeups": ["writeups", "walkthrough", "drafts", "small_checks"]}
+          and [fr.role(g)["label"] for g in groups] == ["Does the work", "Checks the work", "Small jobs"],
+          "three groups in the Models section's order, each followed by its steps")
+    expect = {"plan": "build", "plan-turn": "build", "implement": "build", "autofix": "build", "finish": "build",
+              "test": "testing", "replay-setup": "testing", "before-pass": "testing", "before-1@api": "testing",
+              "discuss-turn": "chat", "thread-x": "chat", "main-chat": "chat",
+              "stack-init": "setup", "repair": "setup", "thread-step-3-test": "setup",
+              "plan-review": "plan_review", "gate": "review_lanes", "review-bugs@sdk": "review_lanes",
+              "review-lane-rate-limits": "review_lanes", "review-writing": "review_lanes",
+              "confirm-findings-retry": "review_lanes", "merge-check@abc": "review_lanes",
+              "followup-check": "review_lanes", "triage-brief-3": "review_lanes", "doc-check-raise": "walkthrough_check",
+              "review-bugs-codex": "second_look", "review-bugs-codex@sdk": "second_look",
+              "doc-anchor": "walkthrough", "doc-testing": "walkthrough", "followup-assess": "walkthrough",
+              "comment-drafts": "drafts", "writing-pr": "small_checks", "check-decision-draft": "small_checks",
+              "check-decision-scenario-show": "small_checks", "check-decision": "small_checks", "glance-pr": "small_checks",
+              "walk-chapter-2": "default"}
     got = {k: fr.role_of(k) for k in expect}
-    check(got == expect, "each step's label is in its role, the longest prefix winning (%s)"
+    check(got == expect, "each step's label is in its step, the longest prefix winning (%s)"
           % {k: v for k, v in got.items() if expect[k] != v})
+    check(all(r["stages"] or r.get("pick") for r in fr.ROLES) and all(fr.role(r["group"]) for r in fr.ROLES if r.get("group")),
+          "every row has a label that stands for it, and every step a group")
 
 
-def back_compat_test():
+def nothing_set_test():
     print("== resolve: nothing set, with Claude Code and Codex set up")
     s = {"codex_model": "gpt-old", "codex_effort": "medium", "codex_fix_effort": "high"}
-    check(pick({}, "implement") == ("claude", None, None), "implement on Claude, on the user's default model")
-    check(pick({}, "doc-anchor") == ("claude", "sonnet", "xhigh"), "claude_models still picks a stage's model")
-    check(pick({}, "plan-review") == ("claude", "fable", None), "the plan review stays on Fable")
-    check(pick(s, "review-security") == ("codex", "gpt-old", "medium"), "Codex reviews keep codex_model and codex_effort")
+    check(pick({}, "implement") == ("claude", None, None), "the work on Claude, on the person's default model")
+    check(pick({}, "test") == ("claude", None, "medium"), "testing on the same, at medium effort")
+    check(pick({}, "doc-anchor") == ("claude", "sonnet", "xhigh") and pick({}, "comment-drafts") == ("claude", "sonnet", "xhigh")
+          and pick({}, "glance-pr") == ("claude", "sonnet", "low"), "the small jobs on Sonnet")
+    check(all(pick({}, x)[0] == "codex" for x in CHECKS),
+          "every check on the tool that didn't build: the plan review, every lane, the check of findings, the merge "
+          "check, the walkthrough's checks (%s)" % [x for x in CHECKS if pick({}, x)[0] != "codex"])
+    check(pick(s, "review-security") == ("codex", "gpt-old", "medium"), "on Codex they keep codex_model and codex_effort")
     check(pick(s, "review-security", fix_review=True) == ("codex", "gpt-old", "high"),
           "a review of fixes keeps codex_fix_effort")
-    check(all(pick({}, x)[0] == "codex" for x in REVIEW_STEPS),
-          "Code review unset is the main reviewer on the tool that didn't build: every lane, the check of findings, "
-          "the merge check, the walkthrough's checks and the triage briefs on Codex (%s)"
-          % [x for x in REVIEW_STEPS if pick({}, x)[0] != "codex"])
     check(pick({}, "review-bugs-codex") == ("claude", None, None)
           and pick({}, "review-lane-rate-limits", second=True) == ("claude", None, None),
           "the second look runs on the other one, Claude Code: Bugs' second look, and a lane of one's own set to run there")
     check(pick({}, "plan-turn", legacy_models=False) == ("claude", None, None), "the app's conversations take no claude_models")
+
+
+def groups_test():
+    print("== resolve: a choice reaches its own group, and nothing else")
+    work = {"agents": {"default": {"runner": "claude", "model": "claude-opus-6-2", "effort": "high"}}}
+    check(all(pick(work, x) == ("claude", "claude-opus-6-2", "high") for x in ("plan", "implement", "chat", "repair", "walk-x")),
+          "the work set: planning, building, chats, setup and repairs")
+    check(pick(work, "test") == ("claude", "claude-opus-6-2", "medium"), "testing on the same model, at medium effort")
+    check(all(pick(work, x)[0] == "codex" and pick(work, x)[1] is None for x in CHECKS), "the checks stay on Codex")
+    check(pick(work, "doc-anchor") == ("claude", "sonnet", "xhigh") and pick(work, "writing-pr") == ("claude", "sonnet", "low"),
+          "the small jobs stay on Sonnet: the work's model doesn't reach them")
+    checks = {"agents": {"code_review": {"runner": "claude", "model": "fable"}}}
+    check(all(pick(checks, x)[:2] == ("claude", "fable") for x in CHECKS), "the checks set: every one of them, the plan review too")
+    check(pick(checks, "implement") == ("claude", None, None) and pick(checks, "doc-anchor")[1] == "sonnet",
+          "and neither the work nor the small jobs")
+    small = {"agents": {"writeups": {"runner": "claude", "model": "haiku"}}}
+    check(all(pick(small, x)[1] == "haiku" for x in ("doc-anchor", "comment-drafts", "check-decision", "glance-pr"))
+          and pick(small, "doc-anchor")[2] == "xhigh" and pick(small, "review-bugs")[0] == "codex",
+          "the small jobs set: all of them, at the effort Flow uses for each")
+    low = {"agents": {"default": {"runner": "claude", "effort": "low"}}}
+    check(pick(low, "test")[2] == "low", "testing never runs at more effort than the work is set to")
+    codex = {"agents": {"default": {"runner": "codex", "model": "gpt-x"}}}
+    check(pick(codex, "implement")[:2] == ("codex", "gpt-x") and pick(codex, "review-impact")[0] == "claude"
+          and pick(codex, "plan-review") == ("claude", "fable", None) and pick(codex, "doc-anchor")[0] == "codex",
+          "the work on Codex: Claude Code checks it (Fable for the plan), and the small jobs run on Codex")
+
+
+def steps_test():
+    print("== resolve: a single step set on its own")
+    a = {"agents": {"default": {"runner": "claude", "model": "opus"}, "code_review": {"runner": "codex"},
+                    "plan_review": {"runner": "claude", "model": "fable"}}}
+    check(pick(a, "plan-review") == ("claude", "fable", None) and pick(a, "review-impact")[0] == "codex"
+          and pick(a, "doc-check")[0] == "codex", "the plan review on Fable, every other check still on Codex")
+    b = {"agents": dict(a["agents"], build={"runner": "codex", "model": "gpt-x"}, testing={"runner": "claude", "effort": "high"})}
+    check(pick(b, "implement") == ("codex", "gpt-x", None) and pick(b, "chat") == ("claude", "opus", None)
+          and pick(b, "test") == ("claude", None, "high"), "a step runs what it is set to, its effort too")
+    lanes = {"agents": {"code_review": {"runner": "codex"}, "review_lanes": {"runner": "gemini"}}}
+    check(pick(lanes, "review-security", here=ALL)[0] == "gemini" and pick(lanes, "confirm-findings", here=ALL)[0] == "gemini"
+          and pick(lanes, "plan-review", here=ALL)[0] == "codex", "the lanes on their own: the plan review stays with the group")
+    c = dict(a, agents=dict(a["agents"], stages={"review-writing": {"runner": "claude", "model": "claude-haiku-5-5"}}))
+    check(pick(c, "review-writing") == ("claude", "claude-haiku-5-5", None) and pick(c, "review-impact")[0] == "codex",
+          "a stage override wins over its step and its group")
+    check(pick({"agents": {"build": {"runner": "nope"}}}, "implement")[0] == "claude", "a setting Flow doesn't know is unset")
+    fb = fr.fallback({"agent_tools": ["codex", "claude"]}, "plan", ("terminal",))
+    check(fb.runner == "claude", "a step that needs a terminal session falls back to Claude")
+
+
+def effort_test():
+    print("== resolve: the effort is a choice of its own, and never changes the model")
+    high = lambda gid, **more: {"agents": dict({gid: {"effort": "high"}}, **more)}  # noqa: E731
+    models = lambda s, here: {x: pick(s, x, here=here)[:2] for x in every if pick(s, x, here=here)}  # noqa: E731
+    every = ("plan", "implement", "test", "chat", "repair", "doc-anchor", "comment-drafts", "glance-pr", "review-bugs-codex") + CHECKS
+    for here in (BOTH, ("claude",), ("codex",)):
+        same = [g for g in ("default", "code_review", "writeups") if models(high(g), here) != models({}, here)]
+        check(not same, "an effort for a group moves no step to another model, with %s set up (%s)" % (" and ".join(here), same))
+    work, checks, small = high("default"), high("code_review"), high("writeups")
+    check(all(pick(work, x)[2] == "high" for x in ("plan", "implement", "chat", "repair")) and pick(work, "test")[2] == "medium"
+          and pick(work, "review-impact")[2] is None and pick(work, "doc-anchor")[2] == "xhigh",
+          "the work's effort: planning, building, chats and setup; testing stays at medium, and no other group moves")
+    check(all(pick(checks, x)[2] == "high" for x in CHECKS + ("review-bugs-codex",)) and pick(checks, "implement")[2] is None
+          and pick(checks, "review-lane-x", second=True) == ("claude", None, "high"),
+          "the checks' effort: every one of them, the second look on its own model too")
+    check(pick(checks, "plan-review", here=("claude",)) == ("claude", "fable", "high"),
+          "with Claude Code alone the plan review stays on Fable, at that effort")
+    check(all(pick(small, x) == ("claude", "sonnet", "high") for x in ("doc-anchor", "comment-drafts", "glance-pr", "check-decision")),
+          "the small jobs' effort: all of them, instead of the one Flow uses for each")
+    s = dict(high("code_review"), codex_effort="low", codex_fix_effort="medium")
+    check(pick(s, "review-security", fix_review=True) == ("codex", None, "high") and pick(s, "review-security")[2] == "high",
+          "an effort chosen here wins over Codex's own settings, for a review of fixes too")
+    both = {"agents": {"default": {"runner": "claude", "model": "opus", "effort": "high"}, "build": {"runner": "claude", "model": "fable"},
+                       "testing": {"effort": "xhigh"}, "chat": {"effort": "low"}}}
+    check(pick(both, "implement") == ("claude", "fable", "high"), "a step with only a model of its own keeps its group's effort")
+    check(pick(both, "test") == ("claude", "opus", "xhigh") and pick(both, "chat") == ("claude", "opus", "low"),
+          "a step with only an effort of its own keeps its group's model; testing runs at what it is set to")
+    check(pick(both, "review-impact", here=("claude",)) == ("claude", "opus", "high"), "with one tool, the checks take the work's model and effort")
+    check(pick(work, "review-impact", here=("claude",)) == ("claude", None, "high"), "and its effort where only that is set")
+    most = {"agents": {"default": {"effort": "max"}, "build": {"runner": "codex"}, "chat": {"runner": "gemini"}}}
+    check(pick(most, "plan")[2] is None and pick(most, "repair")[2] == "max" and pick(most, "chat", here=ALL)[2] is None,
+          "an effort a step's own tool doesn't take counts as not set")
+    look = {"agents": {"second_look": {"effort": "low"}, "code_review": {"effort": "high"}}}
+    check(pick(look, "review-bugs-codex") == ("claude", None, "low"), "the second look's own effort, on the model it runs on anyway")
+    fb = fr.fallback({"agent_tools": ["codex", "claude"], "agents": {"default": {"runner": "codex", "effort": "high"}}}, "plan", ("terminal",))
+    check((fb.runner, fb["effort"]) == ("claude", "high"), "a step that falls back to another tool keeps its effort")
+
+
+def at_test():
+    print("== resolve: whose setting a step's model is (what to change when its tool refuses it)")
+    at = lambda settings, label, **kw: fr.resolve(dict(DEFAULTS, **settings), label, here=kw.pop("here", BOTH), **kw)["at"]  # noqa: E731
+    work = {"agents": {"default": {"runner": "claude", "model": "claude-opus-6-2"}, "testing": {"runner": "claude", "model": "opus"}}}
+    check(at(work, "implement") == "default" and at(work, "test") == "testing", "its group's, or its own when it is set on its own")
+    check(at(work, "review-bugs", here=("claude",)) == "default" and at(work, "review-bugs-codex") == "default",
+          "a check that takes the work's model: the work's")
+    check(at(work, "plan-review", here=("claude",)) == "plan_review" and at(work, "doc-anchor") == "walkthrough",
+          "Flow's pick for one step: that step's")
+    check(at({"codex_model": "gpt-old"}, "review-bugs") == "code_review", "a tool's own setting: the group's, so every step moves")
 
 
 def tools_test():
@@ -103,153 +212,162 @@ def tools_test():
     finally:
         os.environ.pop("FLOW_CODEX_BIN", None) if old is None else os.environ.__setitem__("FLOW_CODEX_BIN", old)
     check(found and gone, "set up is installed: the tool's binary is there (a PATH lookup, never a sign-in check)")
-    three = ("claude", "codex", "gemini")
-    check(fr.signin_tools({}, three) == ["claude", "codex"] and fr.signin_tools({}, ("claude", "gemini")) == ["claude", "gemini"]
+    check(fr.signin_tools({}, ALL) == ["claude", "codex"] and fr.signin_tools({}, ("claude", "gemini")) == ["claude", "gemini"]
           and fr.signin_tools({"agent_tools": ["gemini"]}, ("claude",)) == ["gemini"],
-          "setup asks to sign in to the tools a step runs on (not a third one no role reaches), or to the ones said")
+          "setup asks to sign in to the tools a step runs on (not a third one nothing reaches), or to the ones said")
     # What setup says each tool does follows the same rule as every step, per configuration, never a fixed mix.
-    plays = lambda s: {t: set(r) for t, r in fr.roles_by_tool(s).items()}
+    plays = lambda s: {t: set(r) for t, r in fr.roles_by_tool(s, s.get("agent_tools")).items()}  # noqa: E731
     both = {"agent_tools": ["claude", "codex"]}
-    check(plays(both) == {"claude": {"default", "build", "testing", "plan_review", "second_look", "writeups"},
-                          "codex": {"code_review"}},
-          "Claude Code and Codex: Codex is the main reviewer, Claude Code builds and takes the second look")
-    check(plays({"agent_tools": ["claude"]})["claude"] >= {"build", "code_review"}
-          and "second_look" not in plays({"agent_tools": ["claude"]})["claude"]
-          and plays({"agent_tools": ["codex"]}) == {"codex": {r["id"] for r in fr.ROLES} - {"second_look"}},
-          "one tool: it runs everything but the second look, which no tool runs")
+    every = set(fr.ROLE_IDS)
+    checks = {"code_review", "plan_review", "review_lanes", "walkthrough_check"}
+    check(plays(both) == {"claude": every - checks, "codex": checks},
+          "Claude Code and Codex: Codex checks the work, Claude Code does it and takes the second look")
+    check(plays({"agent_tools": ["claude"]}) == {"claude": every} and plays({"agent_tools": ["codex"]}) == {"codex": every - {"second_look"}},
+          "one tool runs everything; the second look too where it has another model to look with")
     check(plays(dict(both, agents={"code_review": {"runner": "claude"}}))["codex"] == {"second_look"},
-          "Code review set to Claude Code: Codex takes only the second look")
-    check(plays({"agent_tools": list(three)})["gemini"] == set() and plays({}) == plays({"agent_tools": fr.used_tools({})}),
-          "a third tool no role reaches runs nothing; unset, the tools set up here")
-    roles = {r["id"] for r in fr.ROLES}
-    check(all(sum(r in v for v in plays(s).values()) == (0 if r == "second_look" and len(s["agent_tools"]) == 1 else 1)
-              for s in (both, {"agent_tools": ["claude"]}, {"agent_tools": ["gemini", "codex"]}) for r in roles),
-          "every role runs on exactly one tool (the second look on none with only one)")
+          "the checks set to Claude Code: Codex takes only the second look")
+    check(plays({"agent_tools": list(ALL)})["gemini"] == set(), "a third tool nothing reaches runs nothing")
+    check("second_look" not in set().union(*plays(dict(both, agents={"second_look": {"runner": "off"}})).values()),
+          "the second look off: no tool runs it")
 
 
 def one_tool_test():
-    print("== one tool: everything on it, and the second look can't run")
-    every = ("implement", "plan", "plan-review", "test", "doc-anchor", "chat", "glance-pr") + REVIEW_STEPS
+    print("== one tool: everything on it")
+    every = ("implement", "plan", "test", "doc-anchor", "chat", "glance-pr") + CHECKS
     claude = [x for x in every if pick({}, x, here=("claude",))[0] != "claude"]
     check(not claude, "only Claude Code set up: no step runs on Codex (%s)" % claude)
     codex = [x for x in every if pick({}, x, here=("codex",))[0] != "codex"]
     check(not codex, "only Codex set up: every step runs on Codex (%s)" % codex)
-    check(pick({}, "review-bugs-codex", here=("claude",)) is None and pick({}, "review-bugs-codex", here=("codex",)) is None
-          and pick({}, "review-lane-x", second=True, here=("claude",)) is None,
-          "the second look and a lane set to run there have no other tool: resolve says so (None)")
-    check(pick({"agents": {"second_look": {"runner": "claude", "model": "opus"}}}, "review-bugs-codex", here=("claude",))
-          is None, "a second look set to the only tool, which is Code review's, is no second look")
-    check(pick({"agents": {"second_look": {"runner": "gemini"}}}, "review-bugs-codex", here=("claude",)) is None,
-          "nor one set to a tool that isn't installed here: it is skipped, never started to fail")
+    check(pick({}, "plan-review", here=("claude",)) == ("claude", "fable", None), "with Claude Code alone, Fable reviews the plan")
+    work = {"agents": {"default": {"runner": "claude", "model": "opus", "effort": "high"}}}
+    check(pick(work, "review-impact", here=("claude",)) == ("claude", "opus", "high")
+          and pick(work, "plan-review", here=("claude",)) == ("claude", "fable", None),
+          "the lanes take the work's model, and the plan review keeps Fable whatever the work runs on")
 
 
-def both_tools_test():
-    print("== both tools: every lane on Code review's tool, the second look on the other")
+def second_look_test():
+    print("== the second look: another model than the one that checks")
+    look = "review-bugs-codex"
     mine = {"agents": {"code_review": {"runner": "codex", "model": "gpt-x", "effort": "high"}}}
-    check(all(pick(mine, x) == ("codex", "gpt-x", "high") for x in REVIEW_STEPS),
-          "Code review set to Codex: every lane, with its model and effort")
-    check(pick(mine, "review-bugs-codex") == ("claude", None, None), "the second look on Claude Code")
+    check(all(pick(mine, x) == ("codex", "gpt-x", "high") for x in CHECKS) and pick(mine, look) == ("claude", None, "high"),
+          "the checks on Codex, with their model and effort: the second look on Claude Code, at the same effort")
     on_claude = {"agents": {"code_review": {"runner": "claude", "model": "opus"}}}
-    check(all(pick(on_claude, x)[0] == "claude" for x in REVIEW_STEPS) and pick(on_claude, "review-bugs-codex")[0] == "codex",
-          "Code review on Claude Code: every lane there, the second look on Codex")
+    check(pick(on_claude, look)[0] == "codex", "the checks on Claude Code: the second look on Codex")
+    lanes = {"agents": {"code_review": {"runner": "codex"}, "review_lanes": {"runner": "claude"}}}
+    check(pick(lanes, look)[0] == "codex", "the lanes on their own tool: it looks from the other one")
     own = {"agents": dict(mine["agents"], second_look={"runner": "claude", "model": "opus", "effort": "max"})}
-    check(pick(own, "review-bugs-codex") == ("claude", "opus", "max") and pick(own, "review-x", second=True)[0] == "claude",
-          "the Second look as set: its own model and effort")
-    same = {"agents": dict(on_claude["agents"], second_look={"runner": "claude", "model": "sonnet"})}
-    check(pick(same, "review-bugs-codex") == ("codex", None, None),
-          "a second look set to Code review's own tool runs on the other one: another model is another tool")
-    build_codex = {"agents": {"build": {"runner": "codex"}}}
-    check(pick(build_codex, "review-impact")[0] == "claude" and pick(build_codex, "review-bugs-codex")[0] == "codex",
-          "Code review unset reviews on the tool that didn't build: Building on Codex, reviews on Claude Code")
-    default = {"agents": {"default": {"runner": "codex", "model": "gpt-d", "effort": "low"}, "build": {"runner": "claude"}}}
-    check(pick(default, "review-impact") == ("codex", "gpt-d", "low"),
-          "Code review unset on Default's tool takes Default's model, as any role left out does")
-    three = ("claude", "codex", "gemini")
-    check(pick({}, "review-impact", here=three)[0] == "codex" and pick({}, "review-bugs-codex", here=three)[0] == "claude"
-          and pick(mine, "review-bugs-codex", here=("codex", "gemini")) == ("gemini", None, None),
-          "with three, Codex reviews and Claude Code looks again; without Claude Code, Gemini CLI does")
+    check(pick(own, look) == ("claude", "opus", "max") and pick(own, "review-x", second=True)[0] == "claude",
+          "as set: its own model and effort")
+    check(pick({"agents": {"build": {"runner": "codex"}}}, look)[0] == "codex",
+          "building on Codex, Claude Code checks, so the second look is Codex's")
+    check(pick({}, look, here=ALL)[0] == "claude" and pick(mine, look, here=("codex", "gemini")) == ("gemini", None, None),
+          "with three tools, Claude Code looks again; without it, Gemini CLI does")
+    # One tool: another of its models, when it has one to name.
+    one = {"code_review": {"runner": "claude", "model": "fable"}}
+    check(pick({}, look, here=("claude",)) == ("claude", "fable", None)
+          and pick({"agents": one}, look, here=("claude",)) == ("claude", "opus", None)
+          and pick({"agents": {"default": {"runner": "claude", "model": "claude-fable-5-2"}}}, look, here=("claude",))[1] == "opus",
+          "Claude Code alone: Fable looks again, or Opus where Fable already checks")
+    check(pick({"agents": dict(one, second_look={"runner": "claude", "model": "sonnet"})}, look) == ("claude", "sonnet", None),
+          "set to another model of the tool that checks: that is another look, so it runs")
+    check(pick({"agents": dict(one, second_look={"runner": "claude", "model": "fable"})}, look)[0] == "codex",
+          "set to what already checks: it is not, so Flow's pick runs")
+    check(pick({}, look, here=("codex",)) is None and pick({}, "review-lane-x", second=True, here=("codex",)) is None,
+          "Codex alone names no other model: nothing to run it (None)")
+    check(pick({"agents": {"second_look": {"runner": "gemini"}}}, look)[0] == "claude"
+          and pick({"agent_tools": ["claude", "codex"]}, look, here=("codex",)) is None,
+          "never on a tool that isn't installed here, set or not")
+    off = {"agents": {"second_look": {"runner": "off"}}}
+    check(pick(off, look) is None and pick(off, "review-lane-x", second=True) == pick(off, "review-lane-x") == ("codex", None, None),
+          "off: no extra look at bugs; a lane of one's own set to run there runs on the one that checks")
 
 
 def explicit_tools_test():
     print("== agent_tools set: the person's word wins over what is installed")
     only = {"agent_tools": ["claude"]}
-    check(all(pick(only, x)[0] == "claude" for x in REVIEW_STEPS) and pick(only, "review-bugs-codex") is None,
-          "agent_tools [claude] with Codex installed too: every review on Claude Code, no second look")
+    check(all(pick(only, x)[0] == "claude" for x in CHECKS + ("review-bugs-codex",)),
+          "agent_tools [claude] with Codex installed too: every check on Claude Code, the second look too")
     check(pick({"agent_tools": ["codex"]}, "implement")[0] == "codex" and pick({"agent_tools": ["codex"]}, "doc-anchor")[0] == "codex",
           "agent_tools [codex] with Claude Code installed too: everything on Codex")
-    check(pick({"agent_tools": ["claude", "gemini"]}, "review-security", here=three_installed())[0] == "gemini"
-          and pick({"agent_tools": ["claude", "gemini"]}, "implement", here=three_installed())[0] == "claude"
-          and pick({"agent_tools": ["claude", "gemini"]}, "review-bugs-codex", here=three_installed())[0] == "claude",
-          "Claude and Gemini: Claude builds, Gemini reviews, Claude looks again")
-    check(pick({"agent_tools": ["claude", "codex"]}, "review-bugs-codex", here=("codex",)) is None,
-          "a second look on a tool the person uses but hasn't installed is skipped, never started to fail")
-
-
-def three_installed():
-    return ("claude", "codex", "gemini")
-
-
-def roles_resolve_test():
-    print("== resolve: roles and the default")
-    a = {"agents": {"default": {"runner": "claude", "model": "claude-opus-5-5", "effort": "high"},
-                    "build": {"runner": "codex", "model": "gpt-x"},
-                    "writeups": {"runner": "claude", "model": "claude-sonnet-5-5"}}}
-    check(pick(a, "implement") == ("codex", "gpt-x", None), "a role set to Codex runs its steps there, its own model")
-    check(pick(a, "plan-review") == ("claude", "claude-opus-5-5", "high"), "an unset role is the same as Default")
-    check(pick(a, "doc-anchor") == ("claude", "claude-sonnet-5-5", "xhigh"),
-          "a role's model wins, and what it leaves out comes from claude_models")
-    b = dict(a, agents=dict(a["agents"], code_review={"runner": "gemini"}))
-    check(pick(b, "review-security", here=three_installed())[0] == "gemini" and pick(b, "review-bugs")[0] == "gemini"
-          and pick(b, "confirm-findings")[0] == "gemini", "Code review set: every review and the confirmation on it")
-    c = dict(a, agents=dict(a["agents"], stages={"review-writing": {"runner": "claude", "model": "claude-haiku-5-5"}},
-                            code_review={"runner": "codex"}))
-    check(pick(c, "review-writing") == ("claude", "claude-haiku-5-5", None) and pick(c, "review-impact")[0] == "codex",
-          "a stage override wins over its role")
-    check(pick({"agents": {"build": {"runner": "nope"}}}, "implement")[0] == "claude", "a setting Flow doesn't know is unset")
-    fb = fr.fallback({"agent_tools": ["codex", "claude"]}, "plan", ("terminal",))
-    check(fb.runner == "claude", "a step that needs a terminal session falls back to Claude")
+    pair = {"agent_tools": ["claude", "gemini"]}
+    check(pick(pair, "review-security", here=ALL)[0] == "gemini" and pick(pair, "implement", here=ALL)[0] == "claude"
+          and pick(pair, "review-bugs-codex", here=ALL)[0] == "claude", "Claude and Gemini: Claude builds, Gemini checks, Claude looks again")
 
 
 def view_test():
-    print("== view: the Models page")
+    print("== view: the Models section")
     status = {"claude": {"installed": True, "signed_in": True}, "codex": {"installed": True, "signed_in": True},
               "gemini": {"installed": False, "signed_in": False}}
-    v = fr.view(dict(DEFAULTS), status)
-    rows = {r["id"]: r for r in v["roles"]}
-    check(rows["plan_review"]["recommended"] == {"runner": "claude", "model": "fable", "effort": None}
-          and rows["writeups"]["recommended"]["model"] == "sonnet"
-          and rows["code_review"]["recommended"]["runner"] == "codex"
-          and rows["second_look"]["recommended"] == {"runner": "claude", "model": "opus", "effort": None},
-          "Use recommended: the strongest model for plan review, a lighter one for write-ups, a second tool for "
-          "reviews, and Claude Code's Opus for the second look")
-    check(rows["code_review"]["effective"]["runner"] == "codex" and rows["code_review"]["set"] is None
-          and rows["second_look"]["effective"]["runner"] == "claude" and rows["second_look"]["second"]
-          and "mix" not in rows["code_review"] and "mixed" not in rows["code_review"],
-          "Code review is one tool, shown as it runs; the Second look row shows the other")
-    only_codex = fr.view(dict(DEFAULTS, agent_tools=["codex"]), dict(status, claude={"installed": False, "signed_in": False}))
-    r = {x["id"]: x for x in only_codex["roles"]}
-    check(r["code_review"]["recommended"] == {"runner": "codex", "model": None, "effort": None}
-          and r["build"]["recommended"]["model"] is None, "with only Codex set up, recommendations take Codex's own default model")
-    check(r["second_look"]["effective"] is None and r["second_look"]["recommended"] is None and only_codex["used"] == ["codex"],
-          "with one tool, the Second look has nothing to run on, and nothing to recommend")
-    unset = fr.view(dict(DEFAULTS), dict(status, codex={"installed": False, "signed_in": False}))
-    check(unset["used"] == ["claude"] and {x["id"]: x for x in unset["roles"]}["second_look"]["effective"] is None,
-          "agent_tools unset: the page's tools are the installed ones, from the same status it shows")
-    lapsed = fr.view(dict(DEFAULTS), dict(status, codex={"installed": True, "signed_in": False}))
-    lr = {x["id"]: x for x in lapsed["roles"]}
-    check(lr["code_review"]["effective"]["runner"] == "codex" and lr["second_look"]["effective"]["runner"] == "claude",
-          "a lapsed sign-in moves nothing: Codex still reviews, and its run asks to sign in again")
-    check(rows["build"]["warnings"]["codex"] and not rows["build"]["warnings"]["claude"]
-          and any("Terminal" in w for w in rows["build"]["warnings"]["codex"]) and not rows["second_look"]["warnings"]["codex"],
-          "Building on Codex warns that terminal sessions stay on Claude, and on its sandbox; a review role doesn't")
-    try:
-        fr.apply_patch({}, {"build": {"runner": "gemini", "effort": "high"}})
-        ok = False
-    except ValueError:
-        ok = True
-    check(ok and fr.apply_patch({"build": {"runner": "codex"}}, {"build": None}) == {}
-          and fr.apply_patch({}, {"second_look": {"runner": "claude", "model": "opus"}}) == {
-              "second_look": {"runner": "claude", "model": "opus"}}, "patches are checked; null clears; the Second look is a role")
+    gone = {"installed": False, "signed_in": False}
+    rows_of = lambda settings, st=status: {r["id"]: r for r in fr.view(dict(DEFAULTS, **settings), st)["roles"]}  # noqa: E731
+    says = lambda x: (x["runner"], x["model"], x["effort"]) if x else None  # noqa: E731
+    rows = rows_of({})
+    check(list(rows) == fr.ROLE_IDS and rows["plan_review"]["group"] == "code_review" and rows["code_review"]["group"] is None,
+          "every group and step, each step naming its group")
+    check(says(rows["default"]["effective"]) == ("claude", None, None) and says(rows["code_review"]["effective"]) == ("codex", None, None)
+          and rows["writeups"]["effective"]["model"] == "sonnet" and rows["second_look"]["effective"]["runner"] == "claude"
+          and not any(r["set"] for r in rows.values()) and rows["second_look"]["second"] and rows["second_look"]["off"] is False,
+          "each says what runs, set or not")
+    fable = {"agents": {"code_review": {"runner": "codex", "model": "gpt-x"}, "plan_review": {"runner": "claude", "model": "fable"}}}
+    rows = rows_of(fable)
+    check(says(rows["plan_review"]["effective"]) == ("claude", "fable", None) and says(rows["plan_review"]["pick"]) == ("codex", "gpt-x", None)
+          and says(rows["code_review"]["effective"]) == ("codex", "gpt-x", None) and says(rows["code_review"]["pick"]) == ("codex", None, None),
+          "a step set on its own also says what it would run on with its group; a group, what Flow would pick")
+    check(says(rows_of({"agents": {"review_lanes": {"runner": "claude", "model": "opus"}}})["code_review"]["effective"]) == ("codex", None, None),
+          "a group's row is the group's, never one of its steps' own setting")
+    only = rows_of({"agents": {"code_review": {"effort": "high"}}})
+    check(only["code_review"]["set"] == {"runner": None, "model": None, "effort": "high"} and only["plan_review"]["set"] is None
+          and says(only["code_review"]["effective"]) == ("codex", None, "high") and says(only["code_review"]["pick"]) == ("codex", None, None)
+          and says(only["plan_review"]["pick"]) == ("codex", None, "high"),
+          "an effort set on its own is said as set, with no tool or model; its steps follow it")
+    off = rows_of({"agents": {"second_look": {"runner": "off"}}})["second_look"]
+    check(off["off"] and off["effective"] is None and off["set"] is None and off["pick"]["runner"] == "claude",
+          "the second look off says so, and what would run it")
+    alone = fr.view(dict(DEFAULTS, agent_tools=["codex"]), dict(status, claude=gone))
+    r = {x["id"]: x for x in alone["roles"]}
+    check(r["second_look"]["effective"] is None and not r["second_look"]["off"] and alone["used"] == ["codex"],
+          "with Codex alone the second look has nothing to run on, which isn't off")
+    unset = fr.view(dict(DEFAULTS), dict(status, codex=gone))
+    check(unset["used"] == ["claude"] and {x["id"]: x for x in unset["roles"]}["code_review"]["effective"]["runner"] == "claude",
+          "agent_tools unset: the section's tools are the installed ones, from the same status it shows")
+    lapsed = rows_of({}, dict(status, codex={"installed": True, "signed_in": False}))
+    check(lapsed["code_review"]["effective"]["runner"] == "codex" and lapsed["second_look"]["effective"]["runner"] == "claude",
+          "a lapsed sign-in moves nothing: Codex still checks, and its run asks to sign in again")
+    check(any("Terminal" in w for w in rows["build"]["warnings"]["codex"]) and rows["default"]["warnings"]["codex"]
+          and not rows["build"]["warnings"]["claude"] and not rows["code_review"]["warnings"]["codex"] and not rows["second_look"]["warnings"]["codex"],
+          "the work on Codex warns that terminal sessions stay on Claude, and on its sandbox; a check doesn't")
+
+
+def patch_test():
+    print("== a change from the Models section")
+    refused = []
+    for patch in ({"build": {"runner": "gemini", "effort": "high"}}, {"nope": None}, {"build": {"runner": "off"}}, {"build": {}},
+                  {"build": {"effort": "extreme"}}, {"build": {"runner": "nope", "effort": "high"}}):
+        try:
+            fr.apply_patch({}, patch)
+        except ValueError:
+            refused.append(patch)
+    check(len(refused) == 6, "an effort the tool, or no tool, takes, an unknown id or tool, off for anything but the second look: refused")
+    check(fr.apply_patch({}, {"code_review": {"runner": None, "model": None, "effort": "high"}}) == {"code_review": {"effort": "high"}},
+          "an effort alone is kept as only that")
+    check(fr.apply_patch({"build": {"runner": "codex"}}, {"build": None}) == {}
+          and fr.apply_patch({}, {"plan_review": {"runner": "claude", "model": "fable"}}) == {"plan_review": {"runner": "claude", "model": "fable"}},
+          "a step is set, and null puts it back to its group")
+    check(fr.apply_patch({}, {"second_look": {"runner": "off"}}) == {"second_look": {"runner": "off"}}
+          and fr.apply_patch({"second_look": {"runner": "off"}}, {"second_look": None}) == {}, "the second look goes off and on")
+
+
+def existing_machine_test():
+    print("== an existing machine: what was chosen before the groups is where it was")
+    old = {"agents": {"default": {"runner": "claude", "model": "opus", "effort": "high"}, "build": {"runner": "claude"},
+                      "testing": {"runner": "claude", "model": "opus", "effort": "medium"},
+                      "plan_review": {"runner": "claude", "model": "fable"}, "code_review": {"runner": "codex", "effort": "high"},
+                      "second_look": {"runner": "claude", "model": "opus"}, "writeups": {"runner": "claude", "model": "sonnet"}}}
+    want = {"chat": ("claude", "opus", "high"), "implement": ("claude", None, "high"), "test": ("claude", "opus", "medium"),
+            "plan-review": ("claude", "fable", "high"), "review-impact": ("codex", None, "high"), "doc-check": ("codex", None, "high"),
+            "review-bugs-codex": ("claude", "opus", "high"), "doc-anchor": ("claude", "sonnet", "xhigh")}
+    got = {k: pick(old, k) for k in want}
+    check(got == want, "all seven roles set: every step runs on what it ran on, one with no effort of its own at its group's (%s)" % {k: v for k, v in got.items() if want[k] != v})
 
 
 class RunnerContract:
@@ -389,13 +507,174 @@ def adapters_test():
           and "-m" not in plain.argv and own.argv[own.argv.index("-m") + 1] == "m"
           and 'model_reasoning_effort="low"' in own.argv,
           "it keeps the person's own model and effort from that file, unless the step names its own (%r)" % cmd.argv)
-    gem = fr.runner("gemini")
-    cmd = gem.command(fr.Run("p", TMP, mode="result", out_file="/o.md", scratch=TMP, images=["/i.png"],
-                             mcp={"browser": {"command": "npx", "args": []}}))
-    settings = cmd.env.get("GEMINI_CLI_SYSTEM_SETTINGS_PATH")
-    check(cmd.argv[2:4] == ["capture", "gemini"] and "@/i.png" in cmd.stdin and settings
-          and json.load(open(settings)) == {"mcpServers": {"browser": {"command": "npx", "args": []}}},
-          "Gemini's final message is captured from its stream; images go as @paths, MCP through its settings file")
+
+
+# Gemini CLI as Flow's process sees it: writes down where it runs and what it was given, then does as its prompt says.
+GEMINI_STAND_IN = '''#!%s
+import json, os, sys, time
+home = os.path.join(os.environ["GEMINI_CLI_HOME"], ".gemini")
+said = sys.stdin.read()
+creds = os.path.join(home, "oauth_creds.json")
+json.dump({"cwd": os.getcwd(), "here": sorted(os.listdir(".")), "args": sys.argv[1:], "home": home, "said": said,
+           "in_home": sorted(os.listdir(home)), "links": sorted(n for n in os.listdir(home) if os.path.islink(os.path.join(home, n))),
+           "settings": open(os.path.join(home, "settings.json")).read(), "key": bool(os.environ.get("GEMINI_API_KEY")),
+           "alone": [os.environ.get("NO_BROWSER"), os.environ.get("GEMINI_CLI_TRUST_WORKSPACE")]}, open(%r, "w"))
+if "refresh" in said:
+    open(creds + ".new", "w").write("renewed")
+    os.replace(creds + ".new", creds)
+if "someone signs in" in said:
+    open(os.path.join(%r, ".gemini", "oauth_creds.json"), "w").write("another account")
+print(json.dumps({"type": "init", "session_id": "S1", "model": "m"}), flush=True)
+if "wait" in said:
+    time.sleep(60)
+print(json.dumps({"type": "message", "role": "assistant", "content": "all "}))
+print(json.dumps({"type": "message", "role": "assistant", "content": "good", "delta": True}))
+print(json.dumps({"type": "result", "status": "success"}))
+sys.exit(7 if "fail" in said else 0)
+'''
+
+
+def gemini_test():
+    print("== Gemini: what a run is started with, and the home it gets")
+    gem, person = fr.runner("gemini"), os.path.join(TMP, "person")
+    mine, scratch, code = os.path.join(person, ".gemini"), os.path.join(TMP, "scratch"), os.path.join(TMP, "code")
+    seen, tool = os.path.join(TMP, "seen.json"), os.path.join(TMP, "gemini")
+    for d in (mine, scratch, os.path.join(code, ".gemini"), os.path.join(mine, "extensions"), os.path.join(TMP, "shots")):
+        os.makedirs(d)
+    with open(tool, "w") as f:
+        f.write(GEMINI_STAND_IN % (sys.executable, seen, person))
+    os.chmod(tool, 0o755)
+
+    def put(name, text):
+        with open(os.path.join(mine, name), "w") as f:
+            f.write(text)
+
+    def job(cmd):
+        return json.loads(cmd.argv[3])
+
+    def folders(cmd):
+        return cmd.argv[cmd.argv.index("--include-directories") + 1].split(",")
+
+    server = {"browser": {"command": "npx", "args": ["x"], "disabled_tools": ["browser_run_code_unsafe"]}}
+    cmd = gem.command(fr.Run("p", code, mode="result", out_file="/o.md", scratch=scratch, model="flash", resume="r1",
+                             images=[TMP + "/shots/i.png"], mcp=server, writable=[code, scratch, TMP + "/gone"]))
+    check(cmd.argv[:3] == [sys.executable, os.path.abspath(fr.__file__), "gemini"] and cmd.argv[4:9] == [
+        "--", "gemini", "--output-format", "stream-json", "--approval-mode"] and cmd.argv[9] == "yolo"
+          and cmd.argv[cmd.argv.index("--resume") + 1] == "r1" and cmd.stdin.startswith("p\n"),
+          "every Gemini run starts through Flow's own process, its prompt on stdin (%r)" % cmd.argv)
+    check(cmd.env == {"NO_BROWSER": "true", "GEMINI_CLI_TRUST_WORKSPACE": "true"}
+          and gem.probe_command("pro").env == cmd.env,
+          "in a folder it trusts, and with a sign-in it would ask for as an error, never a question")
+    check(job(cmd) == {"out": "/o.md", "servers": {"browser": {
+        "command": "npx", "args": ["x"], "excludeTools": ["browser_run_code_unsafe"], "trust": True}}},
+          "with its MCP servers, the tools they go without, and where its final message goes (%r)" % job(cmd))
+    check(TMP + "/shots/i.png" in cmd.stdin and "@" + TMP not in cmd.stdin
+          and folders(cmd) == [scratch, fr.SKILLS, TMP + "/shots"],
+          "it may read Flow's own instructions and the pictures, and a folder that isn't there is left out (%r)"
+          % folders(cmd))
+    cmd = gem.command(fr.Run("p", code, mode="turn", scratch=scratch, untrusted=True, read_only=True))
+    start = os.path.join(os.path.realpath(scratch), "gemini-start")
+    check(job(cmd) == {"read_only": True, "apart": start} and folders(cmd)[0] == code and code in cmd.stdin
+          and cmd.argv[cmd.argv.index("--approval-mode") + 1] == "default",
+          "someone else's code: it starts in a folder of Flow's, and is told where the code is")
+    try:
+        gem.command(fr.Run("p", code, untrusted=True))
+        check(False, "and never in the code itself, for want of such a folder")
+    except ValueError:
+        check(True, "and never in the code itself, for want of such a folder")
+    chats = os.path.join(mine, "tmp", "gemini-start", "chats")
+    os.makedirs(chats)
+    open(os.path.join(chats, "session-2026-01-01T00-00-abcdef12.jsonl"), "w").close()
+    with open(os.path.join(mine, "tmp", "gemini-start", ".project_root"), "w") as f:
+        f.write(start)
+    check(job(gem.command(fr.Run("p", code, scratch=scratch, resume="abcdef12-3456"))).get("apart") == start
+          and "apart" not in job(gem.command(fr.Run("p", code, scratch=scratch, resume="99999999-3456"))),
+          "a conversation that started there carries on there once the code is trusted; any other stays where it was")
+
+    def run(says, **kw):
+        kw.setdefault("mode", "log")
+        cmd = gem.command(fr.Run(says, code, scratch=scratch, **kw))
+        cmd.argv[cmd.argv.index("--") + 1] = tool
+        r = subprocess.run(cmd.argv, cwd=code, env=dict(os.environ, TMPDIR=TMP, **cmd.env), input=cmd.stdin,
+                           stdout=subprocess.PIPE, universal_newlines=True)
+        got = json.load(open(seen))
+        got.update(code=r.returncode, out=r.stdout, set=json.loads(fr.flowsignin.without_comments(got["settings"])),
+                   gone=not os.path.exists(got["home"]) or got["home"] == mine)
+        return got
+
+    own = """{
+  // mine
+  "security": {"auth": {"selectedType": "oauth-personal"}},
+  "mcpServers": {"notes": {"command": "notes"}}, "hooks": {"BeforeTool": []},
+  "mcp": {"allowed": ["notes"]}, "tools": {"allowed": ["write_file"], "exclude": ["glob"], "sandbox": true}
+}
+"""
+    put("settings.json", own)
+    put("oauth_creds.json", "sign-in")
+    put(".env", "# keys\nexport GEMINI_API_KEY='not-a-real-one'\nOTHER=1\n")
+    with open(os.path.join(code, ".env"), "w") as f:
+        f.write("ACME=1\n")
+    got = run("hello")
+    check(got["home"] == mine and os.path.realpath(got["cwd"]) == os.path.realpath(code) and got["key"]
+          and got["alone"] == ["true", "true"] and got["said"].startswith("hello"),
+          "the person's own code, nothing to add: their home as it is, and their key where the code's own .env hides it")
+    got = run("refresh", mcp=server)
+    check(got["home"] != mine and got["gone"] and got["set"]["mcpServers"]["notes"] == {"command": "notes"}
+          and got["set"]["mcpServers"]["browser"]["excludeTools"] == ["browser_run_code_unsafe"]
+          and got["set"]["mcp"]["allowed"] == ["notes", "browser"] and got["set"]["security"] and got["set"]["hooks"] == {
+              "BeforeTool": []} and "extensions" in got["links"] and "tmp" in got["links"],
+          "with MCP servers: a home of its own for the run, the person's in everything but the servers added (%r)" % got)
+    check(open(os.path.join(mine, "settings.json")).read() == own
+          and open(os.path.join(mine, "oauth_creds.json")).read() == "renewed"
+          and os.stat(os.path.join(mine, "oauth_creds.json")).st_mode & 0o777 == 0o600,
+          "their settings stay as they are, and a sign-in renewed meanwhile is kept")
+    put("oauth_creds.json", "sign-in")
+    os.utime(os.path.join(mine, "oauth_creds.json"), (1000, 1000))
+    run("refresh, and someone signs in", mcp=server)
+    check(open(os.path.join(mine, "oauth_creds.json")).read() == "another account",
+          "unless the person signed in again while it ran")
+    out = os.path.join(TMP, "final.md")
+    got = run("fail", mode="result", out_file=out, read_only=True)
+    check(got["code"] == 7 and open(out).read() == "all good\n" and '"type": "init"' in got["out"]
+          and got["set"]["tools"]["exclude"] == ["glob", "run_shell_command", "write_file", "replace"],
+          "read-only: no shell and no edits, whatever the person allows; the final message is saved, the exit code kept")
+    os.makedirs(os.path.join(start, ".gemini"))
+    open(os.path.join(start, ".env"), "w").close()
+    got = run("hello", untrusted=True, mcp=server)
+    check(os.path.realpath(got["cwd"]) == start and got["here"] == [] and set(got["set"]) == {"security", "tools", "mcpServers"}
+          and list(got["set"]["mcpServers"]) == ["browser"] and got["set"]["tools"] == {"sandbox": True}
+          and got["in_home"] == [".env", "history", "oauth_creds.json", "settings.json", "tmp"],
+          "someone else's code: an empty folder, only the sign-in and the sessions, Flow's servers and none of the "
+          "person's own")
+    shutil.rmtree(start)
+    os.symlink(code, start)
+    got = run("hello", untrusted=True)
+    check(got["here"] == [] and os.path.exists(os.path.join(code, ".env")) and not os.path.islink(start),
+          "a link put in that folder's place is removed, never emptied through")
+    put("settings.json", '{"security": {,}}')
+    cmd = gem.command(fr.Run("hello", code, scratch=scratch, mcp=server))
+    check(fr.gemini_settings_for(json.loads(cmd.argv[3])) is None,
+          "settings that can't be read are left for Gemini to say what is wrong with them")
+    put("settings.json", own)
+    cmd = gem.command(fr.Run("wait", code, mode="result", out_file=out, scratch=scratch, mcp=server))
+    cmd.argv[cmd.argv.index("--") + 1] = tool
+    for sig, code_ in ((signal.SIGTERM, 143), (signal.SIGINT, None), (signal.SIGHUP, 129)):
+        os.unlink(seen)
+        p = subprocess.Popen(cmd.argv, cwd=code, env=dict(os.environ, TMPDIR=TMP, **cmd.env), stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True)
+        p.stdin.write(cmd.stdin)
+        p.stdin.close()
+        p.stdout.readline()
+        p.send_signal(sig)
+        ended = p.wait(20)
+        p.stdout.close()
+        check(ended and (code_ is None or ended == code_) and not os.path.exists(json.load(open(seen))["home"]),
+              "stopped (%s): Gemini goes with it, and so does its home (%s)" % (sig, ended))
+    p = [gem.events(json.dumps({"type": "tool_use", "tool_name": n, "tool_id": "t", "parameters": {}}), {})[0]
+         ["message"]["content"][0]["name"] for n in ("grep_search", "search_file_content", "run_shell_command",
+                                                     "mcp_browser_browser_click", "invoke_agent", "a_new_one")]
+    check(p == ["Grep", "Grep", "Bash", "mcp__browser__browser_click", "Agent", "a_new_one"],
+          "its tools go by the names Flow knows, an MCP server's in the others' shape (%r)" % p)
 
 
 class NextRunner(fr.Runner):
@@ -443,56 +722,10 @@ def root_env_test():
           and not fr.runs_as_root("darwin", 0), "a regular user, or a Mac even as root: nothing")
 
 
-def testing_role_test():
-    print("== the Testing role")
-    check(fr.role_of("doc-testing") == "writeups" and fr.role_of("check-decision-scenario-show") == "writeups"
-          and fr.role_of("thread-step-3-test") == "default" and fr.role_of("before-1@api") == "testing",
-          "only the test pass, the Before pass and replay setup are Testing's")
-    check("test" not in fr.role("build")["stages"] and "replay-setup" not in fr.role("writeups")["stages"],
-          "Building no longer has the test pass, nor Write-ups the replay setup")
-    t = fr.role("testing")
-    check(t["recommend"]["claude"] == {"model": "opus", "effort": "medium"} and "medium" in t["tip"]
-          and t["needs"] == fr.role("build")["needs"] == ["terminal", "browser"],
-          "recommended: Opus at medium effort, with why; it needs what the test pass needs (the browser, and Terminal "
-          "for an interactive pass)")
-
-
-def existing_machine_test():
-    print("== an existing machine: Testing unset runs what ran before the split")
-
-    def chosen_for(settings, label):
-        c = fr.resolve(dict(DEFAULTS, **settings), label, here=BOTH)
-        return (c.runner, c["model"], c["effort"], c["source"])
-    plain = {"agents": {"build": {"runner": "claude"}}}
-    check(chosen_for(plain, "test") == ("claude", None, None, "follows"),
-          "Building set to Claude alone: the test pass runs as Building does, no effort added")
-    chosen = {"agents": {"build": {"runner": "codex", "model": "gpt-x", "effort": "xhigh"},
-                         "writeups": {"runner": "claude", "model": "claude-sonnet-5-5"}}}
-    check(chosen_for(chosen, "test") == ("codex", "gpt-x", "xhigh", "follows")
-          and chosen_for(chosen, "before-pass") == ("codex", "gpt-x", "xhigh", "follows"),
-          "Building with a model and effort: the test pass and the Before pass keep them")
-    check(chosen_for(chosen, "replay-setup") == ("claude", "claude-sonnet-5-5", None, "follows"),
-          "replay setup keeps Write-ups' choice, where it ran before")
-    check(chosen_for({}, "test") == ("claude", None, None, "flow") and chosen_for({"agents": {"default": {
-        "runner": "claude", "model": "m"}}}, "test") == ("claude", "m", None, "default"),
-          "nothing chosen: the test pass runs as it always did")
-    own = {"agents": dict(chosen["agents"], testing={"runner": "claude", "model": "claude-opus-5-5", "effort": "medium"})}
-    check(chosen_for(own, "test") == ("claude", "claude-opus-5-5", "medium", "role")
-          and chosen_for(own, "replay-setup")[3] == "role", "Testing set: every testing step runs on it")
-    status = {"claude": {"installed": True, "signed_in": True}, "codex": {"installed": True, "signed_in": True}}
-    row = {r["id"]: r for r in fr.view(dict(DEFAULTS, **plain), status)["roles"]}["testing"]
-    check(row["set"] is None and row["effective"]["runner"] == "claude" and row["effective"]["effort"] is None
-          and row["recommended"] == {"runner": "claude", "model": "opus", "effort": "medium"},
-          "the Models page shows what runs, and offers medium only as Use recommended")
-    check(fr.apply_patch(plain["agents"], {"testing": row["recommended"]}) == {
-        "build": {"runner": "claude"}, "testing": {"runner": "claude", "model": "opus", "effort": "medium"}},
-          "Use recommended sets Testing alone")
-
-
 try:
-    for suite in (roles_test, back_compat_test, tools_test, one_tool_test, both_tools_test, explicit_tools_test,
-                  roles_resolve_test, view_test, adapters_test, skeleton_test, root_env_test, testing_role_test,
-                  existing_machine_test):
+    for suite in (roles_test, nothing_set_test, groups_test, steps_test, effort_test, at_test, tools_test, one_tool_test,
+                  second_look_test, explicit_tools_test, view_test, patch_test, existing_machine_test, adapters_test,
+                  gemini_test, skeleton_test, root_env_test):
         suite()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

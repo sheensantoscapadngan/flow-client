@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
 import { screenshot } from '../helpers/screenshot.mts'
+import { expectWhole } from '../helpers/whole.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(process.env.FLOW_APP_SHOTS || join(root, 'test-results', 'shots'), 'chat-plan')
@@ -131,6 +132,7 @@ test('something for the pull request: drafted, edited, added, and waiting for Fl
   await waiting.click()
   await expect(page.getByTestId('pr-waiting-item')).toContainText('Download links expire after 7 days, so forwarded links stop working.')
   await expect(page.getByTestId('pr-waiting-list')).toContainText('These go on the pull request when Flow opens it or pushes to it.')
+  await expectWhole(page.getByTestId('pr-waiting-list'))
   await shot('4-waiting')
   await page.getByTestId('pr-waiting-remove').click()
   await expect(page.getByTestId('pr-waiting')).toHaveCount(0)

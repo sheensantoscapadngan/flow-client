@@ -24,6 +24,7 @@ import { showsDone } from '../../../shared/chats'
 import { recordChange, type ChangeRecorded } from './ChangeWhatItDoes'
 import { waitingWords, type BaseUpdate } from '../../../shared/base'
 import { Confirm } from '../ui/confirm'
+import { useMenu } from '../ui/menu'
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms))
 
@@ -116,7 +117,7 @@ export function ChatTools({ task, s, session, edits, onChanged }: { task: string
 
 /** "2 notes for the pull request": opens to each, with Remove. They go on when Flow opens the PR or pushes to it. */
 function Waiting({ task, items }: { task: string; items: PrAddition[] }) {
-  const [open, setOpen] = useState(false)
+  const { open, toggle, menu, list } = useMenu({ width: 520, prefer: 'up' })
   const [error, setError] = useState<string | null>(null)
   // Gone from the list at once; a failure brings it back and says why.
   const remove = async (id: string) => {
@@ -125,13 +126,13 @@ function Waiting({ task, items }: { task: string; items: PrAddition[] }) {
     if (!r.ok) setError(couldnt('remove it', r.error))
   }
   return (
-    <div className="relative min-w-0">
-      <Button variant="ghost" size="sm" className="text-muted" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="pr-waiting">
+    <div {...menu} className="min-w-0">
+      <Button variant="ghost" size="sm" className="text-muted" aria-expanded={open} onClick={toggle} data-testid="pr-waiting">
         <GitPullRequest />{items.length === 1 ? '1 note for the pull request' : `${items.length} notes for the pull request`}
         <ChevronRight className={cn('transition-transform duration-150', open && 'rotate-90')} />
       </Button>
       {open && (
-        <div className="absolute bottom-full left-0 z-20 mb-1 flex w-[min(520px,80vw)] flex-col rounded-lg border border-border bg-surface p-1 shadow-lg" data-testid="pr-waiting-list">
+        <div {...list} className="flex flex-col rounded-lg border border-border bg-surface p-1 shadow-lg" data-testid="pr-waiting-list">
           <p className="m-0 px-2 pt-1 pb-1.5 text-[12px] text-muted">These go on the pull request when Flow opens it or pushes to it.</p>
           {items.map((a) => (
             <div key={a.id} className="flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 hover:bg-hover" data-testid="pr-waiting-item">

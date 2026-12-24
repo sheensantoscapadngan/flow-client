@@ -1,20 +1,27 @@
 """Which AI tool runs each of Flow's steps, and how Flow runs it (design.md section 33).
 
-Roles. A person picks a tool (and optionally a model and effort) per role, in machine.json's "agents":
+Groups and steps. Which model a step needs follows from the kind of work it is, and there are three (ROLES):
+
+- "Does the work" (`default`): plans, builds, fixes, tests and chats. The best builder the person has.
+- "Checks the work" (`code_review`): reviews the plan, the code and what Flow writes up. A strong model that isn't
+  the one doing the work, so it catches what the first one missed.
+- "Small jobs" (`writeups`): write-ups, summaries, wording. A light model: they run often, and what matters in them is
+  checked by the second group.
+
+A person picks a tool and a model per group, and an effort, and may set a single step on its own, in machine.json's
+"agents":
 
     "agents": {"default": {"runner": "claude", "model": "opus", "effort": "high"},
-               "build": {"runner": "codex"},
-               "testing": {"runner": "claude", "model": "opus", "effort": "medium"},
-               "plan_review": {"runner": "claude", "model": "fable"},
-               "code_review": {"runner": "codex", "model": "...", "effort": "high"},
-               "second_look": {"runner": "claude", "model": "opus"},
+               "code_review": {"effort": "high"},
                "writeups": {"runner": "claude", "model": "sonnet"},
+               "plan_review": {"runner": "claude", "model": "fable", "effort": "high"},
+               "second_look": {"runner": "off"},
                "stages": {"review-writing": {"runner": "claude"}}}
 
-ROLES below is the one table of roles: the engine resolves every step's label through it and the app's Models page
-shows its rows (`flow models --json`), so renaming or merging a role is one edit here. "stages" maps a label prefix to
-a runner for power users and wins over everything. What a role leaves out of model and effort comes from the settings
-Flow had before roles (`claude_models`, `codex_model`, `codex_effort`, `codex_fix_effort`, `gemini_model`).
+ROLES below is the one table: the engine resolves every step's label through it and the app's Models section shows its
+rows (`flow models --json`), so renaming or moving a step is one edit here. "stages" maps a label prefix to a runner
+for power users and wins over everything. The groups keep the ids their settings had when each was a role of its own,
+so a machine set up before has its choices where it left them.
 
 The tools. "agent_tools" names the tools a person uses (["claude", "codex"]); left out, they are the tools set up on
 this machine (`set_up_here`): installed, never asked whether they are signed in. A sign-in is a state that comes and
@@ -22,20 +29,27 @@ goes, asked of the tool with a subprocess; a lapsed one must not quietly move wo
 look: the step runs on its tool and fails on the sign-in, and the sign-in-again path (lib/flowsignin.py, the app's
 SignInAgain) asks. Nothing installed: Claude Code, Flow's primary tool, whose first run then says it isn't installed.
 
-Which tool runs a step, one rule (resolve):
-- A role that is set runs its steps there; a role left out is the same as Default (Testing, split from Building and
-  Write-ups, follows what those are set to while it is unset).
-- Code review is the main reviewer: every review lane (Bugs, Simplicity, Security, Impact, ... and lanes of one's
-  own), the check of findings, the merge check, the walkthrough's checks and the triage briefs run on it. Left out, it
-  is what Use recommended picks: a tool set up here other than the one Building runs on (Codex, else Gemini CLI, else
-  Claude Code), else that same tool; with Default's model when Default is that tool.
-- The Second look is the one exception: "Bugs, second look", and a lane of one's own set to run there (`second`),
-  run on another tool than Code review's. Another model means another tool: an unset model is the tool's own moving
-  default, so two models of one tool can't be told apart (Code review on "Claude Code decides" and a second look on
-  "opus" may be the same model), and one provider's models share their blind spots. It runs on what it is set to when
-  that tool is set up here and isn't Code review's; else on the first tool set up here that isn't Code review's
-  (Claude Code, Codex, Gemini CLI); else nowhere: resolve says None, and the review skips that lane, saying it needs a
-  second AI tool.
+What runs a step, one rule (resolve): what the step is set to, else what its group is set to, else Flow's pick. A
+choice reaches its own group and nothing else, whatever it is: the work on the strongest model leaves the small jobs on
+a light one. What was chosen is what runs: a choice with no model is the tool's own default. Flow's picks:
+
+- The work: the primary tool, on its own default model. Testing runs at medium effort at most: it mostly drives the
+  browser and records what it sees.
+- Checks: a tool set up here other than the one that builds (Codex, else Gemini CLI, else Claude Code), else that same
+  tool. On Claude, the model `claude_models` in the settings names for the step (the plan review's is Fable), else the
+  work's own when the work is on that tool.
+- Small jobs: the tool the work is on, on the model `claude_models` names for the step (Sonnet).
+- The second look ("Bugs, second look", and a lane of one's own set to run there, `second`): another model than the
+  one that checks. Another tool set up here (Claude Code, Codex, Gemini CLI), since one provider's models share their
+  blind spots; with one tool, another of its models (`second_models`: a tool without any has none to offer). Set to
+  what already checks, it isn't another look, so Flow's pick runs; "off", or nothing else to run it: resolve says None,
+  and the review skips that lane, saying why.
+
+The effort is a choice of its own, by the same rule (effort_for): what the step is set to, else what its group is set
+to, else Flow's for the step (`claude_models`; Codex's `codex_effort`, and `codex_fix_effort` for a review of fixes),
+else the tool's own. So a setting may name only an effort ({"effort": "high"}): it never changes which model runs, and a
+step moved to another model keeps its group's effort. One the tool doesn't take counts as not set. Testing runs at
+medium at the most unless it is set on its own. `codex_model` and `gemini_model` fill in a model left out on those tools.
 
 Runners. Each tool is an adapter (Runner below) that builds the command for one run, turns what the tool prints
 into Flow's events (Claude Code's stream-json shape, which the app and the terminal already read), names the
@@ -57,64 +71,62 @@ session it started, and says when the tool refused the content. A new tool (say 
 
 tests/runners_test.py holds the contract every adapter must pass (RunnerContract), with a skeleton for the next one.
 """
+import contextlib
+import glob
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 
+import flowsignin
+from flowsignin import GEMINI_ALONE
+
 TOOLS = ("claude", "codex", "gemini")
 
-# The roles, in the order the Models page shows them. `stages`: the label prefixes a role covers (the longest prefix
-# across every role wins, so "plan-review" is Plan review though "plan" is Building). `recommend`: what "Use
-# recommended" picks, per tool: the tool's own moving name for a family ("opus": the newest Opus the day the tool has
-# it, never an exact version, which would need a Flow release to move), or None for the tool's own default; "second"
-# picks another tool than the one Building uses, "other" another tool than Code review's. `needs`: capabilities its
-# steps may need. `follows`: for a role split from others, the role each of its stage prefixes runs as while it is
-# unset. `second`: the Second look's row, which runs only where another tool than Code review's is set up.
+# The groups, each followed by its steps, in the order the Models section shows them. `stages`: the label prefixes a step
+# covers (the longest prefix across every step wins, so "plan-review" is Plan review though "plan" is Planning and
+# building); a label none covers is the work's. `pick`: the label whose model stands for a group's own row. `effort`:
+# the most a step runs at unless its own effort is set. `needs`: capabilities its steps may need. `second`: the second
+# look, which runs on another model than its group's, and can be off.
 ROLES = [
-    {"id": "default", "label": "Default", "hint": "Chat and anything not listed below.",
-     "stages": [], "tip": "Your everyday model.",
-     "recommend": {"tool": "primary", "claude": {"model": None}}},
-    {"id": "build", "label": "Building", "hint": "Planning with you, building, review fixes, the final check.",
-     "stages": ["plan", "implement", "autofix", "finish"],
-     "tip": "The strongest model you have: it writes the code.",
-     "recommend": {"tool": "primary", "claude": {"model": "opus", "effort": "high"}},
-     "needs": ["terminal", "browser"]},
-    # Testing was split from Building (the test pass) and Write-ups (setting up a replay) in 0.5.3. `follows`: while
-    # Testing is unset, each of its steps runs on what the role it came from is set to (tool, model and effort), so a
-    # machine where someone chose Building or Write-ups runs exactly what it ran before the split; the medium effort
-    # recommended here applies only once the person presses Use recommended (or sets Testing). The Before pass, new,
-    # runs as the test pass does. It needs what the test pass needs: the browser, and a session in Terminal for the
-    # interactive pass (`test_interactive`); finish's retest stays Building's, which keeps both for it.
-    {"id": "testing", "label": "Testing", "hint": "The test pass, the Before pass on the old app, and setting up replays.",
-     "stages": ["test", "before-", "replay-setup"],
-     "tip": "It mostly drives the browser and records what it sees, so medium effort is enough and costs less; "
-            "put it back to high if its verdicts look wrong.",
-     "recommend": {"tool": "primary", "claude": {"model": "opus", "effort": "medium"}},
-     "needs": ["terminal", "browser"], "follows": {"test": "build", "before-": "build", "replay-setup": "writeups"}},
-    {"id": "plan_review", "label": "Plan review", "hint": "Checks each plan before anything is built.",
-     "stages": ["plan-review"],
-     "tip": "The strongest model you have: plan review catches design mistakes before anything is built.",
-     "recommend": {"tool": "primary", "claude": {"model": "fable"}}},
-    {"id": "code_review", "label": "Code review",
-     "hint": "The main reviewer: every review lane of a change, and the check of what they find.",
-     "stages": ["gate", "review-", "confirm-findings", "merge-check", "doc-check", "followup-check", "triage-brief"],
-     "tip": "A second tool catches different mistakes than the one that built it.",
-     "recommend": {"tool": "second", "claude": {"model": "opus"}}},
-    {"id": "second_look", "label": "Second look",
-     "hint": "Bugs, second look, and lanes of your own set to run here: another model than Code review's.",
-     "stages": ["review-bugs-codex"],
-     "tip": "Another tool's model catches what the main reviewer misses.",
-     "recommend": {"tool": "other", "claude": {"model": "opus"}}, "second": True},
-    {"id": "writeups", "label": "Write-ups", "hint": "The walkthrough, drafted comments and records, wording passes.",
-     "stages": ["doc-", "followup-", "writing-", "comment-drafts", "comment-revise", "check-decision-draft",
-                "check-decision-scenario"],
-     "tip": "A lighter model is fine here: write-ups run often.",
-     "recommend": {"tool": "primary", "claude": {"model": "sonnet"}}},
+    {"id": "default", "label": "Does the work", "hint": "Plans, builds, fixes, tests, and chats with you.",
+     "stages": [], "pick": "chat"},
+    {"id": "build", "group": "default", "label": "Planning and building",
+     "hint": "Plans with you, writes the code, fixes what reviews find.",
+     "stages": ["plan", "implement", "autofix", "finish"], "needs": ["terminal", "browser"]},
+    {"id": "testing", "group": "default", "label": "Testing",
+     "hint": "Runs your app and checks each behavior.",
+     "stages": ["test", "before-", "replay-setup"], "effort": "medium", "needs": ["terminal", "browser"]},
+    {"id": "chat", "group": "default", "label": "Chats", "hint": "Chats, Ask and Change.",
+     "stages": ["chat", "main-chat", "discuss", "thread"]},
+    {"id": "setup", "group": "default", "label": "Setup and repairs",
+     "hint": "Gets your app running, sets up blocked tests, Fix it with Flow.",
+     "stages": ["stack-init", "repair", "thread-step-"]},
+    {"id": "code_review", "label": "Checks the work", "hint": "Reviews the plan, the code, and what Flow writes up.",
+     "stages": [], "pick": "review-"},
+    {"id": "plan_review", "group": "code_review", "label": "Plan review", "hint": "Checks each plan before anything is built.",
+     "stages": ["plan-review"]},
+    {"id": "review_lanes", "group": "code_review", "label": "Code review",
+     "hint": "Every review lane, and whether what they find is real.",
+     "stages": ["gate", "review-", "confirm-findings", "merge-check", "followup-check", "triage-brief"]},
+    {"id": "walkthrough_check", "group": "code_review", "label": "Write-up check",
+     "hint": "Checks the walkthrough against the code.", "stages": ["doc-check"]},
+    {"id": "second_look", "group": "code_review", "label": "Second look at bugs",
+     "hint": "One more look, by another model than the one that checks.",
+     "stages": ["review-bugs-codex"], "second": True},
+    {"id": "writeups", "label": "Small jobs", "hint": "Write-ups, summaries and wording.", "stages": [], "pick": "doc-"},
+    {"id": "walkthrough", "group": "writeups", "label": "Walkthrough", "hint": "Explains the change, for you to read.",
+     "stages": ["doc-", "followup-"]},
+    {"id": "drafts", "group": "writeups", "label": "Comment drafts", "hint": "Review comments, for you to edit and post.",
+     "stages": ["comment-"]},
+    {"id": "small_checks", "group": "writeups", "label": "Wording and small checks",
+     "hint": "Pull request text, previews, captions, and the like.",
+     "stages": ["check-decision", "glance-pr", "writing-"]},
 ]
 ROLE_IDS = [r["id"] for r in ROLES]
 # The order a tool is preferred in as the primary one (and as the second look), and as the reviewer of what another
@@ -149,6 +161,21 @@ def role(rid):
     return next(r for r in ROLES if r["id"] == rid)
 
 
+def group_of(rid):
+    """The group a step is in; a group is its own."""
+    return role(rid).get("group") or rid
+
+
+def runs_on(settings, r, here):
+    """What a row of ROLES runs on (resolve): a step by its first label, a group by the label that stands for it, apart
+    from what its steps are set to on their own."""
+    if r["stages"]:
+        return resolve(settings, r["stages"][0], here=here)
+    agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
+    steps = {x["id"] for x in ROLES if x.get("group") == r["id"]}
+    return resolve(dict(settings, agents={k: v for k, v in agents.items() if k not in steps and k != "stages"}), r["pick"], here=here)
+
+
 def set_up_here():
     """The AI tools set up on this machine: installed (on PATH, or where FLOW_<TOOL>_BIN points). A PATH lookup, no
     subprocess, so every step can ask; never the sign-in (the module docstring says why)."""
@@ -179,19 +206,20 @@ def signin_tools(settings, here=None):
     if isinstance(settings.get("agent_tools"), list) and any(t in TOOLS for t in settings["agent_tools"]):
         return used_tools(settings, here)
     agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
-    labels = [r["stages"][0] if r["stages"] else "chat" for r in ROLES] + list(agents.get("stages") or {})
+    labels = [label for r in ROLES for label in r["stages"][:1]] + list(agents.get("stages") or {})
     runs = {c.runner for c in (resolve(settings, label, here=here) for label in labels) if c}
     return [t for t in TOOLS if t in runs]
 
 
 def roles_by_tool(settings, here=None):
-    """{tool: [role ids]}: what each tool the person uses runs once it is set up, by the rule above (resolve, as the
-    Models page's view). Setup says each tool's part from it (doctor's agents.chosen `roles`, app/src/shared/models.ts
-    toolPart), so its words follow the person's settings and never assume a mix of tools they didn't choose."""
+    """{tool: [ids]}: the groups and steps each tool the person uses runs once it is set up, by the rule above (resolve,
+    as the Models section's view). Setup says each tool's part from it (doctor's agents.chosen `roles`,
+    app/src/shared/models.ts toolPart), so its words follow the person's settings and never assume a mix of tools they
+    didn't choose."""
     tools = used_tools(settings, here)
     out = {t: [] for t in tools}
     for r in ROLES:
-        run = resolve(settings, r["stages"][0] if r["stages"] else "chat", here=tools)
+        run = runs_on(settings, r, tools)
         if run and run.runner in out:
             out[run.runner].append(r["id"])
     return out
@@ -205,10 +233,35 @@ def reviewer_tool(tools, built_on):
 
 
 def spec_of(value):
-    """A role's setting as {runner, model, effort}, or None when it is unset or not one Flow knows."""
+    """The tool and model a role is set to, as {runner, model, effort}, or None when it names none Flow knows."""
     if not isinstance(value, dict) or value.get("runner") not in TOOLS:
         return None
     return {"runner": value["runner"], "model": value.get("model") or None, "effort": value.get("effort") or None}
+
+
+def setting_of(value):
+    """A role's whole setting as {runner, model, effort}: a tool and model, an effort, or both (`runner` None where only
+    an effort is set); None when it is unset."""
+    if spec_of(value):
+        return spec_of(value)
+    if isinstance(value, dict) and value.get("effort") and not value.get("runner"):
+        return {"runner": None, "model": None, "effort": value["effort"]}
+    return None
+
+
+def effort_for(settings, rid, tool, flows=None):
+    """The effort a step runs at on `tool` (the rule in the module docstring): its own, else its group's, else `flows`,
+    Flow's for the step (None: the tool's own); the last two at the step's most (ROLES `effort`)."""
+    agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
+
+    def said(x):
+        effort = (setting_of(agents.get(x)) or {}).get("effort")
+        return effort if effort in runner(tool).efforts else None
+
+    if rid != group_of(rid) and said(rid):
+        return said(rid)
+    effort, most = said(group_of(rid)) or flows, role(rid).get("effort")
+    return lower(effort, most, tool) if most else effort
 
 
 def longest(mapping, label):
@@ -219,69 +272,118 @@ def longest(mapping, label):
     return mapping.get(key) if key is not None else None
 
 
+def second_off(agents):
+    """Whether the person turned the second look off."""
+    value = agents.get("second_look")
+    return isinstance(value, dict) and value.get("runner") == "off"
+
+
 class Choice(dict):
-    """Which tool runs a step, with what model and effort, and why (`source`: stage, role, follows, default, flow)."""
+    """Which tool runs a step, with what model and effort, and why (`source`: stage, role: the step is set, group: its
+    group is, flow: Flow's pick). `at`: the step or group whose setting decides the model, the one to change when its
+    tool refuses it."""
 
     @property
     def runner(self):
         return self["runner"]
 
 
-def role_spec(agents, rid, label, tools, here):
-    """(spec, source) for a role's steps by the rule in the module docstring, before the settings from before roles
-    fill in what it leaves out; None for the Second look with no other tool than Code review's set up here. `label`
-    picks what an unset role that follows others runs as; `tools`: the tools used, `here`: the ones installed."""
-    own = spec_of(agents.get(rid)) if rid != "default" else None
-    default = spec_of(agents.get("default"))
-    if rid == "second_look":
-        main = role_spec(agents, "code_review", label, tools, here)[0]["runner"]
-        others = [t for t in PRIMARY_ORDER if t in tools and t in here and t != main]
-        if own and own["runner"] in others:
-            return own, "role"
-        if not others:
-            return None
-        name = others[0]
-    elif own:
+def work_on(agents, tools, tool):
+    """What the work is set to (setting_of), for a check that runs on the same `tool`; None where it is on another."""
+    work = setting_of(agents.get("default"))
+    return work if work and (work["runner"] or primary_tool(tools)) == tool else None
+
+
+def group_spec(agents, gid, tools):
+    """(spec, source) for a group by the rule in the module docstring. Flow's pick names only the tool; `base` on it is
+    the work's own spec, when the model may come from there (resolve)."""
+    own = spec_of(agents.get(gid))
+    if own:
+        return own, "group"
+    work = spec_of(agents.get("default"))
+    if gid == "code_review":
+        name = reviewer_tool(tools, (spec_of(agents.get("build")) or work or {"runner": primary_tool(tools)})["runner"])
+        return dict(on(name), base=work_on(agents, tools, name)), "flow"
+    return on(work["runner"] if work else primary_tool(tools)), "flow"
+
+
+def on(tool, model=None):
+    return {"runner": tool, "model": model, "effort": None}
+
+
+def second_spec(agents, tools, here):
+    """(spec, source) for the second look: another model than the one that checks the code, or None when it is off or
+    there is none here."""
+    if second_off(agents):
+        return None
+    own, checks = spec_of(agents.get("second_look")), spec_of(agents.get("review_lanes")) or group_spec(agents, "code_review", tools)[0]
+    model = checks["model"] or (checks.get("base") or {}).get("model")
+    usable = [t for t in PRIMARY_ORDER if t in tools and t in here]
+    if own and own["runner"] in usable and (own["runner"] != checks["runner"] or own["model"] not in (None, model)):
         return own, "role"
-    else:
-        follows = longest(role(rid).get("follows"), label)
-        followed = spec_of(agents.get(follows)) if follows else None
-        if followed:
-            # A role split from another runs as that one did while it is unset (Testing as Building, see ROLES).
-            return followed, "follows"
-        if rid != "code_review":
-            return (default, "default") if default else ({"runner": primary_tool(tools), "model": None, "effort": None},
-                                                         "flow")
-        name = reviewer_tool(tools, role_spec(agents, "build", "implement", tools, here)[0]["runner"])
-    if default and default["runner"] == name:
-        return default, "default"
-    return {"runner": name, "model": None, "effort": None}, "flow"
+    other = next((t for t in usable if t != checks["runner"]), None)
+    if other:
+        return dict(on(other), base=work_on(agents, tools, other)), "flow"
+    if checks["runner"] not in usable:
+        return None
+    another = next((m for m in runner(checks["runner"]).second_models if m not in (model or "")), None)
+    return (on(checks["runner"], another), "flow") if another else None
+
+
+def lower(effort, most, tool):
+    """`effort`, but `most` at the most; the tool's own is not known to be less, so it is `most` too."""
+    efforts = runner(tool).efforts
+    if most not in efforts:
+        return effort
+    return effort if effort in efforts and efforts.index(effort) < efforts.index(most) else most
 
 
 def resolve(settings, label, second=False, fix_review=False, legacy_models=True, here=None):
-    """The tool, model and effort for one step (the rule in the module docstring), or None for a step on the Second
-    look where no other tool than Code review's is set up. `second`: the step runs on the Second look though its label
-    is Code review's (a lane of one's own set to run there). `legacy_models`: whether `claude_models` applies to this
-    step (the app's conversations never read it). `here`: the tools installed, when the caller already knows them."""
+    """The tool, model and effort for one step (the rule in the module docstring), or None for a step on the second
+    look where it is off or no other model than the checker's is set up. `second`: the step runs on the second look
+    though its label is Code review's (a lane of one's own set to run there; with the second look off, the checker runs
+    it: only the extra look at bugs goes). `legacy_models`: whether `claude_models`
+    applies to this step (the app's conversations never read it). `here`: the tools installed, when the caller already
+    knows them."""
     agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
     here = set_up_here() if here is None else here
-    rid = "second_look" if second else role_of(label)
-    stage = spec_of(longest(agents.get("stages"), label))
-    picked = (stage, "stage") if stage else role_spec(agents, rid, label, used_tools(settings, here), here)
+    tools = used_tools(settings, here)
+    rid = role_of(label)
+    if second and not second_off(agents):
+        rid = "second_look"
+    stage, own = spec_of(longest(agents.get("stages"), label)), spec_of(agents.get(rid))
+    if stage:
+        picked = stage, "stage"
+    elif rid == "second_look":
+        picked = second_spec(agents, tools, here)
+    elif own and rid != group_of(rid):
+        picked = own, "role"
+    else:
+        picked = group_spec(agents, group_of(rid), tools)
     if picked is None:
         return None
     spec, source = picked
-    model, effort = spec["model"], spec["effort"]
-    # What a role leaves out comes from the settings Flow had before roles: claude_models per stage, codex_model.
+    model, base = spec["model"], spec.get("base") or {}
+    at = {"stage": rid, "role": rid}.get(source, group_of(rid))
+    # `flows`: Flow's effort for the step, where neither it nor its group is set to one.
+    flows = None
     if spec["runner"] == "claude":
-        legacy = (longest(settings.get("claude_models") or {}, label) or {}) if legacy_models else {}
-        model, effort = model or legacy.get("model"), effort or legacy.get("effort")
+        pick = (longest(settings.get("claude_models") or {}, label) or {}) if legacy_models else {}
+        flows = pick.get("effort") if pick else base.get("effort")
+        if source == "flow":
+            at = rid if model or pick.get("model") else "default" if base.get("model") else at
+            model = model or pick.get("model") or base.get("model")
+        elif source == "stage":
+            model = model or pick.get("model")
     elif spec["runner"] == "codex":
-        model = model or settings.get("codex_model")
-        effort = (fix_review and settings.get("codex_fix_effort")) or effort or settings.get("codex_effort")
+        at = "default" if base.get("model") else at
+        model = model or base.get("model") or settings.get("codex_model")
+        flows = (fix_review and settings.get("codex_fix_effort")) or base.get("effort") or settings.get("codex_effort")
     elif spec["runner"] == "gemini":
-        model = model or settings.get("gemini_model")
-    return Choice(runner=spec["runner"], model=model or None, effort=effort or None, role=rid, source=source)
+        at = "default" if base.get("model") else at
+        model = model or base.get("model") or settings.get("gemini_model")
+    effort = (spec["effort"] or flows) if source == "stage" else effort_for(settings, rid, spec["runner"], flows)
+    return Choice(runner=spec["runner"], model=model or None, effort=effort or None, role=rid, source=source, at=at)
 
 
 def fallback(settings, label, needs):
@@ -290,8 +392,8 @@ def fallback(settings, label, needs):
     for name in [primary_tool(tools)] + [t for t in PRIMARY_ORDER if t in tools] + ["claude"]:
         if all(runner(name).can(n) for n in needs):
             legacy = longest(settings.get("claude_models") or {}, label) or {} if name == "claude" else {}
-            return Choice(runner=name, model=legacy.get("model"), effort=legacy.get("effort"), role=role_of(label),
-                          source="fallback")
+            return Choice(runner=name, model=legacy.get("model"), role=role_of(label), source="fallback", at=role_of(label),
+                          effort=effort_for(settings, role_of(label), name, legacy.get("effort")))
     return None
 
 
@@ -312,7 +414,7 @@ class Run:
     allow: for a step that only reads someone else's code, the tools Claude may use, checked by Claude's permission
     rules (`--permission-mode dontAsk`) in place of skipping them; None skips them as before. add_dirs: folders
     besides cwd that Claude's read-only commands may look in. untrusted: cwd holds someone else's code, so Codex
-    loads no configuration from it (see Codex.command)."""
+    and Gemini load no configuration from it (Codex.untrusted_args, Gemini.job)."""
 
     def __init__(self, prompt, cwd, model=None, effort=None, mode="log", out_file=None, session=None, resume=None,
                  fork=False, read_only=False, web=False, mcp=None, chrome=False, images=(), writable=(), extra=(),
@@ -353,6 +455,8 @@ class Runner:
     efforts = []
     # Used only when the tool can't be asked what it offers (ask_models gave nothing): see lib/flowmodels.py.
     fallback_models = []
+    # The moving names of models worth a second look at another's work, best first (second_spec).
+    second_models = ()
 
     def bin(self):
         return os.environ.get(self.env, self.binary)
@@ -400,6 +504,7 @@ class Claude(Runner):
     efforts = ["low", "medium", "high", "xhigh", "max"]
     # Claude Code's own moving names (`claude --help`, --model: "an alias for the latest model"): they never go stale.
     fallback_models = [model_entry(m, moving=True) for m in ("opus", "sonnet", "haiku", "fable")]
+    second_models = ("fable", "opus")
 
     def model_args(self, run):
         return (["--model", run.model] if run.model else []) + (["--effort", run.effort] if run.effort else [])
@@ -703,9 +808,27 @@ class Codex(Runner):
         return CODEX_REFUSAL in (text or "")
 
 
+# Gemini's tools by the names Flow knows them by; the ones it renamed are here under both names.
 GEMINI_TOOLS = {"run_shell_command": "Bash", "read_file": "Read", "read_many_files": "Read", "write_file": "Write",
-                "replace": "Edit", "glob": "Glob", "search_file_content": "Grep", "list_directory": "LS",
-                "web_fetch": "WebFetch", "google_web_search": "WebSearch"}
+                "replace": "Edit", "glob": "Glob", "search_file_content": "Grep", "grep_search": "Grep",
+                "list_directory": "LS", "web_fetch": "WebFetch", "google_web_search": "WebSearch",
+                "write_todos": "TodoWrite", "activate_skill": "Skill", "invoke_agent": "Agent",
+                "read_background_output": "BashOutput", "list_background_processes": "BashOutput"}
+
+
+def gemini_tool(name):
+    """The name Flow knows a Gemini tool by; an MCP server's tool, mcp_<server>_<tool>, in the others' shape."""
+    m = re.match(r"mcp_([^_]+)_(.+)$", name)
+    return "mcp__%s__%s" % m.groups() if m else GEMINI_TOOLS.get(name, name)
+
+
+# Its tools that change things: off in a read-only run, also for someone whose own rules allow them without asking.
+GEMINI_WRITERS = ["run_shell_command", "write_file", "replace"]
+# What a run on someone else's code gets of the person's .gemini: the sign-in and the sessions, none of the extensions,
+# commands, skills, agents or rules.
+GEMINI_SIGN_IN = ("oauth_creds.json", "google_accounts.json", "gemini-credentials.json", "installation_id", ".env",
+                  "projects.json", "tmp", "history")
+SKILLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills")
 GEMINI_REFUSALS = (re.compile(r"(?:blocked|stopped)[^\n]{0,40}\bSAFETY\b"), re.compile(r"finishReason\W+SAFETY"),
                    re.compile(r"Response was blocked"))
 
@@ -713,45 +836,74 @@ GEMINI_REFUSALS = (re.compile(r"(?:blocked|stopped)[^\n]{0,40}\bSAFETY\b"), re.c
 class Gemini(Runner):
     """Google's Gemini CLI (`gemini`, headless when given -p): --output-format stream-json, --resume <session id>
     from its init event, --approval-mode yolo for unattended work (default: read-only, since a headless run leaves
-    out every tool that would ask). Flow gives it MCP servers through a system settings file
-    (GEMINI_CLI_SYSTEM_SETTINGS_PATH) and images as @path references. It has no sandbox Flow can bound to the
-    change's folders without a container, and no hook for Flow's guard: `guard` and `sandbox` are both missing.
-    It has no effort setting and cannot fork a session (a fork continues the session itself)."""
+    out every tool that would ask). It has no sandbox Flow can bound to the change's folders without a container, and
+    no hook for Flow's guard: `guard` and `sandbox` are both missing. It has no effort setting and cannot fork a session
+    (a fork continues the session itself).
+
+    What else a run needs, Gemini has no flags for: MCP servers, a folder that isn't trusted, the final message in a
+    file. So Flow starts it through run_gemini, with those as a job (`job`)."""
     name, title, env, binary = "gemini", "Gemini CLI", "FLOW_GEMINI_BIN", "gemini"
     caps = frozenset({"resume", "stream", "browser", "images", "web", "read_only"})
     efforts = []
-    # Gemini CLI has no way to list its models; these are its documented moving names (`-m`: auto, pro, flash,
-    # flash-lite).
+    # Its documented moving names (`-m`: auto, pro, flash, flash-lite).
     fallback_models = [model_entry(m, moving=True) for m in ("auto", "pro", "flash", "flash-lite")]
 
     def probe_command(self, model):
         return Command([self.bin(), "--output-format", "stream-json", "--approval-mode", "default", "-m", model,
-                        "-p", "Reply with the word ok."], stdin="")
+                        "-p", "Reply with the word ok."], stdin="", env=dict(GEMINI_ALONE))
+
+    def job(self, run):
+        """What run_gemini does for this run: `out`, the file its final message goes in; `servers`, its MCP servers;
+        `read_only`; and `apart`, the folder of Flow's it starts in when the code is someone else's. Gemini reads
+        settings, hooks, MCP servers, commands, extensions and .env from the folder it starts in, and trusting that
+        folder is what lets it run unattended: it starts in an empty one, and gets the code as a folder to work in."""
+        job = {}
+        if run.mode == "result":
+            job["out"] = str(run.out_file)
+        if run.mcp:
+            # A server's `disabled_tools` (the tools Claude goes without) is Gemini's own `excludeTools`. trust: its
+            # tools need no one's yes, which a read-only run would otherwise leave them out for.
+            job["servers"] = {name: dict({k: v for k, v in server.items() if k != "disabled_tools"}, trust=True,
+                                         **({"excludeTools": list(server["disabled_tools"])}
+                                            if server.get("disabled_tools") else {}))
+                              for name, server in run.mcp.items()}
+        if run.read_only:
+            job["read_only"] = True
+        if run.scratch:
+            apart = os.path.join(os.path.realpath(str(run.scratch)), "gemini-start")
+            # A conversation started there is only found from there, also once its code is trusted.
+            if run.untrusted or (run.resume and gemini_session_in(run.resume, apart)):
+                job["apart"] = apart
+        elif run.untrusted:
+            raise ValueError("a Gemini run on someone else's code needs a folder of Flow's to start in")
+        return job
 
     def command(self, run):
-        prompt = run.prompt + "".join("\n@%s" % p for p in run.images)
+        job, prompt = self.job(run), run.prompt
+        if job.get("apart"):
+            prompt = "The code is in %s. You start in an empty folder: read it there by its full path, and run every " \
+                     "command with it as its directory.\n\n%s" % (run.cwd, prompt)
+        if run.images:
+            # Its @path form leaves out a picture given by its full path; its read tool takes one.
+            prompt += "\n\nPictures that go with this message, to open with read_file first:\n%s" % \
+                "\n".join("- %s" % p for p in run.images)
         argv = [self.bin(), "--output-format", "stream-json",
                 "--approval-mode", "default" if run.read_only else "yolo"]
         argv += ["-m", run.model] if run.model else []
-        dirs = [w for w in run.writable if w and str(w) != str(run.cwd)]
-        argv += ["--include-directories", ",".join(str(d) for d in dirs)] if dirs and not run.read_only else []
+        # Its file tools reach only the folder it starts in and these: the ones it works in, Flow's own instructions
+        # (which a prompt names by path) and the pictures.
+        dirs = [run.cwd] if job.get("apart") else []
+        dirs += [w for w in run.writable if w] + [SKILLS]
+        reach = [os.path.join(str(d), "") for d in [run.cwd] + dirs]
+        dirs += [os.path.dirname(str(p)) for p in run.images if not str(p).startswith(tuple(reach))]
+        # One that isn't there stops Gemini.
+        dirs = [d for d in dict.fromkeys(str(d) for d in dirs)
+                if os.path.isdir(d) and (job.get("apart") or d != str(run.cwd))]
+        argv += ["--include-directories", ",".join(dirs)]
         argv += ["--resume", run.resume] if run.resume else []
-        env = {}
-        if run.mcp and run.scratch:
-            path = os.path.join(str(run.scratch), "gemini-settings.json")
-            # A server's `disabled_tools` (the tools Claude goes without) is Gemini's own `excludeTools`.
-            servers = {name: dict({k: v for k, v in server.items() if k != "disabled_tools"},
-                                  **({"excludeTools": list(server["disabled_tools"])} if server.get("disabled_tools")
-                                     else {}))
-                       for name, server in run.mcp.items()}
-            with open(path, "w") as f:
-                json.dump({"mcpServers": servers}, f, indent=2)
-            env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = path
         argv += ["-p", "Follow the instructions above."]
-        if run.mode == "result":
-            # Gemini has no flag that saves the final message: Flow's capture keeps it from the stream.
-            argv = [sys.executable, os.path.abspath(__file__), "capture", self.name, str(run.out_file), "--"] + argv
-        return Command(argv, stdin=prompt, env=env, events=run.mode in ("live", "turn"),
+        argv = [sys.executable, os.path.abspath(__file__), "gemini", json.dumps(job, sort_keys=True), "--"] + argv
+        return Command(argv, stdin=prompt, env=dict(GEMINI_ALONE), events=run.mode in ("live", "turn"),
                        watch="events" if run.mode in ("log", "result") else None)
 
     def events(self, line, state):
@@ -788,7 +940,7 @@ class Gemini(Runner):
             if "absolute_path" in params or "path" in params:
                 shown.setdefault("file_path", params.get("absolute_path") or params.get("file_path") or params.get("path"))
             out.append({"type": "assistant", "message": {"role": "assistant", "content": [
-                {"type": "tool_use", "id": ev.get("tool_id") or name, "name": GEMINI_TOOLS.get(name, name), "input": shown}]}})
+                {"type": "tool_use", "id": ev.get("tool_id") or name, "name": gemini_tool(name), "input": shown}]}})
             return out
         if kind == "tool_result":
             flush()
@@ -865,84 +1017,158 @@ class TextOutput:
         return "".join(self.printed)
 
 
-def capture(name, out_file, argv):
-    """Runs a tool, passing what it prints on, and saves its final message to out_file (exit code is the tool's).
-    Flow's Stop reaches the tool: this process hands SIGINT and SIGTERM on."""
-    import signal
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, universal_newlines=True)
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda s, f: proc.send_signal(s))
+def gemini_session_in(session, folder):
+    """Whether Gemini keeps this session for runs that start in `folder`: it files each one under the folder it started
+    in (.gemini/tmp/<project>/chats, the folder's path in .project_root beside it)."""
+    chats = os.path.join(glob.escape(str(flowsignin.gemini_home() / "tmp")), "*", "chats",
+                         "session-*-%s.json*" % glob.escape(session[:8]))
+    for path in glob.glob(chats):
+        try:
+            with open(os.path.join(os.path.dirname(os.path.dirname(path)), ".project_root")) as f:
+                if f.read().strip() == str(folder):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def gemini_settings_for(job):
+    """The settings one run gets in place of the person's, or None when it runs on theirs as they are. The person's
+    own, with Flow's MCP servers added and, for a read-only run, the tools that change things off whatever their rules
+    allow; for a run on someone else's code, only those that start nothing (flowsignin.GEMINI_PLAIN_SETTINGS)."""
+    servers, apart = job.get("servers") or {}, job.get("apart")
+    if not servers and not apart and not job.get("read_only"):
+        return None
+    try:
+        settings = flowsignin.gemini_settings()
+    except ValueError:
+        return None  # Gemini says itself what is wrong with them
+    group = lambda name: dict(settings[name]) if isinstance(settings.get(name), dict) else {}  # noqa: E731
+    if apart:
+        sandbox = {k: v for k, v in group("tools").items() if k == "sandbox"}
+        settings = {k: v for k, v in settings.items() if k in flowsignin.GEMINI_PLAIN_SETTINGS}
+        if sandbox:
+            settings["tools"] = sandbox
+    if servers:
+        settings["mcpServers"] = dict(group("mcpServers"), **servers)
+        mcp = group("mcp")
+        if isinstance(mcp.get("allowed"), list):
+            mcp["allowed"] = mcp["allowed"] + sorted(servers)
+        if isinstance(mcp.get("excluded"), list):
+            mcp["excluded"] = [name for name in mcp["excluded"] if name not in servers]
+        if mcp:
+            settings["mcp"] = mcp
+    if job.get("read_only"):
+        tools = group("tools")
+        tools["exclude"] = (tools["exclude"] if isinstance(tools.get("exclude"), list) else []) + GEMINI_WRITERS
+        settings["tools"] = tools
+    return settings
+
+
+def run_gemini(job, argv):
+    """Runs Gemini CLI as `job` (Gemini.job) says, with its input and output as they are, and exits as it does. Flow's
+    Stop reaches it: this process hands the signals on, and tidies up after it."""
+    settings, apart = gemini_settings_for(job), job.get("apart")
+    env, cwd = dict(os.environ, **flowsignin.gemini_env()), None
+    if apart:
+        # Emptied, not made anew: another run may be in it. Never through a link, which would empty what it points to.
+        if os.path.islink(apart):
+            os.unlink(apart)
+        os.makedirs(apart, exist_ok=True)
+        for entry in list(os.scandir(apart)):
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    os.unlink(entry.path)
+        if os.listdir(apart):
+            sys.stderr.write("Flow couldn't empty the folder this run starts in (%s), so it didn't start.\n" % apart)
+            return 1
+        cwd = apart
+    home = flowsignin.gemini_own_home(settings, only=GEMINI_SIGN_IN if apart else None) if settings is not None \
+        else contextlib.nullcontext()
+    proc, early = None, []
+
+    def hand_on(sig, frame):
+        proc.send_signal(sig) if proc else early.append(sig)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, hand_on)
     lines = []
-    for line in iter(proc.stdout.readline, ""):
-        lines.append(line)
-        sys.stdout.write(line)
-        sys.stdout.flush()
-    code = proc.wait()
-    text = final_text(name, lines)
+    with home as own:
+        if own:
+            env["GEMINI_CLI_HOME"] = str(own)
+        if early:
+            return 128 + early[0]
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE if job.get("out") else None,
+                                    universal_newlines=True)
+        except OSError as e:
+            sys.stderr.write("Gemini CLI couldn't start: %s\n" % e)
+            return 127
+        for sig in early:
+            proc.send_signal(sig)
+        if job.get("out"):
+            for line in iter(proc.stdout.readline, ""):
+                lines.append(line)
+                sys.stdout.write(line)
+                sys.stdout.flush()
+        code = proc.wait()
+    text = final_text("gemini", lines)
     if text:
-        with open(out_file, "w") as f:
+        with open(job["out"], "w") as f:
             f.write(text if text.endswith("\n") else text + "\n")
-    return code
+    return code if code >= 0 else 128 - code
 
 
 # ------------------------------------------------------------------------------------------------ the Models page
-
-def recommended(rid, usable, build_runner=None, review_runner=None):
-    """What "Use recommended" fills in for a role from the tools that are set up and signed in here: {runner, model,
-    effort}, or None when there is none (for the Second look: none but Code review's)."""
-    r = role(rid)
-    tools = [t for t in PRIMARY_ORDER if t in usable]
-    want = r["recommend"]
-    if want.get("tool") == "other":
-        tools = [t for t in tools if t != review_runner]
-    if not tools:
-        return None
-    name = reviewer_tool(tools, build_runner or tools[0]) if want.get("tool") == "second" else tools[0]
-    pick = want.get(name) or {}
-    return {"runner": name, "model": pick.get("model"), "effort": pick.get("effort")}
-
 
 def warnings(rid, name):
     """Plain lines on what this tool cannot do for this role's steps."""
     r, tool = role(rid), runner(name)
     out = []
-    for cap in r.get("needs") or []:
+    for cap in r.get("needs") or dict.fromkeys(n for x in ROLES if x.get("group") == rid for n in x.get("needs") or []):
         if not tool.can(cap):
             out.append("%s can't %s yet; those steps run on Claude." % (tool.title, CAP_WORDS.get(cap, cap)))
-    if not tool.can("guard") and rid not in ("code_review", "second_look", "plan_review"):
-        out.append("Flow's command checks (no pushing, no posting, no sign-ins) apply only to Claude Code; %s"
-                   % ("its sandbox keeps its edits inside the change's folders." if tool.can("sandbox")
-                      else "it runs without a sandbox on this machine."))
+    if not tool.can("guard") and group_of(rid) != "code_review":
+        out.append("%s runs without Flow's command checks (no pushing, no posting, no sign-ins); %s"
+                   % (tool.title, "its sandbox keeps its edits inside the change's folders." if tool.can("sandbox")
+                      else "it has no sandbox on this machine either."))
     return out
 
 
 def view(settings, tools_status):
-    """The Models page: every role with what it is set to and what it resolves to (the Second look's `effective` is
-    None where it can't run), the tools on this machine, and the tools the person uses. `tools_status`: {name:
-    {installed, signed_in}}, the one source of what is set up here (lib/flowops.py agent_tool_status)."""
+    """The Models section: every group and step with what it is set to, what it runs on (`effective`; None for the
+    second look where it can't run, or is `off`) and what it would run on unset (`pick`), the tools on this machine,
+    and the tools the person uses. `tools_status`: {name: {installed, signed_in}}, the one source of what is set up
+    here (lib/flowops.py agent_tool_status)."""
     agents = settings.get("agents") if isinstance(settings.get("agents"), dict) else {}
     here = [t for t in TOOLS if (tools_status.get(t) or {}).get("installed")]
-    usable = [t for t in here if (tools_status.get(t) or {}).get("signed_in")]
+
+    def runs(r, given):
+        run = runs_on(dict(settings, agents=given), r, here)
+        return {"runner": run.runner, "model": run["model"], "effort": run["effort"], "source": run["source"]} if run else None
+
     rows = []
-    build, review = resolve(settings, "implement", here=here), resolve(settings, "review-", here=here)
     for r in ROLES:
-        label = r["stages"][0] if r["stages"] else "chat"
-        eff = resolve(settings, label, here=here)
-        rows.append(dict({
-            "id": r["id"], "label": r["label"], "hint": r["hint"], "tip": r["tip"],
-            "set": spec_of(agents.get(r["id"])),
-            "effective": {"runner": eff.runner, "model": eff["model"], "effort": eff["effort"], "source": eff["source"]}
-            if eff else None,
-            "recommended": recommended(r["id"], usable, build.runner, review.runner),
-            "warnings": {t: warnings(r["id"], t) for t in TOOLS},
-        }, **({"second": True} if r.get("second") else {})))
+        row = {"id": r["id"], "group": r.get("group"), "label": r["label"], "hint": r["hint"],
+               "set": setting_of(agents.get(r["id"])), "effective": runs(r, agents),
+               "pick": runs(r, {k: v for k, v in agents.items() if k != r["id"]}),
+               "warnings": {t: warnings(r["id"], t) for t in TOOLS},
+               # An app from before the groups reads these.
+               "tip": "", "recommended": None}
+        if r.get("second"):
+            row.update(second=True, off=second_off(agents))
+        rows.append(row)
     return {"roles": rows, "tools": [dict(runner(t).describe(), **(tools_status.get(t) or {})) for t in TOOLS],
             "used": used_tools(settings, here), "used_set": isinstance(settings.get("agent_tools"), list),
             "stages": agents.get("stages") or {}}
 
 
 def apply_patch(agents, patch):
-    """`agents` with a patch from the Models page: {role: {runner, model, effort} | null}; null clears a role."""
+    """`agents` with a patch from the Models section: {id: {runner, model, effort} | {effort} | null}, only an effort
+    where the model stays what it is, null for a step or a group back to what it follows; the second look also takes
+    {runner: "off"}."""
     out = dict(agents or {})
     for rid, value in (patch or {}).items():
         if rid not in ROLE_IDS:
@@ -950,17 +1176,21 @@ def apply_patch(agents, patch):
         if value is None:
             out.pop(rid, None)
             continue
-        spec = spec_of(value)
+        if role(rid).get("second") and isinstance(value, dict) and value.get("runner") == "off":
+            out[rid] = {"runner": "off"}
+            continue
+        spec = setting_of(value)
         if not spec:
-            raise ValueError("%s needs a runner: one of %s" % (rid, ", ".join(TOOLS)))
-        tool = runner(spec["runner"])
-        if spec["effort"] and spec["effort"] not in tool.efforts:
-            raise ValueError("%s takes no effort %r" % (tool.title, spec["effort"]))
+            raise ValueError("%s needs a runner (one of %s) or an effort" % (rid, ", ".join(TOOLS)))
+        on_tools = [runner(spec["runner"])] if spec["runner"] else [runner(t) for t in TOOLS]
+        if spec["effort"] and not any(spec["effort"] in t.efforts for t in on_tools):
+            raise ValueError("%s takes no effort %r" % (on_tools[0].title, spec["effort"]) if spec["runner"]
+                             else "no tool takes the effort %r" % spec["effort"])
         out[rid] = {k: v for k, v in spec.items() if v}
     return out
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 4 and sys.argv[1] == "capture" and sys.argv[4] == "--":
-        sys.exit(capture(sys.argv[2], sys.argv[3], sys.argv[5:]))
-    sys.exit("usage: flowrunners.py capture <runner> <out file> -- <argv>")
+    if len(sys.argv) > 4 and sys.argv[1] == "gemini" and sys.argv[3] == "--":
+        sys.exit(run_gemini(json.loads(sys.argv[2]), sys.argv[4:]))
+    sys.exit("usage: flowrunners.py gemini <job> -- <argv>")

@@ -2,7 +2,7 @@
 // password, which never lands anywhere), the probe read back into facts, the checklist from the shared definition,
 // and a whole setup of a bare stand-in Ubuntu server through tests/helpers/fake-ssh. No real host is reached.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, lstatSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, lstatSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -252,6 +252,32 @@ describe('a bare Ubuntu server, set up from the checklist over the stand-in ssh'
     s = await setup.state()
     expect(s.done).toBe(true)
   }, 60_000)
+
+  it('Gemini signs in there with an API key, sent on stdin alone, or with a company account and its code', async () => {
+    // The Flow there has its own command for it (lib/flowsignin.py; this one stands in, as on the stand-in Mac).
+    mkdirSync(join(box, 'flow', 'lib'), { recursive: true })
+    copyFileSync(join(standins, '..', 'setup-standins', 'flow', 'lib', 'flowsignin.py'), join(box, 'flow', 'lib', 'flowsignin.py'))
+    expect(await run('gemini', { key: '  ' })).toMatchObject({ ok: false, error: 'Paste your Gemini API key first.' })
+    const wrong = await run('gemini', { key: 'a-wrong-key' })
+    expect(wrong).toMatchObject({ ok: false, error: "Google didn't accept this key. Check that you copied all of it, and that it can use the Gemini API." })
+    const kept = await run('gemini', { key: ' an-invented-key ' })
+    expect(kept.ok).toBe(true)
+    expect(readFileSync(join(state, 'signin.gemini'), 'utf8')).toBe('key an-invented-key')
+    expect(readFileSync(join(sshDir, 'calls.log'), 'utf8')).not.toMatch(/a-wrong-key|an-invented-key/)
+    expect(JSON.stringify([wrong.lines, kept.lines])).not.toMatch(/a-wrong-key|an-invented-key/)
+
+    rmSync(join(state, 'signin.gemini'))
+    const company = (code: string, input: { project?: string }) => run('gemini', input, (l) => {
+      if (l.type === 'login' && l.asksCode) setTimeout(() => setup.input('gemini', code), 50)
+    })
+    // Why it didn't work is its last line, for the person.
+    expect(await company('personal', { project: 'acme-tools-123' })).toMatchObject({ ok: false, error: "Google no longer lets personal accounts use Gemini CLI. Use a Gemini API key, or a company account with Gemini Code Assist." })
+    // Started over: the same project, without typing it again.
+    opened.length = 0
+    expect((await company('work-code', {})).ok).toBe(true)
+    expect(opened).toEqual(['https://accounts.google.com/o/oauth2/v2/auth?client_id=stand-in&state=1'])
+    expect(readFileSync(join(state, 'signin.gemini'), 'utf8')).toBe('google work-code in acme-tools-123')
+  }, 30_000)
 
   it('never writes the password anywhere: not in ssh calls, files there, or a command line', () => {
     const found: string[] = []

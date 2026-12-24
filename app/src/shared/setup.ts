@@ -8,6 +8,9 @@ import { onlyEnded } from './signins'
 import { THIS_MACHINE } from './platform'
 import { AI_TOOLS_WHY, toolPart, type ToolId } from './models'
 
+/** What setup runs: a step of the checklist, or `install-ai`, one AI tool installed on its own (Settings' AI tools). */
+export type SetupRunId = SetupStepId | 'install-ai'
+
 export type SetupStepId = 'clt' | 'flow' | 'agents' | 'tools' | 'link' | 'containers' | 'github' | 'codex' | 'claude' | 'gemini' | 'identity' | 'rest'
 
 /** Another machine, reached over SSH, as setup sees it before and around its doctor. */
@@ -95,11 +98,12 @@ export type SetupLine =
   | { type: 'log'; text: string }
   | { type: 'status'; text: string }
   | { type: 'item'; step: string; state: string; message: string }
-  | { type: 'login'; url?: string; code?: string; asksCode?: boolean }
+  /** `again`: the code given didn't work, and there is a new page for the next one. */
+  | { type: 'login'; url?: string; code?: string; asksCode?: boolean; again?: boolean }
 
 /** What the checklist calls to run steps: This Mac's (flow().setup), or another machine's (flow().machines.setup). */
 export interface SetupApi {
-  run(step: SetupStepId, input: Record<string, unknown>, onLine: (l: SetupLine) => void): Promise<{ ok: boolean; error?: string }>
+  run(step: SetupRunId, input: Record<string, unknown>, onLine: (l: SetupLine) => void): Promise<{ ok: boolean; error?: string }>
   input(step: string, text: string): Promise<boolean>
   stop(step: string): Promise<boolean>
   identity(): Promise<{ name: string; email: string }>
@@ -387,28 +391,32 @@ export function onlyStopped(s: Pick<SetupState, 'done' | 'steps' | 'probe' | 'pr
 /** gh's device page for github.com, where the one-time code goes. */
 export const GITHUB_DEVICE = 'https://github.com/login/device'
 
-type SignInStep = 'github' | 'codex' | 'claude'
+/** The accounts the app signs in to: in the browser, and Gemini with an API key too. */
+export type SignInStep = 'github' | 'codex' | 'claude' | 'gemini'
 
-/** What says whether each sign-in holds: the same commands, read the same way, as `flow doctor`'s checks. */
-export const SIGN_IN_STATUS: Record<SignInStep, string[]> = {
+/** What says whether each sign-in holds: the same commands, read the same way, as `flow doctor`'s checks. Gemini CLI has
+ * none: Flow's own check says (lib/flowsignin.py `gemini status`, main/setup.ts geminiArgv). */
+export const SIGN_IN_STATUS: Record<Exclude<SignInStep, 'gemini'>, string[]> = {
   github: ['gh', 'auth', 'status'], codex: ['codex', 'login', 'status'], claude: ['claude', 'auth', 'status']
 }
 
 /** Whether a status command's exit code and output say the person is signed in. */
 export function signedIn(step: SignInStep, code: number, out: string): boolean {
   if (step === 'claude') return code === 0 && /"loggedIn"\s*:\s*true/.test(out)
+  if (step === 'gemini') return code === 0 && /"signed_in"\s*:\s*true/.test(out)
   if (code !== 0) return false
   return step === 'github' || (/logged in/i.test(out) && !/not logged in/i.test(out))
 }
 
 /** The hosts each provider signs people in on. Blog, changelog and docs hosts are not among them. */
-const AUTH_HOSTS: Record<'codex' | 'claude', RegExp> = {
+const AUTH_HOSTS: Record<'codex' | 'claude' | 'gemini', RegExp> = {
+  gemini: /^accounts\.google\.com$/,
   codex: /^(?:auth\.openai\.com|(?:[\w-]+\.)?chatgpt\.com)$/,
   claude: /^(?:claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)$/
 }
 
 /** The page to sign in on, from a line a sign-in printed; anything else it prints (a changelog notice, docs) is not. */
-function signInUrl(raw: string, step: 'github' | 'codex' | 'claude'): string | undefined {
+function signInUrl(raw: string, step: SignInStep): string | undefined {
   let u: URL
   try {
     u = new URL(raw)
@@ -424,10 +432,16 @@ function signInUrl(raw: string, step: 'github' | 'codex' | 'claude'): string | u
 /**
  * The page and one-time code a sign-in prints (gh's device code, Codex's or Claude's page), and whether it is waiting
  * for a code pasted back. Terminal colors and cursor moves are dropped first. For GitHub the page is always gh's device
- * page once the code is out; for Codex and Claude only a sign-in page on the provider's own host counts.
+ * page once the code is out; for the others only a sign-in page on the provider's own host counts.
  */
-export function parseLogin(text: string, step: 'github' | 'codex' | 'claude'): { url?: string; code?: string; asksCode: boolean } {
+export function parseLogin(text: string, step: SignInStep): { url?: string; code?: string; asksCode: boolean; again?: boolean } {
   const plain = stripAnsi(text)
+  if (step === 'gemini') {
+    // Its page is all there once it asks for the code; after a code that didn't work it shows a new one and asks again.
+    const asked = plain.split(/enter the authorization code:/i).slice(0, -1)
+    const url = asked.pop()?.match(/https:\/\/[^\s"'<>)]+/g)?.map((u) => signInUrl(u, step)).filter(Boolean).pop()
+    return { url, code: undefined, asksCode: Boolean(url), ...(asked.length ? { again: true } : {}) }
+  }
   const urls = (plain.match(/https:\/\/[^\s"'<>)]+/g) ?? []).map((u) => u.replace(/[.,]+$/, ''))
   // After the word "code" on its line (gh), or alone on a line of its own (Codex's device sign-in).
   const code = (plain.match(/(?:code|Code)[^A-Z0-9\n]{0,20}\b([A-Z0-9]{4}-[A-Z0-9]{4,5})\b/) ?? plain.match(/^\s*([A-Z0-9]{4}-[A-Z0-9]{4,5})\s*$/m))?.[1]

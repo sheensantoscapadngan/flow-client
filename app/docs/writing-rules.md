@@ -27,7 +27,7 @@ it flags:
 
 - **Walkthrough parts:** the flags ride along with the check against the code, so wording costs no extra pass unless
   the check found nothing.
-- **Plans:** a pass before Fable's review. A criterion flagged `label` is reworded in its Markdown line and its JSON
+- **Plans:** a pass before the plan review. A criterion flagged `label` is reworded in its Markdown line and its JSON
   `text` alike; the rest of the JSON block stays as it was.
 - **Findings:** a pass after their confirmation.
 - **PR drafts:** a pass after finish.

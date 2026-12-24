@@ -4,7 +4,7 @@
 import { leftForYou } from './stacksetup'
 import { endOf, rowText, UNATTENDED } from './signins'
 import type { DoctorItem } from './types'
-import { A_TERMINAL, HERE, thisMachine } from './platform'
+import { HERE, thisMachine } from './platform'
 
 /** The check that flow is on PATH, by the name of where people type it. */
 const FLOW_IN_TERMINAL = HERE === 'mac' ? 'Flow in Terminal' : 'Flow in your terminal'
@@ -46,7 +46,7 @@ const CHECKS: Record<string, Words> = {
   'signin.gh': { title: 'GitHub account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS },
   'signin.codex': { title: 'Codex account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS },
   'signin.claude': { title: 'Claude account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS },
-  'signin.gemini': { title: 'Gemini account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS, detail: `Run gemini in ${A_TERMINAL} and sign in with Google.` },
+  'signin.gemini': { title: 'Gemini account', ok: 'Signed in.', problem: 'Not signed in yet.', group: ACCOUNTS, detail: 'It takes a Gemini API key, or a company account with Gemini Code Assist.' },
   'agents.chosen': { title: 'AI tools', ok: 'Chosen.', problem: 'Choose the AI tools you use.', group: 'Developer tools' },
   'docker.running': { title: 'Containers', ok: 'Running.', problem: 'Installed, but not running.', group: 'Containers' },
   'docker.memory': { title: 'Container memory', ok: 'Enough for your apps.', problem: 'Docker Desktop has little memory for running several copies of your app. Raise it in its settings.', group: 'Containers' },

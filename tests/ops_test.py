@@ -757,6 +757,30 @@ def setup_script_test():
         {"step": "gh", "state": "done", "message": "gh"},
         {"step": "codex", "state": "done", "message": "Codex CLI (npm package @openai/codex)"}]
           and ran == ["brew install gh", "npm install -g @openai/codex"], "--only runs just the named steps and says done")
+    # A Mac whose npm keeps its tools where only an administrator can write (Node from nodejs.org).
+    if os.getuid() != 0:
+        locked = TMP / "setup-locked"
+        (locked / "bin").mkdir(parents=True)
+        (locked / "lib" / "node_modules").mkdir(parents=True)
+        write(locked / "bin" / "npm", '#!/bin/sh\n[ "$1" = prefix ] && { echo "%s"; exit; }\necho "npm $*" >> "%s"\n' % (locked, log))
+        for f in ("bin/npm", "bin", "lib/node_modules"):
+            os.chmod(str(locked / f), 0o555)
+        r, ran = run("%s:%s" % (locked / "bin", mac), "--json", "--only", "codex", "--only", "gemini")
+        into = "npm install -g --prefix %s/.local " % (TMP / "setup-home")
+        check(r.returncode == 0 and ran == [into + "@openai/codex", into + "@google/gemini-cli"],
+              "a Mac whose npm folder needs an administrator gets its AI tools in ~/.local, with no password")
+        os.chmod(str(locked / "lib" / "node_modules"), 0o755)
+        os.chmod(str(locked / "bin"), 0o755)
+        r, ran = run("%s:%s" % (locked / "bin", mac), "--json", "--only", "gemini")
+        check(ran == ["npm install -g @google/gemini-cli"], "and where npm can write, npm puts them where it always does")
+    old = TMP / "setup-oldnode"
+    old.mkdir()
+    write(old / "node", "#!/bin/sh\necho v18.19.0\n")
+    os.chmod(str(old / "node"), 0o755)
+    r, ran = run("%s:%s" % (old, mac), "--json", "--only", "gemini")
+    check(r.returncode == 1 and not ran and lines(r.stdout) == [{"step": "gemini", "state": "failed", "message":
+          "Gemini CLI needs Node 20 or newer, and this has v18.19.0. Update Node, then try again."}],
+          "Gemini CLI on a Node too old for it says so, and installs nothing")
     r, ran = run(mac, "--json", "--only", "ngrok")
     check(ran == ["brew install ngrok"], "naming ngrok installs it without --with-ngrok")
     r, ran = run(tools("brokenbrew", "Darwin", brew_fails=True), "--json", "--only", "tmux", "--only", "path")
@@ -1020,7 +1044,16 @@ def signin_words_test():
                ("claude", 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}'),
                ("codex", "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again."),
                ("codex", "Your authentication session could not be refreshed automatically. Please log out and sign in again."),
-               ("codex", "Not logged in. Run `codex login` or set CODEX_API_KEY.")]
+               ("codex", "Not logged in. Run `codex login` or set CODEX_API_KEY."),
+               ("gemini", "Please set an Auth method in your /home/tester/.gemini/settings.json or specify one of"),
+               ("gemini", "When using Gemini API, you must specify the GEMINI_API_KEY environment variable."),
+               ("gemini", "When using Vertex AI, you must specify either:"),
+               ("gemini", "Manual authorization is required but the current session is non-interactive. Please run"),
+               ("gemini", "An unexpected critical error occurred: This client is no longer supported for Gemini Code "
+                          "Assist for individuals."),
+               ("gemini", "This account requires setting the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID env var."),
+               ("gemini", "API key not valid. Please pass a valid API key."),
+               ("gemini", "API key expired. Please renew the API key.")]
     check(all(fs.auth_failure(tool, "working...\n" + line + "\n") for tool, line in refused),
           "each CLI's own words for a sign-in that no longer works are a refusal")
     check(not fs.auth_failure("claude", "The handler returns 401 with Invalid API key when the key is wrong.")
@@ -1063,6 +1096,255 @@ def signin_words_test():
           and fs.view("claude", {"loginExpiresAt": "2027-06-01T00:00:00Z"}, state, now=now) is None
           and fs.view("claude", {"loginExpiresAt": "2026-12-13T00:00:00Z"}, state, now=now)["state"] == "expired",
           "`claude auth status`'s loginExpiresAt: ends soon inside Claude's ten days, nothing before, ended after")
+
+
+# Gemini CLI as its sign-in goes: a page and a question for the code, then the sign-in written, then a run (-p) that
+# Google answers or refuses. ACCOUNT says which account it is.
+GEMINI_STAND_IN = """#!%s
+import json, os, sys, time
+home = os.path.join(os.environ["GEMINI_CLI_HOME"], ".gemini")
+creds = os.path.join(home, "oauth_creds.json")
+account = os.environ.get("ACCOUNT", "company")
+open(%r, "a").write(json.dumps({"args": sys.argv[1:], "pid": os.getpid(), "cwd": os.getcwd(), "home": home,
+                               "browser": os.environ.get("NO_BROWSER"), "had": os.listdir(home),
+                               "project": os.environ.get("GOOGLE_CLOUD_PROJECT"),
+                               "settings": json.load(open(os.path.join(home, "settings.json")))}) + "\\n")
+if "-p" in sys.argv:
+    if account == "personal":
+        sys.exit("This client is no longer supported for Gemini Code Assist for individuals. Set GOOGLE_CLOUD_PROJECT.")
+    if account == "no project" and not os.environ.get("GOOGLE_CLOUD_PROJECT"):
+        sys.exit("This account requires setting the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID env var.")
+    if account == "other":
+        print(json.dumps({"type": "result", "status": "error", "error": {"message": "Quota exceeded"}}))
+        sys.exit(1)
+    print(json.dumps({"type": "result", "status": "success"}))
+    sys.exit(0)
+print("Please visit the following URL to authorize the application:\\n\\nhttps://example.com/sign-in\\n")
+if input("Enter the authorization code: ") != "good":
+    sys.exit(41)
+json.dump({"access_token": "mock", "refresh_token": "mock"}, open(creds + ".tmp", "w"))
+os.rename(creds + ".tmp", creds)
+time.sleep(60)
+"""
+
+
+def gemini_signin_test():
+    print("== Gemini's sign-in: whether there is one, an API key, a company account (lib/flowsignin.py gemini)")
+    import pty
+    import signal
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import flowsignin as fs
+    base = TMP / "gemini-signin"
+    home, tools, record = base / "home", base / "bin", base / "ran.jsonl"
+    mine = home / ".gemini"
+    # The Mac's keychain, asked only whether an item is there: this one has what KEYCHAIN names.
+    write(tools / "security", "#!/bin/sh\necho \"$@\" >> %s\ncase \" $* \" in *\" -w\"*|*\" -g\"*) exit 9;; esac\n"
+                              "[ \"$1 $3\" = \"find-generic-password $KEYCHAIN\" ]\n" % (base / "asked")).chmod(0o755)
+    write(tools / "gemini", GEMINI_STAND_IN % (sys.executable, str(record))).chmod(0o755)
+    clean = {k: v for k, v in os.environ.items() if k not in fs.GEMINI_NAMES and k != "GEMINI_CLI_HOME"}
+    clean.update(HOME=str(home), PATH="%s:%s" % (tools, os.environ["PATH"]), TMPDIR=str(base))
+
+    def command(*args, **kw):
+        env = dict(clean, **kw.pop("env", {}))
+        return subprocess.run([sys.executable, str(ROOT / "lib" / "flowsignin.py"), "gemini"] + list(args), cwd="/",
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, **kw)
+
+    def status(files=(), env=None):
+        shutil.rmtree(str(home), ignore_errors=True)
+        home.mkdir(parents=True)
+        for name, text in dict(files).items():
+            write(home / name, text)
+        got = json.loads(command("status", env=env or {}).stdout)
+        return got["signed_in"], got["method"]
+
+    def chose(method, more="{}"):
+        auth = dict(json.loads(more), selectedType=method)
+        return {".gemini/settings.json": "// mine\n%s\n" % json.dumps({"security": {"auth": auth}})}
+
+    creds = {".gemini/oauth_creds.json": "{}"}
+    dotenv = lambda line: {".gemini/.env": "# mine\n%s\n" % line}  # noqa: E731
+    check(status() == (False, None) and status(creds) == (False, None),
+          "no method chosen: not signed in, whatever an earlier sign-in left (Gemini would ask which)")
+    check([status(chose("oauth-personal")), status(dict(chose("oauth-personal"), **creds)),
+           status(creds, {"GOOGLE_GENAI_USE_GCA": "true"})] == [(False, "google"), (True, "google"), (True, "google")],
+          "Google chosen, in the settings or the environment: signed in once its sign-in is there")
+    check([status(env={"GEMINI_API_KEY": "x"}), status(dotenv("export GEMINI_API_KEY = 'x'")),
+           status(dotenv("GEMINI_API_KEY=")), status({".env": "GEMINI_API_KEY=x\n"}),
+           status(dict(dotenv("OTHER=1"), **{".env": "GEMINI_API_KEY=x\n"})),
+           status(dict(chose("oauth-personal"), **dotenv("GEMINI_API_KEY=x")))]
+          == [(True, "api-key"), (True, "api-key"), (False, None), (True, "api-key"), (False, None), (False, "google")],
+          "a key in the environment or the .env file Gemini reads (one, never both); the method chosen wins over it")
+    mac = sys.platform == "darwin"
+    check([status(chose("gemini-api-key")), status(chose("gemini-api-key"), {"KEYCHAIN": "gemini-cli-api-key"})[0],
+           status(dict(chose("gemini-api-key"), **{".gemini/gemini-credentials.json": "x"}))]
+          == [(False, "api-key"), mac, (True, "api-key")]
+          and not re.search(r"(^| )-[wg]( |$)", (base / "asked").read_text() if mac else "", re.M),
+          "a key Gemini keeps itself, in the keychain (asked only whether it is there) or its own file")
+    check([status(chose("vertex-ai"), e) for e in ({}, {"GOOGLE_CLOUD_PROJECT": "acme"}, {
+        "GOOGLE_CLOUD_PROJECT": "acme", "GOOGLE_CLOUD_LOCATION": "global"}, {"GOOGLE_API_KEY": "x"})]
+          == [(False, "vertex"), (False, "vertex"), (True, "vertex"), (True, "vertex")]
+          and status(env={"GOOGLE_GENAI_USE_VERTEXAI": "true", "GOOGLE_API_KEY": "x"}) == (True, "vertex"),
+          "Vertex: a project with its location, or a key of its own")
+    check(status({".gemini/settings.json": "{,"}) == (False, None), "settings that can't be read are no sign-in")
+
+    saved = dict(os.environ)
+    for k in fs.GEMINI_NAMES:
+        os.environ.pop(k, None)
+    os.environ["GEMINI_CLI_HOME"] = str(home)
+    try:
+        status(dict(chose("oauth-personal"), **dict(creds, **dotenv("GEMINI_API_KEY=x"))))
+        for name, at in (("oauth_creds.json", 1000), (".env", 2000), ("settings.json", 3000)):
+            os.utime(str(mine / name), (at, at))
+        marks = [fs.gemini_mark()]
+        write(mine / "settings.json", chose("gemini-api-key")[".gemini/settings.json"])
+        os.utime(str(mine / "settings.json"), (3000, 3000))
+        marks.append(fs.gemini_mark())
+        os.environ["GEMINI_API_KEY"] = "x"
+        marks.append(fs.gemini_mark())
+        check(marks == [1000, 2000, 3000], "its mark is the time of what is in use: Google's sign-in, the .env file, or "
+                                           "the settings that choose a key Flow can't see the time of (%r)" % marks)
+        report = flowops.Report()
+        flowops.check_gemini_signin(report, ctx(base / "config", state_dir=base / "state"), True)
+        del os.environ["GEMINI_API_KEY"]
+        (mine / ".env").unlink()
+        flowops.check_gemini_signin(report, ctx(base / "config", state_dir=base / "state"), True)
+        check([i["level"] for i in report.items] == ["ok", "fail"] and report.items[1]["fix"]
+              == "it takes a Gemini API key, or a company Google account with Gemini Code Assist",
+              "doctor says what Gemini's sign-in takes")
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+    # Google's answer to a key: `says` is what it does with the next one.
+    asked, says = [], {"code": 200}
+
+    class Google(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("x-goog-api-key")))
+            self.send_response(says["code"])
+            if says["code"] == 302:
+                self.send_header("Location", "/elsewhere")
+            self.end_headers()
+            self.wfile.write(b'{"models": []}' if says["code"] == 200 else b"{}")
+
+        def log_message(self, *a):
+            pass
+
+    google = HTTPServer(("127.0.0.1", 0), Google)
+    threading.Thread(target=google.serve_forever, daemon=True).start()
+    url = {"FLOW_GEMINI_API_URL": "http://127.0.0.1:%d" % google.server_port}
+    key = "-".join(["not", "a", "real", "key"])
+
+    def keep(files=(), given=key, env=None):
+        status(files)
+        r = command("key", input=given + "\n", env=dict(url, **(env or {})))
+        return r.returncode, json.loads(r.stdout), r.stdout, sorted(p.name for p in mine.glob("*")) if mine.is_dir() else []
+
+    settings = '{\n  // mine\n  "ui": {"theme": "Default"}, "security": {"auth": {"selectedType": "oauth-personal"}}\n}\n'
+    code, said, out, files = keep({".gemini/settings.json": settings, ".gemini/.env": "A=1\nGEMINI_API_KEY=old\n#c\n"})
+    check(code == 0 and said == {"ok": True, "error": None} and asked == [("/v1beta/models?pageSize=1", key)]
+          and (mine / ".env").read_text() == "A=1\nGEMINI_API_KEY=%s\n#c\n" % key
+          and (mine / "settings.json").read_text() == settings.replace("oauth-personal", "gemini-api-key")
+          and (mine / ".env").stat().st_mode & 0o777 == 0o600 and mine.stat().st_mode & 0o777 == 0o700 and key not in out,
+          "a key Google accepts is kept where Gemini reads it, for this person alone, with everything else in both "
+          "files as it was; the key itself goes in a header and is never printed (%r)" % said)
+    check(json.loads(command("status").stdout) == {"signed_in": True, "method": "api-key"}, "and Gemini is then signed in")
+    code, said, out, files = keep()
+    check(code == 0 and files == [".env", "settings.json"], "the same on a machine that never had Gemini")
+    before = {".gemini/settings.json": settings}
+    words = {}
+    for name, answer in (("refused", 400), ("busy", 503), ("sent elsewhere", 302)):
+        says["code"], asked[:] = answer, []
+        code, said, out, files = keep(before)
+        words[name] = said["error"]
+        check(code == 1 and not said["ok"] and files == ["settings.json"] and len(asked) == 1
+              and (mine / "settings.json").read_text() == settings, "a key %s: nothing is kept (%s)" % (name, said["error"]))
+    says["code"] = 200
+    words["away"] = keep(before, env={"FLOW_GEMINI_API_URL": "http://127.0.0.1:9"})[1]["error"]
+    check(words["refused"].startswith("Google didn't accept this key") and words["away"].startswith(
+        "Flow couldn't reach Google") and "couldn't check" in words["busy"], "each says why, in a sentence")
+    asked[:] = []
+    odd = [keep(before, given=given)[1]["error"] for given in ("", "two words", "x" * 4)]
+    check(all(odd) and not asked, "what can't be a key is never sent (%r)" % odd)
+    code, said, out, files = keep({".gemini/settings.json": '{"security": {,}}'})
+    check(code == 1 and files == ["settings.json"] and "left it as it is" in said["error"] and not asked
+          and (mine / "settings.json").read_text() == '{"security": {,}}',
+          "settings that can't be read are never written over (%s)" % said["error"])
+    said = keep(env={"GEMINI_API_KEY": "another"})[1]
+    check(not said["ok"] and "another one" in said["error"], "a different key set on the machine, which Gemini uses first, is said")
+    google.shutdown()
+
+    def sign_in(account, code="good", files=(), stop=None, project=()):
+        """`gemini google [project]` in a terminal of its own, as the app runs it: (exit code, its last line, gemini's runs)."""
+        status(files)
+        if record.exists():
+            record.unlink()
+        env = dict(clean, ACCOUNT=account, FLOW_GEMINI_BIN=str(tools / "gemini"))
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(sys.executable, [sys.executable, str(ROOT / "lib" / "flowsignin.py"), "gemini", "google"]
+                      + list(project), env)
+        seen, answered = "", False
+        while True:
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            seen += data.decode("utf-8", "replace")
+            if "authorization code: " in seen and not answered:
+                answered = True
+                os.kill(pid, stop) if stop else os.write(fd, (code + "\n").encode())
+        ended = os.waitpid(pid, 0)[1]
+        os.close(fd)
+        plain = re.sub(r"\x1b\[[0-9;?<]*[A-Za-z]", "", seen).replace("\r", "")
+        runs = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []
+        check("https://example.com/sign-in" in plain, "%s: Google's page is shown in the terminal" % account)
+        return ended >> 8, [line for line in plain.splitlines() if line.strip()][-1], runs
+
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    first = {".gemini/settings.json": settings.replace("oauth-personal", "gemini-api-key"), ".gemini/.env": "A=1\n"}
+    code, last, runs = sign_in("company", files=first)
+    check(code == 0 and last == "Gemini CLI is signed in." and json.loads((mine / "oauth_creds.json").read_text())["refresh_token"]
+          and (mine / "oauth_creds.json").stat().st_mode & 0o777 == 0o600 and (mine / "settings.json").read_text() == settings,
+          "a company account: signed in once a real run worked, and only the way to sign in changed (%s)" % last)
+    check(len(runs) == 2 and not runs[0]["args"] and "-p" in runs[1]["args"] and all(
+        r["browser"] == "true" and r["settings"]["security"]["auth"]["selectedType"] == "oauth-personal"
+        and "ui" not in r["settings"] and r["home"] != str(mine) for r in runs) and not alive(runs[0]["pid"])
+          and not os.path.exists(runs[0]["home"]),
+          "in a home of its own, gone afterwards, with Gemini stopped as soon as the sign-in was there")
+    signed = dict(first, **{".gemini/oauth_creds.json": "before"})
+    for account, words in (("personal", "Google no longer lets personal accounts use Gemini CLI. Use a Gemini API key, or a "
+                                        "company account with Gemini Code Assist."),
+                           ("no project", "This account needs your company's Google Cloud project."),
+                           ("other", "Google took the sign-in, but this account can't use Gemini CLI: Quota exceeded")):
+        code, last, runs = sign_in(account, files=signed)
+        check(code == 1 and last.startswith(words) and (mine / "oauth_creds.json").read_text() == "before"
+              and (mine / "settings.json").read_text() == first[".gemini/settings.json"],
+              "Google refuses the account (%s): everything is as it was, and the last line says why (%s)" % (account, last))
+    code, last, runs = sign_in("no project", files=first, project=["acme-tools-123"])
+    check(code == 0 and all(r["project"] == "acme-tools-123" for r in runs)
+          and (mine / ".env").read_text() == "A=1\nGOOGLE_CLOUD_PROJECT=acme-tools-123\n",
+          "with its company's project it works, and the project is kept where Gemini reads it (%s)" % last)
+    r = subprocess.run([sys.executable, str(ROOT / "lib" / "flowsignin.py"), "gemini", "google", "Acme Tools!"], env=dict(
+        clean, FLOW_GEMINI_BIN=str(tools / "gemini")), capture_output=True, text=True)
+    check(r.returncode == 1 and r.stdout == "That doesn't look like a Google Cloud project's ID, like acme-tools-123.\n",
+          "a project that can't be one is said before anything starts")
+    code, last, runs = sign_in("company", code="wrong", files=first)
+    check(code == 1 and "didn't finish" in last and not (mine / "oauth_creds.json").exists(), "a wrong code: %s" % last)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        code, last, runs = sign_in("company", files=first, stop=sig)
+        check(code == 128 + sig and not alive(runs[0]["pid"]) and not os.path.exists(runs[0]["home"])
+              and (mine / "settings.json").read_text() == first[".gemini/settings.json"],
+              "stopped midway (%d): Gemini doesn't run on, and nothing changed" % sig)
 
 
 def install_check_test():
@@ -1135,6 +1417,44 @@ def install_check_test():
     check(skills["level"] == "warn" and skills["action"]["argv"] == [str(checkout.resolve() / "install.sh")]
           and skills["elsewhere"] == 0 and "install.skills.codex" in placed["failing"],
           "that checkout's skills not linked: a problem for both, fixed by the checkout's own install.sh")
+    link(checkout, checkout)
+    (checkout / "skills" / "acme-new").mkdir()
+    items, placed = doctor(app)
+    ran = doctor(checkout)
+    skills = items["install.skills.claude"]
+    check(skills["level"] == "ok" and "acme-new" in skills["message"] and placed == {"ok": True, "failing": []}
+          and ran[0]["install.skills.codex"]["level"] == "ok" and ran[1] == {"ok": True, "failing": []},
+          "a connected copy that gains a skill stays connected, for the app and for that copy's own doctor, and holds "
+          "no work back; doctor still names the new skill (%r)" % skills["message"])
+    claude, codex = home / ".claude" / "skills", home / ".codex" / "skills"
+    os.symlink(str(older / "skills" / "acme-gone"), str(claude / "acme-new"))
+    items, placed = doctor(app)
+    check(items["install.skills.claude"]["level"] == "ok" and placed["ok"],
+          "nor does the new skill's name leading elsewhere, while the others lead to this copy")
+    link(checkout, None)
+    os.symlink(str(checkout / "skills" / "acme-new"), str(claude / "acme-new"))
+    for name in ("acme-review", "acme-plan"):
+        os.symlink(str(older / "skills" / name), str(claude / name))
+    items, placed = doctor(app)
+    check(items["install.skills.claude"]["level"] == "warn" and items["install.skills.claude"]["elsewhere"] == 2
+          and items["install.skills.codex"]["level"] == "warn" and items["install.skills.codex"]["elsewhere"] == 0
+          and placed["failing"] == ["install.skills.claude", "install.skills.codex"],
+          "most of them links into another copy, or none at all, is still not connected")
+    link(checkout, None)
+    for name in ("acme-review", "acme-plan", "acme-new"):
+        (claude / name).mkdir()
+        if name != "acme-plan":
+            os.symlink(str(checkout / "skills" / name), str(codex / name))
+    (codex / "acme-plan").mkdir()
+    items, placed = doctor(app)
+    check(items["install.skills.claude"]["level"] == "ok" and items["install.skills.codex"]["level"] == "ok"
+          and "acme-plan" not in items["install.skills.codex"]["message"] and placed["ok"],
+          "a folder of the person's own by a skill's name, which install.sh leaves alone, is nothing left to do")
+    shutil.rmtree(str(claude / "acme-review"))
+    items, _ = doctor(app)
+    check(items["install.skills.claude"]["level"] == "warn" and "(acme-review)" in items["install.skills.claude"]["message"],
+          "folders of their own and no link at all, with a skill left to link: not connected, naming only that one")
+    (checkout / "skills" / "acme-new").rmdir()
     link(older, older)
     items, placed = doctor(app)
     item = items["install.link"]
@@ -1165,7 +1485,7 @@ def install_check_test():
 
 
 try:
-    for t in (install_check_test, signin_words_test, doctor_data_test, docker_runtime_test, setup_script_test, git_identity_test, doctor_test, exposure_test, root_check_test, browser_check_test, test_video_check_test, backup_test, connections_check_test, plan_test, sync_test, update_test, session_test):
+    for t in (install_check_test, signin_words_test, gemini_signin_test, doctor_data_test, docker_runtime_test, setup_script_test, git_identity_test, doctor_test, exposure_test, root_check_test, browser_check_test, test_video_check_test, backup_test, connections_check_test, plan_test, sync_test, update_test, session_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)
