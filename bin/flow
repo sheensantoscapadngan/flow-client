@@ -4959,6 +4959,104 @@ def run_autofix(t):
     return t.diff_hash() != before
 
 
+# How long the review-fix loop waits for a change the person decided to be made and checked, and how long while nothing
+# of that runs.
+YOURS_LIMIT_S = float(os.environ.get("FLOW_YOURS_LIMIT_S") or 1800)
+YOURS_GAP_S = float(os.environ.get("FLOW_YOURS_GAP_S") or 45)
+
+
+def fix_round(t):
+    """run_autofix, with the code kept from other writers from its fixes until the reviews have read them: a change the
+    person decided meanwhile goes in after that (let_yours_in), so what each review reads is one set of edits."""
+    entry, changed = hold(t, WRITE_CODE, step_code("fixes")), False
+    t._diff_hash = None  # whoever had the code until now may have changed it
+    try:
+        changed = run_autofix(t)
+        return changed
+    finally:
+        entry.set_holds(READ_CODE if changed else {}, "running.run")
+
+
+def let_yours_in(t, entry):
+    """Between the reviews of a round and its fixes, the one place in the review-fix loop where a change the person
+    decided meanwhile goes in: made and checked as ever (the app's Fix it: `flow discuss --turn --edit`, then `--done`,
+    whose check reviews that change alone), before any fix is written on top of it. The round's reports then still
+    stand beside that check, so its findings go on to the fixes, each confirmed against the code as it is now, and
+    delta_round stays the last round's fixes. False when the code is now one that nothing has reviewed (the check
+    failed or never ran, or someone edited the code by hand): a whole round is due."""
+    entry.set_holds({}, "running.run")  # what fix_round kept
+    if t.kind != "build" or pr_now_marked(t) or not all(fresh(t, n) for n in report_stages(t)):
+        return True
+    read = t.diff_hash(fresh=True)
+    wait_for_yours(t)
+    if autofix_due(t):
+        hold(t, WRITE_CODE, step_code("fixes"))  # the fixes are next: nobody else writes from here on
+    t.save()  # with what the change's own commands wrote meanwhile
+    if t.diff_hash(fresh=True) == read:
+        return True
+    t.write_manifest()
+    early_release(t)
+    if not code_reviewed(t):
+        print("The code changed while its reviews ran, by an edit that was not checked.")
+        entry.set_holds({}, "running.run")
+        return False
+    fixes = t.stage("autofix")
+    if fixes.get("after_diff") == read:
+        fixes["after_diff"] = t.diff_hash()
+    for name in report_stages(t):
+        t.stage(name)["inputs"] = current_inputs(t, name)
+    t.save()
+    print("Your change is made and checked; going on from there.")
+    return True
+
+
+def yours_under_way(t, entries):
+    """Whether one of `entries` (the card's registry) makes a change the person decided, checks it, or waits to."""
+    def of(e):
+        wants = dict(e.get("wants") or {}, **(e.get("holds") or {}))
+        return "conversation:fix-check" in wants or wants.get("code") == "write" and (
+            e.get("kind") == "fix.make" or e.get("command") == "discuss")
+    return any(of(e) for e in entries if e.get("pid") != os.getpid() or e.get("reserve"))
+
+
+def wait_for_yours(t):
+    """Waits while a change the person decided is made and checked, behind everything else that writes the code (a claim
+    of Flow's own, which goes after the person's): YOURS_LIMIT_S at most, and YOURS_GAP_S once nothing of it runs. That
+    is a moment between two of its steps, while the card's service still carries it out and its edits are owed their
+    check; or a change in line that nobody starts, which the build never waits on for good."""
+    import flowintent
+    fr, scopes, wants = res_lib(), res_scopes(t), dict(WRITE_CODE, **conversation("fix-check"))
+    over, ended, began = threading.Event(), threading.Event(), time.time()
+    last = {"ran": began}
+
+    def watch():
+        me = {"id": None, "pid": os.getpid(), "by": "flow", "created": time.time_ns()}
+        while not ended.wait(0.5):
+            with contextlib.suppress(OSError, ValueError):
+                if any(b.get("holds") for b in fr.blockers_of(t.dir, wants, me, scopes)):
+                    last["ran"] = time.time()
+            if time.time() - began > YOURS_LIMIT_S or time.time() - last["ran"] > YOURS_GAP_S:
+                return over.set()
+    threading.Thread(target=watch, daemon=True, name="flow-yours").start()
+    try:
+        while not over.is_set():
+            if yours_under_way(t, fr.holders(t.dir)):
+                on_wait, done = waiting_line(t)
+                with fr.phase(t.dir, wants, "running.run", by="flow", on_wait=on_wait, cancel=over,
+                              command=command_name(), scopes=scopes):
+                    done()
+                continue
+            if not json.loads(t.state_path.read_text()).get("fix_check") or not any(
+                    i["kind"] == "fix.make" and i.get("state") in ("starting", "running") for i in flowintent.load(t.dir)):
+                return
+            over.wait(0.3)
+    except fr.Cancelled:
+        pass
+    finally:
+        ended.set()
+    print("Your change is taking long; going on, and it goes in when it can.")
+
+
 def only_stages(values):
     """Stage names from `--only` values such as `writing,security`, in pipeline order."""
     if not values:
@@ -7833,7 +7931,9 @@ def cmd_run(t, args):
 
     # Review-fix loop: fixes change the code, so reviews run again on them before the walk. The first round reviews
     # the whole change; later rounds run only DELTA_REVIEWS, on just the last round's fixes, and every finding the
-    # loop has decided stays decided, so each round has less to look at and the loop ends.
+    # loop has decided stays decided, so each round has less to look at and the loop ends. A change the person decides
+    # meanwhile goes in between the reviews and the fixes (let_yours_in); `yours`: one did that nothing has reviewed.
+    yours = False
     while True:
         t._diff_hash = None
         delta = delta_round(t)
@@ -7863,6 +7963,12 @@ def cmd_run(t, args):
                 print("The simplicity gate still fails after %d retr%s; going on, and its findings go to the review-fix "
                       "loop." % (retries, "y" if retries == 1 else "ies"))
                 break
+            if yours:
+                gate.update({"accepted": True, "auto_accepted": True})
+                t.save()
+                print("The simplicity check asks for a simpler build, but a change of yours is in it now, so it is not "
+                      "written again: its findings go to the review-fix loop.")
+                break
             if pr_now_marked(t):
                 # The person opened the PR (Open the PR now): nothing writes the code again by itself from then on, a
                 # build sent back by the simplicity check included. Its findings wait on the card, as the reviews' do.
@@ -7876,15 +7982,19 @@ def cmd_run(t, args):
                   % (retries + 1, MAX_GATE_RETRIES))
             # Another build attempt, with its reason, inside the step the card is on (never "Build it" again).
             progress_round("build", retries + 2, "simplicity", "building", of=MAX_GATE_RETRIES + 1, why="simplicity")
+            entry.set_holds({}, "running.run")  # what fix_round kept, before the code is written again
             run_implement(t, "gate-retry", str(kept))
         settle_choices(t)
 
         t._diff_hash = None
         stale = [r for r in card_reviews(t) if not fresh(t, r)]
         if stale:
-            with beside_reviews(t, first=not delta and not fix_rounds_used(t)):
+            with beside_reviews(t, first=not delta and not yours and not fix_rounds_used(t)):
                 run_reviews(t, stale)
-        if not autofix_due(t) or not run_autofix(t):
+        if not let_yours_in(t, entry) and not yours:
+            yours = True
+            continue
+        if not autofix_due(t) or not fix_round(t):
             break
         early_release(t)
         if t.kind == "build" and not linked(t):
@@ -7892,6 +8002,7 @@ def cmd_run(t, args):
         else:
             print("The review fixes changed the code; running the gate and the reviews on it again.")
 
+    entry.set_holds({}, "running.run")
     # The code has settled (the test pass never edits it), so the page is written beside the test pass.
     doc = start_doc(t) if (RUN_DOC or getattr(args, "doc", False)) and not args.no_doc else None
     if build_test_due(t):
