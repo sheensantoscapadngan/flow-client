@@ -19,6 +19,10 @@ On a review of someone else's PR a turn starts with the commits its items' place
 is kept with its own (stamped): Flow records it, never the agent, so a point goes up as a comment on the code it was
 made about.
 
+A chat's turn on the person's own change records what they decide through a tool (lib/flowdecidemcp.py), never by
+writing it (`settles`): of a point that names a finding, its copy says how the fix went (its status, its summary) and
+nothing of the decision (undecided).
+
 Standard library only."""
 import contextlib
 import copy
@@ -218,6 +222,52 @@ def commits_path(path, turn_id):
     return path.parent / STAGED / ("%s.%s.commits.json" % (path.stem, turn_id))
 
 
+def settles_path(path, turn_id):
+    path = Path(path)
+    return path.parent / STAGED / ("%s.%s.settles.json" % (path.stem, turn_id))
+
+
+# What a turn may say of a finding's point once it is decided: how its fix went. The rest is the decision's own.
+PROGRESS = ("status", "summary", "file", "line", "files")
+
+
+def undecided(theirs, base, ours, settles=()):
+    """(theirs, base, the findings left out): a turn's text with no decision of its own on a finding. Decisions on
+    findings reach the file through Flow (a button, the chat's tool), before the turn's copy is merged: a point that
+    names one stands as the file has it now, and takes from the turn only how its fix went (PROGRESS), when the turn
+    speaks of the same decision; one the file has no decision for is left out, so the finding stays open. `settles`: the
+    findings decided elsewhere that this turn records as made (the walk's fixes). Each point it stands by goes into the
+    base too, as the turn's own words there are the only change to it."""
+    tp, to = split(theirs)
+    bp, bo = split(base)
+    now = {i["finding"]: i for i in split(ours)[1].get("points") or [] if isinstance(i, dict) and i.get("finding")}
+    was = {i["finding"]: i for i in bo.get("points") or [] if isinstance(i, dict) and i.get("finding")}
+    points, known, out, seen = [], [i for i in bo.get("points") or [] if not (isinstance(i, dict) and i.get("finding"))], [], set()
+    for i in to.get("points") or []:
+        key = i.get("finding") if isinstance(i, dict) else None
+        if not key or key in settles:
+            points.append(i)
+            continue
+        seen.add(key)
+        stands = now.get(key)
+        if stands is None:
+            if key not in was:
+                out.append(key)
+            continue
+        known.append(stands)
+        went = {f: i[f] for f in PROGRESS if i.get(f) not in (None, "") and i[f] != was.get(key, {}).get(f)}
+        points.append(dict(stands, **went) if i.get("decision") == stands.get("decision") == "change" else stands)
+    for key, stands in now.items():
+        # One the turn took out of its copy: only Flow takes a decision back.
+        if key not in seen and key not in settles:
+            known.append(stands)
+            points.append(stands)
+    known += [i for k, i in was.items() if k in settles]
+    if not points and not known and "points" not in to:
+        return theirs, base, out
+    return join(tp, dict(to, points=points)), join(bp, dict(bo, points=known)), out
+
+
 def stamped(text, base, commits):
     """A turn's text with each item's `commit`: what its file and line are of. One the turn left in its place keeps what
     it had (an agent writing the file whole can drop the field, or make one up); one it added or moved takes its own
@@ -242,10 +292,11 @@ def stamped(text, base, commits):
     return join(prose, obj) if changed else text
 
 
-def stage(path, turn_id, commits=None):
+def stage(path, turn_id, commits=None, settles=None):
     """A turn's own copy of a notes file, to edit for the whole turn: the file as it is now (none when there is none:
     the turn then writes it new). The file as it was is kept beside it as the merge's base, and so are the `commits` its
-    items' places are of (stamped), so a turn whose process died is merged with them too. Returns the copy's path."""
+    items' places are of (stamped), so a turn whose process died is merged with them too; and so is `settles`, for a turn that may not decide a finding by
+    writing it (undecided). Returns the copy's path."""
     path = Path(path)
     staged, base = staged_path(path, turn_id), base_path(path, turn_id)
     staged.parent.mkdir(parents=True, exist_ok=True)
@@ -253,20 +304,24 @@ def stage(path, turn_id, commits=None):
         text = path.read_text() if path.exists() else ""
         if commits:
             write(commits_path(path, turn_id), json.dumps(commits))
+        if settles is not None:
+            write(settles_path(path, turn_id), json.dumps(sorted(settles)))
         write(base, text)
         if path.exists():
             write(staged, text)
     return staged
 
 
-def finish(path, turn_id, keep=False):
+def finish(path, turn_id, keep=False, left_out=None):
     """Merges a turn's staged copy into the notes file as it is now (merge_text), under the file's lock, and drops
-    the copy. Returns the merged text, or None when the turn had no staged copy (or it changed nothing)."""
+    the copy. Returns the merged text, or None when the turn had no staged copy (or it changed nothing). `left_out`: a
+    list that gets the findings whose decision the turn wrote without the tool (undecided)."""
     path = Path(path)
     staged, base, places = staged_path(path, turn_id), base_path(path, turn_id), commits_path(path, turn_id)
+    settles = settles_path(path, turn_id)
     if not staged.exists():
         if not keep:
-            for p in (base, places):
+            for p in (base, places, settles):
                 try:
                     p.unlink()
                 except OSError:
@@ -281,12 +336,18 @@ def finish(path, turn_id, keep=False):
             ours = path.read_text() if path.exists() else ""
             if theirs == before:
                 return None
-            merged = theirs if ours == before else merge_text(before, theirs, ours)
+            alone = ours == before
+            if settles.exists():
+                alone = False
+                theirs, before, out = undecided(theirs, before, ours, json.loads(settles.read_text()))
+                if left_out is not None:
+                    left_out.extend(out)
+            merged = theirs if alone else merge_text(before, theirs, ours)
             write(path, merged)
         return merged
     finally:
         if not keep:
-            for p in (staged, base, places):
+            for p in (staged, base, places, settles):
                 try:
                     p.unlink()
                 except OSError:
