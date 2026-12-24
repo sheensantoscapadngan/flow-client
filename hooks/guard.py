@@ -23,12 +23,37 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&"}
 REDIRECTS = {">", ">>", "<", ">&", "&>", "<<", "<<<", ">|", "&>>"}
-WRAPPERS = {"sudo", "command", "nohup", "time", "exec", "builtin"}
+
+# What runs the command after it, by name: its own flags that take the next word, and how many words of its own come
+# before that command (timeout's seconds). strip_wrappers takes them off, so every check reads the command itself.
+WRAPPERS = {
+    "sudo": ("-u -g -h -p -C -T -R -D -r -t -U --user --group --host --prompt --chdir --chroot --role --type "
+             "--close-from --command-timeout --other-user", 0),
+    "doas": ("-u -C", 0), "nohup": ("", 0), "builtin": ("", 0), "command": ("", 0), "exec": ("-a", 0),
+    "time": ("-f -o --format --output", 0), "env": ("-u -C -P --unset --chdir", 0),
+    "timeout": ("-k -s --kill-after --signal", 1),
+    "xargs": ("-a -d -E -I -J -L -n -P -R -S -s --arg-file --delimiter --max-args --max-chars --max-procs "
+              "--process-slot-var", 0),
+    "parallel": ("-a -d -I -j -L -n -N -P -S --arg-file --colsep --delay --delimiter --jobs --joblog --max-args --results "
+                 "--retries --sshlogin --tag-string --timeout", 0),
+    "nice": ("-n --adjustment", 0), "ionice": ("-c -n -p --class --classdata", 0), "taskset": ("", 1), "chrt": ("", 1),
+    "stdbuf": ("-i -o -e --input --output --error", 0), "unbuffer": ("", 0), "setsid": ("", 0),
+    "caffeinate": ("-t -w", 0), "arch": ("-arch -d -e", 0), "watch": ("-n -q --interval --equexit", 0),
+    "script": ("-t -T -E -I -O -B -m -o", 1), "flock": ("-w -E --timeout --wait --conflict-exit-code", 1),
+}
+WRAPPERS.update({"g" + name: WRAPPERS[name] for name in ("timeout", "nice", "stdbuf", "env", "xargs", "time", "nohup")})
+# The ones a flag of gives the command as one string, and the ones that hand what follows to a shell.
+RUNS_STRING = {"env": ("-S", "--split-string"), "genv": ("-S", "--split-string"), "script": ("-c", "--command"),
+               "flock": ("-c", "--command")}
+RUNS_IN_SHELL = {"watch", "parallel"}
+# The shell's own words a command can follow (`for f in *; do git push; done`).
+SHELL_WORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"}
 
 # A sign-in is the user's own step (`gh auth login`, `codex login`, `gcloud auth login`, `npm login`, `ngrok config
 # add-authtoken`...): an agent names the command for them to run.
@@ -138,19 +163,46 @@ def tokenize(command):
 
 
 def strip_wrappers(args):
+    """The command itself, without what it is run through: variables set for it, WRAPPERS with their own flags, and the
+    shell's words before it. One given as a string comes back as `sh -c <it>`; [] when nothing is run."""
     while args:
-        head = args[0]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", head):
+        head = os.path.basename(args[0])
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", args[0]) or args[0] in SHELL_WORDS:
             args = args[1:]
-        elif os.path.basename(head) in WRAPPERS:
-            args = args[1:]
-        elif os.path.basename(head) == "env":
-            args = args[1:]
-            while args and (args[0].startswith("-") or "=" in args[0]):
-                args = args[1:]
+        elif head in WRAPPERS:
+            args = unwrapped(head, args[1:])
         else:
             break
     return args
+
+
+def unwrapped(name, args):
+    """What wrapper `name` runs, from the words after it."""
+    valued, own = WRAPPERS[name][0].split(), WRAPPERS[name][1]
+    strings, flags = RUNS_STRING.get(name, ()), True
+    while args:
+        a = args[0]
+        if flags and a == "--":
+            flags = False
+        elif flags and a.startswith("-"):
+            if name == "command" and re.match(r"^-p?[vV]", a):
+                return []  # it only says where that command is
+            # A flag's value is the rest of its word (-n1, --signal=KILL) or the next one; short flags share a word (-0n 1).
+            flag, _, value = a.partition("=") if a.startswith("--") else (a, "", "")
+            if not a.startswith("--") and a not in valued:
+                at = next((i for i in range(1, len(a)) if "-" + a[i] in valued or "-" + a[i] in strings), 0)
+                flag, value = ("-" + a[at], a[at + 1:]) if at else (a, "")
+            if flag in strings:
+                line = [value] if value else args[1:2]
+                return ["sh", "-c", " ".join(line + [shlex.quote(x) for x in args[1 if value else 2:]])]
+            if flag in valued and not value and "=" not in a:
+                args = args[1:]
+        elif own:
+            own -= 1
+        elif not (name in ("env", "genv") and "=" in a):
+            break
+        args = args[1:]
+    return ["sh", "-c", " ".join(args)] if args and name in RUNS_IN_SHELL else args
 
 
 # ------------------------------------------------------------------------------------------------- Flow's records
@@ -395,8 +447,6 @@ def check_records(command, cwd):
     runs_code = False
     for words, files in steps:
         args = strip_wrappers(words)
-        if args and os.path.basename(args[0]) == "xargs":
-            args = strip_wrappers([a for a in args[1:] if not a.startswith("-")])
         runs_code = runs_code or bool(args) and bool(CODE.match(os.path.basename(args[0])))
         for path, whole in [(f, False) for f in files] + writes(args, cwd):
             for p in globbed(path, cwd):
@@ -471,6 +521,15 @@ def git_at(rest, cwd):
     return real(cwd), rest[i:]
 
 
+def is_commit(word, folder):
+    """Whether git takes `word` for a branch, a tag or a commit in this folder."""
+    try:
+        return subprocess.run(["git", "-C", folder, "rev-parse", "-q", "--verify", word + "^{commit}"], timeout=5,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def check_chat_git(rest, cwd):
     """In the chat on the person's own change git is theirs to use, but for one thing: the change's worktrees stay on
     their branch. While Flow works on the code, what would change it waits."""
@@ -488,8 +547,11 @@ def check_chat_git(rest, cwd):
             sub == "stash" and plain[:1] and plain[0] in ("list", "show")):
         return HELD
     if sub == "checkout" and "--" not in args:
+        # As git reads it: one word is a branch or commit to go to, before it is a file; more are files, taken from the
+        # first when that is a commit (`git checkout HEAD~1 a.js`), and the branch stays.
         makes = any(a in ("-b", "-B", "--orphan", "--detach", "-d", "-t", "--track") for a in args)
-        if makes or not plain or not all(os.path.exists(os.path.join(here, a)) for a in plain):
+        if makes or not plain or len(plain) == 1 and (
+                not os.path.exists(os.path.join(here, plain[0])) or is_commit(plain[0], here)):
             return BRANCH_KEPT + "; to put a file back, use git checkout -- <file>"
     if sub in ("switch", "bisect") or sub == "stash" and plain[:1] == ["branch"] \
             or sub == "symbolic-ref" and len(plain) > 1 \
@@ -835,12 +897,19 @@ def check_args(args, cwd):
     if not args:
         return None
     cmd, rest = os.path.basename(args[0]), args[1:]
-    if cmd in ("bash", "sh", "zsh") and "-c" in rest:
-        idx = rest.index("-c")
-        if idx + 1 < len(rest):
+    if cmd in ("bash", "sh", "zsh", "dash", "ksh"):
+        # -c, alone or with others (bash -lc).
+        idx = next((i for i, a in enumerate(rest) if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a)), None)
+        if idx is not None and idx + 1 < len(rest):
             return check_command(rest[idx + 1], cwd)
     if cmd == "eval":
         return check_command(" ".join(rest), cwd)
+    if cmd == "find":
+        # What it runs on each file is a command too.
+        runs = next((i for i, a in enumerate(rest) if a in ("-exec", "-execdir", "-ok", "-okdir")), None)
+        reason = check_part(rest[runs + 1:], cwd) if runs is not None else None
+        if reason:
+            return reason
     if CODE.match(cmd) and rest and os.path.basename(rest[0]) in ("flow", "flowboot.py"):
         # Flow started by its path (python3 <flow>/bin/flow approve).
         rest = rest[2:] if os.path.basename(rest[0]) == "flowboot.py" else rest[1:]

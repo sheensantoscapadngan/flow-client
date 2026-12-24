@@ -295,8 +295,8 @@ def stamped(text, base, commits):
 def stage(path, turn_id, commits=None, settles=None):
     """A turn's own copy of a notes file, to edit for the whole turn: the file as it is now (none when there is none:
     the turn then writes it new). The file as it was is kept beside it as the merge's base, and so are the `commits` its
-    items' places are of (stamped), so a turn whose process died is merged with them too; and so is `settles`, for a turn that may not decide a finding by
-    writing it (undecided). Returns the copy's path."""
+    items' places are of (stamped) and `settles`, for a turn that may not decide a finding by writing it (undecided), so
+    a turn whose process died is merged with them too. Returns the copy's path."""
     path = Path(path)
     staged, base = staged_path(path, turn_id), base_path(path, turn_id)
     staged.parent.mkdir(parents=True, exist_ok=True)

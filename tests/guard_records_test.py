@@ -233,6 +233,57 @@ def chat_test():
     check(edit(os.path.expanduser("~/notes/a.md")) and not edit("/tmp/a.md"), "and its folders")
 
 
+# A command run through each wrapper the guard knows, with the flags people give it: {} is the command.
+WRAPPED = {
+    "timeout": ["timeout 5 {}", "timeout -s KILL 5s {}", "timeout --signal=KILL -k 2 5 {}", "timeout --foreground 5 {}", "/usr/bin/timeout 5 {}"],
+    "xargs": ["xargs {} < x", "ls | xargs -0 -n 1 {}", "ls | xargs -0n1 {}", "ls | xargs -I {{}} {}", "ls | xargs -I{{}} -P 4 {}"],
+    "parallel": ["ls | parallel -j 4 {}", "parallel {}"], "nice": ["nice {}", "nice -n 5 {}", "nice -n5 {}", "nice -10 {}"],
+    "ionice": ["ionice -c 3 {}", "ionice -c3 {}"], "taskset": ["taskset 0x1 {}", "taskset -c 0 {}"], "chrt": ["chrt -r 10 {}"],
+    "stdbuf": ["stdbuf -oL {}", "stdbuf -o L -e 0 {}"], "unbuffer": ["unbuffer {}"], "setsid": ["setsid -w {}"],
+    "caffeinate": ["caffeinate {}", "caffeinate -i -t 60 {}", "caffeinate -dimsu {}"], "arch": ["arch -arm64 {}", "arch -arch arm64 {}"],
+    "watch": ["watch -n 5 {}", "watch '{}'"], "script": ["script -q /dev/null {}", "script -qc '{}' /dev/null"],
+    "flock": ["flock -w 5 /tmp/l {}", "flock /tmp/l -c '{}'"], "sudo": ["sudo {}", "sudo -u tester -E {}", "sudo -n A=1 {}"],
+    "doas": ["doas -u tester {}"], "nohup": ["nohup {} &"], "builtin": ["builtin {}"], "command": ["command {}", "command -p {}"],
+    "exec": ["exec {}", "exec -a shop {}"], "time": ["time {}", "time -p {}", "/usr/bin/time -o /tmp/t {}"],
+    "env": ["env {}", "env A=1 {}", "env -u A B=1 {}", "env -i {}", "env -S '{}'", "env --split-string='{}'"],
+    "": ["A=1 B=2 {}", "timeout 5 nice env A=1 {}", "if true; then {}; fi", "for i in 1 2; do {}; done", "! {}", "{{ {}; }}",
+         "bash -c '{}'", "bash -lc '{}'", "timeout 5 bash -c '{}'", "find . -name x -exec {} \\;"],
+}
+
+
+def wrapped_test():
+    """A command run through another is that command: what it is run through never hides it, nor makes it another."""
+    known = {n for n in guard.WRAPPERS if not (n[0] == "g" and n[1:] in guard.WRAPPERS)}
+    check(known == set(WRAPPED) - {""}, "every wrapper the guard knows is tried (%s)" % sorted(known ^ (set(WRAPPED) - {""})))
+    ways = [w for ways in WRAPPED.values() for w in ways]
+
+    def of(command, but=()):
+        return [w.format(command) for w in ways if w not in but]
+    for env in ({}, {"FLOW_CHAT": "1"}):
+        where = "in the chat" if env else "in a step"
+        mode(**env)
+        all_refused(of("flow approve"), "Flow's own command stays Flow's, whatever runs it, %s" % where, "Flow")
+        all_refused(of("tee %s/state.json" % CARD), "and so do its records, %s" % where, "state.json")
+        all_run(of("npm test") + of("flow status --json") + of("git log -n 3") + ["command -v flow", "command -v git", "timeout 5", "xargs"],
+                "what may run runs, wrapped or not, %s" % where)
+    all_run(of("git push"), "a push asked for in the chat runs, wrapped or not")
+    all_refused(of("git switch main"), "and the change's folder stays on its branch", "git worktree add")
+    mode()
+    all_refused(of("git push") + of("npm login") + of("rm -rf /opt/shop"), "unattended work keeps its limits, whatever runs the command")
+
+
+def checkout_test():
+    """git checkout in the chat: files put back from anywhere, never another branch."""
+    subprocess.run("git init -q . && git add -A && git -c user.name=t -c user.email=tester@example.com commit -qm one && "
+                   "git branch docs && mkdir -p docs && touch docs/a.md", shell=True, cwd=TREE, check=True)
+    mode(FLOW_CHAT="1")
+    all_run(["git checkout HEAD~1 app.py", "git checkout main app.py gone.py", "git checkout -q HEAD docs", "git checkout app.py",
+             "git checkout -- docs", "git checkout main -- app.py"], "files are put back, from any commit")
+    all_refused(["git checkout HEAD~1", "git checkout main", "git checkout docs", "git checkout -b x main", "git checkout -B x HEAD~1",
+                 "git checkout --detach", "git checkout"], "going to another branch or commit is not that, one named as a folder "
+                "included", "git worktree add")
+
+
 def hook_test():
     """Both hooks, as the tools call them."""
     def run(event, env, *flags):
@@ -259,7 +310,8 @@ def hook_test():
 
 
 try:
-    for suite in (every_name_test, every_command_test, records_test, own_folders_test, chat_test, hook_test):
+    for suite in (every_name_test, every_command_test, records_test, own_folders_test, chat_test, wrapped_test, checkout_test,
+                  hook_test):
         suite()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)

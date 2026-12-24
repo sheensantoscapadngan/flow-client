@@ -8759,14 +8759,14 @@ makes it in that chat once the code is free. With no service running, the chat s
 
 Codex holds its commands to folders, so Flow gives it folders without the records (`card_rules`, `writable_for`,
 lib/flowrunners.py). A chat or a planning turn gets a permission profile, which can also say "anywhere but": on a Mac,
-from Codex 0.138. An older Codex, or settings of the person's own that choose a sandbox (`sandbox_mode`), gets the plain list of
-folders, where a chat can't write outside the change and a planning turn can still write the whole card. On Linux it
-always gets the list, and since that takes only folders that are there, a step nobody watches can write the whole card
+from Codex 0.138. An older Codex, or settings of the person's own that choose a sandbox (`sandbox_mode`), gets the plain
+list of folders, where a chat can't write outside the change and a planning turn can still write the whole card. On Linux
+it always gets the list, and since that takes only folders that are there, a step nobody watches can write the whole card
 there too.
 
 Codex cancels a call to a server's tool that it would have asked about, as nobody is there to answer, so Flow marks the
-tools it gives as approved (`default_tools_approval_mode`). Before, it cancelled every decision and every click in the
-browser.
+tools it gives as approved (`default_tools_approval_mode`). Without that it cancelled a decision, and any tool marked as
+changing something.
 
 Tests: `tests/guard_records_test.py` (every `flow` command and every file of a card, decided), `tests/chat_tools_test.py`
 (the tools; a kept edit made by a running service), `tests/notes_merge_test.py`, `tests/chats_test.py`,
