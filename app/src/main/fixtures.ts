@@ -102,6 +102,7 @@ import { conversationName } from '../shared/record'
 import { DemoShow } from './fixtures-showit'
 import { acceptedDemo, DemoRetest, keptDemo, retestDemo, staleDemo } from './fixtures-retest'
 import { REMOVE_CARD, removeChange, removeStage, removeStatus } from './fixtures-remove'
+import { reviewingDemo } from './fixtures-reviewing'
 import { DemoReplay } from './fixtures-replay'
 import { DemoCommandReplay } from './fixtures-replay-cli'
 import { DemoDue } from './fixtures-due'
@@ -613,7 +614,7 @@ export class FixtureSource implements DataSource {
 
   private statusOf(c: Card): TaskStatus {
     const s = c.kind === 'review' ? this.stoppedDemo.over(c.name, this.failedReviews.over(c.name, this.trust.over(c.name, c.author ?? 'priya', this.withRecord(c, this.overlay(c, this.reviewStatus(c))))))
-      : this.withRecord(c, this.changeDemo.over(c.name, this.planReview.over(c.name, this.planning(c, removeStatus(c.name, this.overlay(c, this.buildStatus(c)))))))
+      : this.withRecord(c, this.changeDemo.over(c.name, this.planReview.over(c.name, this.planning(c, removeStatus(c.name, this.overlay(c, reviewingDemo(c.name, this.buildStatus(c))))))))
     // Each thread's turns, as `flow status` counts them from threads/*.json.
     const threads = Object.fromEntries(Object.entries(c.transcript).filter(([k]) => k.startsWith('thread:'))
       .map(([k, lines]) => [k.slice('thread:'.length), lines.filter((l) => l.type === 'flow' && (l as { event?: string }).event === 'turn_start').length] as const)

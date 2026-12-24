@@ -63,6 +63,19 @@ describe('the Next panel', () => {
     expect(v.secondary).toEqual({ kind: 'stop', label: 'Stop' })
   })
 
+  it('running: says in one quiet line what Flow chose without the person, opening it', () => {
+    const chose = [{ id: 'deviation:1', title: 'An empty list shows 0, not an error.' }, { id: 'deviation:2', title: 'Newest first' }]
+    expect(nextView(status('4-building'), { chose: chose.slice(0, 1) }).notes).toEqual([
+      { text: 'Flow made a choice worth a second look (An empty list shows 0, not an error)', tab: 'decisions', focus: 'deviation:1' }])
+    const v = nextView(status('4-building'), { chose })
+    expect(v.notes).toEqual([{ text: 'Flow made 2 choices worth a second look', tab: 'decisions', focus: 'deviation:1' }])
+    // Nothing waits on it: the panel still says nothing is needed.
+    expect(v).toMatchObject({ state: 'running', says: 'Building: writing the code. Nothing needed from you.' })
+    expect(nextView(status('4-building'), { chose: [] }).notes).toEqual([])
+    // Once it is built they are on Decisions, as every other choice is.
+    expect(nextView(status('6-ready-to-test'), { chose }).notes.some((n) => /second look/.test(n.text))).toBe(false)
+  })
+
   it('a stop the app has no words for asks Flow in the chat, with the question ready, never a history tab', () => {
     const s = { ...status('5-needs-you'), needs_you: [{ code: 'something_new', title: 'The shop needs a look', detail: '' }] } as TaskStatus
     const v = nextView(s)

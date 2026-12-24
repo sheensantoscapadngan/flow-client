@@ -246,6 +246,8 @@ export interface NextContext {
   /** Decisions the built change was seen not to follow. */
   /** Decisions what was built doesn't follow, with what the test saw instead. */
   notFollowed?: { id: string; title: string; instead?: string | null }[]
+  /** The choices Flow made while building that are worth a second look (shared/attention.ts), not answered yet. */
+  chose?: { id: string; title: string }[]
   /** Open decisions and conflicts in the record (beyond the stops). */
   open?: number
   /** The open decisions by what they are, from the engine's one list: the plan's questions and the walkthrough's
@@ -583,6 +585,14 @@ function readNote(n: number | undefined): NextNote[] {
   return text ? [{ text, act: { kind: 'read', label: 'Next unread' } }] : []
 }
 
+/** While the build's reviews and tests still run: what Flow chose without the person, once the simplicity check let the
+ * build stand, so it can be changed before the build ends. Quiet, as nothing waits on it. */
+function choseNote(ctx: NextContext): NextNote[] {
+  const chose = ctx.chose ?? []
+  if (!chose.length) return []
+  return [{ text: chose.length === 1 ? `Flow made a choice worth a second look (${stripEnd(chose[0].title)})` : `Flow made ${chose.length} choices worth a second look`, tab: 'decisions', focus: chose[0].id }]
+}
+
 /** The notes: what needs the person or would surprise them, never a routine count. */
 function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNote[] {
   const notes: NextNote[] = []
@@ -715,7 +725,8 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
       if (then.state === 'needs_you') return { ...then, working: going, secondary: then.secondary ?? stop }
       return { ...base, state, working: going, leads, says: `${doing}${step ? `: ${step}` : ''}.`, notes: then.notes.filter((n) => n.needs), secondary: stop }
     }
-    return { ...base, state, working: going, leads, says: `${doing}${step ? `: ${step}` : ''}.${quietTail(s)}`, secondary: stop }
+    return { ...base, state, working: going, leads, says: `${doing}${step ? `: ${step}` : ''}.${quietTail(s)}`, secondary: stop,
+      notes: ['run', 'next', 'approve'].includes(what) ? choseNote(ctx) : [] }
   }
 
   if (state === 'stopped') {
