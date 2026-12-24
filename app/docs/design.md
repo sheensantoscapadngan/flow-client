@@ -2448,7 +2448,8 @@ a review on are not cards, so nothing runs for them.
 **Tests run when you ask** (2026-12-19). Nothing runs a test pass unless the person asked for it: their click (Test
 again, Test everything again, Prove it, Show it working, Let Flow set it up's go ahead) or `flow finish`, which tests
 the change again before the pull request. A build's own run tests it once, as part of the build the person started
-(bin/flow `build_test_due`): a later `flow run`, a fix, or Fix it's `flow next --resume` reviews what changed and
+(bin/flow `build_test_due`), and a repository can have that build try its main few tests beside the reviews first
+(section 51): a later `flow run`, a fix, or Fix it's `flow next --resume` reviews what changed and
 tests nothing, and says so ("The code changed since the last test pass, so its tests are out of date. Test again
 reruns them, and `flow finish` reruns them before the pull request."). A build whose own pass stopped partway runs it
 again on Resume. A card whose tests are out of date is in Discussion, not Building, and its Next panel says "The code
@@ -4465,7 +4466,8 @@ the PR now, below) show as skipped, a dashed circle with a dash.
 **The Next panel** is the first thing on the page, in one of four states the engine sets (`next.state` in
 `flow status --json`, section 1); an older engine's status gets the same rules in the app:
 - **running:** what Flow is doing, "Nothing needed from you.", how far along it is, and **Stop** (the only Stop on
-  the page). **Send plan for review** (and **Approve plan**) runs `flow approve`, which holds the card's lock like a
+  the page). What came early in a build is under it in quiet lines that ask nothing: its first tests (section
+  51) and what Flow chose (section 50). **Send plan for review** (and **Approve plan**) runs `flow approve`, which holds the card's lock like a
   run: while it works the panel says "Reviewing the plan." with its steps, "Tidy the plan's wording" (the writing
   pass on plan.md, when the plan needs one) then "Review the plan", and the time left, in place of the button, so a
   second click cannot start it again; the engine refuses a second `flow approve` too ("another `flow approve` (pid
@@ -8401,7 +8403,9 @@ for the person's review. The sidebar's counts, the number on the app's icon and 
 - *Pull requests waiting for you*: a new one, one asked again, one pushed to since their review.
 - *Chat replies*: Flow's answer to something they sent in a chat, only while no window of Flow's has the keyboard. A
   reply that leaves the card needing them is told as the card's need, once. One they stopped is not told.
-- Never progress, nor anything that ends and asks nothing of them. Not told: a pull request that can be merged now
+- *A change's first tests* (section 51), the one thing told that asks nothing: that its main few tests worked, or
+  didn't yet, while it is still being built. Once, at once, said by itself, and gone once the card comes to rest.
+- Never other progress, nor anything else that ends and asks nothing of them. Not told: a pull request that can be merged now
   (the card's page asks GitHub that, and only while it is open), and a repair's own chat on a machine's page.
 
 **The words are the card's own.** The title is the card's name; the body is its Next panel's sentence. Both the page and
@@ -8584,3 +8588,80 @@ decision like any made after the build (section 25): it is saved at once and mad
 Tests: `tests/choices_test.py` (a build sent back, one that stands, a card without the check, an older card),
 `app/tests/unit/stages.test.ts`, `app/tests/e2e/flow-choices.spec.mts`. Screenshots:
 `docs/ux/flow-choices-{decisions,built}-{light,dark}.png`.
+
+## 51. The first tests, while the reviews still run
+
+A build reviews the change, fixes what the reviews found, and tests it at the end, so the first sight of it working, or
+not, came last. A repository can have the build try the main few of its plan's tests beside the reviews instead:
+`"early_tests": true` in its repo.json (or for every repository in the settings), **off by default**. Off, a build is
+exactly as it was.
+
+**Which, and when.** Three at most, the ones that prove the most of what the change is for, in the order a person meets
+it: how it behaves, looks and feels, then its rules (`main_few`, lib/flowearly.py). They start once the simplicity
+check lets the build stand, as the reviews start, and never between two rounds of fixes. They are not due when the
+build's own test pass isn't ahead, when tests of the change were run before, without a stack, on a card of several
+repositories, once the pull request was opened early, or while the change's app already runs (bin/flow `early_due`).
+
+**A command of their own, with a record of their own.** `flow early-tests` (hidden; only a build starts it) runs them in
+its own process: a test pass marks the card it holds with its slot, its session and what it reports to, and every agent
+started meanwhile would take those marks as its own. What they do is in `early-status.json`, `early-reported.json` and
+`early/`, never in the `test` stage, which says the build is tested and moves its progress to the end. So the build's
+steps never jump, `build_test_due` still holds, and the test pass at the end always runs.
+
+**They stay out of the way.**
+- They run last in line (`yields`): anything the person asks for goes first, and ends them.
+- They never take the last free slot while another change's app runs, nor an app the person started.
+- The app is started for them and stopped again, so no fix is written under a running app. The data they made stays
+  only while the code they ran on does: once it changes the slot is given back, and the test pass starts from the
+  baseline (`early_release`), except where the slot held data before or the person tried the app meanwhile.
+- They have 15 minutes. When the reviews end, ones still waiting to start are cancelled, and ones that run are waited
+  for 3 minutes at most.
+- They run on the Testing step's tool; one that has no browser skips them.
+
+**However they end, the build ends as it would have.** Not started, failed, hung, stopped or out of time, they make no
+stop, no step for the person, no finding, and nothing for the fixes to work on. The card says why they didn't run in one
+quiet line, and that they run at the end as usual.
+
+**What the test pass at the end keeps.** A test that worked early stands only when not one file changed since, nothing
+else is asked of it, and the slot still has its data; its results, pictures, recording, logins and values then join the
+pass's report (`join`), and the pass runs the rest. After any edit all of them run again: which files a test depends on
+is only what it listed, and it can miss one. One that failed early always runs again. The pass's own numbering, record
+and page know nothing of the first tests, and they go from the card once it has run.
+
+**On the card.** Behaviour opens with **First tests** (behaviour/FirstTests.tsx, words in shared/early.ts, from the
+status's `early`): each test with Worked, Didn't work yet, Trying it now or Next, and what was seen, as each comes in.
+Pictures and recordings land with the report, at the end. It is kept apart from the page's proof, and nothing is counted
+from it. Once the code changed, it says that they were seen before that and run again. Each row has Ask and Change, as
+everything on a build. The Next panel says "The first tests are in: 2 worked, 1 didn't yet" in one quiet line, beside
+what Flow chose, and still says that nothing is needed. One notification tells the same while the build goes on (section
+48), from the tile's `first_tests`. All of it is read by presence, so an older app or an older machine shows the card as
+before, with no API level of its own.
+
+### A change you decide while the first build is reviewed
+
+Seeing the change early, and what Flow chose (section 50), means changing things early. A Change said yes to while the
+reviews run is saved at once, as ever. It used to wait for the whole loop, or go in under it, and then the whole change
+was reviewed again and could be sent back.
+
+**Its place is between a round's reviews and its fixes** (`let_yours_in`): the reviews have read the code, and no fix is
+written yet. The card's service makes it as any other (`flow discuss`, section 25), whose check reviews **that change
+alone**. The round's reports then still stand beside that check, so the loop goes on with them, each finding confirmed
+against the code as it is now, and a fix round's review (`delta_round`) still reads only the round's own fixes. The
+simplicity check may still find something in the change or in a fix; it is fixed in the loop, and never sends the build
+back to be written again. From a round's fixes until its reviews have read them, the build keeps the code (`fix_round`),
+so what a review reads is one set of edits.
+
+An edit nobody checked (by hand, or a check that failed) is not taken as reviewed: a whole round runs, as before. The
+build waits for the person's change as long as it is worked on, 30 minutes at most, and not at all for one that nobody
+starts. Past that it goes on, and the change goes in when the code is next free, as it always could.
+
+**Work that comes due always starts.** The card's service (lib/flowowner.py) looked for due work when a status arrived
+that was read after the last change it saw. A status read just before the change was noticed, and already showing it,
+counted for neither, so on a card where nothing else moved the work waited until something did. Such a status now counts,
+and one read too early is read again.
+
+Tests: `tests/early_test.py` (which tests, joining the results, whole builds: off, standing, fixed since, failing early,
+held up, hanging, out of time, can't start, stopped, tried by the person, one AI tool alone), `tests/midway_test.py` (a
+change before the fixes, none, no service, one not checked, one that fails, slow, stuck, late), `tests/owner_test.py`,
+`app/tests/unit/early.test.ts`, `app/tests/unit/notices.test.ts`, `app/tests/e2e/first-tests.spec.mts`. Screenshots:
+`docs/ux/first-tests-{running,done,none}-{light,dark}.png`.
