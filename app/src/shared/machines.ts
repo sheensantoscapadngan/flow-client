@@ -596,6 +596,30 @@ export function addError(text: string): { line: string; details: string | null }
   return { line: /[.!?]$/.test(s) ? s : `${s}.`, details: null }
 }
 
+/**
+ * Add a machine's first step, in words: what adding one is for, what to type, what the machine needs and what happens
+ * after Connect. Only what holds for every machine Flow takes: the systems are those scripts/setup-machine.sh sets up
+ * (tests/unit/machines.test.ts keeps the two the same), and an address is what ssh takes, a name of ~/.ssh/config
+ * included.
+ */
+export const ADD_ABOUT = `Flow can run your changes on it, and they keep going while ${thisMachine} sleeps.`
+export const ADD_USER = 'ubuntu'
+export const ADD_HELP = `Its IP address, or the name you use with SSH. If your user name there isn't the same as on ${thisMachine}, put it in front, like ${ADD_USER}@10.0.0.5.`
+export const ADD_NEEDS: readonly { what: string; more: string }[] = [
+  { what: 'SSH', more: `Turned on, and reachable from ${thisMachine}. On ${HERE === 'mac' ? 'another' : 'a'} Mac, it's Remote Login, in System Settings > General > Sharing.` },
+  { what: 'System', more: 'macOS, or Linux: Debian, Ubuntu, Fedora, Red Hat or Amazon Linux 2023' },
+  { what: 'Memory', more: '16 GB, if your software runs there too' }
+]
+export const ADD_NEXT: readonly string[] = [
+  "Flow signs in. If it asks for your password there, it isn't saved.",
+  "Flow installs what's missing, step by step.",
+  `You sign in to GitHub and your AI tools there, from ${thisMachine}.`
+]
+
+/** A sign-in the machine refused, with no user in the address: most often it was tried as the wrong one. */
+export const otherUser = (host: string): string | null =>
+  host.includes('@') ? null : `If you sign in there as another user, put that user in the address, like ${ADD_USER}@${host}.`
+
 export const toolName = (t: string) => (t === 'gh' ? 'GitHub' : accountName(t) ?? t)
 
 /** Where adding a machine stands, from the lines of POST /api/machines so far. */

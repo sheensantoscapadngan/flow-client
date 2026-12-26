@@ -1104,6 +1104,18 @@ Containers (Docker Engine, then the service started and the docker group joined)
 identity (This Mac's, for that machine's commits). Flow's own update checks are not shown there: its version is
 the Flow step's to keep.
 
+**Add a machine says what to do** (0.7.2). Its first step is the address and, under it, what someone who has never
+added one needs: how to write it (an IP address or the name used with SSH, with the user in front when it isn't the
+one here), what the machine needs (SSH on and reachable, a system Flow sets up, memory if the software runs there) and
+what happens after Connect, in three numbered lines. The words are in `shared/machines.ts` (`ADD_*`), and a unit test
+keeps the systems they name to those `setup-machine.sh` takes. From Connect on that steps aside for the clock, and
+then for why it didn't work.
+- *As wide as what it shows.* 460 px for the address, the password and the key; 560 for the line, as Set up remote
+  access; 640 for the checklist alone. Its top never moves: it grows and shrinks at its foot.
+- *The wrong user looks like a machine that doesn't know this one.* So a password that didn't work and a machine that
+  takes only keys both say how to put another user in the address, when it has none, with **Change address** back to
+  it. Checking a key again that still isn't there says so.
+
 **No SSH by hand.** Add asks only for an address, or, once remote access is on, shows one line to paste on the
 machine (section 53). A new host key is taken the first time it is seen
 (`StrictHostKeyChecking=accept-new`), and never when it changed. A machine that doesn't know this Mac asks for its
@@ -8891,8 +8903,8 @@ it" (the line, Copy, how long it works), then "Check that it's yours": the machi
 its system, the words, **Add it** and **Not mine**. Under the steps, "Then Flow installs what's missing and takes you
 through each sign-in." Once the machine is added the dialog goes on into the checklist of section 13 for the name it
 joined under, through the same code as after an address (`connect` in `MachineSetup.tsx`); nothing of the checklist
-is copied. **Use its address instead** ends the line and shows the address box as it always was. With remote access
-not set up, Add a machine is the address box, unchanged.
+is copied. **Use its address instead** ends the line and shows the address step of section 13. With remote access not
+set up, Add a machine starts there.
 
 Add it is a yes for the machine whose words are on the screen and no other. A machine whose name Flow already has
 for one of its machines (one added by its address) does not join under it: the note says so, and that Use remote

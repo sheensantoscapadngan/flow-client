@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
-  addError, addProgress, capacityLine, flowLine, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
+  ADD_NEEDS, addError, addProgress, otherUser, capacityLine, flowLine, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
   names, problems, queuedLine, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, queuedTileLine, linkFix, type MachineEntry,
   type Placement
 } from '../../src/shared/machines'
@@ -11,6 +13,20 @@ const m = (over: Partial<MachineEntry> = {}): MachineEntry => ({
   error: null, doctor: { ok: true, failing: [] },
   capacity: { slots: [{ repo: 'app', in_use: 2, total: 6 }], memory: { total: 64 * GB, available: 36 * GB }, load: [1.04, 1, 1], headroom: 40 },
   ...over
+})
+
+describe("Add a machine's first step", () => {
+  it('names the systems Flow sets up, the ones its setup script takes', () => {
+    const script = readFileSync(join(import.meta.dirname, '..', '..', '..', 'scripts', 'setup-machine.sh'), 'utf8')
+    const taken = /^SUPPORTED="(.*)"$/m.exec(script)![1].replace('RHEL', 'Red Hat')
+    const named = /^macOS, or Linux: (.*)$/.exec(ADD_NEEDS.find((n) => n.what === 'System')!.more)![1].split(/, | or /)
+    expect(named).toEqual(['Debian', 'Ubuntu', 'Fedora', 'Red Hat', 'Amazon Linux 2023'])
+    for (const n of named) expect(taken).toContain(n)
+  })
+  it('says how to name another user only for an address that names none', () => {
+    expect(otherUser('gpu-1')).toBe('If you sign in there as another user, put that user in the address, like ubuntu@gpu-1.')
+    expect(otherUser('root@gpu-1')).toBeNull()
+  })
 })
 
 describe('Repair with Claude', () => {
