@@ -1,7 +1,8 @@
 // What a notification says and where it leads (design.md "Notifications"): the words of a card's own Next panel, and
 // what it asks the person, named by keys that stay the same while the words change, so each need is told once. The main
 // process decides when (main/notices.ts) and shows it (main/notifier.ts). No Node, no DOM: unit-tested.
-import { choiceLikeness, type Walkthrough } from './behaviour'
+import { askSession, type Asked } from './askdock'
+import { choiceLikeness, plain, type Walkthrough } from './behaviour'
 import { displayText } from './display'
 import { firstSays, type FirstSeen } from './early'
 import { findingsModel } from './findings'
@@ -76,11 +77,23 @@ export function noticeClicked(v: NoticeView, patch: Partial<NoticeSettings>, mac
  * when what it tells is there. */
 export type NoticePlace =
   | { at: 'card'; name: string; kind: 'build' | 'review'; go: boolean; tab?: 'behaviour' }
-  /** The card's own chat, where the reply is. */
-  | { at: 'reply'; name: string; kind: 'build' | 'review' }
+  /** Flow's reply, in the very conversation it is in: `session` its chat on the card, or `asked`, a thread and where on
+   * the page it was asked. A thread nobody said the place of: the card's Chat tab. */
+  | { at: 'reply'; name: string; kind: 'build' | 'review'; session: string; asked: Asked | null }
   | { at: 'pr'; key: string }
   | { at: 'chat'; id: string }
   | { at: 'board'; kind: 'build' | 'review' }
+
+/** The conversation a turn's reply is told of: a chat about repositories, or one on a card, down to its thread. */
+export type ReplyTo = { chat: string } | { card: string; session: string; asked: Asked | null }
+
+/** Where the reply to a turn is (`name`, `session`: as it was sent; `asked`: where the window says its thread is).
+ * Null for the two held on a page of their own, which are never told: a repair, and setting up how an app runs. */
+export function replyTo(name: string, session: string, asked: Asked | null = null): ReplyTo | null {
+  if (session === 'repo') return { chat: name }
+  if (session === 'repair' || session === 'stack-init') return null
+  return { card: name, session, asked: asked && askSession(asked.ask) === session ? asked : null }
+}
 
 /** What the window in front shows, as the window says it. */
 export type InFront = { at: 'card'; name: string } | { at: 'pr'; key: string } | { at: 'chat'; id: string | null } | { at: 'board'; kind: 'build' | 'review' } | { at: 'other' }
@@ -255,8 +268,12 @@ export function prWords(p: Pick<InboxPr, 'title' | 'author' | 'newCommits' | 're
   return { title: nameOf(p.title), body }
 }
 
-export const replyWords = (title: string, ok: boolean): Words =>
-  ({ title: nameOf(title), body: ok ? 'Flow replied in the chat.' : "Flow couldn't finish its reply in the chat." })
+/** Flow's reply in a chat, or in a thread, which says what it is about: the first words it was asked on. */
+export function replyWords(title: string, ok: boolean, asked: Asked | null = null): Words {
+  const about = asked ? fit(displayText(plain(asked.ask.quote.text.trim().split('\n')[0])), 90) : ''
+  const where = about ? `about “${about}”` : 'in the chat'
+  return { title: nameOf(title), body: ok ? `Flow replied ${where}.` : `Flow couldn't finish its reply ${where}.` }
+}
 
 /** Several at nearly the same time, as one: how many of what, and the first few by name. */
 export function manyWords(of: { kind: NoticeKind; title: string }[]): Words {

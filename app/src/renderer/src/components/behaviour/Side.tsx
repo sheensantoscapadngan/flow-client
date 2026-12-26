@@ -14,6 +14,7 @@ import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
 import { Banner, EmptyState } from '../../ui/feedback'
 import { Chat, type Pending } from '../Chat'
+import { useAskedHere } from '../InlineAsk'
 import type { AskKind, Quote } from './context'
 import { useBehaviourSlots } from './slots'
 import { useEscape } from '../../ui/escape'
@@ -208,6 +209,7 @@ export function AskSheet({ task, session, quote, kind, onClose, thread: own, sug
   preface?: string
 }) {
   const thread = own ?? (kind === 'discuss' && quote.item ? quote.item : null)
+  useAskedHere(thread ? { key: thread, task, quote, suggestions, preface } : null)
   const pending: Pending | null = useMemo(() => (thread ? null : { message: askMessage(quote, kind), nonce: nonce++, send: false }), [quote, kind, thread])
   // The conversation ends with the option to record a decision from it (design.md section 19); the record supplies it.
   const slots = useBehaviourSlots()

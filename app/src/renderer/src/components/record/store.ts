@@ -48,13 +48,17 @@ export function usePublished(task: string): Entry | null {
 
 // ------------------------------------------------------------------------------------------------ focus
 
-/** The entity a view was opened at: it scrolls there and shows it marked, once. */
-let focus: { task: string; id: string; at: number } | null = null
+/** The entity a view was opened at: it scrolls there and shows it marked, once. `told`: the views open then heard of it. */
+let focus: { task: string; id: string; at: number; told: boolean } | null = null
 const focusWatchers = new Set<(task: string) => void>()
 export function setFocus(task: string, id: string | null | undefined) {
-  focus = id ? { task, id, at: Date.now() } : null
+  const f = id ? { task, id, at: Date.now(), told: false } : null
+  focus = f
   // A view already open goes there too (one about to open takes it as it mounts): after the frame the tab changes in.
-  if (id) requestAnimationFrame(() => focusWatchers.forEach((w) => w(task)))
+  if (f) requestAnimationFrame(() => {
+    f.told = true
+    focusWatchers.forEach((w) => w(task))
+  })
 }
 /** Called when a view is asked to go to an entity while it is open; returns the way to stop. */
 export function watchFocus(fn: (task: string) => void): () => void {
@@ -69,6 +73,12 @@ export function takeFocus(task: string): string | null {
   const f = focus
   focus = null
   return f && f.task === task && Date.now() - f.at < 5000 ? f.id : null
+}
+
+/** A view just opened, done with what it was opened at, held here or not. One asked for since the view opened, which
+ * the open views have still to hear of, is left for them. */
+export function dropFocus(task: string) {
+  if (focus?.told) takeFocus(task)
 }
 
 // ------------------------------------------------------------------------------------------------ back to where you were

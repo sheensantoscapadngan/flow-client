@@ -17,8 +17,9 @@
 import { MessageSquare, MessageSquarePlus, Minus, PanelRight, PencilLine, X } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import type { AskAt, AskPlace, DockThread, SavedAsk } from '../../../shared/askdock'
+import { answersIn, type AskAt, type Asked, type AskPlace, type SavedAsk } from '../../../shared/askdock'
 import { plain, type BehaviourRef, type RowKind } from '../../../shared/behaviour'
+import { toChat } from '../../../shared/chat'
 import { CHANGE_ADJUST, CHANGE_THIS, changeMessage } from '../../../shared/changethis'
 import { displayText } from '../../../shared/display'
 import { passageKey, passageOf, passagePreface, repliesLine } from '../../../shared/record'
@@ -27,11 +28,12 @@ import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
 import { Pill, pillAt } from '../ui/pill'
 import { useCardChanges, useOffer } from '../changeThis'
-import { Chat, sendTurn, sessionLines } from './Chat'
+import { Chat, sendTurn, sessionLines, useChatSession } from './Chat'
 import { CommentSheet } from './behaviour/Side'
 import { useBehaviourSlots } from './behaviour/slots'
 import type { Quote } from './behaviour/context'
 import { askDock, useFrontHost, usePendingAsk } from './ask-dock'
+import { setFocus } from './record/store'
 
 /**
  * One thread to open: its key (a record uid, a finding's key, `ask:<hash>`), the card it belongs to, what it quotes,
@@ -75,6 +77,8 @@ interface InlineCtx {
   raise?: (q: Quote) => void
   /** A conversation's own button answers for its thread (useAskSource), true when it opened it: returns the way to stop. */
   source: (key: string, show: () => boolean) => () => void
+  /** Where in the app this host is, for a conversation shown on the page itself (useAskedHere). */
+  here: AskPlace
 }
 
 const Ctx = createContext<InlineCtx | null>(null)
@@ -93,9 +97,27 @@ export function useAskSource<E extends HTMLElement>(key: string, show: (from: E)
   const button = useRef<E>(null)
   const latest = useRef(show)
   latest.current = show
-  useEffect(() => register?.(key, () => Boolean(button.current && (latest.current(button.current), true))), [register, key])
+  useEffect(() => register?.(key, () => Boolean(button.current && (button.current.scrollIntoView({ block: 'nearest' }), latest.current(button.current), true))), [register, key])
   return button
 }
+
+/**
+ * A thread shown on the page itself, not in the panel, says where it is while it shows (`ask`; null: it doesn't), as the
+ * panel does, so a notification of Flow's reply in it opens it there. `row`: inside its own row, which opens on
+ * `flow-ask` and is found by its key (`data-entity` or `data-ask-row`).
+ */
+export function useAskedHere(ask: SavedAsk | null, row = false) {
+  const here = useContext(Ctx)?.here
+  const latest = useRef(ask)
+  latest.current = ask
+  const { key, task } = ask ?? {}
+  useEffect(() => {
+    if (here && key && task) askDock.asked({ ask: latest.current!, place: here, ...(row ? { row } : {}) })
+  }, [here, key, task, row])
+}
+
+/** What a row's own thread quotes: its title. */
+export const rowAsk = (task: string, key: string, title: string): SavedAsk => ({ key, task, quote: { text: title, where: 'A finding' } })
 
 /** Where a row, a highlighted passage or an Ask button sits: the block the panel is anchored to, and marked while open. */
 export function blockOf(el: Element, root: Element): HTMLElement {
@@ -183,6 +205,10 @@ interface Entry {
 
 /** How long a thread reopened before its page drew its source looks for it as the page draws. */
 const PLACE_MS = 5000
+/** How long a thread shown in its own row waits for the page to draw the row, before it opens in the panel instead. */
+const ROW_MS = 2000
+/** Back in front of the person for this long, an open panel's reply is seen: not one the way elsewhere passes by. */
+const SEEN_MS = 800
 
 export function InlineAsk({ task, kind, session, at, place, passages, threads, change = false, className, children }: {
   /** The card's task; none on the Record page, where only the rows (each with its card) can be asked about. */
@@ -236,27 +262,35 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
     return () => void (el.style.paddingRight = '')
   }, [push])
 
+  /** Flow's answers the person has seen in each thread's panel, so one that came behind other windows is new on its chip. */
+  const read = useRef(new Map<string, number>())
   /** The thread `k` onto the app's dock, from where it was opened, with what closing it does. */
   const toDock = useCallback((k: string) => {
     const e = latest.current[k]
-    if (e) askDock.minimize({ ask: saved(e.t), place: e.place, seen: null }, e.t.onClose)
+    if (e) askDock.minimize({ ask: saved(e.t), place: e.place, seen: read.current.get(k) ?? null }, e.t.onClose)
   }, [])
   // Opening one puts the one open before on the dock: one panel at a time. From the dock (`kept`): where it was asked,
   // and, `unplaced`, its source is not on the page (yet), so the panel waits at the card's top right until it is.
-  const openAt = useCallback((el: Element, t: InlineTarget, anchor?: Element, kept?: { place: AskPlace; unplaced: boolean }) => {
+  const openAt = useCallback((el: Element, t: InlineTarget, anchor?: Element, kept?: { place: AskPlace; unplaced: boolean; row?: boolean }) => {
     const r = root.current
     if (!r) return
     const block = kept?.unplaced ? null : (anchor as HTMLElement | undefined) ?? blockOf(el, r)
     setPill(null)
-    setEntries((e) => ({ ...e, [t.key]: { t: { ...e[t.key]?.t, ...t, range: t.range ?? null, change: t.change ?? false }, block, from: el, place: kept?.place ?? hereRef.current } }))
+    const place = kept?.place ?? hereRef.current
+    setEntries((e) => ({ ...e, [t.key]: { t: { ...e[t.key]?.t, ...t, range: t.range ?? null, change: t.change ?? false }, block, from: el, place } }))
+    askDock.asked({ ask: saved(t), place, ...(kept?.row ? { row: true } : {}) })
     const was = now.current
     if (was && was !== t.key) toDock(was)
     askDock.take(t.key)
-    askDock.front(me)
+    askDock.front(me, t.key)
     setOpen(t.key)
   }, [toDock, me])
   /** Its change was said: from here on it is a conversation like any other, also reopened from the dock. */
-  const said = useCallback((k: string) => setEntries((e) => (e[k]?.t.change ? { ...e, [k]: { ...e[k], t: { ...e[k].t, change: false } } } : e)), [])
+  const said = useCallback((k: string) => {
+    const was = latest.current[k]
+    if (was?.t.change) askDock.asked({ ask: { ...saved(was.t), change: false }, place: was.place })
+    setEntries((e) => (e[k]?.t.change ? { ...e, [k]: { ...e[k], t: { ...e[k].t, change: false } } } : e))
+  }, [])
   /** Focus back on the row the thread came from, so `a` and `j`/`k` carry on. */
   const refocus = (k: string | null) => {
     const back = k ? latest.current[k]?.from.closest<HTMLElement>('[data-ask-row], [data-testid="finding"]') : null
@@ -299,19 +333,49 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
     if (open && front && front !== me) minimize(false)
   }, [front, open, me, minimize])
 
-  // A chip (or ⌘.) reopens its thread here, at its source, brought into view: through the conversation's own button
-  // when it has one; else as it was opened, found again on the page by its row or its words; else at the card's top
-  // right until the page draws it.
-  const reopen = useCallback((d: DockThread) => {
+  // The tab a thread was asked on is the one drawn: its words may stand on another tab too, which is not where it is.
+  const drawn = (p: AskPlace) => !p.tab || p.tab === hereRef.current.tab
+  // A thread shown in its own row, waiting for the page to draw it (below).
+  const [row, setRow] = useState<Asked | null>(null)
+  // A chip, ⌘. or a notification reopens its thread here, at its source, brought into view: in its own row when that
+  // is where it shows; through the conversation's own button when it has one; else as it was opened, found again on the
+  // page by its row or its words; else at the card's top right until the page draws it.
+  const reopen = useCallback((d: Asked, inRow = d.row) => {
     const r = root.current
     const k = d.ask.key
-    if (!r || sources.current.get(k)?.()) return
+    if (!r) return
+    if (inRow) return setRow(d)
+    if (sources.current.get(k)?.()) return
     const e = latest.current[k]
     const t: InlineTarget = e?.t ?? d.ask
-    const from = e?.block && e.from.isConnected ? e.from : sourceIn(r, k, t)
+    const from = e?.block && e.from.isConnected ? e.from : drawn(d.place) ? sourceIn(r, k, t) : null
     if (from) blockOf(from, r).scrollIntoView({ block: 'center' })
-    openAt(from ?? r, { ...t, range: e?.t.range?.startContainer.isConnected ? e.t.range : null }, undefined, { place: d.place, unplaced: !from })
+    openAt(from ?? r, { ...t, range: e?.t.range?.startContainer.isConnected ? e.t.range : null }, undefined, { place: d.place, unplaced: !from, row: d.row })
   }, [openAt])
+  // The row, once its tab is drawn: unfolded and marked as any link to it does (setFocus), then opened at its thread.
+  // A row the page doesn't show (inside something closed): the thread in the panel, never lost.
+  useEffect(() => {
+    const r = root.current
+    if (!r || !row) return
+    const { task, key } = row.ask
+    let frame = 0
+    let asked = false
+    const look = () => {
+      frame = 0
+      if (!drawn(row.place)) return
+      if (!asked) (asked = true, setFocus(task, key))
+      const el = r.querySelector<HTMLElement>(`[data-entity="${CSS.escape(key)}"], [data-ask-row="${CSS.escape(key)}"]`)
+      if (!el) return
+      setRow(null)
+      el.dispatchEvent(new CustomEvent('flow-ask', { bubbles: true }))
+      el.scrollIntoView({ block: 'center' })
+    }
+    const watch = new MutationObserver(() => void (frame ||= requestAnimationFrame(look)))
+    watch.observe(r, { childList: true, subtree: true })
+    frame = requestAnimationFrame(look)
+    const instead = setTimeout(() => (setRow(null), reopen(row, false)), ROW_MS)
+    return () => (watch.disconnect(), clearTimeout(instead), cancelAnimationFrame(frame))
+  }, [row, reopen])
   const waiting = usePendingAsk()
   useEffect(() => {
     const d = waiting && askDock.claim(here)
@@ -332,10 +396,14 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
     const r = root.current
     if (!r || !unplaced) return
     let frame = 0
+    let asked = false
     const look = () => {
       frame = 0
       const e = latest.current[unplaced]
-      const from = e && !e.block ? sourceIn(r, unplaced, e.t) : null
+      if (!e || e.block || !drawn(e.place)) return
+      const from = sourceIn(r, unplaced, e.t)
+      // A decision or a piece of evidence folded away: unfolded, as any link to it does.
+      if (!from && !asked && unplaced.includes('/')) (asked = true, setFocus(e.t.task, unplaced.slice(unplaced.indexOf('/') + 1)))
       if (!from) return
       const block = blockOf(from, r)
       block.scrollIntoView({ block: 'center' })
@@ -401,7 +469,7 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
   }, [task, askSelection])
 
   const raise = useMemo(() => (kind === 'review' && task ? (q: Quote) => (setPill(null), setComment(q)) : undefined), [kind, task])
-  const ctx = useMemo<InlineCtx>(() => ({ open: openAt, current: open, close, askAbout, raise, change, source }), [openAt, open, close, askAbout, raise, change, source])
+  const ctx = useMemo<InlineCtx>(() => ({ open: openAt, current: open, close, askAbout, raise, change, source, here }), [openAt, open, close, askAbout, raise, change, source, here])
 
   return (
     <Ctx.Provider value={ctx}>
@@ -414,7 +482,8 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
       </div>
       {current && createPortal(
         <Panel key={open!} entry={current} session={current.t.session ?? session} mode={mode} area={area}
-          onMinimize={() => minimize()} onClose={() => close(open!)} onPin={() => setPinned((p) => !p)} onSaid={() => said(open!)} />,
+          onMinimize={() => minimize()} onClose={() => close(open!)} onPin={() => setPinned((p) => !p)} onSaid={() => said(open!)}
+          onSeen={(answers) => void read.current.set(open!, answers)} />,
         document.body
       )}
       {comment && task && <CommentSheet key={comment.text} task={task} quote={comment} onClose={() => setComment(null)} />}
@@ -473,7 +542,7 @@ function place(anchor: DOMRect | null, area: DOMRect): CSSProperties {
 }
 
 /** The thread: a raised panel over the page, anchored to its source, following it as the page scrolls. */
-function Panel({ entry, session, mode, area, onMinimize, onClose, onPin, onSaid }: {
+function Panel({ entry, session, mode, area, onMinimize: toDock, onClose, onPin, onSaid, onSeen }: {
   entry: Entry
   session: 'plan' | 'discuss'
   mode: Mode
@@ -483,8 +552,26 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin, onSaid 
   onPin: () => void
   /** The change it was opened for was said. */
   onSaid: () => void
+  /** The person has seen this many of Flow's answers in it. */
+  onSeen: (answers: number) => void
 }) {
   const { t, block } = entry
+  const chat = t.conversation?.session ?? `thread:${t.key}`
+  // What the person sees of it, while the window has the keyboard: an answer that comes meanwhile at once; one that
+  // came before they were back, once they have been for a moment, or as they minimize it.
+  const snap = useChatSession(t.task, chat)
+  const answers = useMemo(() => answersIn(toChat(snap.lines)), [snap.lines])
+  const see = () => void (snap.loaded && document.hasFocus() && onSeen(answers))
+  const seen = useRef(see)
+  seen.current = see
+  useEffect(() => seen.current(), [snap.loaded, answers])
+  useEffect(() => {
+    let back: ReturnType<typeof setTimeout> | undefined
+    const focused = () => (clearTimeout(back), (back = setTimeout(() => seen.current(), SEEN_MS)))
+    window.addEventListener('focus', focused)
+    return () => (window.removeEventListener('focus', focused), clearTimeout(back))
+  }, [])
+  const onMinimize = () => (see(), toDock())
   // A row drawn again (answered and folded, or opened to change) is the same source: found again by its entity.
   const again = () => {
     const id = t.key.includes('/') ? t.key.slice(t.key.indexOf('/') + 1) : t.key
@@ -510,7 +597,6 @@ function Panel({ entry, session, mode, area, onMinimize, onClose, onPin, onSaid 
   const slotEnd = slots.conversationEnd?.(about)
   const end = t.conversation ? t.conversation.end : slotEnd
   // Opened by Change: the first thing said here is the change, and once an offer waits, saying more adjusts it.
-  const chat = t.conversation?.session ?? `thread:${t.key}`
   const changing = Boolean(t.change)
   const box = useRef<HTMLDivElement>(null)
   // `t` is new each time it is opened: Change pressed again, with the panel already there, is ready to type in too.

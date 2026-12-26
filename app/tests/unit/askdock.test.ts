@@ -3,7 +3,7 @@
 // dock; × closes it; it is kept across a restart; chips whose card or machine is gone, or whose thread has nothing
 // said, are dropped; and a row that cannot hold them all shows what fits and "+n more". Invented demo data only.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { answersIn, chipWords, dock, DOCK_MAX, fitting, lastDocked, pruned, readDock, sameHost, seen, undock, unread, writeDock, CHIP, type AskPlace, type DockThread } from '../../src/shared/askdock'
+import { answersIn, chipWords, dock, DOCK_MAX, fitting, lastDocked, pruned, readAsked, readDock, sameHost, seen, undock, unread, writeDock, CHIP, type Asked, type AskPlace, type DockThread } from '../../src/shared/askdock'
 import type { MachineEntry } from '../../src/shared/machines'
 import type { ChatTurn } from '../../src/shared/chat'
 
@@ -92,6 +92,15 @@ describe('kept across a restart', () => {
   })
 })
 
+describe('a conversation’s place, handed from a window to the notifications', () => {
+  it('is read whole, or not at all', () => {
+    const asked: Asked = { ask: thread('ask:one').ask, place: decisions, row: true }
+    expect(readAsked(asked)).toEqual(asked)
+    for (const bad of [null, undefined, 'ask:one', {}, { ask: asked.ask }, { ...asked, ask: { ...asked.ask, quote: null } }, { ...asked, place: { ...decisions, view: 'elsewhere' } },
+      { ...asked, place: { ...decisions, name: null } }]) expect(readAsked(bad)).toBeNull()
+  })
+})
+
 describe('pruned', () => {
   const list = [thread('ask:one'), thread('ask:two', { ...decisions, name: 'shop-gone' }), thread('repair:this', thisMac),
     thread('repair:build-box', { view: 'machine', name: 'build-box', label: 'build-box' }), thread('repair:list', { view: 'machine', name: null, label: 'Machines' })]
@@ -169,11 +178,58 @@ describe('the store', () => {
     vi.useFakeTimers()
     try {
       dockStore.reopen('ask:one')
-      vi.advanceTimersByTime(6000)
+      vi.advanceTimersByTime(31_000)
       expect(dockStore.claim(decisions)).toBeNull()
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a notification’s conversation opens where it was asked, on the dock or not, once', async () => {
+    const dockStore = await load()
+    const asked: Asked = { ask: thread('ask:one').ask, place: decisions }
+    // Not on the dock: closed, or this is a new window.
+    dockStore.show(asked)
+    expect(dockStore.claim(thisMac)).toBeNull()
+    expect(dockStore.claim(behaviour)).toEqual(asked)
+    expect(dockStore.claim(behaviour)).toBeNull()
+  })
+
+  it('what waits for a page the person left, or was closed meanwhile, opens nowhere', async () => {
+    const dockStore = await load()
+    const asked: Asked = { ask: thread('ask:one').ask, place: decisions }
+    dockStore.show(asked)
+    // Its own page, still loading: it goes on waiting.
+    dockStore.left({ view: 'card', name: 'shop-export' })
+    dockStore.left(null)
+    expect(dockStore.claim(decisions)).toBeNull()
+    dockStore.minimize(thread('ask:one'))
+    dockStore.reopen('ask:one')
+    dockStore.close('ask:one')
+    expect(dockStore.claim(decisions)).toBeNull()
+  })
+
+  it('knows where each conversation was last asked, by its card and session, and which panel is open', async () => {
+    const dockStore = await load()
+    const asked: Asked = { ask: thread('ask:one').ask, place: decisions }
+    dockStore.asked(asked)
+    expect(dockStore.askedAt('shop-export', 'thread:ask:one')).toEqual(asked)
+    expect(dockStore.askedAt('shop-import', 'thread:ask:one')).toBeNull()
+    expect(dockStore.askedAt('shop-export', 'plan')).toBeNull()
+    dockStore.asked({ ...asked, place: behaviour })
+    expect(dockStore.askedAt('shop-export', 'thread:ask:one')?.place).toEqual(behaviour)
+    const [host, other] = [{}, {}]
+    expect(dockStore.showing('ask:one')).toBe(false)
+    dockStore.front(host, 'ask:one')
+    expect([dockStore.showing('ask:one'), dockStore.showing('ask:two')]).toEqual([true, false])
+    // The same host at another thread, then another host's panel taking over.
+    dockStore.front(host, 'ask:two')
+    expect([dockStore.showing('ask:one'), dockStore.showing('ask:two')]).toEqual([false, true])
+    dockStore.front(other, 'ask:three')
+    dockStore.back(host)
+    expect(dockStore.showing('ask:three')).toBe(true)
+    dockStore.back(other)
+    expect(dockStore.showing('ask:three')).toBe(false)
   })
 
   it('is there again after a restart, less a thread with nothing said in it; one Flow cannot read now stays', async () => {

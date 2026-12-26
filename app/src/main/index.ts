@@ -29,6 +29,7 @@ import { thisMachine } from '../shared/platform'
 import { CatchUp } from './catchup'
 import { Feed, FeedHolds } from './feed'
 import { wireNotices, type WiredNotices } from './noticewire'
+import { readAsked } from '../shared/askdock'
 import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
 import { FixtureSource } from './fixtures'
 import { withNet } from './fixtures-net'
@@ -521,10 +522,10 @@ app.whenReady().then(() => {
     return s.progress ? s.progress(name) : null
   })
   polled('transcript', async (name: string, session: string) => (await ds()).transcript(name, session as SessionKind))
-  ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown, at?: unknown) =>
+  ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown, at?: unknown, asked?: unknown) =>
     streamed(e.sender, id, async (onLine) => {
       const ids = Array.isArray(attachments) ? attachments.filter((a): a is string => typeof a === 'string') : []
-      const reply = notices?.turn(name, session)
+      const reply = notices?.turn(name, session, readAsked(asked))
       const heard = (l: StreamLine) => (reply?.line(l), onLine(l))
       try {
         await (await ds()).turn(name, session as SessionKind, message, ids, heard, typeof at === 'string' && at ? { at } : undefined)

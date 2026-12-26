@@ -60,7 +60,8 @@ export function useAskThread(task: string, session: 'plan' | 'discuss', record: 
 /**
  * The keys of a view's rows: `a` on a row in focus asks about it, `j` and `k` move to the next and previous row. A row
  * is any element with `data-ask-row` (its entity id) and tabIndex 0; typing in a field is left alone. The ⌘K palette's
- * "Ask about this" sends the row a `flow-ask` event.
+ * "Ask about this" sends the row a `flow-ask` event, answered once: by the row itself when its thread is in it, else by
+ * the nearest list, never by one around that too (a finding's row stands in the Decisions view).
  */
 export function useRowKeys(root: RefObject<HTMLElement | null>, onAsk: (id: string, row: HTMLElement) => void) {
   const ref = useRef(onAsk)
@@ -85,7 +86,7 @@ export function useRowKeys(root: RefObject<HTMLElement | null>, onAsk: (id: stri
     }
     const asked = (e: Event) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>('[data-ask-row]')
-      if (row && el.contains(row)) ref.current(row.dataset.askRow!, row)
+      if (row && el.contains(row)) (e.stopPropagation(), ref.current(row.dataset.askRow!, row))
     }
     el.addEventListener('keydown', key)
     el.addEventListener('flow-ask', asked)

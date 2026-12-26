@@ -3,11 +3,13 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SessionKind } from '../../src/main/datasource'
 import { FixtureSource } from '../../src/main/fixtures'
+import type { Asked } from '@shared/askdock'
 import { toWalkthrough } from '@shared/behaviour'
 import { displayText } from '@shared/display'
 import { changeContext, choicesLeft, plainStop } from '@shared/nextcontext'
-import { cardAsk, cardWords, manyWords, newAsks, NOTICE_DEFAULTS, noticeSettings, placeOfNext, prWords } from '@shared/notice'
+import { cardAsk, cardWords, manyWords, newAsks, NOTICE_DEFAULTS, noticeSettings, placeOfNext, prWords, replyTo, replyWords, type ReplyTo } from '@shared/notice'
 import type { OpenItem, OpenView } from '@shared/open'
 import { cardRecord } from '@shared/record'
 import { nextView } from '@shared/stages'
@@ -121,6 +123,54 @@ describe('the other words', () => {
     expect(noticeSettings(undefined, true)).toEqual({ ...NOTICE_DEFAULTS, on: null })
     expect(noticeSettings({ on: true, sound: false }, true)).toEqual({ ...NOTICE_DEFAULTS, sound: false })
     expect(noticeSettings({ on: true, hushed: true, macAnswered: true }, true)).toEqual({ ...NOTICE_DEFAULTS, hushed: true, macAnswered: true })
+  })
+})
+
+describe('a reply leads to the conversation it is in', () => {
+  const asked = (session: string): Asked => ({ ask: { key: session.slice('thread:'.length), task: 'cart', quote: { text: 'Tax has its own line', where: 'Decisions' } },
+    place: { view: 'card', name: 'cart', tab: 'decisions', label: 'Decisions' } })
+
+  // A kind of session added to the app does not typecheck here until it says where its reply is.
+  const EVERY: Record<Exclude<SessionKind, `chat:${string}`> | 'chat:c2' | 'thread:cart/D1' | 'thread:ask:abc123' | 'thread:step:T4', (name: string, session: string) => ReplyTo | null> = {
+    plan: (card, session) => ({ card, session, asked: null }),
+    discuss: (card, session) => ({ card, session, asked: null }),
+    'chat:c2': (card, session) => ({ card, session, asked: null }),
+    'thread:cart/D1': (card, session) => ({ card, session, asked: asked(session) }),
+    'thread:ask:abc123': (card, session) => ({ card, session, asked: asked(session) }),
+    'thread:step:T4': (card, session) => ({ card, session, asked: asked(session) }),
+    repo: (chat) => ({ chat }),
+    // On a page of their own, and never told.
+    repair: () => null,
+    'stack-init': () => null
+  }
+
+  it('guard: every kind of session a turn can have says its own conversation, or is never told', () => {
+    for (const [session, where] of Object.entries(EVERY))
+      expect(replyTo('cart', session, session.startsWith('thread:') ? asked(session) : null), session).toEqual(where('cart', session))
+  })
+
+  it('a thread whose place is another’s, or unknown, never opens the wrong one', () => {
+    expect(replyTo('cart', 'thread:cart/D1', asked('thread:cart/D2'))).toEqual({ card: 'cart', session: 'thread:cart/D1', asked: null })
+    expect(replyTo('cart', 'thread:cart/D1')).toEqual({ card: 'cart', session: 'thread:cart/D1', asked: null })
+  })
+
+  it('guard: every view that shows a thread says where it is, so a reply in it can be opened there', () => {
+    const src = join(ROOT, 'src', 'renderer', 'src')
+    const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith('.tsx'))
+    const shows = files.filter((f) => /<Chat\b[^>]*session=\{[^}]*`thread:/.test(readFileSync(join(src, f), 'utf8')))
+    expect(shows.map((f) => f.split('/').at(-1)).sort()).toEqual(['Findings.tsx', 'PlanReviewRows.tsx', 'Side.tsx', 'panels.tsx'])
+    for (const f of shows) expect(readFileSync(join(src, f), 'utf8'), f).toMatch(/useAskedHere\(/)
+  })
+
+  it('says what a thread is about in its first words, plain and short, and only that Flow replied in a chat', () => {
+    const about = (text: string): Asked => ({ ...asked('thread:x'), ask: { key: 'x', task: 'cart', quote: { text, where: 'A decision' } } })
+    expect(replyWords('Faster checkout', true)).toEqual({ title: 'Faster checkout', body: 'Flow replied in the chat.' })
+    expect(replyWords('Faster checkout', true, about('How is **tax** shown?\n→ In its own line')).body).toBe('Flow replied about “How is tax shown?”.')
+    expect(replyWords('Faster checkout', false, about('Tax has its own line')).body).toBe("Flow couldn't finish its reply about “Tax has its own line”.")
+    const long = replyWords('Faster checkout', true, about('The basket keeps '.repeat(20))).body
+    expect(long.length).toBeLessThan(120)
+    expect(long).toMatch(/…”\.$/)
+    expect(replyWords('Faster checkout', true, about('  ')).body).toBe('Flow replied in the chat.')
   })
 })
 
