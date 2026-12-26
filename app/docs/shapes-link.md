@@ -346,7 +346,7 @@ The one Forget machine, for every machine (`machine-forget`, `LinkFlows.forget`)
 - If forgetting it as any machine fails, it stays on remote access and nothing else changed here; its own remote
   access may be gone by then, which Flow remembers for this run of the app when Forget is asked again.
 - If the program refuses the removal, the machine stays on remote access (and is off Flow's list): Forget is offered
-  again on its row in Settings.
+  again on its row under Remote access, on the Machines page.
 
 ### removeRelay()
 
