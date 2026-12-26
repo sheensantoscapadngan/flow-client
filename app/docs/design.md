@@ -8846,20 +8846,23 @@ line. In a copy of the app that has no remote access in it (`available` false) n
 This section is the screens. The state they show, the calls they make and the files behind them are
 `docs/shapes-link.md`; the window reads one state (`LinkView`), which the main process sends on every change.
 
-**The offer.** Under the list of machines, one line of small muted text: "Reach your machines from anywhere. It needs
-one small server with a public IP address." and **Set up remote access**. It has no box, mark or colour, and it does
+**The offer.** Under the list of machines, one line of small muted text: "Reach your machines from anywhere, through a
+small relay server of your own." and **Set up remote access**. It has no box, mark or colour, and it does
 not come back as a reminder anywhere else.
 
-**Set up remote access.** A dialog in the manner of Add a machine, with two numbered steps.
+**Set up remote access.** A dialog in the manner of Add a machine, with two numbered steps. The server it asks for is
+the relay, and someone who has only ever added machines would take it for one of those. So the dialog says what it is
+before it asks, and every label names it: "Remote access goes through a relay: one small server of your own with a
+public IP address. It only passes connections along. You add your machines after this."
 
-1. *Its IP address.* The server's public IPv4 address. Anything else is answered at once in the state's words
-   ("Enter the server's public IPv4 address, like 203.0.113.5."), and what was typed stays, selected.
-2. *Paste this on it.* One line, in a box that never wraps it and is not a field: a click selects all of it, **Copy**
+1. *The relay server's IP address.* Its public IPv4 address. Anything else is answered at once in the state's words
+   ("Enter the relay server's public IPv4 address, like 203.0.113.5."), and what was typed stays, selected.
+2. *Paste this on the relay server.* One line, in a box that never wraps it and is not a field: a click selects all of it, **Copy**
    copies all of it. Under it, "Works once, for 10 minutes" and the time left. While the line is being made the step
    says so; on a Mac it adds that the Mac may ask for an approval first, since the first setup makes this computer's
    keys.
 
-When a server has run the line: "Is this yours?", its name, its system, and the words the server also shows in its
+When a server has run the line: "Is this your relay server?", its name, its system, and the words the server also shows in its
 terminal, in large type, with "The server shows these words in its terminal. Check that they are the same." **Use it**
 has the focus, so Enter is yes; **Not mine** ends the line. After Use it the dialog shows what happens in the state's
 words, each with a clock: waiting for the person's approval on this computer, then starting the relay, which can take

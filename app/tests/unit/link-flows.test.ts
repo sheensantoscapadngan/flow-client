@@ -93,8 +93,8 @@ describe('someone who has not set up remote access', () => {
 describe('setting up the relay', () => {
   it('refuses an address that is not a public one before anything starts', async () => {
     expect((await fails(w.flows.setupRelay('192.168.1.20'))).message).toMatch(/^192\.168\.1\.20 is a private address/)
-    expect((await fails(w.flows.setupRelay('relay.example.com'))).message).toBe("Enter the server's public IPv4 address, like 203.0.113.5.")
-    expect((await fails(w.flows.setupRelay(undefined))).message).toBe("Enter the server's public IPv4 address, like 203.0.113.5.")
+    expect((await fails(w.flows.setupRelay('relay.example.com'))).message).toBe("Enter the relay server's public IPv4 address, like 203.0.113.5.")
+    expect((await fails(w.flows.setupRelay(undefined))).message).toBe("Enter the relay server's public IPv4 address, like 203.0.113.5.")
     expect(w.starts()).toBe(0)
     expect(existsSync(w.dir)).toBe(false)
   })
@@ -126,7 +126,7 @@ describe('setting up the relay', () => {
     const { line } = await w.flows.setupRelay('203.0.113.5')
     const pasted = w.paste(line)
     const seen = await w.when((v) => v.join?.state === 'candidate')
-    expect(seen.join).toEqual(expect.objectContaining({ words: 'Is this yours?', line,
+    expect(seen.join).toEqual(expect.objectContaining({ words: 'Is this your relay server?', line,
       candidate: { hostname: 'relay-box', os: 'Ubuntu 24.04', arch: 'x86_64', user: 'root', phrase: 'apple brave candy delta eagle', name: 'relay-box', version: '0.1.0' } }))
     expect(keys).toBe(0)
     expect(await w.flows.confirm()).toEqual({ host: RELAY })

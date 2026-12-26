@@ -167,7 +167,7 @@ describe("the relay's address", () => {
   it.each([[''], ['example.com'], ['203.0.113'], ['203.0.113.5.6'], ['203.0.113.256'], ['203.0.113.05'], ['203.0.113.5:443'], ['2001:db8::1'], ['203.0.113.5 ; id'], [null], [42]])(
     'refuses %j, which is not an IPv4 address', (text) => {
       const r = relayAddress(text)
-      expect(r).toEqual({ ok: false, reason: "Enter the server's public IPv4 address, like 203.0.113.5." })
+      expect(r).toEqual({ ok: false, reason: "Enter the relay server's public IPv4 address, like 203.0.113.5." })
     })
 
   it('lets a private address through for tests only, and still nothing that is not an address', () => {
@@ -350,6 +350,8 @@ describe('what went wrong, in plain words', () => {
     expect(hostWords('unreachable', 'build-box')).toBe("Can't reach build-box through the relay. Is it on and connected to the internet?")
     for (const s of JOIN_STATES) for (const mode of ['machine', 'relay'] as const) expect(joinWords(s, mode)).not.toMatch(BANNED)
     expect(joinWords('candidate', 'machine')).toBe('Is this yours?')
+    // The server set up first is the relay, never a machine to work on: its question says which.
+    expect(joinWords('candidate', 'relay')).toBe('Is this your relay server?')
     expect(joinWords('signing', 'relay')).toBe('Waiting for you to approve it on this Mac…')
     // A relay takes minutes to start the first time: that reads as progress.
     expect(joinWords('installing', 'relay')).toBe('Starting the relay on the server. This can take a few minutes…')

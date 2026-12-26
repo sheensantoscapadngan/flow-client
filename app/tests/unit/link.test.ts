@@ -62,14 +62,16 @@ describe('where remote access is', () => {
   })
 
   it('finds the program beside a packaged app, in the build folder from source, or where a test put it', () => {
-    const at = { appPath: '/src/flow/app', resourcesPath: '/Applications/Flow.app/Contents/Resources' }
+    // Folders that are on no computer: whether the helper is named goes by the file being there (the next test), and
+    // an installed Flow has it at the usual place.
+    const at = { appPath: '/nowhere/src/flow/app', resourcesPath: '/nowhere/Flow.app/Contents/Resources' }
     expect(linkPaths({ ...at, packaged: true, platform: 'darwin', arch: 'arm64' })).toEqual({
-      link: '/Applications/Flow.app/Contents/Resources/link/flow-link', signer: null, assets: '/Applications/Flow.app/Contents/Resources/link/assets.json' })
+      link: '/nowhere/Flow.app/Contents/Resources/link/flow-link', signer: null, assets: '/nowhere/Flow.app/Contents/Resources/link/assets.json' })
     expect(linkPaths({ ...at, packaged: false, platform: 'darwin', arch: 'arm64' })).toEqual({
-      link: '/src/flow/app/build/link/mac-arm64/flow-link', signer: null, assets: '/src/flow/app/build/link/assets.json' })
-    expect(linkPaths({ ...at, packaged: false, platform: 'darwin', arch: 'x64' }).link).toBe('/src/flow/app/build/link/mac-x64/flow-link')
-    expect(linkPaths({ ...at, packaged: false, platform: 'linux', arch: 'x64' }).link).toBe('/src/flow/app/build/link/linux-x64/flow-link')
-    expect(linkPaths({ ...at, packaged: false, platform: 'linux', arch: 'arm64' }).link).toBe('/src/flow/app/build/link/linux-arm64/flow-link')
+      link: '/nowhere/src/flow/app/build/link/mac-arm64/flow-link', signer: null, assets: '/nowhere/src/flow/app/build/link/assets.json' })
+    expect(linkPaths({ ...at, packaged: false, platform: 'darwin', arch: 'x64' }).link).toBe('/nowhere/src/flow/app/build/link/mac-x64/flow-link')
+    expect(linkPaths({ ...at, packaged: false, platform: 'linux', arch: 'x64' }).link).toBe('/nowhere/src/flow/app/build/link/linux-x64/flow-link')
+    expect(linkPaths({ ...at, packaged: false, platform: 'linux', arch: 'arm64' }).link).toBe('/nowhere/src/flow/app/build/link/linux-arm64/flow-link')
     expect(linkPaths({ ...at, packaged: true, override: dir, platform: 'darwin' })).toEqual({ link: join(dir, 'flow-link'), signer: null, assets: join(dir, 'assets.json') })
   })
 
