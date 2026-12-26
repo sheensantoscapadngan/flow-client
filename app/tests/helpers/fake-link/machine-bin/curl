@@ -1,0 +1,22 @@
+#!/bin/sh
+# A stand-in `curl` for the machine in the remote access tests: what the pasted line downloads is the stand-in
+# flow-link beside this folder, whatever the address. The address asked for is noted in the stand-in's log; the file
+# $FAKE_LINK_DIR/fake/curl-fails makes the download fail.
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -*) ;;
+    *) url="$1" ;;
+  esac
+  shift
+done
+if [ -n "$FAKE_LINK_DIR" ]; then
+  printf '{"who":"machine","cmd":"curl","url":"%s"}\n' "$url" >> "$FAKE_LINK_DIR/fake/log.jsonl"
+  if [ -f "$FAKE_LINK_DIR/fake/curl-fails" ]; then
+    echo "curl: (22) The requested URL returned error: 404" >&2
+    exit 22
+  fi
+fi
+cp "$(dirname "$0")/../flow-link" "$out"

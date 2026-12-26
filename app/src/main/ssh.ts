@@ -12,11 +12,13 @@
 // It has no Electron in it: the main process wires sleep and wake (powerMonitor) to wake().
 import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
+import { linkProblem, LinkListError } from '../shared/link'
 import { reachProblem } from '../shared/machines'
+import { linkArgs } from './link'
 import { parseZone, ZONE_COMMAND, type MachineZone } from './machinetime'
 
 /**
@@ -52,6 +54,39 @@ export function identityArgs(home = process.env.HOME || homedir()): string[] {
   if (!existsSync(flowKeyPath(home))) return args
   for (const k of [...DEFAULT_KEYS, FLOW_KEY]) if (existsSync(join(home, '.ssh', k))) args.push('-i', join(home, '.ssh', k))
   return args
+}
+
+/**
+ * What every ssh call to `host` carries besides its own options: Flow's key and its host-key rule (identityArgs),
+ * and, for a machine reached through remote access, the pipe its connection goes through and the name its host key
+ * is remembered under (link.ts linkArgs: exactly `-o ProxyCommand=<pipe> -o HostKeyAlias=flow-<device id>`, and
+ * nothing for any other machine). Every ssh the app starts is built from this, or adds linkArgs itself where it must
+ * not offer a key (tests/unit/link-guard.test.ts checks that). Throws LinkListError when the list of those machines
+ * can't be read: such a machine is never dialled directly.
+ */
+export function hostArgs(host: string, home = process.env.HOME || homedir()): string[] {
+  return [...identityArgs(home), ...linkArgs(host)]
+}
+
+/** Flow's own key on this computer, made the first time it is needed (as Set up's sign-in makes it, setup-remote.ts
+ * ensureKey): a machine that joins remote access is told to take it, so Flow reaches it with no SSH set up by hand. */
+export async function ensureFlowKey(env: NodeJS.ProcessEnv, home = process.env.HOME || homedir()): Promise<void> {
+  const key = flowKeyPath(home)
+  if (existsSync(key)) return
+  mkdirSync(dirname(key), { recursive: true, mode: 0o700 })
+  const r = await runProcess('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', `flow@${hostname().replace(/\.local$/, '')}`, '-f', key], env, '', 30_000)
+  if (r.code !== 0) throw new Error(`Couldn't make Flow's key on this computer: ${lastLine(r.stderr || r.stdout) ?? 'ssh-keygen stopped'}`)
+}
+
+/** Flow's own public key, as one line of authorized_keys; the key pair is made first when there is none. */
+export async function flowPublicKey(env: NodeJS.ProcessEnv, home = process.env.HOME || homedir()): Promise<string> {
+  await ensureFlowKey(env, home)
+  const key = flowKeyPath(home)
+  if (existsSync(`${key}.pub`)) return readFileSync(`${key}.pub`, 'utf8').trim()
+  // The public half's file is gone: the key itself still says it.
+  const r = await runProcess('ssh-keygen', ['-y', '-f', key], env, '', 30_000)
+  if (r.code !== 0 || !r.stdout.trim()) throw new Error(`Couldn't read Flow's key on this computer: ${lastLine(r.stderr || r.stdout) ?? 'ssh-keygen stopped'}`)
+  return r.stdout.trim()
 }
 
 export interface HomeInfo {
@@ -113,6 +148,8 @@ export interface SshOptions {
   timer?: RetryTimer
   /** How long a connection may take before it counts as failed (ms). */
   connectTimeout?: number
+  /** How often a connection someone else holds at the control socket is checked (ms). */
+  sharedCheck?: number
   /** `flow machine home <host> --json` (default: run by the local flow CLI at `flow`). */
   homeInfo?: (host: string) => Promise<HomeInfo>
   /** The local flow CLI, for the default homeInfo. */
@@ -165,8 +202,76 @@ export function controlPathFits(template: string, host: string): boolean {
 
 /** ssh's last meaningful line: what to say when a connection fails. */
 export function lastLine(text: string): string | null {
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^Warning: Permanently added/.test(l))
-  return lines.length ? lines[lines.length - 1] : null
+  // What a machine wrote is shown to the person: no control character of it, and no more than a line's worth (as
+  // lib/flowmachines.py last_line).
+  // eslint-disable-next-line no-control-regex
+  const lines = text.split(/\r?\n/).map((l) => l.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim()).filter((l) => l && !/^Warning: Permanently added/.test(l))
+  return lines.length ? lines[lines.length - 1].slice(0, LAST_LINE_MAX) : null
+}
+const LAST_LINE_MAX = 300
+
+/** Why an ssh call failed, from what it wrote: remote access's own line when there is one (`flow-link: <code>: …`,
+ * which ssh follows with lines of its own that say less), else ssh's last line. As lib/flowmachines.py ssh_said. */
+export function sshSaid(text: string): string | null {
+  return linkProblem(text)?.line ?? lastLine(text)
+}
+
+/** How long remote access is given to say why (linkWhy), in ms. Its program answers a pipe within 20 s: a machine
+ * that is not connected takes its 15 s dial, and that is the reason asked for most often, so a shorter wait would
+ * lose it. As lib/flowlink.py WHY_TIMEOUT. */
+export const LINK_WHY_TIMEOUT = 25_000
+
+/**
+ * Why remote access can't reach `host`, asked of remote access itself: its line (`flow-link: <code>: <words>`), or
+ * null when the machine is not on remote access, when the connection through it works, and when it did not say.
+ * For an ssh call that failed and wrote no such line. ssh hides the line on a shared connection that persists: with
+ * ControlPath and ControlPersist set (the setup's calls, setup-remote.ts) it sends the pipe's stderr to /dev/null,
+ * and only its own "Connection closed by UNKNOWN port 65535" is left. So the machine's pipe is run by itself, with
+ * nothing to carry: its input is closed, and it gets `timeout` ms. It fails as it did under ssh and writes its line;
+ * when the connection works it connects, sees the end of its input and exits 0. A list that can't be read gives the
+ * line of that. Nothing is run for a machine that is not on the list. As lib/flowlink.py `why`.
+ */
+export async function linkWhy(host: string, env: NodeJS.ProcessEnv = process.env, timeout = LINK_WHY_TIMEOUT): Promise<string | null> {
+  let pipe: string | undefined
+  try {
+    pipe = linkArgs(host).find((a) => a.startsWith('ProxyCommand='))?.slice('ProxyCommand='.length)
+  } catch (e) {
+    return e instanceof LinkListError ? e.line : null
+  }
+  if (!pipe) return null
+  // A pipe that ended well carried a connection: there is nothing wrong with remote access to say.
+  const asked = saidBy(pipe, env, timeout).then((r) => (r.code === 0 ? null : linkProblem(r.said)?.line ?? null))
+  // The pipe is ended when its time is up, and its output is then waited for. Something the pipe started and left
+  // running would hold that open, so the wait itself ends a moment later.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>((ok) => (timer = setTimeout(() => ok(null), timeout + 1000)))
+  return Promise.race([asked, late]).finally(() => clearTimeout(timer))
+}
+
+/** As much of what a pipe says for itself as is kept (linkWhy): its line is a short one. */
+const WHY_SAID_MAX = 64 * 1024
+
+/** Runs a machine's pipe with nothing to carry and gives what it wrote for itself (stderr). What comes through it
+ * from the machine (its stdout) is not read at all, and no more than WHY_SAID_MAX of its own words are kept: a
+ * machine decides how much it sends. Never throws. */
+function saidBy(pipe: string, env: NodeJS.ProcessEnv, timeout: number): Promise<{ code: number; said: string }> {
+  return new Promise((resolve) => {
+    const p = spawn(pipe, [], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+    let said = ''
+    const timer = setTimeout(() => p.kill('SIGTERM'), timeout)
+    p.stderr.on('data', (d) => {
+      if (said.length < WHY_SAID_MAX) said = (said + String(d)).slice(0, WHY_SAID_MAX)
+    })
+    p.on('error', () => (clearTimeout(timer), resolve({ code: 127, said })))
+    p.on('close', (code) => (clearTimeout(timer), resolve({ code: code ?? 255, said })))
+  })
+}
+
+/** sshSaid for a call to `host` in which ssh itself failed (exit 255) on a shared connection that persists: when
+ * what it wrote has no line of remote access's, remote access is asked why (linkWhy) before ssh's last line stands.
+ * Once for that failure. As lib/flowmachines.py ssh_said with its host. */
+export async function sshSaidTo(host: string, text: string, env?: NodeJS.ProcessEnv, timeout?: number): Promise<string | null> {
+  return linkProblem(text)?.line ?? (await linkWhy(host, env, timeout)) ?? lastLine(text)
 }
 
 interface Forward {
@@ -188,21 +293,38 @@ export function forwardSpec(f: { local: number; remoteHost: string; remotePort: 
   return `127.0.0.1:${f.local}:${f.remoteHost}:${f.remotePort}`
 }
 
+/** What a caller may add to a run: its output as it comes (both streams), and a signal that ends it early. */
+export interface RunMore {
+  onText?: (text: string) => void
+  signal?: AbortSignal
+}
+
 /** Runs a command to its end with `input` on its stdin; never throws, its exit code and stderr say what failed. */
-export function runProcess(cmd: string, args: string[], env: NodeJS.ProcessEnv, input?: string, timeout = 60_000): Promise<RunResult> {
+export function runProcess(cmd: string, args: string[], env: NodeJS.ProcessEnv, input?: string, timeout = 60_000, more: RunMore = {}): Promise<RunResult> {
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     const timer = setTimeout(() => p.kill('SIGTERM'), timeout)
-    p.stdout.on('data', (d) => (stdout += d))
-    p.stderr.on('data', (d) => (stderr += d))
+    const stop = () => p.kill('SIGTERM')
+    if (more.signal?.aborted) stop()
+    else more.signal?.addEventListener('abort', stop, { once: true })
+    p.stdout.on('data', (d) => {
+      stdout += d
+      more.onText?.(String(d))
+    })
+    p.stderr.on('data', (d) => {
+      stderr += d
+      more.onText?.(String(d))
+    })
     p.on('error', (e) => {
       clearTimeout(timer)
+      more.signal?.removeEventListener('abort', stop)
       resolve({ code: 127, stdout, stderr: stderr + String(e.message) })
     })
     p.on('close', (code) => {
       clearTimeout(timer)
+      more.signal?.removeEventListener('abort', stop)
       resolve({ code: code ?? 255, stdout, stderr })
     })
     // A child that exits before reading all its input makes the write fail (EPIPE). Unheard, that error would take
@@ -243,9 +365,19 @@ class Machine {
   /** Resolves once the connection dropped last has exited. */
   private leaving: Promise<void> = Promise.resolve()
   private stderr = ''
+  /** Whether the connection is one someone else holds at the socket (`borrow`), and the timer of its next check. */
+  private borrowed = false
+  private watching: ReturnType<typeof setTimeout> | null = null
+  /** Counts the starts in a row whose ssh ended cleanly with no connection left at the socket. */
+  private joins = 0
 
   constructor(readonly host: string, private mgr: SshManager) {
     this.status = { host, state: 'connecting', error: null, attempt: 0, retryAt: null }
+  }
+
+  /** Which connection there is now: the count of the start that made it (or found it, `borrow`); 0 with none. */
+  private get current(): number {
+    return this.master || this.borrowed ? this.starts : 0
   }
 
   private set(patch: Partial<MachineStatus>) {
@@ -258,7 +390,7 @@ class Machine {
   }
 
   private base(): string[] {
-    return ['-o', `ControlPath=${this.path}`, '-o', 'BatchMode=yes', ...identityArgs()]
+    return ['-o', `ControlPath=${this.path}`, '-o', 'BatchMode=yes', ...hostArgs(this.host)]
   }
 
   /** Resolves once the connection is up; rejects when this attempt fails (the machine keeps retrying). */
@@ -287,8 +419,18 @@ class Machine {
       throw unreachable(this.host, 'The connection closed.')
     }
     this.stderr = ''
+    let base: string[]
+    try {
+      base = this.base()
+    } catch (e) {
+      // Reached through remote access, and its list can't be read: not dialled, and tried again after the wait, as a
+      // connection that failed is (the list is written again when remote access next starts).
+      if (!(e instanceof LinkListError)) throw e
+      this.lost(null, e.line)
+      throw unreachable(this.host, e.line)
+    }
     const args = [
-      '-N', ...this.base(),
+      '-N', ...base,
       '-o', 'ControlMaster=auto', '-o', 'ControlPersist=no',
       '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
       '-o', `ConnectTimeout=${Math.ceil(this.mgr.connectTimeout / 1000)}`,
@@ -300,13 +442,18 @@ class Machine {
     const done = new Promise<void>((ok, fail) => (this.settle = { ok, fail }))
     p.on('error', (e) => this.lost(p, e.message))
     // 'close', not 'exit': by then ssh's last stderr line, the reason, has been read.
-    p.on('close', () => this.lost(p, lastLine(this.stderr) ?? 'The connection closed.'))
+    p.on('close', (code) => {
+      // Ended cleanly, by itself: ssh found a connection at the socket already and left it there (`borrow`).
+      if (code === 0 && this.master === p && !this.closed) void this.borrow(turn, env)
+      else this.lost(p, sshSaid(this.stderr) ?? 'The connection closed.')
+    })
     // Up once the control socket answers; the master process stays as the connection.
     const deadline = Date.now() + this.mgr.connectTimeout
     void (async () => {
       while (this.master === p && Date.now() < deadline) {
         if (await this.check(env)) {
           if (this.master !== p) return
+          this.joins = 0
           this.set({ state: 'up', error: null, attempt: 0, retryAt: null })
           await this.ensureAll()
           this.settle?.ok()
@@ -324,13 +471,73 @@ class Machine {
   }
 
   private async check(env?: NodeJS.ProcessEnv): Promise<boolean> {
-    const r = await runProcess(this.mgr.ssh, ['-O', 'check', ...this.base(), this.host], env ?? (await this.mgr.environment()), '', 5000)
+    let base: string[]
+    try {
+      base = this.base()
+    } catch {
+      // Its list can't be read: a connection that is up is dropped, since nothing may be checked or sent on it.
+      return false
+    }
+    const r = await runProcess(this.mgr.ssh, ['-O', 'check', ...base, this.host], env ?? (await this.mgr.environment()), '', 5000)
     return r.code === 0
   }
 
-  /** The master ended: down, and try again after the backoff (unless closed). */
-  private lost(p: ChildProcess, why: string) {
+  /**
+   * This connection's ssh ended cleanly, by itself: a connection was at the socket already, someone else's (a setup's
+   * or the engine's own, which stays a while after its last command, or another Flow's), and ssh joins that one and
+   * exits at once. It is this machine's connection for as long as it answers, as one made here would be, and when it
+   * no longer answers one is made here, now: nothing went down, so nothing waits out a backoff. Taking the socket from
+   * it instead would end what runs on it, and two Flows would take it from each other in turn.
+   */
+  private async borrow(turn: number, env: NodeJS.ProcessEnv) {
+    this.master = null
+    this.borrowed = true
+    const there = await this.check(env)
+    // Closed, or begun again, meanwhile: that start has the connection.
+    if (this.closed || this.starts !== turn || !this.borrowed) return
+    if (!there) {
+      // It went in that moment (or someone ended this ssh): made here now. A few times in a row, it counts as lost.
+      if (++this.joins > 3) return this.down('The connection closed.')
+      return this.remake()
+    }
+    this.joins = 0
+    this.set({ state: 'up', error: null, attempt: 0, retryAt: null })
+    await this.ensureAll()
+    if (this.closed || this.starts !== turn || !this.borrowed) return
+    this.settle?.ok()
+    this.settle = null
+    this.watch(turn)
+  }
+
+  /** Checks a borrowed connection again in a while: its end is not heard, as the end of one made here is. */
+  private watch(turn: number) {
+    this.watching = setTimeout(async () => {
+      this.watching = null
+      const there = await this.check()
+      if (this.closed || this.starts !== turn || !this.borrowed) return
+      if (there) this.watch(turn)
+      else this.remake()
+    }, this.mgr.sharedCheck)
+    this.watching.unref()
+  }
+
+  /** No longer on someone else's connection. */
+  private unborrow() {
+    this.borrowed = false
+    if (this.watching) clearTimeout(this.watching)
+    this.watching = null
+  }
+
+  /** The master ended (or, with none, the connection could not be tried): down, and try again after the backoff
+   * (unless closed). */
+  private lost(p: ChildProcess | null, why: string) {
     if (this.master !== p) return
+    this.down(why)
+  }
+
+  private down(why: string) {
+    this.unborrow()
+    this.joins = 0
     this.master = null
     this.ready = null
     this.zone = null
@@ -367,12 +574,13 @@ class Machine {
     // Whoever waits for the one being dropped gets the new one.
     const waiting = this.settle
     this.settle = null
-    if (p) {
+    if (p || this.borrowed) {
       this.master = null
       this.ready = null
       this.zone = null
-      this.leaving = ended(p)
+      if (p) this.leaving = ended(p)
       this.forwardsGone()
+      this.unborrow()
     }
     if (this.retry) this.mgr.timer.clear(this.retry)
     this.retry = null
@@ -417,9 +625,9 @@ class Machine {
 
   private async putInPlace(f: Forward): Promise<void> {
     // A connection that goes meanwhile takes this go with it: the next one starts its own (forwardsGone).
-    const on = this.master
+    const on = this.current
     const lost = f.live && !(await listening(f.local))
-    if (!on || this.master !== on || (f.live && !lost)) return
+    if (!on || this.current !== on || (f.live && !lost)) return
     const was = f.local
     const age = Math.round((Date.now() - f.since) / 1000)
     let listed = false
@@ -434,7 +642,7 @@ class Machine {
     for (let i = 0, local = was; i < 3 && !f.live; i++) {
       if (i || !local) local = await freePort()
       const r = await this.ask('forward', { ...f, local })
-      if (this.master !== on) return
+      if (this.current !== on) return
       if (r.code === 0) Object.assign(f, { local, live: true, since: Date.now() })
       else this.stderr = (this.stderr + '\n' + r.stderr).slice(-4000)
     }
@@ -485,10 +693,10 @@ class Machine {
     return [...this.base(), '-o', 'ControlMaster=no', '-tt', this.host, command]
   }
 
-  async run(command: string, input?: string, timeout?: number): Promise<RunResult> {
+  async run(command: string, input?: string, timeout?: number, more?: RunMore): Promise<RunResult> {
     await this.connected()
     const args = [...this.base(), '-o', 'ControlMaster=no', this.host, `sh -c ${shellQuote(REMOTE_PATH + command)}`]
-    return runProcess(this.mgr.ssh, args, await this.mgr.environment(), input, timeout)
+    return runProcess(this.mgr.ssh, args, await this.mgr.environment(), input, timeout, more)
   }
 
   /** The machine's time zone, asked once per connection; null when it gives none (its times then show as they come).
@@ -496,7 +704,7 @@ class Machine {
   timeZone(): Promise<MachineZone | null> {
     if (!this.zone) {
       const p = this.run(ZONE_COMMAND, undefined, 10_000).then((r) => {
-        if (r.code === 255) throw new Error(lastLine(r.stderr) ?? 'ssh failed')
+        if (r.code === 255) throw new Error(sshSaid(r.stderr) ?? 'ssh failed')
         return r.code === 0 ? parseZone(r.stdout) : null
       })
       this.zone = p
@@ -526,12 +734,17 @@ class Machine {
   /** Closes for good; resolves once the connection's process has exited. */
   close(): Promise<void> {
     this.closed = true
+    // On a connection someone else holds, this machine's forwards would stay for as long as that one does: taken off
+    // it. One made here ends, and they with it.
+    const off = this.borrowed ? [...this.forwards.values()].filter((f) => f.live).map((f) => this.ask('cancel', f).catch(() => {})) : []
+    this.forwardsGone()
+    this.unborrow()
     if (this.retry) this.mgr.timer.clear(this.retry)
     this.retry = null
     const p = this.master
     this.master = null
     this.ready = null
-    const gone = Promise.all([this.leaving, p && ended(p)]).then(() => {})
+    const gone = Promise.all([this.leaving, p && ended(p), ...off]).then(() => {})
     this.settle?.fail(unreachable(this.host, 'The connection closed.'))
     this.settle = null
     this.set({ state: 'closed', retryAt: null })
@@ -549,6 +762,7 @@ export class SshManager extends EventEmitter {
   readonly backoff: { first: number; max: number }
   readonly timer: RetryTimer
   readonly connectTimeout: number
+  readonly sharedCheck: number
   readonly log: (line: string) => void
   private machines = new Map<string, Machine>()
   /** Hosts whose closed connection is still exiting. */
@@ -564,6 +778,7 @@ export class SshManager extends EventEmitter {
     this.backoff = opts.backoff ?? { first: 1000, max: 30_000 }
     this.timer = opts.timer ?? realTimer
     this.connectTimeout = opts.connectTimeout ?? 15_000
+    this.sharedCheck = opts.sharedCheck ?? 3000
     this.log = opts.log ?? (() => {})
     this.envFn = opts.env ?? (() => process.env)
     this.homeFn = opts.homeInfo
@@ -586,8 +801,8 @@ export class SshManager extends EventEmitter {
       // not JSON: the error below says what flow said
     }
     const said = lastLine(r.stderr || r.stdout) ?? `flow machine home ${host} failed (exit ${r.code}).`
-    // ssh not reaching it says so plainly; anything else is Flow there not answering.
-    throw /could not reach|ssh:|connect to host|resolve hostname|timed out|refused|denied/i.test(said) ? unreachable(host, said)
+    // ssh not reaching it says so plainly (remote access's own reason too); anything else is Flow there not answering.
+    throw linkProblem(said) || /could not reach|ssh:|connect to host|resolve hostname|timed out|refused|denied/i.test(said) ? unreachable(host, said)
       : new MachineError(`Flow on ${host} isn't answering. Set up on Machines checks it.`, said)
   }
 
@@ -630,8 +845,35 @@ export class SshManager extends EventEmitter {
     return this.machines.get(host)?.unforward(remotePort, remoteHost) ?? Promise.resolve()
   }
 
-  run(host: string, command: string, input?: string, timeout?: number): Promise<RunResult> {
-    return this.get(host).run(command, input, timeout)
+  run(host: string, command: string, input?: string, timeout?: number, more?: RunMore): Promise<RunResult> {
+    return this.get(host).run(command, input, timeout, more)
+  }
+
+  /**
+   * A command on `host` over a connection of its own, not the shared one: what shows that a machine answers the way
+   * it is reached now (after it moved onto remote access, or its remote access restarted), whatever the shared
+   * connection holds. Never throws for ssh's own failures: its exit code (255) and stderr say what failed.
+   */
+  async alone(host: string, command: string, timeout = 30_000): Promise<RunResult> {
+    if (!/^[\w.@:%+-]+$/.test(host) || host.startsWith('-')) throw new Error(`Not a machine name: ${host}`)
+    const args = ['-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${Math.ceil(this.connectTimeout / 1000)}`,
+      ...hostArgs(host), host, `sh -c ${shellQuote(REMOTE_PATH + command)}`]
+    return runProcess(this.ssh, args, await this.environment(), '', timeout)
+  }
+
+  /**
+   * Ends the shared connection to `host`, whoever holds it (this app, its setup, or the engine: they share one control
+   * socket), so the next call connects afresh, the way the machine is reached now. The app's own connection then
+   * makes itself again (`refresh` does it at once).
+   */
+  async exitShared(host: string): Promise<void> {
+    if (!/^[\w.@:%+-]+$/.test(host) || host.startsWith('-')) throw new Error(`Not a machine name: ${host}`)
+    await runProcess(this.ssh, ['-O', 'exit', '-o', `ControlPath=${this.controlPath}`, ...hostArgs(host), host], await this.environment(), '', 5000)
+  }
+
+  /** One machine's connection checked now and made again when it no longer answers, as `wake` does for all. */
+  async refresh(host: string): Promise<void> {
+    await this.machines.get(host)?.wake()
   }
 
   /** The command line for an interactive terminal on `host`, running `command` there: ssh and its arguments. It

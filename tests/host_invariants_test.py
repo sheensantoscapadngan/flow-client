@@ -206,7 +206,8 @@ def static_test():
         (scratch / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(str(ROOT / f), str(scratch / f))
     git("init", "-q", str(scratch), cwd=TMP)
-    build = ("app/out", "app/release", "app/.e2e", "app/node_modules", "app/build/engine", "app/test-results")
+    build = ("app/out", "app/release", "app/.e2e", "app/node_modules", "app/build/engine", "app/build/link", "app/test-results",
+             "link/target")
     tracked = [p for p in build if git("check-ignore", "-q", "--no-index", p + "/x", cwd=scratch).returncode != 0]
     check(not tracked, "the app's build output is ignored by git%s" % ("" if not tracked else ": " + ", ".join(tracked)))
 

@@ -1,0 +1,533 @@
+#!/usr/bin/env node
+// A stand-in for `flow-link`, for the app's tests (unit and end to end). It has no network in it and holds no key:
+// it speaks the control socket's protocol, writes hosts.json and the pipe scripts as the real program does, and its
+// `pipe` hands ssh a banner, which is what the stand-in ssh (tests/helpers/fake-ssh/ssh) waits for before it runs a
+// command on "the machine" (this computer). docs/shapes-link.md, "The stand-in", says how to script it.
+//
+//   flow-link --version
+//   flow-link init --dir D [--signer P]
+//   flow-link run --dir D [--signer P] [--watch-stdin]      the laptop's program: listens on D/link.sock
+//   flow-link pipe --sock S --host H                         ssh's ProxyCommand
+//   flow-link join - | leave | update-apply … | update-confirm | update-undo
+//                                                            the machine's side, found through $FAKE_LINK_DIR (= D);
+//                                                            `join -` reads the line's ticket from standard input
+//                                                            and takes none as an argument, as the real program
+//
+// State it keeps in D/fake/: state.json (its list: serial, relay, hosts), machine.json (what the machine-side
+// commands did), log.jsonl (one line per request and command, never a ticket), starts (how often `run` started).
+// The script: D/fake/script.json, or the file $FAKE_LINK_SCRIPT names; read again for every request, so a test can
+// change it while the program runs.
+'use strict'
+const fs = require('node:fs')
+const net = require('node:net')
+const path = require('node:path')
+const crypto = require('node:crypto')
+
+const argv = process.argv.slice(2)
+const flag = (name) => {
+  const i = argv.indexOf(name)
+  return i >= 0 ? argv[i + 1] : undefined
+}
+const DEFAULT_VERSION = '0.1.0'
+const HOST = /^(?!-)[A-Za-z0-9_.@:[\]-]{1,200}$/
+const CANDIDATE = { hostname: 'build-box', os: 'Ubuntu 24.04', arch: 'x86_64', user: 'tester', phrase: 'apple brave candy delta eagle', name: 'build-box' }
+const DEFAULT_RELAY_VERSION = '1.7.0'
+const SHA = /^[0-9a-f]{64}$/
+/** What a relay server downloads: both processors, each an https address and a SHA-256. */
+const isDownload = (d) => !!d && typeof d === 'object' && ['x86_64', 'aarch64'].every((a) => d[a] && typeof d[a].url === 'string' && d[a].url.startsWith('https://') && SHA.test(String(d[a].sha256)))
+const isKeys = (k) => Array.isArray(k) && k.length > 0 && k.every((l) => typeof l === 'string' && /^ssh-[a-z0-9-]+ \S+/.test(l) && !/[\r\n]/.test(l))
+
+const readJson = (file, otherwise) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return otherwise
+  }
+}
+const writeAtomic = (file, text, mode = 0o600) => {
+  const tmp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(tmp, text, { mode })
+  fs.renameSync(tmp, file)
+}
+
+function world(dir) {
+  const fake = path.join(dir, 'fake')
+  fs.mkdirSync(fake, { recursive: true, mode: 0o700 })
+  const w = {
+    dir,
+    sock: path.join(dir, 'link.sock'),
+    script: () => readJson(process.env.FAKE_LINK_SCRIPT || path.join(fake, 'script.json'), {}) || {},
+    state: () => readJson(path.join(fake, 'state.json'), { serial: 1, relay: null, hosts: {} }),
+    saveState: (s) => writeAtomic(path.join(fake, 'state.json'), JSON.stringify(s)),
+    machine: () => readJson(path.join(fake, 'machine.json'), { versions: {}, broken: [], left: 0, applied: [], confirmed: 0 }),
+    saveMachine: (m) => writeAtomic(path.join(fake, 'machine.json'), JSON.stringify(m)),
+    log: (entry) => fs.appendFileSync(path.join(fake, 'log.jsonl'), `${JSON.stringify({ at: Date.now(), ...entry })}\n`),
+    version: () => w.script().version || DEFAULT_VERSION
+  }
+  return w
+}
+
+// What is written just before the program exits goes out at once: Node writes to a pipe in the background, and an
+// exit right after would lose the line (the reason ssh is given, on a Mac).
+const say = (fd, text) => {
+  try {
+    fs.writeSync(fd, text)
+  } catch {
+    // nobody reads it any more
+  }
+}
+const die = (text, code = 1) => {
+  say(2, `${text}\n`)
+  process.exit(code)
+}
+
+// ------------------------------------------------------------------------------------------------ hosts.json
+
+function writeHosts(w) {
+  const state = w.state()
+  const pipes = path.join(w.dir, 'pipe')
+  fs.mkdirSync(pipes, { recursive: true, mode: 0o700 })
+  const hosts = {}
+  const q = (t) => `'${String(t).replace(/'/g, `'"'"'`)}'`
+  for (const [host, h] of Object.entries(state.hosts)) {
+    const pipe = path.join(pipes, host)
+    fs.writeFileSync(pipe, `#!/bin/sh\nexec ${q(process.execPath)} ${q(__filename)} pipe --sock ${q(w.sock)} --host ${q(host)}\n`, { mode: 0o700 })
+    fs.chmodSync(pipe, 0o700)
+    hosts[host] = { id: h.id, kind: h.kind, pipe }
+  }
+  for (const name of fs.readdirSync(pipes)) if (!state.hosts[name]) fs.rmSync(path.join(pipes, name), { force: true })
+  writeAtomic(path.join(w.dir, 'hosts.json'), JSON.stringify({ v: 1, hosts }))
+}
+
+// ------------------------------------------------------------------------------------------------ init
+
+function init() {
+  const dir = flag('--dir')
+  if (!dir) die('flow-link init: --dir is needed', 2)
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const w = world(dir)
+  w.log({ who: 'init', signer: flag('--signer') || null })
+  const fail = (w.script().init || {}).fail
+  if (fail) die(`flow-link: ${fail}`)
+  const config = path.join(dir, 'config.json')
+  if (!fs.existsSync(config)) writeAtomic(config, JSON.stringify({ v: 1, role: 'laptop', relay: null }))
+  const key = path.join(dir, 'device.key')
+  if (!fs.existsSync(key)) writeAtomic(key, 'not-a-key: the stand-in holds none\n')
+  if (!fs.existsSync(path.join(dir, 'fake', 'state.json'))) w.saveState({ serial: 1, relay: null, hosts: {} })
+  say(1, `${JSON.stringify({ id: 'f'.repeat(64), ok: true, provider: flag('--signer') ? 'enclave' : 'file', root: `03${'e'.repeat(64)}`, serial: w.state().serial })}\n`)
+}
+
+// ------------------------------------------------------------------------------------------------ run
+
+function run() {
+  const dir = flag('--dir')
+  if (!dir || !fs.existsSync(path.join(dir, 'config.json'))) die('flow-link: no config.json in that folder; run init first')
+  const w = world(dir)
+  const starts = Number(readJson(path.join(dir, 'fake', 'starts'), 0)) + 1
+  fs.writeFileSync(path.join(dir, 'fake', 'starts'), String(starts))
+  const plan = w.script().run || {}
+  w.log({ who: 'run', start: starts, signer: flag('--signer') || null, watchStdin: argv.includes('--watch-stdin') })
+  if (plan.failStarts && starts <= plan.failStarts) die(`flow-link: ${plan.stderr || 'stopped for the test'}`, plan.exitCode ?? 1)
+  writeHosts(w)
+  try {
+    fs.unlinkSync(w.sock)
+  } catch {
+    // none there
+  }
+  /** The one join that can be open. */
+  let join = null
+  const holders = new Set()
+
+  const finish = (result, error) => {
+    if (!join) return
+    for (const t of join.timers) clearTimeout(t)
+    join.timers = []
+    if (join.joiner && !join.joiner.destroyed) {
+      join.joiner.end(`${JSON.stringify(error ? { result, error } : { result })}\n`)
+      join.joiner = null
+    }
+  }
+  const joinState = () => {
+    if (!join) return { ok: true, state: 'none' }
+    if (['waiting', 'candidate'].includes(join.state) && Date.now() / 1000 > join.expires) {
+      join.state = 'expired'
+      finish('expired')
+    }
+    const out = { ok: true, state: join.state, expires: join.expires }
+    if (join.candidate && join.state !== 'waiting') out.candidate = { ...join.candidate, id: join.id, version: w.version() }
+    if (join.host) out.host = join.host
+    if (join.error) out.error = join.error
+    if (join.code) out.code = join.code
+    return out
+  }
+  const suggest = (c) => {
+    const state = w.state()
+    const base = String(c.name || c.hostname || 'machine').toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'machine'
+    const taken = new Set(Object.keys(state.hosts).map((h) => h.split('@').pop()))
+    let name = base
+    for (let n = 2; taken.has(name); n++) name = `${base}-${n}`
+    return name
+  }
+  const toCandidate = () => {
+    if (!join || join.state !== 'waiting') return
+    const c = { ...CANDIDATE, ...((w.script().join || {}).candidate || {}) }
+    join.candidate = { ...c, name: suggest(c) }
+    join.id = crypto.createHash('sha256').update(`${c.user}@${c.hostname}`).digest('hex')
+    join.state = 'candidate'
+  }
+
+  const handle = (req, socket) => {
+    const script = w.script()
+    const state = w.state()
+    // What was asked, never a ticket. The keys are public ones; of a download only whether one came.
+    if (req.op !== 'pipe' && req.op !== 'fake-join') w.log({ who: 'run', op: req.op, ...(req.host ? { host: req.host } : {}), ...(req.left !== undefined ? { left: req.left } : {}), ...(req.mode ? { mode: req.mode } : {}), ...(req.addr ? { addr: req.addr } : {}),
+      ...('ssh_keys' in req ? { keys: req.ssh_keys } : {}), ...('download' in req ? { download: isDownload(req.download) ? req.download : 'bad' } : {}) })
+    const refuse = (code, error) => ({ ok: false, code, error })
+    switch (req.op) {
+      case 'status': {
+        const machine = w.machine()
+        const hosts = Object.entries(state.hosts).map(([host, h]) => {
+          const s = (script.hosts || {})[host] || {}
+          const serial = s.serial === 'behind' ? state.serial - 1 : s.serial === null ? null : s.serial ?? state.serial
+          return { host, id: h.id, kind: h.kind, state: machine.broken.includes(host) ? 'unreachable' : s.state || 'connected', serial,
+            version: s.version === null ? null : machine.versions[host] || s.version || w.version(), error: s.error || null,
+            ...(h.kind === 'relay' ? { relay_version: s.relayVersion === null ? null : machine.relayVersion || s.relayVersion || DEFAULT_RELAY_VERSION } : {}) }
+        })
+        const relay = state.relay ? { url: state.relay.url, state: (script.relay || {}).state || 'connected', detail: (script.relay || {}).detail || null } : null
+        // Removed while it could not be reached: told when it answers again (`heard` in the script says it did).
+        const untold = (state.untold || []).filter((h) => !(script.heard || []).includes(h))
+        return { ok: true, version: w.version(), id: 'f'.repeat(64), serial: state.serial, provider: flag('--signer') ? 'enclave' : 'file', relay, hosts, untold }
+      }
+      case 'join-open': {
+        const plan = script.join || {}
+        if (plan.openFail) return { ok: false, error: plan.openFail }
+        if (req.mode !== 'machine' && req.mode !== 'relay') return { ok: false, error: 'mode must be machine or relay' }
+        if (req.mode === 'machine' && !state.relay) return refuse('no-relay', 'set up the relay first')
+        if (req.mode === 'relay' && !/^\d{1,3}(\.\d{1,3}){3}$/.test(String(req.addr))) return { ok: false, error: 'addr must be an IPv4 address' }
+        // Stricter than the real program, which takes the download at the confirm too: a test sees it missing here.
+        if (req.mode === 'relay' && !isDownload(req.download)) return { ok: false, error: 'download must name the relay for x86_64 and aarch64' }
+        if (join && ['signing', 'installing'].includes(join.state)) return refuse('busy', 'a machine is being added')
+        if (join) finish('declined')
+        const ticket = plan.ticket || `FLOW1-${crypto.randomBytes(24).toString('base64url')}`
+        join = { mode: req.mode, addr: req.addr, ticket, expires: Math.floor(Date.now() / 1000) + (plan.ttl ?? 600), state: 'waiting', candidate: null, host: null, error: null, joiner: null, timers: [] }
+        if (typeof plan.candidateAfterMs === 'number') join.timers.push(setTimeout(toCandidate, plan.candidateAfterMs))
+        return { ok: true, ticket, expires: join.expires }
+      }
+      case 'join-state':
+        return joinState()
+      case 'join-confirm': {
+        joinState()
+        if (!join || join.state !== 'candidate') return refuse('no-candidate', 'no machine is waiting to be confirmed')
+        if (typeof req.host !== 'string' || !HOST.test(req.host)) return { ok: false, error: 'that host is not a name ssh takes' }
+        // The real program would send the person's own keys when none are named: the app must always name Flow's.
+        if (!isKeys(req.ssh_keys)) return { ok: false, error: 'ssh_keys must be a list of public key lines' }
+        if ('download' in req && !isDownload(req.download)) return { ok: false, error: 'download must name the relay for x86_64 and aarch64' }
+        const there = state.hosts[req.host]
+        if (there && there.id !== join.id) return refuse('host-taken', 'that host is already another machine')
+        const plan = script.join || {}
+        const mine = join
+        mine.state = 'signing'
+        const host = req.host
+        mine.keys = req.ssh_keys
+        mine.timers.push(setTimeout(() => {
+          if (join !== mine) return
+          // The approval (Touch ID on a Mac) did not happen: cancelled by the person, or not possible.
+          if (plan.sign) {
+            mine.state = plan.sign === 'sign-cancelled' ? 'cancelled' : 'failed'
+            mine.code = plan.sign
+            mine.error = plan.sign === 'sign-cancelled' ? 'the approval was cancelled' : 'the approval did not go through'
+            return finish('declined')
+          }
+          mine.state = 'installing'
+          mine.timers.push(setTimeout(() => {
+            if (join !== mine) return
+            if (plan.fail) {
+              mine.state = 'failed'
+              mine.error = plan.fail
+              mine.code = plan.failCode || 'machine-failed'
+              return finish('failed', plan.fail)
+            }
+            const s = w.state()
+            s.hosts[host] = { id: mine.id, kind: mine.mode === 'relay' ? 'relay' : 'machine', keys: mine.keys }
+            s.serial += 1
+            if (mine.mode === 'relay') {
+              s.relay = { url: `https://${mine.addr}` }
+              writeAtomic(path.join(dir, 'config.json'), JSON.stringify({ v: 1, role: 'laptop', relay: { url: s.relay.url, token: 'stand-in', ca: 'stand-in' } }))
+            }
+            w.saveState(s)
+            writeHosts(w)
+            mine.host = host
+            mine.state = 'joined'
+            finish('ok')
+          }, plan.installMs ?? 0))
+        }, plan.signMs ?? 0))
+        return { ok: true }
+      }
+      case 'join-cancel':
+        if (join && ['signing', 'installing'].includes(join.state)) return refuse('too-late', 'the machine is already being added')
+        if (join && !['joined', 'failed', 'expired', 'cancelled'].includes(join.state)) {
+          join.state = 'cancelled'
+          finish('declined')
+        }
+        return { ok: true }
+      case 'remove': {
+        if ((script.remove || {}).fail) return { ok: false, error: script.remove.fail }
+        if (typeof req.host !== 'string' || !state.hosts[req.host]) return refuse('unknown-host', 'remote access does not know this machine')
+        if (state.hosts[req.host].kind === 'relay') return { ok: false, error: 'that is the relay' }
+        // One that left by itself is neither told nor counted as not reached.
+        const pending = Object.keys(state.hosts).filter((h) => ((script.hosts || {})[h] || {}).unreachable && !(req.left === true && h === req.host))
+        if (pending.includes(req.host)) state.untold = [...(state.untold || []).filter((h) => h !== req.host), req.host]
+        delete state.hosts[req.host]
+        state.serial += 1
+        w.saveState(state)
+        writeHosts(w)
+        return { ok: true, pending }
+      }
+      case 'sync':
+        return { ok: true, pending: Object.keys(state.hosts).filter((h) => ((script.hosts || {})[h] || {}).unreachable) }
+      case 'relay-forget': {
+        if (Object.values(state.hosts).some((h) => h.kind === 'machine')) return refuse('machines-left', 'machines are still on the list')
+        state.hosts = {}
+        state.relay = null
+        state.serial += 1
+        w.saveState(state)
+        writeHosts(w)
+        writeAtomic(path.join(dir, 'config.json'), JSON.stringify({ v: 1, role: 'laptop', relay: null }))
+        return { ok: true }
+      }
+      case 'stop':
+        setTimeout(() => shutdown(0), 10)
+        return { ok: true }
+      case 'pipe': {
+        const s = (script.hosts || {})[req.host] || {}
+        const relay = (script.relay || {}).state
+        if (!state.hosts[req.host]) return refuse('unknown-host', 'that machine is not on the list')
+        if (relay && relay !== 'connected' && relay !== 'connecting') return refuse(`relay-${relay}`, (script.relay || {}).detail || 'the relay did not answer')
+        if (s.pipe) return refuse(s.pipe.code || 'failed', s.pipe.error || 'it failed')
+        if (w.machine().broken.includes(req.host)) return refuse('machine-unreachable', 'the machine did not answer')
+        // The stream is the machine's sshd from here on: its banner, then whatever ssh sends is taken and dropped.
+        socket.write('{"ok":true}\nSSH-2.0-FlowLinkStandIn\r\n')
+        holders.add(socket)
+        socket.on('close', () => holders.delete(socket))
+        return null
+      }
+      case 'fake-join': {
+        // The machine's side of a join (`flow-link join` over the stand-in ssh): it is the candidate now.
+        joinState()
+        if (!join || join.ticket !== req.ticket || !['waiting', 'candidate'].includes(join.state)) return { ok: false, error: 'this line is no longer valid' }
+        toCandidate()
+        join.joiner = socket
+        socket.write(`${JSON.stringify({ ok: true, phrase: (script.join || {}).joinerPhrase || join.candidate.phrase })}\n`)
+        socket.on('close', () => {
+          if (join && join.joiner === socket) join.joiner = null
+        })
+        return null
+      }
+      default:
+        return { ok: false, error: 'unknown request' }
+    }
+  }
+
+  const server = net.createServer((socket) => {
+    let buf = ''
+    let asked = false
+    socket.on('error', () => {})
+    socket.on('data', (d) => {
+      if (asked) return
+      buf += d
+      const at = buf.indexOf('\n')
+      if (at < 0) return
+      asked = true
+      let req
+      try {
+        req = JSON.parse(buf.slice(0, at))
+      } catch {
+        return socket.end('{"ok":false,"error":"not JSON"}\n')
+      }
+      const script = w.script()
+      const raw = (script.answers || {})[req.op]
+      const answer = () => {
+        if (typeof raw === 'string') return socket.end(raw)
+        const a = handle(req, socket)
+        if (a) socket.end(`${JSON.stringify(a)}\n`)
+      }
+      const wait = (script.delayMs || {})[req.op]
+      if (wait) setTimeout(answer, wait)
+      else answer()
+    })
+  })
+  const shutdown = (code) => {
+    finish('declined')
+    for (const s of holders) s.destroy()
+    server.close()
+    try {
+      fs.unlinkSync(w.sock)
+    } catch {
+      // gone already
+    }
+    process.exit(code)
+  }
+  process.on('SIGTERM', () => shutdown(0))
+  process.on('SIGINT', () => shutdown(0))
+  if (argv.includes('--watch-stdin')) {
+    process.stdin.on('end', () => shutdown(0))
+    process.stdin.on('error', () => shutdown(0))
+    process.stdin.resume()
+  }
+  if (plan.exitAfterMs != null && !(plan.exitOnce && starts > 1)) {
+    setTimeout(() => {
+      say(2, `flow-link: ${plan.stderr || 'stopped for the test'}\n`)
+      shutdown(plan.exitCode ?? 1)
+    }, plan.exitAfterMs)
+  }
+  if (!plan.noSocket) server.listen(w.sock, () => fs.chmodSync(w.sock, 0o600))
+}
+
+// ------------------------------------------------------------------------------------------------ pipe
+
+function pipe() {
+  const sock = flag('--sock')
+  const host = flag('--host')
+  if (!sock || !host) die('flow-link pipe: --sock and --host are needed', 2)
+  const s = net.connect({ path: sock })
+  let head = ''
+  let open = false
+  s.on('error', () => die('flow-link: not-running: remote access is not running on this computer'))
+  s.on('connect', () => s.write(`${JSON.stringify({ op: 'pipe', host })}\n`))
+  s.on('data', (d) => {
+    if (open) return void process.stdout.write(d)
+    head += d.toString('latin1')
+    const at = head.indexOf('\n')
+    if (at < 0) return
+    let answer
+    try {
+      answer = JSON.parse(head.slice(0, at))
+    } catch {
+      die('flow-link: failed: the answer was not JSON')
+    }
+    if (!answer.ok) die(`flow-link: ${answer.code || 'failed'}: ${answer.error || 'it failed'}`)
+    open = true
+    process.stdout.write(Buffer.from(head.slice(at + 1), 'latin1'))
+    process.stdin.on('data', (b) => s.write(b))
+    process.stdin.on('end', () => s.end())
+  })
+  s.on('close', () => process.exit(open ? 0 : 1))
+}
+
+// ------------------------------------------------------------------------------------------------ the machine's side
+
+function machineWorld() {
+  const dir = process.env.FAKE_LINK_DIR
+  if (!dir) die('flow-link (stand-in): FAKE_LINK_DIR must name the laptop\'s folder for the machine-side commands', 2)
+  return world(dir)
+}
+
+function machineJoin() {
+  const w = machineWorld()
+  // The ticket is read from standard input, one line: as an argument it would show in `ps` and in sudo's log.
+  if (argv[1] !== '-' || argv.length !== 2) {
+    w.log({ who: 'machine', cmd: 'join', refused: 'argument' })
+    die('flow-link: join reads the line from standard input: flow-link join -', 2)
+  }
+  let ticket = ''
+  try {
+    const buf = Buffer.alloc(16384)
+    while (!ticket.includes('\n')) {
+      const n = fs.readSync(0, buf, 0, buf.length, null)
+      if (!n) break
+      ticket += buf.subarray(0, n).toString('utf8')
+    }
+  } catch {
+    // nothing came
+  }
+  ticket = ticket.split('\n')[0].trim()
+  w.log({ who: 'machine', cmd: 'join', sudo: process.env.FAKE_SUDO_USED || null, neverAsks: process.env.FAKE_SUDO_NEVER_ASKS === '1', stdin: ticket !== '' })
+  if (!ticket) die('flow-link: no line came on standard input')
+  const s = net.connect({ path: w.sock })
+  let buf = ''
+  let greeted = false
+  s.on('error', () => die('flow-link: could not reach the computer that made this line'))
+  s.on('connect', () => s.write(`${JSON.stringify({ op: 'fake-join', ticket })}\n`))
+  s.on('data', (d) => {
+    buf += d
+    for (let at = buf.indexOf('\n'); at >= 0; at = buf.indexOf('\n')) {
+      const line = JSON.parse(buf.slice(0, at))
+      buf = buf.slice(at + 1)
+      if (!greeted) {
+        if (!line.ok) die(`flow-link: ${line.error}`)
+        greeted = true
+        say(1, `Flow shows five words on your computer. Check that they are the same as these:\n\n    ${line.phrase}\n\n`)
+      } else if (line.result === 'ok') {
+        say(1, 'This machine is added.\n')
+        process.exit(0)
+      } else {
+        die(`flow-link: ${line.error || line.result}`)
+      }
+    }
+  })
+  s.on('close', () => die('flow-link: the computer that made this line went away'))
+}
+
+function machineSide(cmd) {
+  const w = machineWorld()
+  const script = w.script()
+  const m = w.machine()
+  const sudo = process.env.FAKE_SUDO_USED || null
+  if (cmd === 'leave') {
+    w.log({ who: 'machine', cmd, sudo })
+    if ((script.leave || {}).fail) die(`flow-link: ${script.leave.fail}`)
+    // As the program does: that it is leaving first, then the removal.
+    process.stdout.write('flow-link: leaving\n')
+    m.left += 1
+    w.saveMachine(m)
+    // `cut`: the session it was asked over came in through the remote access it removed, so it never ends.
+    if ((script.leave || {}).cut) return void setTimeout(() => process.exit(255), 60_000)
+    return
+  }
+  const plan = script.update || {}
+  if (cmd === 'update-apply') {
+    const what = flag('--what') || 'link'
+    w.log({ who: 'machine', cmd, url: flag('--url'), sha256: flag('--sha256'), what, sudo })
+    if (plan.fail) die(`flow-link: ${plan.fail}`)
+    m.applied.push(what)
+    if (plan.host && plan.comesBack === false) m.broken.push(plan.host)
+    else if (plan.host && what === 'link') m.versions[plan.host] = plan.version || DEFAULT_VERSION
+    else if (what === 'relay') m.relayVersion = plan.relayVersion || DEFAULT_RELAY_VERSION
+    w.saveMachine(m)
+    return
+  }
+  if (cmd === 'update-confirm') {
+    w.log({ who: 'machine', cmd, sudo })
+    if (m.applied.length <= m.confirmed) die('flow-link: there is no update to confirm')
+    m.confirmed = m.applied.length
+    w.saveMachine(m)
+    return
+  }
+  w.log({ who: 'machine', cmd, sudo })
+}
+
+switch (argv[0]) {
+  case '--version':
+    say(1, `flow-link ${DEFAULT_VERSION}\n`)
+    break
+  case 'init':
+    init()
+    break
+  case 'run':
+    run()
+    break
+  case 'pipe':
+    pipe()
+    break
+  case 'join':
+    machineJoin()
+    break
+  case 'leave':
+  case 'update-apply':
+  case 'update-confirm':
+  case 'update-undo':
+    machineSide(argv[0])
+    break
+  default:
+    die('usage: flow-link init|run|pipe|join -|leave|update-apply|update-confirm (the tests\' stand-in)', 2)
+}

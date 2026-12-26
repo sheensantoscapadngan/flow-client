@@ -21,6 +21,15 @@ extraResources:
   - from: build/engine
     to: flow
     filter: ['**/*', '.bundled']
+  # flow-link for the processor being packaged (and on a Mac the Touch ID helper, a file named Flow), and
+  # assets.json, which says where a remote machine downloads its own flow-link and what its SHA-256 must be
+  # (scripts/build-link.mjs). electron-builder signs the two Mac programs with the app.
+  - from: build/link/${os}-${arch}
+    to: link
+  - from: build/link/assets.json
+    to: link/assets.json
+# No package without them, or with ones for another processor: electron-builder only warns when a source is missing.
+afterPack: scripts/check-packed.mjs
 mac:
   category: public.app-category.developer-tools
   icon: build/icon.icns # from build/icon/icon.svg: node scripts/make-icon.mjs

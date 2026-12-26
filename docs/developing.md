@@ -16,6 +16,7 @@ the rules, and `scripts/install-hooks.sh` installs the checks that run before a 
 |---|---|
 | `app/` | the desktop app (Electron, React, TypeScript); see [app/README.md](../app/README.md) |
 | `bin/flow` | the driver (Python 3.8 or newer, standard library only) |
+| `link/` | `flow-link` (Rust) and the Touch ID helper (Swift), which the app ships to reach a machine from anywhere; `app/scripts/build-link.mjs` builds them, and [app/README.md](../app/README.md) ("Package it") lists the tools that needs |
 | `lib/flowstack.py`, `lib/flowops.py` | `flow stack`; `doctor`, `update`, `sync`, and the fix backups |
 | `skills/` | the stage skills (`plan-task`, `implement-plan`, `simplicity-gate`, the `review-*` lenses, `confirm-findings`, `triage-findings`, `walk-review`, `walkthrough-doc`, `discuss-change`, `review-merge`, `address-comments`, `ui-review`, `raise-pr`, `stack-init`, `flow-repair`) |
 | `shared/review-common.md` | scope, finding rules, and output format shared by the reviews |

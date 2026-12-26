@@ -2,6 +2,7 @@
 // (docs/shapes-machines.md), and the plain words the app shows for them. No Node, no DOM: unit-tested.
 import { accountName, type ToolId } from './models'
 import { lineWords, type SignInEnd } from './signins'
+import { linkProblem, linkSentence } from './link'
 import { HERE, THIS_MACHINE, thisMachine } from './platform'
 import { homePath, TERMINAL } from './checks'
 import type { Disk, MachineStorage } from './storage'
@@ -273,10 +274,14 @@ const SSH_ERRORS: [RegExp, (name: string) => string][] = [
   [/closed by remote host|connection reset|broken pipe|connection dropped/i, (n) => `${n} dropped the connection. Try again in a moment.`]
 ]
 
-/** Why a machine can't be reached, in a plain sentence; `details` is what ssh said, for a Details disclosure. */
+/** Why a machine can't be reached, in a plain sentence; `details` is what ssh said, for a Details disclosure. A
+ * machine reached through remote access says why in a line of its own (shared/link.ts linkProblem), whatever ssh
+ * added after it: that reason's sentence, with only its words under Details. */
 export function reachProblem(m: Pick<MachineEntry, 'this' | 'name' | 'host' | 'id' | 'error'>): { line: string; details: string | null } {
   const name = machineName(m)
   const raw = m.error?.trim().replace(/^ssh: /, '') || null
+  const link = linkProblem(raw)
+  if (link) return { line: linkSentence(link.code, name), details: link.words || null }
   const known = raw ? SSH_ERRORS.find(([re]) => re.test(raw)) : undefined
   return { line: known ? known[1](name) : `Can't reach ${name}. Is it on and on this network?`, details: raw }
 }
@@ -287,6 +292,8 @@ export function reachProblem(m: Pick<MachineEntry, 'this' | 'name' | 'host' | 'i
  */
 export function sshProblem(text: string): string | null {
   const t = text.trim()
+  const link = linkProblem(t)
+  if (link) return linkSentence(link.code, t.match(/(?:reach|flow home on|flow to) ([\w.@:-]+?)(?:[:\s]|$)/i)?.[1] ?? 'the machine')
   if (!/(^|\s)ssh: |connect to host |could not resolve hostname|connection closed by|kex_exchange_identification|host key verification failed|could not reach \S+ over ssh/i.test(t)) return null
   const host = t.match(/(?:connect to host|resolve hostname|closed by(?: remote host)?|reach) ([\w.@:-]+?)(?:[:\s]|$)/i)?.[1] ?? 'the machine'
   return reachProblem({ this: false, name: host, host, id: host, error: t }).line

@@ -23,6 +23,8 @@ import { FineRow, MachineHead, PANEL, ProblemRow, RunningHere, Section, StatusMa
 import { LOCAL, localStatus, workOn } from '../../../shared/fleet'
 import { machineName, type MachineEntry } from '../../../shared/machines'
 import { MachineSetup } from '../components/MachineSetup'
+import { RemoteAccess } from '../components/RemoteAccess'
+import { checkAgain, linkOn } from '../link'
 import { InlineAsk } from '../components/InlineAsk'
 import { RepairButton } from '../components/Repair'
 import { ModelsSection } from '../components/Models'
@@ -87,6 +89,8 @@ export function Machine({ id, info, setup, setupDone, tasks, onChange, onSetupDo
     try {
       if (setup) await refresh(true)
       onChange(await flow().reconnect())
+      // Remote access, when it is set up: whether its relay and its machines answer.
+      if (linkOn()) void checkAgain()
       // The other machines too, asked again rather than the last answer.
       await reloadMachines(true)
     } finally {
@@ -124,6 +128,10 @@ export function Machine({ id, info, setup, setupDone, tasks, onChange, onSetupDo
                 problems={`To fix: ${localFails.map((d) => describe(d).title).join(', ')}`} />
             )} />
           {!others && (machines?.length ?? 0) > 0 && <NoOtherMachines onAdd={() => setSettingUp(null)} />}
+          {/* Remote access (section 53): an offer until it is set up, then how it stands. Nothing in a copy without it. */}
+          {(machines?.length ?? 0) > 0 && (
+            <RemoteAccess listed={machines?.map((m) => m.id)} adding={settingUp !== undefined} after={others ? 'list' : 'line'} onSetUp={setSettingUp} onChecked={() => void reloadMachines(true)} />
+          )}
           {others && <ConnectionsGroup list={machines ?? []} onSetUp={setSettingUp} signInHere={setup} />}
         </>
       ) : remote ? (

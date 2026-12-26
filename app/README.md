@@ -50,6 +50,50 @@ updates itself from `release/latest-linux.yml` and `latest-linux-arm64.yml`), a 
 tools run there. The AppImage uses the static AppImage runtime (`toolsets.appimage` in `electron-builder.yml`), so it
 needs neither libfuse2 nor anything else from the system to open.
 
+Every package carries two small programs built from `link/`, which `npm run package` builds first
+(`scripts/build-link.mjs --all`, into `build/link/`, git-ignored):
+
+- `flow-link` (Rust), for the package's own processor, in `Contents/Resources/link` (on Linux `resources/link`). It
+  reaches a machine from anywhere.
+- `Flow` (Swift, `link/sign/flow-sign.swift`), in the Mac apps only: the Touch ID helper. The file is named `Flow`
+  because Touch ID's prompt shows the name of the program that asks.
+- `assets.json` beside them: flow-link's version, the address this app version's release is downloaded from, the
+  SHA-256 of the two files a Linux server downloads from that release (`flow-link-linux-x86_64` and
+  `flow-link-linux-aarch64`, static, in `build/link/release/`), and the relay server's own downloads, copied from
+  `link/relay.json`. The checksums are of the files built here, so only a release's own packages match its files.
+
+That build needs Rust with four targets, zig and cargo-zigbuild for the two Linux ones, and Swift (the Xcode Command
+Line Tools):
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+brew install zig && cargo install --locked cargo-zigbuild
+```
+
+`npm run dev`, `npm run build` and the tests need none of it (`FLOW_APP_E2E_PACKAGE=1 npm run test:e2e` packages, so
+it does). The first build takes a few minutes, one after a change in `link/` about a minute, and one with nothing
+changed a second or two: cargo keeps its work in `build/link/target/`, and a build that changes nothing touches no
+file. The programs carry no path of the machine that built them.
+
+`build/link/stamp.json` records each file's SHA-256 and a hash of what they were built from (everything in `link/`
+but its tests, and the release address). `node scripts/build-link.mjs --check` says whether the build is whole and
+still matches `link/`. After packing, `scripts/check-packed.mjs` (electron-builder's `afterPack`) stops any package
+whose programs are missing, are for another processor, or are not the files that were built.
+
+The Linux packages are built on a machine with no Rust, from a copy of this repository. They take the programs
+built on the Mac:
+
+1. On the Mac, at the commit being packaged, `node scripts/build-link.mjs --all` (`npm run package` and
+   `npm run release` have already run it).
+2. Copy the repository to the Linux machine with `app/build/link/` in it. `app/build/link/target/` is cargo's own
+   folder and can be left out (`rsync --exclude /app/build/link/target`).
+3. There, `npm run package:linux`. It runs `build-link.mjs --linux` first, which builds nothing when the copy passes
+   the check, and otherwise stops and says what is wrong: a file missing, changed, or built from another `link/` or
+   app version than the copy has.
+
+For a release, copy after `npm run release` and do not build again in between, so the Linux packages carry the
+same `assets.json` as the Mac apps and its checksums are those of the files the release has.
+
 `npm run package` replaces the app under a running instance. On macOS closing the window does not quit Flow, so
 clicking it in the Dock brings back the old process, still showing the old build. The app watches its own `app.asar`
 and `Info.plist` and, when either changes, shows "Flow was updated. Restart to use the new version" with a Restart
@@ -94,8 +138,21 @@ A signed Flow updates itself from the GitHub Releases of `sheensantoscapadngan/f
 that name already exists, or when the commit is not on GitHub yet. It builds both arches through
 `scripts/package-signed.mjs --release` (signed, notarized, stapled; the engine records `flow-client` as its origin),
 checks `latest-mac.yml` names this version and both zips, then runs `gh release create` as a draft with
-`latest-mac.yml`, both zips, their blockmaps and a disk image per arch, and publishes it once every file is
-uploaded, so no Flow sees a release without its `latest-mac.yml`. It uses your `gh` login; no token is read or
+`latest-mac.yml`, both zips, their blockmaps, a disk image per arch and the two flow-link files for Linux servers,
+and publishes it once every file is uploaded, so no Flow sees a release without its `latest-mac.yml`.
+
+The two flow-link files are `flow-link-linux-x86_64` and `flow-link-linux-aarch64`. Their names carry no version,
+because the release does. A remote machine downloads its one from the release of the app version that set it up and
+checks it against the SHA-256 in that app's `assets.json`, so before anything is uploaded the script checks that:
+
+- the build in `build/link/` is whole and from this commit's `link/` (`build-link.mjs --check --all`);
+- `assets.json` inside both Mac apps, and inside both zips, is byte for byte `build/link/assets.json`;
+- it names flow-link's version from `link/Cargo.toml` and downloads from this release's tag;
+- each of the two files has the SHA-256 it lists;
+- `flow-link --version`, run from inside this Mac's signed app, prints that version.
+
+`scripts/package-signed.mjs` checks, for each app, that `flow-link` and `Flow` in it are for that app's processor and
+signed like the app: the same Developer ID team, the hardened runtime, a timestamp. It uses your `gh` login; no token is read or
 stored. Every signed Flow picks the release up within four hours, or at once with Check now in Settings. A first
 install comes from the release page: the `.dmg` (or the `.zip`) for the Mac's chip.
 
@@ -109,7 +166,7 @@ environment of its own, so the test's settings must travel inside it. Only such 
 ```sh
 S=$(mktemp -d)
 export FLOW_APP_UPDATE_TEST_BUILD="{\"FLOW_APP_UPDATE_FEED\":\"http://127.0.0.1:47613/\",\"FLOW_APP_USER_DATA\":\"$S/user-data\",\"FLOW_APP_DEMO\":\"1\",\"HOME\":\"$S/home\",\"FLOW_APP_UPDATE_FIRST_MS\":\"3000\"}"
-npx electron-vite build && node scripts/bundle-engine.mjs --committed
+npx electron-vite build && node scripts/bundle-engine.mjs --committed && node scripts/build-link.mjs --all
 B="npx electron-builder --mac zip --arm64 --config electron-builder.yml --publish never -c.mac.notarize=false"
 env -u CSC_IDENTITY_AUTO_DISCOVERY $B -c.directories.output=$S/old
 env -u CSC_IDENTITY_AUTO_DISCOVERY $B -c.directories.output=$S/new -c.extraMetadata.version=0.1.1
@@ -200,6 +257,11 @@ Environment variables, for tests and side-by-side runs:
 | `FLOW_APP_NOTICES` | tests: `quick` watches the boards for notifications, with short waits; `ask` also acts as a Mac where nobody answered Flow's question yet |
 | `FLOW_APP_UPDATE_FAKE` | outside a package, a stand-in updater: each check finds this version (or nothing, with `none`) |
 | `FLOW_APP_UPDATE_FAKE_MS`, `FLOW_APP_UPDATE_FIRST_MS` | how long the stand-in's check takes; when the first check runs (default 10 s) |
+| `FLOW_APP_LINK` | tests: the folder with remote access's program (`flow-link`, `assets.json`, and `Flow` on a Mac), in place of the app's own. A demo or test run has remote access only when this is set |
+| `FLOW_APP_LINK_DIR` | tests: this computer's folder for remote access, in place of `~/.local/state/flow/link`. A demo or test run that sets none gets `link` in its user data, never the folder under the home folder |
+| `FLOW_APP_LINK_REMOTE` | tests: `flow-link`'s path on a machine, in place of `/usr/local/lib/flow-link/flow-link` |
+| `FLOW_APP_LINK_ALLOW_PRIVATE` | tests: `1` lets the relay server's address be a private one |
+| `FLOW_LINK_BASE_URL` | tests: where a machine downloads `flow-link` from, in place of the release named in `assets.json` |
 
 ### Fixtures
 

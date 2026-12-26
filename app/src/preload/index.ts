@@ -4,6 +4,7 @@ import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { MachineStorage } from '../shared/storage'
 import type { TestingSettings } from '../shared/unblock'
 import type { UpdateView } from '../shared/update'
+import type { LinkView } from '../shared/link'
 import type { LiveProgress } from '../main/datasource'
 import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import type { Attachment } from '../shared/chat'
@@ -39,6 +40,7 @@ import type { TermInfo, TermWhere } from '../shared/terminal'
 import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, ReviewRequest, WaitingPr, FlowEvent, LiveFrame, LiveInput, LiveStatus, MachineInfo, PrAddition, OwnFinding, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
 
 type Result = { ok: boolean; error?: string }
+type LinkResult<T> = { ok: boolean; value?: T; error?: string; details?: string | null; code?: string }
 
 /** A call the main process answers as {ok, value} or {ok: false, error} (index.ts `polled`): the value, or that error thrown. */
 async function polled<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -369,6 +371,33 @@ const api = {
       identity: (host: string): Promise<{ name: string; email: string }> => ipcRenderer.invoke('machine-setup-identity', host),
       close: (host: string): Promise<void> => ipcRenderer.invoke('machine-setup-close', host)
     }
+  },
+  /** Remote access (docs/shapes-link.md): reaching machines from anywhere through a relay server of the person's own.
+   * `state` is everything the window shows, asked for and pushed on every change (`on`). Each call answers
+   * {ok, value?, error?, details?}: `error` is a plain sentence, `details` what a program said, for a Details fold. */
+  link: {
+    state: (): Promise<LinkResult<LinkView>> => ipcRenderer.invoke('link-state'),
+    on: (cb: (v: LinkView) => void) => listen('link-state', cb),
+    /** Sets remote access up on a relay server at this public IPv4 address; `value.line` is what to paste there. */
+    setupRelay: (address: string): Promise<LinkResult<{ line: string; expiresAt: number }>> => ipcRenderer.invoke('link-relay-setup', address),
+    /** Opens the join for one machine; `value.line` is what to paste there. */
+    addMachine: (): Promise<LinkResult<{ line: string; expiresAt: number }>> => ipcRenderer.invoke('link-machine-add'),
+    /** "Yes, it's mine" for the machine the state shows (`join.candidate`); `value.host` is the host it will have. */
+    /** `phrase`: the words the window showed, so the yes is for that machine and no other. */
+    confirm: (phrase?: string): Promise<LinkResult<{ host: string }>> => ipcRenderer.invoke('link-join-confirm', phrase),
+    /** "Not mine" or Cancel, and closing a join that ended; also stops a move under way. Once you approved it, it
+     * is too late: the call fails with a sentence saying so and the join goes on. */
+    cancel: (): Promise<LinkResult<void>> => ipcRenderer.invoke('link-join-cancel'),
+    /** Moves a machine added by address onto remote access, under the same host; answers when it ended. */
+    move: (host: string): Promise<LinkResult<{ host: string }>> => ipcRenderer.invoke('link-machine-move', host),
+    /** Forget machine (the same call as `machines.forget`): a machine reached through remote access leaves that too. */
+    forget: (host: string): Promise<Result> => ipcRenderer.invoke('machine-forget', host),
+    /** Removes remote access, once no machine is reached through it. */
+    removeRelay: (): Promise<LinkResult<void>> => ipcRenderer.invoke('link-relay-remove'),
+    /** Asks every machine whether it answers now, then gives the state: for a Check again button. */
+    check: (): Promise<LinkResult<LinkView>> => ipcRenderer.invoke('link-check'),
+    /** Clears what Flow did by itself (the state's `work`) once it ended. */
+    dismiss: (): Promise<LinkResult<void>> => ipcRenderer.invoke('link-work-dismiss')
   },
   /** Setting up this Mac: where it stands, one step at a time with its output, and text for a step's terminal. */
   setup: {

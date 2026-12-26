@@ -19,6 +19,17 @@ For people and agents changing a machine's flow setup. `flow doctor` checks ever
 
 The private folder never belongs in a repository. Keep it `chmod 700`; `flow doctor` warns otherwise.
 
+Remote access, once it is set up in the app, keeps its files in `~/.local/state/flow/link/`, for the app and the
+engine alike. The folder does not follow `stack_state_dir`. Its program writes these files; flow only reads them
+(`app/docs/shapes-link.md`):
+
+| File | What it is |
+|---|---|
+| `config.json` | This computer's part in remote access. Remote access is set up when it names a relay. |
+| `hosts.json` | The machines ssh reaches through remote access, each with its device id and its pipe. |
+| `link.sock` | The socket the app talks to the program on, while it runs. |
+| `pipe/<host>` | One small program per machine, which ssh runs to reach it. |
+
 ```
 ~/.config/flow/
   config.json                 shared settings

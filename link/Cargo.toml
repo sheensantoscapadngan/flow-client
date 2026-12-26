@@ -1,0 +1,52 @@
+[package]
+name = "flow-link"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Reaches a remote machine through a relay, with no open ports on the machine"
+license = "AGPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "flow-link"
+path = "src/main.rs"
+
+[lib]
+name = "flow_link"
+path = "src/lib.rs"
+
+[dependencies]
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem"] }
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "net", "io-util", "io-std", "macros", "time", "signal", "process", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+sha2 = "0.10"
+hkdf = "0.12"
+url = "2"
+getrandom = "0.3"
+base64 = "0.22"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+thiserror = "2"
+rustix = { version = "1", features = ["process", "fs", "time"] }
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "test-utils"] }
+tempfile = "3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[profile.release]
+debug = false
+strip = true
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"

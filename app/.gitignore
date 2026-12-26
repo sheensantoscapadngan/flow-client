@@ -7,4 +7,5 @@ release/
 test-results/
 playwright-report/
 build/engine/
+build/link/
 .e2e/

@@ -35,6 +35,7 @@ import threading
 import time
 from pathlib import Path
 
+import flowlink
 import flowreasons
 
 LOCAL = "local"
@@ -137,7 +138,8 @@ HOST = re.compile(r"^(?!-)[A-Za-z0-9_.@:\[\]-]{1,200}$")
 
 
 def valid_host(host):
-    return isinstance(host, str) and bool(HOST.match(host))
+    # The whole string: `$` alone also matches before a newline at the end.
+    return isinstance(host, str) and bool(HOST.fullmatch(host))
 
 
 def hosts(sync_hosts, state_dir, settings):
@@ -157,6 +159,16 @@ def hosts(sync_hosts, state_dir, settings):
 def last_line(text):
     lines = [l for l in (text or "").strip().splitlines() if l.strip()]
     return lines[-1][:300] if lines else ""
+
+
+def ssh_said(text, host=None, wait=None):
+    """Why an ssh call failed, from what it printed: remote access's own line when it is there (ssh adds lines of its
+    own after it, so the last line is not the reason), else the last line. ssh hides that line on a shared connection
+    that persists (flowlink.py says how), which is every call built from bin/flow's ssh_shared. So with `host`, the
+    machine the failed call was to, remote access is asked why before ssh's last line stands (flowlink.why, given
+    `wait` seconds or its own limit). Name the host only for a call in which ssh itself failed, and once for that
+    failure. Nothing is run for a machine that is not on remote access."""
+    return flowlink.line(text) or (flowlink.why(host, wait) if host is not None else None) or last_line(text)
 
 
 def probe_command():
@@ -182,7 +194,7 @@ def probe_remote(host, ssh, source="sync"):
         entry["error"] = "ssh did not answer: %s" % e
         return entry
     if r.returncode != 0:
-        entry["error"] = last_line(r.stderr) or "ssh exited %d" % r.returncode
+        entry["error"] = ssh_said(r.stderr, host) or "ssh exited %d" % r.returncode
         return entry
     entry.update(reachable=True, latency_ms=int(round((time.time() - started) * 1000)))
     try:
@@ -193,7 +205,7 @@ def probe_remote(host, ssh, source="sync"):
         return entry
     if r.returncode == 255 and SEP not in r.stdout and NO_FLOW not in r.stdout:
         # ssh itself failed this time (the connection dropped): that is not reaching it, whatever flow there is.
-        entry.update(reachable=False, error=last_line(r.stderr) or "ssh exited 255")
+        entry.update(reachable=False, error=ssh_said(r.stderr, host) or "ssh exited 255")
         return entry
     if NO_FLOW in r.stdout:
         entry.update(error="flow is not installed there; run `flow machine add %s`" % host, flow_problem="missing")
@@ -233,8 +245,12 @@ def registry(local, remotes, ssh_for):
         try:
             found[host] = probe_remote(host, ssh_for(host), source)
         except Exception as e:  # one machine never hides the others
+            # A machine remote access refused to connect to (flowlink.LinkError, or the engine's own error made from
+            # it) says so in its `line`, which the app words.
+            said = getattr(e, "line", None)
             found[host] = {"id": host, "host": host, "name": host, "this": False, "source": source,
-                           "reachable": False, "latency_ms": None, "error": "%s: %s" % (type(e).__name__, e),
+                           "reachable": False, "latency_ms": None,
+                           "error": said if said and isinstance(said, str) else "%s: %s" % (type(e).__name__, e),
                            "flow": None, "doctor": None, "capacity": None, "checked": now()}
     threads = [threading.Thread(target=one, args=pair, daemon=True) for pair in remotes]
     for t in threads:

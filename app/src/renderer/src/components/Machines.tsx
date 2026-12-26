@@ -5,7 +5,7 @@
 // with Update now, and Forget in ⋯. Also the machine a card runs on, as a small chip on its tile and its head once
 // there is more than this Mac.
 import { Check, ChevronDown, ChevronRight, Laptop, Server } from 'lucide-react'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   addError, flowLine, flowProblem, machineAction, machineName, machineState, names, problems, reachProblem,
   signInLines, SIGN_INS, updatingWords, type FlowLine, type MachineEntry, type SignInLine
@@ -16,6 +16,7 @@ import {
 } from '../../../shared/fleet'
 import { describe } from '../../../shared/checks'
 import { health, machineFacts, remoteChecks, toneOf } from '../../../shared/health'
+import { reachKey } from '../../../shared/link'
 import { endOf } from '../../../shared/signins'
 import type { Connection } from '../../../shared/tickets'
 import type { TaskSummary } from '../../../shared/types'
@@ -35,6 +36,8 @@ import { ConnectKey } from './Connections'
 import { ButtonProgress } from './Progress'
 import { toWorking, type Working } from '../../../shared/progress'
 import { RepairButton } from './Repair'
+import { LinkCheckRow, LinkLineRow, MoveConfirm } from './RemoteAccess'
+import { checkAgain, dismissRemoval, useLink } from '../link'
 import { CheckWords } from './CheckWords'
 import { FineRow, LoadLine, MachineHead, PANEL, ProblemRow, RunningHere, Section } from './MachinePage'
 import { THIS_MACHINE, thisMachine } from '../os'
@@ -67,10 +70,33 @@ export function useMachines(): [MachineEntry[] | undefined, (fresh?: boolean) =>
   return [list, load, error]
 }
 
-/** Asks for the machines again and tells everything showing them; the error in words, or null. */
+/** A machine on remote access can be reached when remote access can: once that starts, loses or finds its relay, or
+ * a machine drops, the machines are asked again at once (shared/link.ts reachKey). Not while remote access is
+ * stopped: it starts again by itself, or the app is quitting, and asking then only records that nothing answers.
+ * Mounted once, by the app. */
+export function useMachinesFollowLink(): void {
+  const link = useLink()
+  const key = reachKey(link)
+  const running = link.running
+  const last = useRef(key)
+  useEffect(() => {
+    if (last.current === key) return
+    last.current = key
+    if (running) void reloadMachines(true)
+  }, [key, running])
+}
+
+let asked = 0
+let shown = 0
+
+/** Asks for the machines again and tells everything showing them; the error in words, or null. Two looks can be under
+ * way at once (the minute's, and one after a change): an answer to an earlier look never replaces a later one's. */
 export async function reloadMachines(fresh = false): Promise<string | null> {
+  const turn = ++asked
   const r = await flow().machines.list(fresh)
   if (!r.ok || !r.value) return r.error ?? "Couldn't list the machines."
+  if (turn < shown) return null
+  shown = turn
   known = r.value
   for (const l of listeners) l(r.value)
   return null
@@ -192,6 +218,8 @@ export function MachineList({ list, error, local, localAction, tasks, onOpen, on
                 {(m.reachable || work.builds.length + work.reviews.length > 0) && <WorkLinks work={work} onOpenCard={onOpenCard} />}
                 {m.reachable && <LoadLine capacity={m.capacity} work={work} />}
                 {flowNow && <FlowLineRow host={m.id} name={machineName(m)} line={flowNow} to={m.update?.to} />}
+                {/* How it stands with remote access, for one reached through it or being moved onto it (section 53). */}
+                {!m.this && <LinkLineRow host={m.id} />}
               </div>
             </div>
           )
@@ -289,6 +317,11 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
   const [forgetError, setForgetError] = useState<string | null>(null)
   const [details, setDetails] = useState(false)
   const [trying, setTrying] = useState(false)
+  // Remote access (section 53): Use remote access for a machine added by its address, once remote access is on.
+  const link = useLink()
+  const [moving, setMoving] = useState(false)
+  const canMove = link.available && link.setUp && !link.hosts.some((h) => h.host === m.id)
+  const removing = link.work?.kind === 'remove' && link.work.host === m.id && !link.work.done ? link.work.words : null
   // Update now, Try now (or Put Flow there): onto this Mac's Flow, its progress lines inside its button. With cards
   // running there Update now asks first (`running`), and goes ahead only when confirmed.
   const [run, clearRunning] = useFlowRun(m.id)
@@ -316,6 +349,8 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
     : flowNow?.action === 'update' ? updateButton('Update now') : null
   const tryAgain = async () => {
     setTrying(true)
+    // A machine reached through remote access is asked that way too.
+    if (link.setUp) void checkAgain()
     await reload(true).finally(() => setTrying(false))
   }
   // Flow missing there has its own button, on its row: the top bar's Set up moves to ⋯.
@@ -323,6 +358,7 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
   const more = [
     { label: trying ? 'Checking…' : state === 'away' ? 'Try again' : 'Check again', onSelect: () => void (!trying && tryAgain()), testid: 'machine-retry' },
     ...(action !== 'setup' ? [{ label: noFlow ? 'Set up' : 'Set up again', onSelect: () => onSetUp(m.id), testid: 'machine-setup-again' }] : []),
+    ...(canMove ? [{ label: 'Use remote access', onSelect: () => setMoving(true), testid: 'machine-move' }] : []),
     // One listed in machine.json's "machines" is taken out there, not here.
     ...(m.source !== 'settings' ? [{ label: 'Forget machine', onSelect: () => setForgetting(true), testid: 'machine-forget' }] : [])
   ]
@@ -400,6 +436,7 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
               </span>
             </ProblemRow>
           )}
+          <LinkCheckRow host={m.id} reachSaid={Boolean(away)} onMoved={() => void reload(true)} />
           {m.reachable && m.capacity && m.doctor && <FineRow others={checks.problems.length > 0 || Boolean(flowNow)} names={[]} />}
         </ul>
       </Section>
@@ -417,12 +454,17 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
             setBusy(false)
             setForgetting(false)
             setForgetError(r.ok ? null : `Couldn't forget ${name}: ${r.error}`)
+            // What became of taking it off remote access is said here (or by the Machines page, for one that has
+            // not heard yet): the state need not keep it.
+            dismissRemoval(m.id)
             await reload(true)
             if (r.ok) onBack()
           }}>
           Its changes and reviews keep running there but leave your boards, and Flow stops sending it your settings.
+          {removing && <span className="mt-2 block text-muted" role="status" data-testid="forget-progress">{removing}</span>}
         </Confirm>
       )}
+      {moving && <MoveConfirm host={m.id} name={name} onClose={() => setMoving(false)} onMoved={() => void reload(true)} />}
     </div>
   )
 }

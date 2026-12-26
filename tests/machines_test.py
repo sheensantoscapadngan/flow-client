@@ -658,6 +658,13 @@ def api_test():
             sleeper.kill()
         sleeper.wait()
         check(api("/api/machines/-x/update", "POST", {})[0] == 400, "an update names another machine")
+        # A name with an @ in it arrives encoded in the path, and is the same machine.
+        check(api("/api/machines/tester%40no-such-box", "DELETE") == (404, {"error": "tester@no-such-box is not on the list"})
+              and api("/api/machines/%2Dx", "DELETE")[0] == 400 and api("/api/machines/tester%40%2Dx%20y", "DELETE")[0] == 400
+              and api("/api/machines/box-new%0A", "DELETE")[0] == 400 and api("/api/machines/box-new%0A/update", "POST", {})[0] == 400
+              and not fm.valid_host("box-new\n") and fm.valid_host("tester@box-new"),
+              "Forget takes a name with an @ in it, and still refuses one that is not a machine's, a line break at "
+              "its end included")
         code, out = api("/api/machines/box-new", "DELETE")
         check(code == 200 and out == {"forgot": "box-new"}
               and "box-new" not in [m["id"] for m in api("/api/machines")[1]["machines"]]
