@@ -118,7 +118,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
       </Button>
     )
   return (
-    <section className={cn('next flex min-w-0 flex-col gap-2.5 rounded-[10px] border bg-surface px-4', compact ? 'mb-2 py-2' : 'mb-4 py-3', TONE[view.state])}
+    <section className={cn('next flex min-w-0 scroll-mt-4 flex-col gap-2.5 rounded-[10px] border bg-surface px-4 transition-shadow duration-300 data-[focused=true]:ring-4 data-[focused=true]:ring-ring/40', compact ? 'mb-2 py-2' : 'mb-4 py-3', TONE[view.state])}
       data-testid="next" data-state={view.state} data-compact={compact ? '' : undefined} aria-label="What happens next" data-intent-region="">
       <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2.5">
         <div className="flex min-w-0 flex-1 basis-[280px] items-start gap-2.5">

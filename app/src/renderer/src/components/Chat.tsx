@@ -33,6 +33,7 @@ import { Tool } from '../ai-elements/tool'
 import { plainError } from '../../../shared/errors'
 import { fileUrl, flow, timeAgo, WRITTEN_ONCE } from '../api'
 import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
+import { askDock } from './ask-dock'
 import { fileKey, useAttachments, type Upload } from '../attach'
 import { blocked, sentOf, type AttachedFile } from '../../../shared/attachments'
 import { onComposerFiles } from '../composer'
@@ -206,7 +207,7 @@ async function runTurn(s: Session, q: Queued) {
   const r = await stream(s, (onLine) => {
     const turn = watchTurn(s.task, s.session, onLine)
     const at = drivesBrowser(s.session) ? paneAddress(s.task) : undefined
-    return flow().turn(s.task, s.session, q.text, q.files.map((f) => f.id), turn.onLine, at).finally(turn.end)
+    return flow().turn(s.task, s.session, q.text, q.files.map((f) => f.id), turn.onLine, at, askDock.askedAt(s.task, s.session)).finally(turn.end)
   })
   s.current = null
   if (!r.ok && !s.stopped && q.answers) s.failed = [...s.failed, q.answers]

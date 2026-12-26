@@ -6,7 +6,7 @@
 import { displayText } from '../shared/display'
 import type { Inbox, InboxPr } from '../shared/inbox'
 import { cardNeedsYou, commentsWaiting, whatNeedsYou } from '../shared/needsyou'
-import { cardWords, firstWords, manyWords, newAsks, prWords, replyWords, TEST_WORDS, type Ask, type CardAsk, type InFront, type NoticeKind, type NoticePlace, type NoticeSettings, type Words } from '../shared/notice'
+import { cardWords, firstWords, manyWords, newAsks, prWords, replyWords, TEST_WORDS, type ReplyTo, type Ask, type CardAsk, type InFront, type NoticeKind, type NoticePlace, type NoticeSettings, type Words } from '../shared/notice'
 import { underWay } from '../shared/running'
 import { columnOf } from '../shared/stages'
 import type { TaskSummary } from '../shared/types'
@@ -155,24 +155,23 @@ export class Notices {
     if (ref) this.gone(ref)
   }
 
-  /** Flow's reply in a chat ended: told when Flow is not in front of the person. `card`: the card's chat, else a chat
-   * about a repository. */
-  replied(to: { card: string } | { chat: string; title: string }, ok: boolean) {
+  /** Flow's reply in a conversation ended: told when Flow is not in front of the person, once for a card, the newest. */
+  replied(to: Exclude<ReplyTo, { chat: string }> | { chat: string; title: string }, ok: boolean) {
     const ref = 'card' in to ? `reply:${to.card}` : `chat:${to.chat}`
     clearTimeout(this.replies.get(ref))
     if (this.o.front()) return
     this.replies.set(ref, setTimeout(() => {
       this.replies.delete(ref)
-      const t = 'card' in to ? this.tile(to.card) : null
-      if ('card' in to && !t) return
-      const title = 'card' in to ? nameOf(t!) : to.title
-      this.enqueue({ ref, kind: 'chats', title, words: replyWords(title, ok),
-        place: 'card' in to ? { at: 'reply', name: to.card, kind: t!.kind === 'review' ? 'review' : 'build' } : { at: 'chat', id: to.chat } })
+      if ('chat' in to) return this.enqueue({ ref, kind: 'chats', title: to.title, words: replyWords(to.title, ok), place: { at: 'chat', id: to.chat } })
+      const t = this.tile(to.card)
+      if (!t) return
+      this.enqueue({ ref, kind: 'chats', title: nameOf(t), words: replyWords(nameOf(t), ok, to.asked),
+        place: { at: 'reply', name: to.card, kind: t.kind === 'review' ? 'review' : 'build', session: to.session, asked: to.asked } })
     }, this.times.settle))
   }
 
   /** The person writes in it again: the reply before is read. */
-  asked(to: { card: string } | { chat: string }) {
+  asked(to: ReplyTo) {
     const ref = 'card' in to ? `reply:${to.card}` : `chat:${to.chat}`
     clearTimeout(this.replies.get(ref))
     this.replies.delete(ref)

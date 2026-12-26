@@ -20,9 +20,21 @@ export function useToNext(want: object | null, loaded: boolean, refresh: () => u
   return go
 }
 
-/** The page's way to where its Next panel leads: its own button's or line's, never one that does something. */
+/** The Next panel itself, brought into view and marked a moment, as a row a link goes to is. */
+export function showNext() {
+  const el = document.querySelector<HTMLElement>('[data-testid="next"]')
+  if (!el) return
+  el.scrollIntoView({ block: 'center' })
+  el.dataset.focused = 'true'
+  setTimeout(() => delete el.dataset.focused, 1600)
+}
+
+/** The page's way to where its Next panel leads: its own button's or line's, never one that does something. For one
+ * that does (Approve, Try again), or none, the panel itself: it says what is asked. */
 export const wayToNext = <A extends NextAct | ReviewAct>(next: { state: 'running' | 'needs_you' | 'ready' | 'stopped'; primary: A | null; notes: NextNote[] },
   onAct: (a: A) => void, onNote: (n: NextNote) => void) => () => {
   const at = placeOfNext(next)
-  if (at) 'act' in at ? onAct(at.act) : onNote(at.note)
+  if (!at) return showNext()
+  if ('act' in at) onAct(at.act)
+  else onNote(at.note)
 }

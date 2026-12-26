@@ -27,6 +27,7 @@ import { Banner, EmptyState } from '../ui/feedback'
 import { Changes } from './Changes'
 import { useCodePlaces } from './CodePlaces'
 import { Chat } from './Chat'
+import { rowAsk, useAskedHere } from './InlineAsk'
 import { IntentLine } from './IntentLine'
 import { Markdown } from './Markdown'
 import { NotChecked } from './NotChecked'
@@ -500,11 +501,13 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
   // Change from a conversation's "Recorded: …" (Chat.tsx Notes): the row opens on its choices, as its own Change does.
   const change = useRef(() => {})
   change.current = () => (open || onToggle(), !made && setChanging(true))
+  // Its thread is in the row while it is open: where a notification of a reply in it opens.
+  useAskedHere(open ? rowAsk(task, f.key, displayTitle(f.title)) : null, true)
   // Where it is in the code, behind its `</>` control beside the row's marks.
   const places = useCodePlaces([{ places: f.file ? [{ path: f.file, line: f.line ?? null }] : [] }], 'px-4 pb-2 pl-9')
   useEffect(() => {
     const el = row.current
-    const on = () => ask.current()
+    const on = (e: Event) => (e.stopPropagation(), ask.current())
     const again = () => change.current()
     el?.addEventListener('flow-ask', on)
     el?.addEventListener('flow-change', again)

@@ -28,7 +28,7 @@ import { Card, type CardNav } from './views/Card'
 import { Machine, shownChecks } from './views/Machine'
 import { ReviewCard, type ReviewShow } from './views/ReviewCard'
 import { AskDock } from './components/AskDock'
-import { useDocked } from './components/ask-dock'
+import { askDock, useDocked } from './components/ask-dock'
 import type { AskPlace } from '../../shared/askdock'
 import { Settings, useSettingsEverywhere } from './views/Settings'
 import { useSettingsHeld } from './settings-data'
@@ -249,9 +249,12 @@ export function App() {
   }
   const open = (t: TaskSummary, tab?: TabId) => setNav(t.kind === 'review' ? { view: 'review', name: t.name } : { view: 'card', name: t.name, ...(tab ? { tab } : {}) })
   // A minimized conversation's chip (design.md section 19): its page and tab, where its Ask host takes it.
-  const goTo = useCallback((p: AskPlace) => setNav(p.view === 'machine' ? { view: 'machine', ...(p.name ? { id: p.name } : {}) }
+  const goTo = useCallback((p: AskPlace, told = false) => setNav(p.view === 'machine' ? { view: 'machine', ...(p.name ? { id: p.name } : {}) }
     : p.view === 'review' ? { view: 'review', name: p.name, show: p.part === 'changes' ? { changes: true } : p.part ? {} : { tab: p.tab } }
-    : { view: 'card', name: p.name, ...(p.tab && !p.part ? { tab: p.tab } : {}) }), [])
+    : { view: 'card', name: p.name, ...(p.tab && !p.part ? { tab: p.tab } : {}), told }), [])
+  // Somewhere else meanwhile: a conversation that waited for its page opens nowhere.
+  useEffect(() => askDock.left(nav.view === 'card' || nav.view === 'review' ? { view: nav.view, name: nav.name }
+    : nav.view === 'machine' ? { view: 'machine', name: nav.id ?? null } : null), [nav])
   // The dock of minimized conversations sits under the page, which makes room for it; the toast goes above it.
   const docked = useDocked().length > 0
   // Merged and cleaned up: the change leaves the board, which it goes back to, and the toast keeps the way to its PR.
@@ -291,7 +294,8 @@ export function App() {
     : nav.view === 'inbox' ? { at: 'pr', key: nav.pr.key } : nav.view === 'chats' ? { at: 'chat', id: chatHere }
     : nav.view === 'board' ? { at: 'board', kind: nav.kind } : { at: 'other' }), [nav, chatHere])
   // A click on a notification: the card (on to where its Next panel's button goes, while it still needs them), the PR,
-  // the chat or the board it is about. A window made for it asks as it opens.
+  // the chat or the board it is about, and for a reply the very conversation it is in: a thread where it was asked,
+  // opened as from its chip on the dock, or left as it is when it is open already. A window made for it asks as it opens.
   const [prWanted, setPrWanted] = useState<string | null>(null)
   useEffect(() => {
     const go = (p: NoticePlace) => {
@@ -299,8 +303,12 @@ export function App() {
       if (p.at === 'board' || p.at === 'pr') setNav({ view: 'board', kind: p.at === 'pr' ? 'review' : p.kind })
       if (p.at === 'pr') setPrWanted(p.key)
       if (p.at === 'chat') setNav({ view: 'chats', id: p.id })
-      if (p.at === 'card') setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: p.go ? { next: true } : {} } : { view: 'card', name: p.name, ...(p.go ? { next: true } : p.tab ? { tab: p.tab } : {}) })
-      if (p.at === 'reply') setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: { tab: 'conversation' } } : { view: 'card', name: p.name, tab: 'conversation' })
+      if (p.at === 'card') setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: p.go ? { next: true } : {} } : { view: 'card', name: p.name, ...(p.go ? { next: true } : p.tab ? { tab: p.tab, told: true } : {}) })
+      if (p.at !== 'reply') return
+      if (!p.asked) return setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: { tab: 'conversation', chat: p.session } } : { view: 'card', name: p.name, tab: 'conversation', chat: p.session, told: true })
+      if (askDock.showing(p.asked.ask.key)) return
+      askDock.show(p.asked)
+      goTo(p.asked.place, true)
     }
     const take = () => void flow().notices.place().then((p) => p && go(p), () => {})
     take()

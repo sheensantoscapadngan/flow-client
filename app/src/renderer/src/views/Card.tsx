@@ -19,7 +19,7 @@ import { Banner } from '../ui/feedback'
 import { Chat, sendTurn, useChatSession, type Pending } from '../components/Chat'
 import { answerTurn, planAnswerRequest, planKey, withPlanAnswer } from '../../../shared/planquestions'
 import { savingAnswer, sendPlanAnswer } from '../planAnswer'
-import { ChatStrip, useCardChats } from '../components/CardChats'
+import { ChatStrip, useCardChats, useToChat } from '../components/CardChats'
 import { withoutEditsOf } from '../../../shared/chatsteps'
 import { cardChatEmpty, DRAFT_CHAT, DRAFT_EMPTY, DRAFT_SESSION, EARLIER_CHAT, flowRoundLine, flowsOwnTurn, personsTurn, PLAN_CHAT, type StripChat } from '../../../shared/chats'
 import { toChat } from '../../../shared/chat'
@@ -122,6 +122,11 @@ export interface CardNav {
   pending?: Pending
   /** On to where the Next panel's button goes: opened from a notification (to-next.ts). */
   next?: boolean
+  /** One of its chats, by its session, on the Chat tab. */
+  chat?: string
+  /** Opened from a notification: `tab` holds while the status is read anew, wherever the card moved meanwhile (a window
+   * that was hidden still holds what the card was before). */
+  told?: boolean
 }
 
 /** The plan and the findings live in Decisions now (design.md section 19), each behaviour's proof on its row in
@@ -231,15 +236,32 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Flow unreachable: the card as it last was, its actions waiting. Said once reads keep failing, never for one
   // slow or failed read.
   const stale = status.note && Boolean(s)
-  const [picked, setPicked] = useState<{ tab: TabId; phase: string | null } | null>(nav.tab ? { tab: nav.tab, phase: null } : null)
+  // `held`: whatever the card's phase, until its status was read anew.
+  const [picked, setPicked] = useState<{ tab: TabId; phase: string | null; held?: boolean } | null>(nav.tab ? { tab: nav.tab, phase: null, held: nav.told } : null)
   // Sent to one of its tabs while it is open (a minimized conversation's chip): that tab, as a click on it would.
   const sentTo = useRef(nav)
   useEffect(() => {
     if (sentTo.current === nav) return
     sentTo.current = nav
-    if (nav.tab) setPicked({ tab: TAB_NOW[nav.tab] ?? nav.tab, phase: s ? phaseKey(s) : null })
+    if (nav.tab) setPicked({ tab: TAB_NOW[nav.tab] ?? nav.tab, phase: s ? phaseKey(s) : null, held: nav.told })
+    // Nothing stays over what it was sent to.
+    setChanges(false)
+    setReadPlan(false)
+    setReadPr(false)
+    setFlowLog(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nav])
+  const statusNow = useRef(s)
+  statusNow.current = s
+  useEffect(() => {
+    if (!nav.told || !nav.tab || !s) return
+    let live = true
+    void Promise.resolve(taskStatus.refresh(name)).catch(() => {}).then(() => setTimeout(() => {
+      if (live && statusNow.current) setPicked((p) => (p?.held ? { tab: p.tab, phase: phaseKey(statusNow.current!) } : p))
+    }, 0))
+    return () => void (live = false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav, Boolean(s)])
   const toNext = useToNext(nav.next ? nav : null, Boolean(s), () => taskStatus.refresh(name))
   const [pending, setPending] = useState<Pending | null>(nav.pending ?? null)
   const [confirmStop, setConfirmStop] = useState(false)
@@ -334,6 +356,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const planOpen = Boolean(s && (s.replan?.open || (s.phase ?? 'planning') === 'planning' || s.plan?.approved === false))
   const chats = useCardChats(name, s, { kind: 'build', planning: planOpen, planned: Boolean(s?.plan?.exists), earlier: discussTurns.some(personsTurn),
     replying: { plan: replying(s, 'plan'), discuss: false } }, toast)
+  useToChat(nav.chat ? nav : null, chats)
   // Something sent to the chat from elsewhere (Walk me through it, a step, the Next panel's question) goes to the Plan
   // chat while the plan is open, else to a new chat, so it is seen.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -420,7 +443,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const ticket = toTicket(s.ticket)
   const visible = visibleTabs(s, { decisions: record?.decisions.length ?? 0, behaviours: record?.behaviours.length ?? 0, built: howBuilt })
   const key = phaseKey(s)
-  const chosen = picked && picked.phase !== null && holds(picked.phase, key) ? picked.tab : phaseTab(s, visible)
+  const chosen = picked && (picked.held || (picked.phase !== null && holds(picked.phase, key))) ? picked.tab : phaseTab(s, visible)
   const tab = visible.has(chosen) || chosen === 'preview' ? chosen : phaseTab(s, visible)
   const pick = (to: TabId) => {
     const t = TAB_NOW[to] ?? to

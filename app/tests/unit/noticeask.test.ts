@@ -68,7 +68,7 @@ async function start(o: { kept?: unknown; os?: 'darwin' | 'linux'; cards?: TaskS
     pass: (ms: number) => vi.advanceTimersByTimeAsync(ms),
     /** Something to tell, all the way: Flow replied in the card's chat, with no window in front. */
     async tell() {
-      await wired.turn('cart', 'plan').end(true)
+      await wired.turn('cart', 'plan', null).end(true)
       await a.pass(SETTLE_MS + BURST_MS)
     },
     touched: () => notifier.prepared + notifier.tried

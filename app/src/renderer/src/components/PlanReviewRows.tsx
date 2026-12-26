@@ -7,7 +7,7 @@
 // with them in one pass and the plan review checks it again (`flow revise-plan`, started by the engine as the last
 // answer lands). No chat walk-through, and no terminal command to fall back on. Model: shared/planreview.ts.
 import { ChevronRight } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { changedLine, earlierAfter, earlierWords, planReviewSection, toLookAt, type PlanQuestionFold, type PlanReviewRow, type PlanReviewSection, type PlanSyncedRow } from '../../../shared/planreview'
 import { displayText, displayTitle } from '../../../shared/display'
 import { planAnswered } from '../../../shared/deciding'
@@ -22,6 +22,7 @@ import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { Chat } from './Chat'
+import { rowAsk, useAskedHere } from './InlineAsk'
 import { IntentLine } from './IntentLine'
 import { NotChecked } from './NotChecked'
 import { Fold, Section, Severity } from './panels'
@@ -204,8 +205,19 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
   // An answer Flow did not save: why, with Try again.
   const mine = useIntent(task).forTarget(r.key)
   const what = r.f.consequence || r.f.problem
+  // Its thread is in the row: where a notification of a reply in it opens (`flow-ask`).
+  const self = useRef<HTMLDivElement>(null)
+  const ask = useRef(() => {})
+  ask.current = () => (open || onToggle(), setAsking(true))
+  useEffect(() => {
+    const el = self.current
+    const go = (e: Event) => (e.stopPropagation(), ask.current())
+    el?.addEventListener('flow-ask', go)
+    return () => el?.removeEventListener('flow-ask', go)
+  }, [])
+  useAskedHere(open && asking ? rowAsk(task, r.key, displayTitle(r.f.title)) : null, true)
   return (
-    <div className="min-w-0 outline-none data-[focused=true]:bg-hover" data-testid="plan-review-row" data-intent-region="" data-entity={r.key} data-id={r.f.id}
+    <div ref={self} className="min-w-0 outline-none data-[focused=true]:bg-hover" data-testid="plan-review-row" data-intent-region="" data-entity={r.key} data-id={r.f.id}
       data-state={r.state} data-serious={r.serious || undefined} tabIndex={-1}>
       <div className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pr-4 hover:bg-hover">
         <button type="button" onClick={onToggle} aria-expanded={open} data-testid="plan-review-row-open"

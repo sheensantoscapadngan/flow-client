@@ -1,7 +1,8 @@
 // Notifications (design.md "Notifications") in the demo data, where they are recorded and never shown
 // (main/notifier.ts RecordingNotifier, `__flowNotified`). FLOW_APP_NOTICES=quick watches the demo boards, with short
 // waits. A card comes to need the person with the window hidden, then with none at all: one notification, in the words
-// of its Next panel, and a click opens the card where that panel's button goes. A chat reply is told. Settings'
+// of its Next panel, and a click opens the card where that panel's button goes. A chat reply is told, and its click opens
+// the very conversation it is in: a chat, or a thread where it was asked, however its panel was left. Settings'
 // Notifications: the switches, a test, and what it says when macOS refuses. FLOW_APP_NOTICES=ask is a Mac where nobody
 // answered yet (every other run counts as answered): the bar at the top through its whole path, and Settings agreeing.
 // Views go to docs/ux/notifications-*.png in light and dark.
@@ -28,11 +29,11 @@ type Main = {
   __flowFixtures: { task: (name: string) => Promise<{ task: unknown }> }
 }
 
-async function launch(notices: 'quick' | 'ask' = 'quick') {
+async function launch(notices: 'quick' | 'ask' = 'quick', demo: Record<string, string> = {}) {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root], cwd: root,
     env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20',
-      FLOW_APP_DEMO_FEED: '1', FLOW_APP_NOTICES: notices } as Record<string, string>
+      FLOW_APP_DEMO_FEED: '1', FLOW_APP_NOTICES: notices, ...demo } as Record<string, string>
   })
   page = await app.firstWindow()
   await sized(page)
@@ -57,15 +58,16 @@ const click = (id?: string) => app.evaluate((_e, i) => (globalThis as unknown as
 const sidebar = async (p = page) => (await Promise.all(['nav-build', 'nav-review'].map((id) => p.getByTestId(id).locator('.count').textContent({ timeout: 1000 }).catch(() => '0'))))
   .reduce((n, t) => n + Number(t), 0)
 
-/** The card being built, waiting on a finding: listed so, its status that of the demo card with one to decide. */
-const needsDeciding = () => app.evaluate(() => {
+/** The card being built, waiting on the person: listed so, its status that of the demo card `like`, with a finding to
+ * decide unless said. */
+const needsDeciding = (like = 'average-empty-lists') => app.evaluate((_e, like) => {
   const g = globalThis as unknown as Main
   g.__flowNet ??= {}
   g.__flowNet.tasks = { change: (v: { name: string }[]) => v.map((t) => (t.name === 'login-rate-limit'
     ? { ...t, running: false, working: null, phase: 'needs_you', needsYou: 1, next: { action: 'needs-you', why: 'a finding to decide', state: 'needs_you' } } : t)) }
-  g.__flowNet.task = { change: async (v: { task: unknown }, name: string) => (name === 'login-rate-limit' ? { ...(await g.__flowFixtures.task('average-empty-lists')), task: v.task } : v) }
+  g.__flowNet.task = { change: async (v: { task: unknown }, name: string) => (name === 'login-rate-limit' ? { ...(await g.__flowFixtures.task(like)), task: v.task } : v) }
   g.__flowFeed.send({ type: 'board', rev: 2 })
-})
+}, like)
 
 /** Past the first listing, which tells nothing of the demo cards that wait already. */
 async function settled(p = page) {
@@ -127,6 +129,232 @@ test('a reply in a card’s chat is told while Flow is not in front, and a click
   await click()
   await expect(page.getByTestId('change-title')).toHaveText(title!)
   await expect(page.getByTestId('tab-conversation')).toHaveAttribute('aria-current', 'page')
+})
+
+/** A card's page, from its board. */
+async function openCard(title: string, board: 'build' | 'review' = 'build') {
+  await page.getByTestId(`nav-${board}`).click()
+  await page.getByTestId('tile').filter({ hasText: title }).first().locator('.tile-title').click()
+  await expect(page.getByTestId('head-row')).toBeVisible()
+}
+const panel = (p = page) => p.getByTestId('inline-ask')
+const chips = () => page.getByTestId('ask-dock-chip')
+const told = async (n = 1) => {
+  await expect.poll(async () => (await sent()).length, { timeout: 20_000 }).toBe(n)
+  return (await sent())[n - 1]
+}
+/** Whole on the screen: neither scrolled away nor under the window's edge. */
+const inView = (el: Locator) => expect.poll(() => el.evaluate((e) => {
+  const b = e.getBoundingClientRect()
+  return b.height > 0 && b.top >= 0 && b.top < innerHeight - 20 && b.left >= 0 && b.right <= innerWidth + 1
+})).toBe(true)
+
+/** A question asked on the last decision on the record of a built card: the page is scrolled down to it. */
+async function askOnDecision() {
+  await openCard('Export members as CSV')
+  await page.getByTestId('tab-decisions').click()
+  await page.getByTestId('decisions-record-line').click()
+  const row = page.getByTestId('decisions-record-rows').getByTestId('decision').last()
+  const id = (await row.getAttribute('data-ask-row'))!
+  await row.focus()
+  await page.keyboard.press('a')
+  await panel().locator('textarea').fill('What else did we weigh here?')
+  await panel().locator('textarea').press('Enter')
+  return id
+}
+/** The panel is open at that decision, with the question and Flow's answer, on the tab it was asked on. */
+async function atDecision(id: string, p = page) {
+  await expect(p.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
+  await expect(panel(p)).toHaveCount(1)
+  await expect(panel(p)).toHaveAttribute('data-thread', `members-csv/${id}`)
+  await expect(panel(p)).toContainText('What else did we weigh here?')
+  await expect(panel(p).getByTestId('answer').last()).toBeVisible()
+  await inView(panel(p))
+}
+
+test('a reply in a thread whose panel was left open: the click leaves it open, where it was asked', async () => {
+  await settled()
+  const id = await askOnDecision()
+  const one = await told()
+  expect(one.title).toBe('Export members as CSV')
+  // What it is about, in its own words; never an id, nor "the chat" it isn't in.
+  expect(one.body).toMatch(/^Flow replied about “.{4,90}”\.$/)
+  await click()
+  await atDecision(id)
+  await inView(page.locator(`[data-testid=decision][data-ask-row="${id}"]`))
+  // It stays: nothing on its way moves the page off it, nor puts it on the dock.
+  await page.waitForTimeout(1000)
+  await atDecision(id)
+  await expect(chips()).toHaveCount(0)
+})
+
+test('a reply in a thread minimized, or closed, with the person on another page: the click opens it at its decision', async () => {
+  await settled()
+  const id = await askOnDecision()
+  await panel().getByTestId('ask-minimize').click()
+  await page.getByTestId('nav-review').click()
+  await told()
+  await click()
+  await atDecision(id)
+  await inView(page.locator(`[data-testid=decision][data-ask-row="${id}"]`))
+  await expect(page.locator(`[data-testid=decision][data-ask-row="${id}"]`)).toHaveAttribute('data-asking', '')
+  await expect(chips()).toHaveCount(0)
+
+  // Closed: no chip is left, and the click opens it all the same, from the card's own Chat tab.
+  await panel().locator('textarea').fill('And what would change our mind?')
+  await panel().locator('textarea').press('Enter')
+  await panel().getByTestId('inline-close').click()
+  await expect(chips()).toHaveCount(0)
+  await page.getByTestId('tab-conversation').click()
+  await told(2)
+  await click()
+  await atDecision(id)
+  await expect(panel()).toContainText('And what would change our mind?')
+})
+
+test('a reply in a thread with no window at all: the click makes one, with the thread open', async () => {
+  test.skip(process.platform !== 'darwin', 'On Linux closing the last window quits the app.')
+  await settled()
+  const id = await askOnDecision()
+  await page.close()
+  await told()
+  const opened = app.waitForEvent('window')
+  await click()
+  const next = await opened
+  await sized(next)
+  await atDecision(id, next)
+})
+
+test('a reply in one of a card’s chats: the click opens that chat, not the one shown last', async () => {
+  await settled()
+  await openCard('Add retries to webhook delivery')
+  await page.getByTestId('tab-conversation').click()
+  await page.getByTestId('chat-new').click()
+  const chat = page.getByTestId('chat-chip').last()
+  await expect(chat).toHaveAttribute('data-active', 'true')
+  const id = await chat.getAttribute('data-id')
+  await page.getByTestId('composer-input').first().fill('How are failed deliveries logged today?')
+  await page.keyboard.press('Enter')
+  // Back on Plan, then away: Plan is what the card would open on.
+  await page.locator('[data-testid=chat-chip][data-id=plan]').getByRole('button').first().click()
+  await page.getByTestId('nav-review').click()
+  expect((await told()).body).toBe('Flow replied in the chat.')
+  await click()
+  await expect(page.getByTestId('tab-conversation')).toHaveAttribute('aria-current', 'page')
+  await expect(page.locator(`[data-testid=chat-chip][data-id="${id}"]`)).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('user-message')).toContainText('How are failed deliveries logged today?')
+})
+
+test('on a review: a reply in a finding’s own thread opens that row at it, and one asked on its changes opens them', async () => {
+  await settled()
+  await openCard('Fix average', 'review')
+  await page.getByTestId('tab-decisions').click()
+  // One folded away with the tidy-ups, so the row is not on the page until it is unfolded.
+  await page.getByTestId('tidy-toggle').click()
+  const row = page.getByTestId('tidy').getByTestId('finding-row').last()
+  const key = await row.getAttribute('data-entity')
+  const title = await row.getByTestId('finding-title').textContent()
+  await row.getByTestId('finding-ask').click()
+  await row.locator('textarea').fill('Is this worth raising?')
+  await row.locator('textarea').press('Enter')
+  await page.getByTestId('nav-build').click()
+  expect((await told()).body).toContain(title!.slice(0, 40))
+  await click()
+  await expect(page.getByTestId('tab-decisions')).toHaveAttribute('aria-current', 'page')
+  const there = page.locator(`[data-testid=finding-row][data-entity="${key}"]`)
+  await expect(there.getByTestId('thread')).toContainText('Is this worth raising?')
+  await inView(there)
+  // In its row, and there only.
+  await expect(panel()).toHaveCount(0)
+
+  // Asked on the changes themselves, over the card's page.
+  await page.getByTestId('head-row').getByTestId('view-changes').or(page.getByTestId('head-row').getByTestId('pr-size')).click()
+  const line = page.getByTestId('changes').getByText('const sum_values')
+  await line.selectText()
+  await line.dispatchEvent('mouseup')
+  await page.getByTestId('selection-ask').getByRole('button', { name: 'Ask' }).click()
+  await panel().locator('textarea').fill('Why is this here?')
+  await panel().locator('textarea').press('Enter')
+  const key2 = await panel().getAttribute('data-thread')
+  await panel().getByTestId('ask-minimize').click()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('changes')).toHaveCount(0)
+  await page.getByTestId('nav-build').click()
+  await told(2)
+  await click()
+  await expect(page.getByTestId('changes')).toBeVisible()
+  await expect(panel()).toHaveAttribute('data-thread', key2!)
+  await expect(panel()).toContainText('Why is this here?')
+  await inView(panel())
+})
+
+test('a reply in a plan review point’s own thread opens that row at it, though another opens by itself', async () => {
+  await closeApp(app)
+  await launch('quick', { FLOW_APP_DEMO_PLAN_REVIEW: 'webhook-retries' })
+  await settled()
+  await openCard('Add retries to webhook delivery')
+  await page.getByTestId('tab-decisions').click()
+  const row = page.getByTestId('plan-review-row').last()
+  await expect(row.getByTestId('plan-review-row-body')).toHaveCount(0)
+  await row.getByTestId('plan-review-row-open').click()
+  const key = await row.getAttribute('data-entity')
+  await row.getByTestId('plan-review-ask').click()
+  await row.getByTestId('plan-review-thread').locator('textarea').fill('What would break without it?')
+  await row.getByTestId('plan-review-thread').locator('textarea').press('Enter')
+  await page.getByTestId('nav-review').click()
+  expect((await told()).body).toMatch(/^Flow replied about “.{4,90}”\.$/)
+  await click()
+  const there = page.locator(`[data-testid=plan-review-row][data-entity="${key}"]`)
+  await expect(there.getByTestId('plan-review-thread')).toContainText('What would break without it?')
+  await inView(there.getByTestId('plan-review-row-open'))
+  await expect(panel()).toHaveCount(0)
+})
+
+test('a card whose Next panel asks for a click, not a place: the panel is brought into view and marked, and nothing is pressed', async () => {
+  await settled()
+  await page.setViewportSize({ width: 1280, height: 420 })
+  // Its plan is ready to approve, and the person had left the card scrolled down past its panel.
+  await needsDeciding('webhook-retries')
+  const one = await told()
+  expect(one.body).toBe('The plan is ready. Read it, then approve it to start the build.')
+  await openCard(one.title)
+  await page.getByTestId('tab-behaviour').click()
+  await page.locator('.content').evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  await expect.poll(() => page.getByTestId('next').evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThan(0)
+  await click(one.id)
+  const next = page.getByTestId('next')
+  await expect(next.getByTestId('next-says')).toHaveText(one.body)
+  await expect(next).toHaveAttribute('data-focused', 'true')
+  await inView(next)
+  // Still waiting for the person's own click.
+  await expect(next.getByTestId('primary')).toHaveText(/Approve/)
+  await expect(next).not.toHaveAttribute('data-focused', 'true')
+})
+
+test('a reply that landed behind other windows, its panel put on the dock since: the chip says it is new, until it is seen', async () => {
+  await settled()
+  // The window has not the keyboard (a hidden one here always says it has).
+  const keyboard = (has: boolean) => page.evaluate((h) => {
+    document.hasFocus = () => h
+    if (h) window.dispatchEvent(new Event('focus'))
+  }, has)
+  // The first answer they watch come in; the next one comes with them at another app.
+  const id = await askOnDecision()
+  await told()
+  await keyboard(false)
+  await panel().locator('textarea').fill('And what would change our mind?')
+  await panel().locator('textarea').press('Enter')
+  await told(2)
+  // Another card's page, without a look at this one.
+  await page.getByTestId('nav-review').click()
+  await expect(chips().getByTestId('ask-unread')).toHaveCount(1)
+  // Opened again and looked at, it is new no more.
+  await chips().locator('button').first().click()
+  await atDecision(id)
+  await keyboard(true)
+  await panel().getByTestId('ask-minimize').click()
+  await expect(chips()).toHaveCount(1)
+  await expect(chips().getByTestId('ask-unread')).toHaveCount(0)
 })
 
 test("Settings' Notifications: on by default, kinds behind a row, a test, what it says when refused, and off at once", async () => {
