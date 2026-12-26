@@ -62,13 +62,20 @@ function Details({ text, testid = 'link-details' }: { text: string | null; testi
   )
 }
 
-/** One numbered step of a dialog: its number (a check once it is behind), what it is, and its body. */
+/** A step's number in its circle, a check once it is behind. */
+export function StepNumber({ n, done }: { n: number; done?: boolean }) {
+  return (
+    <span className="flex size-5 flex-none items-center justify-center rounded-full border border-border-strong text-[11px] text-muted tabular-nums" aria-hidden>
+      {done ? <Check className="size-3" /> : n}
+    </span>
+  )
+}
+
+/** One numbered step of a dialog: its number, what it is, and its body. */
 export function JoinStep({ n, label, done, children }: { n: number; label: ReactNode; done?: boolean; children?: ReactNode }) {
   return (
     <div className="flex min-w-0 gap-2.5" data-testid="join-step" data-step={n} data-done={Boolean(done)}>
-      <span className="flex size-5 flex-none items-center justify-center rounded-full border border-border-strong text-[11px] text-muted tabular-nums" aria-hidden>
-        {done ? <Check className="size-3" /> : n}
-      </span>
+      <StepNumber n={n} done={done} />
       <div className="min-w-0 flex-1">
         <div className="text-[13px] leading-5" data-testid="join-step-label">{label}</div>
         {children}
