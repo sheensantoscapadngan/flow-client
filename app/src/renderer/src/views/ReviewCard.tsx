@@ -66,7 +66,7 @@ import { RunGate } from '../components/RunGate'
 import { runGate } from '../../../shared/rungate'
 import { AuthorSays } from '../components/behaviour/Behaviour'
 import { Chat, useChatSession, type Pending } from '../components/Chat'
-import { ChatStrip, useCardChats } from '../components/CardChats'
+import { ChatStrip, useCardChats, useToChat } from '../components/CardChats'
 import { cardChatEmpty, DRAFT_SESSION, REVIEW_CHAT, REVIEW_DRAFT_EMPTY } from '../../../shared/chats'
 import { useYourStep, YourStepPanel } from '../components/YourStep'
 import { stepMessage } from '../../../shared/step'
@@ -145,6 +145,8 @@ export interface ReviewShow {
   changes?: boolean
   /** On to where the Next panel's button goes: opened from a notification (to-next.ts). */
   next?: boolean
+  /** One of its chats, by its session, on the Chat tab. */
+  chat?: string
 }
 
 export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: string; show?: ReviewShow; onBack: () => void; onDeleted?: () => void; toast: Toast }) {
@@ -171,6 +173,8 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   useEffect(() => {
     if (show?.tab) setTab(show.tab)
     if (show?.changes) setChanges('all')
+    // Sent anywhere else, nothing stays over it.
+    else if (show?.tab || show?.next) (setChanges(false), setReadPr(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [show])
   const toNext = useToNext(show?.next ? show : null, Boolean(s), () => taskStatus.refresh(name))
@@ -221,6 +225,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   const reviewFirst = useChatSession(name, 'discuss').lines.find((l) => l.type === 'user_message' || (l.type === 'flow' && l.event === 'turn_start' && l.text))
   const chats = useCardChats(name, s, { kind: 'review', planning: false, planned: false, earlier: false, reviewFirst: reviewFirst ? String(reviewFirst.text ?? '') : null,
     replying: { plan: false, discuss: replying(s, 'discuss') } }, toast)
+  useToChat(show?.chat ? show : null, chats)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => void (pending && chats.pick(REVIEW_CHAT)), [pending])
   const [shot, setShot] = useState<{ file: File; path: string } | null>(null)

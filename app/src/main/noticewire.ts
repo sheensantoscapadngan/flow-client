@@ -3,7 +3,8 @@
 // one shows, the click that brings one forward at a place, the bar at the top and Settings' Notifications section.
 import { app, BrowserWindow, ipcMain, shell, type WebContents } from 'electron'
 import { hasWalkthrough, toWalkthrough } from '../shared/behaviour'
-import { cardAsk, NOTICE_DEFAULTS, noticeSettings, type InFront, type NoticePlace, type NoticeSettings } from '../shared/notice'
+import type { Asked } from '../shared/askdock'
+import { cardAsk, NOTICE_DEFAULTS, noticeSettings, replyTo, type InFront, type NoticePlace, type NoticeSettings } from '../shared/notice'
 import { openOf } from '../shared/open'
 import type { StreamLine, TaskSummary } from '../shared/types'
 import type { DataSource } from './datasource'
@@ -162,10 +163,10 @@ export function wireNotices(o: NoticeWire) {
     setUp: (done: boolean) => ask.waiting({ setUp: done }),
     clicked: notices.clicked.bind(notices),
     woke: () => (notices.woke(), watch.woke()),
-    /** A message the person sent in a chat: its lines are read for how the reply ended. */
-    turn(name: string, session: string) {
-      // A machine's repair is on its own page, not a chat of a card or a repository.
-      const to: { chat: string } | { card: string } | null = session === 'repo' ? { chat: name } : session === 'repair' || session === 'stack-init' ? null : { card: name }
+    /** A message the person sent in a conversation (`asked`: where its thread is): its lines are read for how the
+     * reply ended. */
+    turn(name: string, session: string, asked: Asked | null) {
+      const to = replyTo(name, session, asked)
       if (to) notices.asked(to)
       let how: 'ok' | 'failed' | 'stopped' = 'ok'
       return {

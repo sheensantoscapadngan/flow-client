@@ -34,6 +34,7 @@ import type { AddressDecision, AddressPosted, AddressView, FixOptions } from '..
 import type { SavedLogin, SavedLogins } from '../shared/test-logins'
 import type { SupportSaved } from '../shared/support'
 import type { CardPush, FeedState } from '../shared/feed'
+import type { Asked } from '../shared/askdock'
 import type { InFront, NoticePlace, NoticeSettings, NoticeView } from '../shared/notice'
 import type { IntentAnswer, IntentBody } from '../shared/intent'
 import type { TermInfo, TermWhere } from '../shared/terminal'
@@ -87,9 +88,10 @@ const api = {
   onFeedState: (cb: (s: FeedState) => void): (() => void) => listen('feed-state', cb),
   transcript: (name: string, session: string): Promise<StreamLine[]> => polled('transcript', name, session),
   /** Sends a message with the attachments uploaded for it; `onLine` receives the turn as it streams. `at`: the page the
-   * card's browser pane shows, for a card's chat that drives the browser. */
-  turn: (name: string, session: string, message: string, attachments: string[], onLine: (l: StreamLine) => void, at?: string): Promise<Result> =>
-    streamed((id) => ipcRenderer.invoke('turn', id, name, session, message, attachments, at), onLine),
+   * card's browser pane shows, for a card's chat that drives the browser. `asked`: where a thread is on its page, which
+   * a notification of the reply opens. */
+  turn: (name: string, session: string, message: string, attachments: string[], onLine: (l: StreamLine) => void, at?: string, asked?: Asked | null): Promise<Result> =>
+    streamed((id) => ipcRenderer.invoke('turn', id, name, session, message, attachments, at, asked), onLine),
   /** Interrupts the running turn; the next message resumes the session. */
   stopTurn: (name: string, session: string): Promise<Result> => ipcRenderer.invoke('stop-turn', name, session),
   /** The person is about to write: the conversation's next turn and agent made ready, no message sent. */

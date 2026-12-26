@@ -61,7 +61,7 @@ import { AskButton, Replies, useAskThread, useRowKeys } from './Ask'
 import { FollowedChip, FollowedDetail, ShowIt, followedSays } from './Followed'
 import { ChangeChip } from './ChangeChip'
 import { changeStatus, type ChangeStatus } from '../../../../shared/change'
-import { peekFocus, takeFocus, usePublished, watchFocus } from './store'
+import { dropFocus, peekFocus, takeFocus, usePublished, watchFocus } from './store'
 import { useToDecide, type ToDecide } from '../behaviour/ToDecide'
 import { CodeSheet, CommentSheet } from '../behaviour/Side'
 import { useCodePlaces, type CodePlace } from '../CodePlaces'
@@ -152,7 +152,7 @@ export function useFocus(task: string) {
       stop = setTimeout(release, 5000)
     }
     // Opened at it: taken whether or not it is here, as a view opened elsewhere would leave it unused.
-    const frame = requestAnimationFrame(() => (go(), takeFocus(task)))
+    const frame = requestAnimationFrame(() => (go(), dropFocus(task)))
     const unwatch = watchFocus((t) => t === task && go())
     return () => (cancelAnimationFrame(frame), unwatch(), release())
   }, [task])

@@ -2792,11 +2792,15 @@ minimised and opened again.
   Settings, any card) until the person closes it. Leaving a page with its panel open (another tab, another card)
   minimizes it the same way, so a conversation is never lost from sight. A chip per thread, the newest first: what
   it is about (its quoted words, short, or a conversation's own name, "Repair This Mac"), the card it is on when
-  that is not the card on screen, a spinning mark while Flow answers, and a dot once Flow answered since it was
-  minimized. A click on the chip, or ⌘. (the newest), goes to its card and tab (or its page) and reopens it at its
+  that is not the card on screen, a spinning mark while Flow answers, and a dot once Flow answered and the person has
+  not seen it: since it was minimized, or while its panel was open in a window they were not at (0.7.2: an open panel's
+  reply is seen once the window has had the keyboard for a moment with it, or they minimize it themselves; leaving the
+  page is not a look). A click on the chip, or ⌘. (the newest), goes to its card and tab (or its page) and reopens it at its
   source, brought into view; until the page has drawn the source the panel waits at the card's top right, then moves
   beside it. A conversation opened from a button of its own (Repair with Claude, Fix it with Flow, Let Flow set it
-  up) reopens through that button, so its Undo, Done and Try again are there, and reopening starts nothing. The row's
+  up) reopens through that button, so its Undo, Done and Try again are there, and reopening starts nothing. What it was
+  about is unfolded when the page has it folded away (a decision on the record's one line). A notification of its reply
+  reopens it the same way, on the dock or not (section 48). The row's
   "n replies" and the margin's marker reopen it too. **×** on a chip closes it as the panel's × does (Repair checks
   the machine again); the thread is kept, and the row or marker still says it has replies. Focus goes back to the row
   on minimize. One panel is open at a time in the whole app: opening another minimizes the first.
@@ -8505,8 +8509,9 @@ for the person's review. The sidebar's counts, the number on the app's icon and 
   request, a run that stopped. Also a change **built and tested, ready for them to look at**: that is told, and not
   counted, as the sidebar never counted it (it waits for nobody; it is theirs to pick up).
 - *Pull requests waiting for you*: a new one, one asked again, one pushed to since their review.
-- *Chat replies*: Flow's answer to something they sent in a chat, only while no window of Flow's has the keyboard. A
-  reply that leaves the card needing them is told as the card's need, once. One they stopped is not told.
+- *Chat replies*: Flow's answer to something they sent in a chat, or in a thread asked about something on a card, only
+  while no window of Flow's has the keyboard. A reply that leaves the card needing them is told as the card's need,
+  once. One they stopped is not told. Several on one card are one, the newest.
 - *A change's first tests* (section 51), the one thing told that asks nothing: that its main few tests worked, or
   didn't yet, while it is still being built. Once, at once, said by itself, and gone once the card comes to rest.
 - Never other progress, nor anything else that ends and asks nothing of them. Not told: a pull request that can be merged now
@@ -8515,7 +8520,8 @@ for the person's review. The sidebar's counts, the number on the app's icon and 
 **The words are the card's own.** The title is the card's name; the body is its Next panel's sentence. Both the page and
 the notification build it from the same place (`shared/nextcontext.ts`, given to `nextView` and `reviewNextView`), so
 they can't disagree; a change that is ready with something beside it that needs them says that line instead. The status
-is read once each time the card comes to rest, never polled.
+is read once each time the card comes to rest, never polled. A reply in a thread says what it is about, the words the
+thread's chip has: "Flow replied about “How long should a download link last?”."; in a chat, "Flow replied in the chat."
 
 **Once per need** (`main/notices.ts`, `shared/notice.ts` `cardAsk`). Each thing asked has a key that holds while its
 words change: the engine's own for a finding, question, decision, comment or step (a step again once its test ran
@@ -8537,8 +8543,24 @@ starts on a card here is news when it ends, whatever it asked before.
 
 **A click** brings Flow forward, making a window when there is none, on the card, and goes where the Next panel's button
 goes when that is a place (a tab at its row, Your step, the decision not followed: `placeOfNext`). It never presses a
-button that does something: for Approve or Try again the card opens with the panel at its top. Settled meanwhile, the
-card just opens. A pull request opens its preview, a reply its chat.
+button that does something: for Approve or Try again the card opens with the panel itself brought into view and marked a
+moment, also when the card was open already and scrolled past it. Settled meanwhile, the card just opens. A pull request
+opens its preview.
+
+**A reply opens its own conversation (0.7.2).** A notification carries the place of what it tells of, down to the
+conversation (`NoticePlace` `reply`: the card, the session and, for a thread, what it was asked about and where, as the
+dock keeps it, shared/askdock.ts `Asked`), and a click opens exactly that, on screen:
+- *The plan's chat, the discussion or another chat of the card*: the Chat tab with that very chat picked, on builds and
+  reviews, whichever was picked last.
+- *A thread asked about something on the page*: the card, on the tab it was asked on, its panel open beside its source
+  and scrolled into view, whether the panel was open, on the dock or closed, or the window is made anew. It is the
+  dock's own way back (section 19). Open already on the page in front, it is left as it is: nothing moves.
+- *A thread shown in its own row* (a finding's, a plan review point's) opens the row at it, unfolded wherever it is; one
+  asked on View changes opens View changes.
+- What lies over the page (View changes, a sheet) closes when what is told is not on it. A dialog the person is writing
+  in (New change) stays: their words are not thrown away.
+- A thread whose place is no longer known opens the card's Chat tab, never an error or an empty page. One whose source
+  the page no longer has waits at the card's top right, as from the dock.
 
 **The number on the icon** is the sidebar's two counts together, and clears at none. On Linux it shows where the desktop
 supports it (Unity's launcher entries).

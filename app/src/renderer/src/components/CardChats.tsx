@@ -55,6 +55,19 @@ export interface CardChats {
   rename: (id: string, title: string) => Promise<boolean>
 }
 
+/** Sent to one of the card's chats, by its session (a notification of Flow's reply in it): shown as soon as the card
+ * lists it, a closed one to read. `want`: the way the card was opened, a new object each time; null for no chat. */
+export function useToChat(want: { chat?: string } | null, chats: CardChats) {
+  const went = useRef<object | null>(null)
+  const id = want?.chat ? [...chats.open, ...chats.closed].find((c) => c.session === want.chat)?.id : undefined
+  useEffect(() => {
+    if (!want || !id || went.current === want) return
+    went.current = want
+    chats.pick(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [want, id])
+}
+
 /** A card's chats from its status, with what was just done here standing in until the status agrees. */
 export function useCardChats(task: string, s: TaskStatus | undefined, place: StripPlace, toast: Toast): CardChats {
   const { run } = useIntent(task, toast)

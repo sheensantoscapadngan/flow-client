@@ -43,10 +43,18 @@ export interface SavedAsk {
   change?: boolean
 }
 
-/** A minimized thread: a chip on the dock. */
-export interface DockThread {
+/**
+ * A conversation and where it was asked: all it takes to go back to it and open it there, from the dock or from a
+ * notification that Flow replied in it. `row`: it shows inside its own row (a finding's), which opens in place of a panel.
+ */
+export interface Asked {
   ask: SavedAsk
   place: AskPlace
+  row?: boolean
+}
+
+/** A minimized thread: a chip on the dock. */
+export interface DockThread extends Asked {
   /** Flow's answers in the thread when it was minimized; null until the chip has read the thread. More than this is a
    * new reply. */
   seen: number | null
@@ -124,6 +132,16 @@ export function writeDock(list: readonly DockThread[]): string {
 const str = (v: unknown): v is string => typeof v === 'string'
 const VIEWS = new Set<unknown>(['card', 'review', 'machine'])
 
+/** A conversation with its place, whole; null for anything else (what a window or an earlier launch handed over). */
+export function readAsked(v: unknown): Asked | null {
+  const t = v as Partial<Asked> | null | undefined
+  const a = t?.ask
+  const p = t?.place
+  return a && p && str(a.key) && str(a.task) && a.quote && str(a.quote.text) && str(a.quote.where)
+    && VIEWS.has(p.view) && (p.view === 'machine' ? p.name === null || str(p.name) : str(p.name)) && str(p.label)
+    && (a.conversation === undefined || (str(a.conversation.session) && str(a.conversation.label))) ? (t as Asked) : null
+}
+
 /** The dock kept from the last launch: only well-formed threads, anything else read as nothing. */
 export function readDock(raw: string | null | undefined): DockThread[] {
   let data: unknown
@@ -134,13 +152,6 @@ export function readDock(raw: string | null | undefined): DockThread[] {
   }
   const threads = (data as { v?: unknown; threads?: unknown } | null)?.threads
   if ((data as { v?: unknown } | null)?.v !== 1 || !Array.isArray(threads)) return []
-  const ok = (t: Partial<DockThread> | null): t is DockThread => {
-    const a = t?.ask
-    const p = t?.place
-    return Boolean(a && p && str(a.key) && str(a.task) && a.quote && str(a.quote.text) && str(a.quote.where)
-      && VIEWS.has(p.view) && (p.view === 'machine' ? p.name === null || str(p.name) : str(p.name)) && str(p.label)
-      && (t!.seen === null || typeof t!.seen === 'number')
-      && (a.conversation === undefined || (str(a.conversation.session) && str(a.conversation.label))))
-  }
+  const ok = (t: Partial<DockThread> | null): t is DockThread => Boolean(readAsked(t)) && (t!.seen === null || typeof t!.seen === 'number')
   return (threads as (Partial<DockThread> | null)[]).filter(ok).reduce<DockThread[]>((list, t) => (list.some((x) => x.ask.key === t.ask.key) ? list : [...list, t]), []).slice(0, DOCK_MAX)
 }

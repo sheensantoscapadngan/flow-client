@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BURST_MS, CLICK_MS, Notices, SETTLE_MS, WAKE_MS } from '../../src/main/notices'
 import type { Notifier } from '../../src/main/notifier'
 import type { Inbox, InboxPr } from '@shared/inbox'
+import type { Asked } from '@shared/askdock'
 import { whatNeedsYou } from '@shared/needsyou'
 import { NOTICE_DEFAULTS, type CardAsk, type InFront, type NoticePlace, type NoticeSettings, type Words } from '@shared/notice'
 import type { TaskSummary } from '@shared/types'
@@ -456,22 +457,38 @@ describe('pull requests', () => {
   })
 })
 
+const inCart = (session = 'plan', asked: Asked | null = null) => ({ card: 'cart', session, asked })
+const threadIn = (key: string, text: string): Asked => ({ ask: { key, task: 'cart', quote: { text, where: 'A decision' } }, place: { view: 'card', name: 'cart', tab: 'decisions', label: 'Decisions' } })
+
 describe('chat replies', () => {
   it('a reply is told when Flow is not in front, and opens its chat', async () => {
     const w = await going(['cart'])
-    w.notices.replied({ card: 'cart' }, true)
+    w.notices.replied(inCart(), true)
     await w.pass()
     w.notices.replied({ chat: 'c1', title: 'Faster search' }, true)
     await w.pass()
     expect(w.shown.map((s) => [s.title, s.body])).toEqual([['About cart', 'Flow replied in the chat.'], ['Faster search', 'Flow replied in the chat.']])
     w.click()
     w.click('reply:cart')
-    expect(w.opened).toEqual([{ at: 'chat', id: 'c1' }, { at: 'reply', name: 'cart', kind: 'build' }])
+    expect(w.opened).toEqual([{ at: 'chat', id: 'c1' }, { at: 'reply', name: 'cart', kind: 'build', session: 'plan', asked: null }])
+  })
+
+  it('one in a thread says what it is about, and its click carries that very thread; the card keeps one, the newest', async () => {
+    const w = await going(['cart'])
+    const [tax, stock] = [threadIn('cart/D1', 'How is tax shown?\n→ In **its own** line'), threadIn('ask:stock123', 'Stock is `held` for ten minutes')]
+    w.notices.replied(inCart('thread:cart/D1', tax), true)
+    await w.pass()
+    w.notices.replied(inCart('thread:ask:stock123', stock), false)
+    await w.pass()
+    expect(w.shown.map((s) => s.body)).toEqual(['Flow replied about “How is tax shown?”.', "Flow couldn't finish its reply about “Stock is held for ten minutes”."])
+    expect([...w.there.keys()]).toEqual(['reply:cart'])
+    w.click('reply:cart')
+    expect(w.opened).toEqual([{ at: 'reply', name: 'cart', kind: 'build', session: 'thread:ask:stock123', asked: stock }])
   })
 
   it('opening the card takes its reply away', async () => {
     const w = await going(['cart'])
-    w.notices.replied({ card: 'cart' }, true)
+    w.notices.replied(inCart(), true)
     await w.pass()
     expect([...w.there.keys()]).toEqual(['reply:cart'])
     w.front = { at: 'card', name: 'cart' }
@@ -482,10 +499,10 @@ describe('chat replies', () => {
   it('not with Flow in front, nor once they are back in it before it is told', async () => {
     const w = await going(['cart'])
     w.front = { at: 'board', kind: 'build' }
-    w.notices.replied({ card: 'cart' }, true)
+    w.notices.replied(inCart(), true)
     await w.pass()
     w.front = null
-    w.notices.replied({ card: 'cart' }, true)
+    w.notices.replied(inCart(), true)
     await w.pass(1000)
     w.front = { at: 'board', kind: 'build' }
     await w.pass()
@@ -495,7 +512,7 @@ describe('chat replies', () => {
   it('a reply that leaves the card needing them is one notification, the card’s', async () => {
     const w = await going(['cart'])
     w.asksFor('cart', 'Flow needs your answer to 2 questions before the plan can go on.', 'question:Q1', 'question:Q2')
-    w.notices.replied({ card: 'cart' }, true)
+    w.notices.replied(inCart(), true)
     await w.pass(800)
     w.notices.listed([waits('cart', 2)])
     await w.pass()

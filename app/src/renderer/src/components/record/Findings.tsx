@@ -43,6 +43,7 @@ import { useWalkthrough } from '../behaviour/Behaviour'
 import { useChoiceMatches } from '../behaviour/ToDecide'
 import { useFocus } from './Decisions'
 import { Chat } from '../Chat'
+import { rowAsk, useAskedHere } from '../InlineAsk'
 import type { ChooseHost } from '../SuggestedChoice'
 import { cardEnded } from '../Done'
 import { CodeText, Fold, Severity } from '../panels'
@@ -498,16 +499,23 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
   // Before Flow has drafted it, the words it starts from change here; once drafted, on Comments, beside its Post.
   const canEdit = editable && !r.comment?.posted && !r.comment?.drafted && r.source === 'found'
   const places = useFindingPlaces(r, v)
-  // Change from a conversation's "Recorded: …" (Chat.tsx Notes): the row opens where it is, with its Undo.
+  // Change from a conversation's "Recorded: …" (Chat.tsx Notes): the row opens where it is, with its Undo. Ask, from a
+  // highlight in it or a notification of a reply: its thread, wherever the row is listed.
   const self = useRef<HTMLDivElement>(null)
   const reopen = useRef(() => {})
   reopen.current = () => void (open || onToggle())
+  const ask = useRef(() => {})
+  ask.current = () => void (asking || onAsk())
   useEffect(() => {
     const el = self.current
     const go = () => reopen.current()
+    const asked = (e: Event) => (e.stopPropagation(), ask.current())
     el?.addEventListener('flow-change', go)
-    return () => el?.removeEventListener('flow-change', go)
+    el?.addEventListener('flow-ask', asked)
+    return () => (el?.removeEventListener('flow-change', go), el?.removeEventListener('flow-ask', asked))
   }, [])
+  // Its thread is in the row: where a notification of a reply in it opens.
+  useAskedHere(asking ? rowAsk(task, threadKey(r), displayTitle(r.title)) : null, true)
   return (
     <div ref={self} className="group/row flex min-w-0 flex-col outline-none focus-visible:bg-hover data-[focused=true]:bg-hover data-[focused=true]:shadow-[inset_2px_0_0_var(--accent)]" data-testid="finding-row" data-entity={r.key}
       data-ask-row={r.key} data-state={r.state} data-source={r.source} data-round={r.round} data-changed={r.finding?.changed || undefined} tabIndex={0} data-intent-region="" {...places.row}>
