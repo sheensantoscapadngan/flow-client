@@ -109,7 +109,7 @@ export class SetupRunner {
     }
   ) {}
 
-  private async env(extra: NodeJS.ProcessEnv = {}): Promise<NodeJS.ProcessEnv> {
+  protected async env(extra: NodeJS.ProcessEnv = {}): Promise<NodeJS.ProcessEnv> {
     const env = await loginEnv()
     // Homebrew may have just arrived: its bin is on PATH for every later step (tests keep only their stand-ins).
     const more = installedBins(home())

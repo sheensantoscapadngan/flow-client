@@ -4,10 +4,11 @@
 // packaged.
 import { _electron as electron, expect, test } from '@playwright/test'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { arch, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { describeBinary, versionIn } from '../../scripts/build-link.mjs'
 import { closeApp } from '../helpers/close-app.mts'
 import { thisMachine } from '../helpers/os.mts'
 
@@ -98,6 +99,33 @@ test('the packaged app carries Flow, copies it out on launch, and its doctor run
     expect(items.map((d) => d.id)).toEqual(expect.arrayContaining(['tool.git', 'install.link', 'settings.folder']))
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the packaged app carries flow-link and the Touch ID helper for this Mac, and the checksums a remote machine checks its download against', () => {
+  test.skip(!existsSync(exe), 'not packaged; run npm run package')
+  const resources = join(exe, '..', '..', 'Resources')
+  const bundled = JSON.parse(readFileSync(join(resources, 'flow', '.bundled'), 'utf8'))
+  test.skip(olderThanSource(bundled.commit), `packaged at ${String(bundled.commit).slice(0, 7)}, before the app's latest changes; run npm run package`)
+  const link = join(resources, 'link')
+  expect(readdirSync(link).sort()).toEqual(['Flow', 'assets.json', 'flow-link'])
+  // Both are programs for this Mac's processor, and the app never has to mark them as such itself.
+  for (const name of ['flow-link', 'Flow']) {
+    expect(statSync(join(link, name)).mode & 0o111, name).toBe(0o111)
+    expect(describeBinary(readFileSync(join(link, name))), name).toMatchObject({ format: 'macho', arch: arch() === 'arm64' ? 'arm64' : 'x64', program: true })
+  }
+  // flow-link runs from inside the package, and is the version assets.json is about.
+  const assets = JSON.parse(readFileSync(join(link, 'assets.json'), 'utf8'))
+  const printed = spawnSync(join(link, 'flow-link'), ['--version'], { encoding: 'utf8', timeout: 30_000 })
+  expect(printed.status).toBe(0)
+  expect(versionIn(printed.stdout)).toBe(assets.version)
+  // What a remote machine downloads is in this app version's release, and each file has its checksum.
+  expect(assets.base).toMatch(new RegExp(`^https://github\\.com/[^/]+/[^/]+/releases/download/v${String(bundled.app_version).replace(/\./g, '\\.')}$`))
+  expect(Object.keys(assets.files).sort()).toEqual(['flow-link-linux-aarch64', 'flow-link-linux-x86_64'])
+  for (const file of Object.values(assets.files) as { sha256: string }[]) expect(file.sha256).toMatch(/^[0-9a-f]{64}$/)
+  for (const cpu of ['x86_64', 'aarch64']) {
+    expect(assets.relay[cpu].url).toMatch(/^https:\/\//)
+    expect(assets.relay[cpu].sha256).toMatch(/^[0-9a-f]{64}$/)
   }
 })
 

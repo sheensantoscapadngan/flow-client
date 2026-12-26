@@ -1,8 +1,8 @@
 // Other machines in the main process (design.md sections 13 and 16), against a stand-in `ssh` first on PATH
 // (tests/helpers/fake-ssh/ssh): the "remote" machine is this one, so forwards are real TCP relays here and commands
 // run here. No real host, and nothing under ~/.ssh: control sockets live in a throwaway folder.
-import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer, request, type Server } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -101,6 +101,18 @@ const alive = (pid: number) => {
     return false
   }
 }
+/** A connection to `host` at the app's control socket that the app did not make. */
+function someoneElses(host: string) {
+  mkdirSync(join(dir, 'cm'), { recursive: true, mode: 0o700 })
+  return spawn(join(fakeBin, 'ssh'), ['-N', '-o', `ControlPath=${join(dir, 'cm', '%h')}`, '-o', 'ControlMaster=auto', host],
+    { env: { ...process.env, FAKE_SSH_DIR: state }, stdio: 'ignore' })
+}
+/** Whether something on this Mac takes a new connection on `port`. */
+const accepts = (port: number) => new Promise<boolean>((ok) => {
+  const c = connect(port, '127.0.0.1')
+  c.once('connect', () => (c.destroy(), ok(true)))
+  c.once('error', () => ok(false))
+})
 const masterPid = (host: string) => Number(readFileSync(join(state, `master-${host}`), 'utf8'))
 
 beforeAll(() => {
@@ -381,6 +393,56 @@ describe('a forward lost while its connection stays up', () => {
     await until(() => !alive(old))
     expect(masterPid('slowbox')).not.toBe(old)
     expect((await m.run('slowbox', 'echo still here')).stdout).toBe('still here\n')
+  }, 15000)
+
+  it('uses a connection someone else holds at its socket as it is, and makes its own once that one is gone', async () => {
+    // A setup's or the engine's own connection stays a while after its last command. ssh joins one that is there and
+    // exits at once: that is not a machine that went away.
+    const other = someoneElses('lentbox')
+    const holder = () => (existsSync(join(state, 'master-lentbox')) ? masterPid('lentbox') : 0)
+    await until(() => holder() === other.pid)
+    const m = manager({ sharedCheck: 100 })
+    const seen: string[] = []
+    m.on('status', (s: { host: string; state: string }) => s.host === 'lentbox' && seen.push(s.state))
+    const app = await serve()
+    const local = await m.forward('lentbox', app)
+    expect(await get(local)).toContain('"path":"/"')
+    expect((await m.run('lentbox', 'echo here')).stdout).toBe('here\n')
+    // It stays this machine's connection, through several checks, and nobody is told the machine went.
+    await new Promise((r) => setTimeout(r, 500))
+    expect(m.status('lentbox')).toMatchObject({ state: 'up', attempt: 0, error: null })
+    expect(holder()).toBe(other.pid)
+    expect((await m.run('lentbox', 'echo there')).stdout).toBe('there\n')
+    // The other one ends: one is made here at once, the forward back on its port, with no wait and no "down".
+    other.kill()
+    await until(() => holder() !== 0 && holder() !== other.pid)
+    await until(() => m.status('lentbox')?.state === 'up')
+    expect(await m.forward('lentbox', app)).toBe(local)
+    expect(await get(local)).toContain('"path":"/"')
+    expect((await m.run('lentbox', 'echo still here')).stdout).toBe('still here\n')
+    expect(seen).not.toContain('down')
+  }, 15000)
+
+  it('a connection someone else holds is left when the machine closes, with no forward and no check left behind', async () => {
+    const other = someoneElses('keptbox')
+    try {
+      await until(() => existsSync(join(state, 'master-keptbox')))
+      const m = manager({ sharedCheck: 50 })
+      expect((await m.run('keptbox', 'echo hi')).stdout).toBe('hi\n')
+      const local = await m.forward('keptbox', await serve())
+      expect(await get(local)).toContain('"path":"/"')
+      m.close('keptbox')
+      // Its forward does not stay behind on the other's connection.
+      await until(async () => !(await accepts(local)))
+      const checks = () => readFileSync(join(state, 'calls.log'), 'utf8').split('\n').filter((l) => l.startsWith('-O check ') && l.endsWith(' keptbox')).length
+      await new Promise((r) => setTimeout(r, 200))
+      const before = checks()
+      await new Promise((r) => setTimeout(r, 300))
+      expect(checks()).toBe(before)
+      expect(alive(other.pid!)).toBe(true)
+    } finally {
+      other.kill()
+    }
   }, 15000)
 
   it('whoever waits for a connection gets the one that replaces it, or hears that it was closed', async () => {

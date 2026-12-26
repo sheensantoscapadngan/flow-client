@@ -133,3 +133,8 @@ each sign-in. Everything stays on the same boards.
 
 Flow reaches the machine over SSH. Debian, Ubuntu, Fedora, Red Hat and Amazon Linux work, on Intel, AMD or ARM. If your
 software runs there too, give it 16 GB of memory.
+
+Remote access lets Flow reach your machines from any network. Under **Machines**, press **Set up remote access**. It
+needs one small server of your own with a public IP address. Flow gives you one line to paste on that server, shows
+you the server that ran it, and asks whether it is yours. After that, **Add a machine** gives you a line to paste on
+each new machine, and a machine you added by its address has **Use remote access**.

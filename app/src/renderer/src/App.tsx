@@ -35,7 +35,7 @@ import { useSettingsHeld } from './settings-data'
 import { laneRepos } from '../../shared/lanes'
 import { setSettingsOpener } from './views/settings-open'
 import { PendingMade, setNewCardOpener } from './views/newcard-open'
-import { rememberMachines, setMachineOpener, useMachines } from './components/Machines'
+import { rememberMachines, setMachineOpener, useMachines, useMachinesFollowLink } from './components/Machines'
 import { attention, cardEngine, localStatus, remoteStatus } from '../../shared/fleet'
 import { SignInBanner } from './components/SignInAgain'
 import { useUpdate } from './components/Update'
@@ -99,6 +99,7 @@ export function App() {
   const [machine, setMachine] = useState<MachineInfo>()
   // Every machine (design.md section 13): the Machines page, a card's head says where it runs and opens that machine.
   const [machines] = useMachines()
+  useMachinesFollowLink()
   // The boards are pushed (design.md section 46): a `board` line reads the cards again at once. While this Mac's feed
   // is healthy and the boards show no other machine, their poll is only a safety net; otherwise it goes on as before.
   const boardNow = useRef<() => void>(() => {})

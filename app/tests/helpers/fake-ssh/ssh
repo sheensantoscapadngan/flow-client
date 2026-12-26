@@ -5,8 +5,8 @@ locally and a forward (-L, or -O forward on the shared connection) is a small TC
 
 What it understands, as OpenSSH does:
   ssh -N [-L l:h:p]... -o ControlMaster=auto|yes -o ControlPath=P host   the shared connection (the master); when a
-                                                                         master already answers at P, a client that
-                                                                         waits for it to end
+                                                                         master already answers at P, it joins that
+                                                                         one and exits at once (0), as OpenSSH does
   ssh -O check|exit|forward|cancel [-L l:h:p] -o ControlPath=P host     a control command to the master at P
   ssh -o ControlMaster=no -o ControlPath=P host command...              runs `sh -c command` here, only while the
                                                                          master at P answers
@@ -27,6 +27,16 @@ $FAKE_SSH_DIR (when set) holds:
                   .ssh/authorized_keys; with BatchMode=yes, or no SSH_ASKPASS, a password is never asked
   keyonly-<host>  the machine takes only a key in its authorized_keys
   A connection that rides on a master already up is not asked again, as with OpenSSH.
+-o ProxyCommand=CMD (a machine reached through remote access, tests/helpers/fake-link): a new connection runs CMD
+with the shell, as OpenSSH does, and is up once CMD hands it an SSH banner; a CMD that ends first is a connection
+that closed (CMD's own words, then OpenSSH's, exit 255). On a shared connection that persists (a ControlPath with
+ControlPersist set to anything but no) OpenSSH sends CMD's stderr to /dev/null, so CMD's own words are lost and only
+OpenSSH's last line is left; the stand-in does the same. The connection lives as long as CMD does: a master drops
+when it ends. A command on such a connection (or riding on a master made through one) sees SSH_CONNECTION from
+127.0.0.1, as behind the machine's own flow-link. Control commands (-O) and a connection that rides on a master
+never run CMD.
+-o HostKeyAlias=NAME (beside it, for such a machine): taken and not used, as any other -o. The stand-in checks no
+host key and keeps no known_hosts; calls.log has the option, so a test can see it.
 $FAKE_SSH_PORTMAP ("8201=54321,9222=54400"): ports that exist only on the "machine"; a forward to 8201 reaches
 this Mac's 54321, while nothing here listens on 8201, so a page that loads proves it went through the forward.
 """
@@ -131,6 +141,42 @@ def authenticate(host, opts):
         fail("Permission denied, please try again.\n%s@%s: Permission denied (publickey,password)." % (user, host))
 
 
+PROXY = None
+
+
+def through_proxy(host, command, quiet):
+    """The connection goes through `command` (ProxyCommand): up once it sends an SSH banner. `quiet`: its stderr goes
+    to /dev/null, as OpenSSH's does on a shared connection that persists."""
+    global PROXY
+    p = subprocess.Popen(["/bin/sh", "-c", "exec " + command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL if quiet else None)
+    banner, deadline = b"", time.time() + 25
+    while not banner.endswith(b"\n") and time.time() < deadline:
+        ready, _, _ = select.select([p.stdout], [], [], 0.2)
+        if ready:
+            chunk = os.read(p.stdout.fileno(), 256)
+            if not chunk:
+                break
+            banner += chunk
+    if not banner.startswith(b"SSH-2.0-"):
+        p.kill()
+        p.wait()
+        if quiet:
+            fail("Connection closed by UNKNOWN port 65535\r")
+        fail("kex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535")
+    PROXY = p
+
+
+def proxy_gone():
+    return PROXY is not None and PROXY.poll() is not None
+
+
+def end_proxy():
+    if PROXY is not None and PROXY.poll() is None:
+        PROXY.kill()
+        PROXY.wait()
+
+
 def control_path(opts, host):
     p = opts.get("controlpath")
     if not p or p == "none":
@@ -232,10 +278,9 @@ def master(host, path, forwards):
         time.sleep(0.05)
     if os.path.exists(path):
         if ask(path, "check") == "ok":
-            # ControlMaster=auto with a master already there: a client of it, until it ends.
-            while ask(path, "check") == "ok":
-                time.sleep(0.3)
-            fail("Shared connection to %s closed." % host)
+            # ControlMaster=auto with a master already there: OpenSSH joins it, and with nothing to run (-N) exits at
+            # once, cleanly. The connection stays the other's, and ends when that one does.
+            sys.exit(0)
         os.unlink(path)
     active = {}
     try:
@@ -259,7 +304,7 @@ def master(host, path, forwards):
     signal.signal(signal.SIGINT, end)
     try:
         while not stop["now"]:
-            if down(host):
+            if down(host) or proxy_gone():
                 sys.stderr.write("Connection to %s closed by remote host.\n" % host)
                 stop.update(now=True, code=255)
                 break
@@ -285,6 +330,8 @@ def master(host, path, forwards):
                 answer = "ok"
             elif cmd == "exit":
                 answer, stop["now"] = "ok", True
+            elif cmd == "via":
+                answer = "proxy" if PROXY is not None else "direct"
             elif cmd == "forward":
                 try:
                     if arg not in active:
@@ -321,6 +368,7 @@ def master(host, path, forwards):
                 os.unlink(pidfile)
             except OSError:
                 pass
+        end_proxy()
     sys.exit(stop["code"])
 
 
@@ -350,6 +398,9 @@ def main():
             sys.stderr.write("Master running (pid=%s)\r\n" % os.getpid())
         return 0
     riding = bool(path) and ask(path, "check") == "ok"
+    proxy = opts.get("proxycommand")
+    if proxy and proxy.lower() != "none" and not riding and not down(host):
+        through_proxy(host, proxy, bool(path) and opts.get("controlpersist", "no").lower() not in ("no", "false"))
     if not riding and not down(host):
         authenticate(host, opts)
     if "N" in flags:
@@ -359,11 +410,12 @@ def main():
         if down(host):
             fail("ssh: connect to host %s port 22: Connection refused" % host)
         active = [Forward(spec) for spec in forwards]
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-        while not down(host):
+        signal.signal(signal.SIGTERM, lambda *_: (end_proxy(), sys.exit(0)))
+        while not down(host) and not proxy_gone():
             time.sleep(0.2)
         for f in active:
             f.close()
+        end_proxy()
         fail("Connection to %s closed by remote host." % host)
     if down(host):
         fail("ssh: connect to host %s port 22: Connection refused" % host)
@@ -371,7 +423,12 @@ def main():
         fail("Control socket connect(%s): No such file or directory" % path)
     env = machine_env(host)
     cwd = env.get("HOME") if env else None
-    return subprocess.call(["/bin/sh", "-c", " ".join(command)] if command else ["/bin/sh"], env=env, cwd=cwd)
+    if PROXY is not None or (riding and ask(path, "via") == "proxy"):
+        env = dict(env if env is not None else os.environ, SSH_CONNECTION="127.0.0.1 50022 127.0.0.1 22")
+    try:
+        return subprocess.call(["/bin/sh", "-c", " ".join(command)] if command else ["/bin/sh"], env=env, cwd=cwd)
+    finally:
+        end_proxy()
 
 
 if __name__ == "__main__":

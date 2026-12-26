@@ -21,6 +21,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -30326,7 +30327,7 @@ def record_elsewhere(args, mine, path, params):
             data = None
         if r.returncode or not isinstance(data, dict):
             raise FlowError((data or {}).get("error") if isinstance(data, dict) and data.get("error")
-                            else fm.last_line(r.stderr) or "exit %d" % r.returncode)
+                            else fm.ssh_said(r.stderr, unreached(r, host), wait) or "exit %d" % r.returncode)
         return data
     answers = fm.ask_machines(hosts, ask)
     found = fm.merge_record(mine, {h: a for h, (a, _) in answers.items() if a is not None})
@@ -32521,11 +32522,68 @@ def ssh_cmd(host):
 
 def ssh_shared(host):
     """`ssh` options that make every call to `host` reuse one connection. Setting up a machine takes a dozen calls,
-    and a firewall that rate-limits SSH (ufw's LIMIT allows 6 new connections in 30 seconds) refuses the rest."""
+    and a firewall that rate-limits SSH (ufw's LIMIT allows 6 new connections in 30 seconds) refuses the rest.
+    Last, for a machine on remote access, the options that reach it through the relay and name its host key by its
+    device (link_options): every ssh and rsync call is built from here, so none of them dials such a machine directly
+    (tests/link_test.py guards that)."""
+    link = link_options(host)
     folder = Path(os.path.expanduser("~/.ssh"))
     folder.mkdir(mode=0o700, exist_ok=True)
     return ["-o", "ControlMaster=auto", "-o", "ControlPath=%s" % (folder / "flow-cm-%C"), "-o", "ControlPersist=120"] \
-        + machines_lib().identity_options(folder)
+        + machines_lib().identity_options(folder) + link
+
+
+def rsync_ssh(host):
+    """What rsync's -e takes for `host`: ssh_cmd as one string. rsync splits it at spaces and honours quotes (single,
+    double, and quoted pieces side by side; not backslashes), so each argument is quoted as a shell would need it.
+    One made of letters, digits and _@%+=:,./- is left as it is: for a home folder with no space in its path this is
+    the arguments joined by spaces."""
+    return " ".join(shlex.quote(a) for a in ssh_cmd(host))
+
+
+class LinkRefused(FlowError):
+    """Remote access can't say how to reach a machine (lib/flowlink.py LinkError: its list can't be read), so nothing
+    connects to it. The message is the sentence for the person; `line`, the same as remote access's own
+    `flow-link: <code>: <words>` line, which the app words."""
+
+    def __init__(self, error):
+        FlowError.__init__(self, str(error))
+        self.code, self.line = error.code, error.line
+
+
+def link_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowlink
+    return flowlink
+
+
+def link_options(host):
+    """The ssh options for a `host` reached through remote access (its pipe, and the name its host key is remembered
+    under), or none for any other machine and for everyone without remote access (lib/flowlink.py). LinkRefused when
+    that can't be known: the call is not made."""
+    fl = link_lib()
+    try:
+        return fl.options(host)
+    except fl.LinkError as e:
+        raise LinkRefused(e)
+
+
+def unreached(r, host):
+    """`host` when ssh itself failed in the finished call `r`, else None: the machine to ask remote access about
+    (flowmachines.ssh_said, link_words). ssh exits 255 when it did not connect or lost the connection; any other
+    code is the command's own, from a machine that was reached. Every call on the shared connection hides remote
+    access's line (lib/flowlink.py says how), so one that failed this way asks remote access why, once."""
+    return host if r.returncode == 255 else None
+
+
+def link_words(text, host, ask=None):
+    """Why remote access could not reach `host`, in plain words for a terminal, when what a failed ssh printed (or an
+    error made from it) has remote access's line; None when it has not. `ask`: the machine, for a call on the shared
+    connection that did not reach it (unreached); without the line, remote access is then asked why."""
+    fl = link_lib()
+    said = fl.problem(text) or (fl.problem(fl.why(ask)) if ask is not None else None)
+    return fl.sentence(said[0], host) if said else None
 
 
 def remote(host, command, tty=False, capture=True):
@@ -32662,8 +32720,11 @@ def cmd_machine(argv):
         r = subprocess.run(["ssh"] + ssh_shared(host) + [host, "mkdir -p ~/.cache/flow && cat > ~/.cache/flow/setup-machine.sh"],
                            stdin=f, capture_output=steps.json, text=True)
     if r.returncode:
-        return steps.fail("could not reach %s over SSH%s" % (host, ": %s" % r.stderr.strip().splitlines()[-1]
-                                                             if steps.json and r.stderr.strip() else ""))
+        # For the app, what ssh said (remote access's line when that is why). In a terminal ssh's own words are
+        # already on the screen: only remote access's reason is added, in plain words.
+        said = machines_lib().ssh_said(r.stderr if steps.json else "", unreached(r, host))
+        said = said if steps.json else link_words(said, host)
+        return steps.fail("could not reach %s over SSH%s" % (host, ": %s" % said if said else ""))
     machines_lib().remember(stack_dirs()[0].parent, host)
     extra = " --with-ngrok" if "--with-ngrok" in flags else ""
     if steps.shown(("NONINTERACTIVE=1 " if steps.json else "") + "sh ~/.cache/flow/setup-machine.sh" + extra,
@@ -32732,7 +32793,8 @@ def cmd_machine(argv):
             failing = [i.get("id") or i.get("area") for i in items if i.get("required") and i.get("level") != "ok"]
             doctor = {"ok": not failing, "failing": failing}
         except (ValueError, AttributeError, TypeError):
-            doctor = {"ok": False, "failing": ["doctor"], "error": machines_lib().last_line(r.stderr or r.stdout)}
+            doctor = {"ok": False, "failing": ["doctor"],
+                      "error": machines_lib().ssh_said(r.stderr or r.stdout, unreached(r, host))}
         for f in doctor["failing"]:
             steps.line("FAIL  %s" % f)
         steps.end(ok=doctor["ok"])
@@ -32802,7 +32864,8 @@ def put_flow(host, steps, url, commit):
         r = send_flow_copy(host)
         steps.line((r.stdout or "") + (r.stderr or ""))
         if r.returncode:
-            return "could not send flow to %s: %s" % (host, machines_lib().last_line(r.stderr or r.stdout))
+            return "could not send flow to %s: %s" % (host, machines_lib().ssh_said(r.stderr or r.stdout,
+                                                                                     unreached(r, host)))
     return None
 
 
@@ -32946,7 +33009,8 @@ def update_there(host, steps, url, commit, here, force, auto):
     if not force:
         r = remote(host, "python3 -c %s %s" % (shlex_quote(FLOW_THERE), shlex_quote(commit or "")))
         if r.returncode:
-            return steps.fail("could not reach %s: %s" % (host, fm.last_line(r.stderr or r.stdout)),
+            return steps.fail("could not reach %s: %s" % (host, fm.ssh_said(r.stderr or r.stdout,
+                                                                            unreached(r, host))),
                               **({"reason": "unreachable"} if r.returncode == 255 else {}))
         try:
             facts = json.loads(r.stdout.strip().splitlines()[-1])
@@ -33015,8 +33079,9 @@ def machine_prepare(host, data, as_json):
                 sys.stdout.write(r.stdout + r.stderr)
             if r.returncode:
                 ok = False
+                # `flow sync` ran, not ssh: it asked remote access itself and says why in its own last line.
                 notes.append("%s not sent: %s" % ("settings" if repo is None else "%s's stack data" % repo,
-                                                  machines_lib().last_line(r.stderr or r.stdout) or "exit %d"
+                                                  machines_lib().ssh_said(r.stderr or r.stdout) or "exit %d"
                                                   % r.returncode))
     say("done", ok=ok, notes=notes)
     if not as_json:
@@ -33083,7 +33148,7 @@ def machine_home(host, as_json):
             info = None
     if not isinstance(info, dict) or not info.get("port") or not info.get("token"):
         raise FlowError("could not start flow home on %s: %s" % (
-            host, fm.last_line(r.stderr or r.stdout) or "exit %d" % r.returncode))
+            host, fm.ssh_said(r.stderr or r.stdout, unreached(r, host)) or "exit %d" % r.returncode))
     out = {"host": host, "remote_port": info["port"], "token": info["token"], "version": info.get("version"),
            "page_key": info.get("page_key"), "port_taken": info.get("port_taken"), "ssh": ssh_cmd(host),
            "forward": ["-N", "-L", "{local}:127.0.0.1:%d" % info["port"], host]}
@@ -33100,7 +33165,13 @@ def machine_call(host, method, path, body_file):
     run there by `flow home call` over SSH, its answer (NDJSON for a stream) printed as it comes."""
     body = Path(body_file).read_bytes() if body_file else b""
     sys.stdout.flush()
-    return subprocess.run(machine_call_cmd(host, method, path), input=body).returncode
+    r = subprocess.run(machine_call_cmd(host, method, path), input=body)
+    # ssh's own words went to stderr as they came, without remote access's line (unreached says why): when ssh did
+    # not reach the machine, remote access is asked, and its line follows them for whoever words this call's end.
+    said = link_lib().why(host) if unreached(r, host) else None
+    if said:
+        print(said, file=sys.stderr)
+    return r.returncode
 
 
 def machine_call_cmd(host, method, path):
@@ -33530,7 +33601,8 @@ def cmd_machines(argv):
     for m in data["machines"]:
         label = "this machine (%s)" % m["name"] if m["this"] else m["host"]
         if not m["reachable"] or not m["capacity"]:
-            print("%-28s %s" % (label, m["error"] or "not reachable"))
+            # Through remote access, why in its plain words; else what ssh or flow there said.
+            print("%-28s %s" % (label, link_words(m["error"], m["name"]) or m["error"] or "not reachable"))
             continue
         cap = m["capacity"]
         slots = ", ".join("%s %s" % (s["repo"], fm.slot_text(s)) for s in cap.get("slots") or [])
@@ -33654,8 +33726,9 @@ def cmd_pages(argv):
         tasks = None
     if tasks is None:
         why = ((r.stderr or r.stdout).strip().splitlines() or [""])[-1]
-        raise FlowError("could not list the tasks on %s (%s); is flow there up to date? Run `flow update` on it"
-                        % (host, why or "exit %d" % r.returncode))
+        raise FlowError(link_words(r.stderr, host, unreached(r, host))
+                        or "could not list the tasks on %s (%s); is flow there up to date? "
+                        "Run `flow update` on it" % (host, why or "exit %d" % r.returncode))
     task, candidates = pick_page_task(tasks, pos[0] if pos else None)
     if not task and len(candidates) > 1 and sys.stdin.isatty() and sys.stdout.isatty():
         for i, x in enumerate(candidates, 1):
@@ -33674,7 +33747,7 @@ def cmd_pages(argv):
     dest.mkdir(parents=True, exist_ok=True)
     print("Copying %s from %s..." % (task["name"], host))
     filters = ["--include=%s" % f for f in PAGE_FILES] + ["--exclude=*"]
-    r = subprocess.run(["rsync", "-a", "--delete", "-e", " ".join(ssh_cmd(host))] + filters
+    r = subprocess.run(["rsync", "-a", "--delete", "-e", rsync_ssh(host)] + filters
                        + ["%s:%s/" % (host, task["path"].rstrip("/")), str(dest) + "/"])
     if r.returncode:
         raise FlowError("rsync from %s failed (exit %d)" % (host, r.returncode))
@@ -34218,15 +34291,18 @@ def ensure_proxy(host):
                   % (port, host))
     log = connect_dir() / (slugify_name(host) + ".log")
     with open(str(log), "w") as out:
+        # A connection of its own, not the shared one; a machine on remote access is still reached through the relay.
         proc = subprocess.Popen(["ssh", "-N", "-D", "127.0.0.1:%d" % port, "-o", "ExitOnForwardFailure=yes",
                                  "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
-                                 "-o", "ControlMaster=no", "-o", "ControlPath=none", host],
+                                 "-o", "ControlMaster=no", "-o", "ControlPath=none"] + link_options(host) + [host],
                                 start_new_session=True, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
     for _ in range(150):
         if flowstack.port_open(port):
             break
         if proc.poll() is not None:
-            raise FlowError("the SSH proxy to %s stopped: %s" % (host, log.read_text().strip()[-400:] or "no output"))
+            said = log.read_text(errors="replace")
+            raise FlowError(link_words(said, host) or "the SSH proxy to %s stopped: %s" % (
+                host, said.strip()[-400:] or "no output"))
         time.sleep(0.1)
     else:
         proc.terminate()
@@ -34295,8 +34371,9 @@ def cmd_connect(argv):
         port, key = None, None
     if not port:
         why = ((r.stderr or r.stdout).strip().splitlines() or [""])[-1]
-        raise FlowError("could not start the home page on %s (%s); is flow there up to date? Run `flow update` on it"
-                        % (host, why or "exit %d" % r.returncode))
+        raise FlowError(link_words(r.stderr, host, unreached(r, host))
+                        or "could not start the home page on %s (%s); is flow there up to date? Run `flow update` "
+                        "on it" % (host, why or "exit %d" % r.returncode))
     # The key opens the host's pages in this window; a flow there from before page keys needs none.
     open_box_window(host, ensure_proxy(host), "http://localhost:%d/%s" % (port, "?k=" + key if key else ""))
     print("Opened the flow: %s window. Everything in it runs on %s; your other Chrome windows stay here." % (host, host))
@@ -34408,11 +34485,11 @@ def cmd_sync(argv):
         excludes = sum((["--exclude", "/" + x] for x in sorted(flowops.SKIP_SYNC | skipped)), [])
         if direction == "push":
             subprocess.run(ssh_cmd(host) + [host, "mkdir -p %s && chmod 700 %s" % (remote_dir, remote_dir)], check=False)
-            cmd = ["rsync", "-e", " ".join(ssh_cmd(host)), "-az", "--delete"] + excludes + [str(CONFIG_DIR) + "/", "%s:%s/" % (host, remote_dir)]
+            cmd = ["rsync", "-e", rsync_ssh(host), "-az", "--delete"] + excludes + [str(CONFIG_DIR) + "/", "%s:%s/" % (host, remote_dir)]
         else:
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             os.chmod(str(CONFIG_DIR), 0o700)
-            cmd = ["rsync", "-e", " ".join(ssh_cmd(host)), "-az", "--delete"] + excludes + ["%s:%s/" % (host, remote_dir), str(CONFIG_DIR) + "/"]
+            cmd = ["rsync", "-e", rsync_ssh(host), "-az", "--delete"] + excludes + ["%s:%s/" % (host, remote_dir), str(CONFIG_DIR) + "/"]
         if subprocess.run(cmd).returncode != 0:
             print("flow sync: rsync failed; nothing recorded, so the next sync shows the same changes.", file=sys.stderr)
             return 1
@@ -34520,7 +34597,7 @@ def sync_data(host, only=None):
             incoming = "~/.cache/flow/incoming/%s" % name
             subprocess.run(ssh_cmd(host) + [host, "mkdir -p %s" % incoming], check=True)
             files = [str(p) for p in out.iterdir()]
-            if subprocess.run(["rsync", "-e", " ".join(ssh_cmd(host)), "-az"] + files + ["%s:%s/" % (host, incoming)]).returncode != 0:
+            if subprocess.run(["rsync", "-e", rsync_ssh(host), "-az"] + files + ["%s:%s/" % (host, incoming)]).returncode != 0:
                 return 1
             # `~` is not expanded inside `name=~/...`, so the import gets $HOME, which the remote bash expands.
             there = incoming.replace("~/", "$HOME/", 1)

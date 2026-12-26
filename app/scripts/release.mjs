@@ -10,12 +10,18 @@
 // the person's own `gh` login: a draft release first, published once every file is on it, so no Flow ever sees a
 // release without its latest-mac.yml. No token is read, kept or written.
 //
+// The release also carries flow-link for Linux servers, flow-link-linux-x86_64 and flow-link-linux-aarch64
+// (scripts/build-link.mjs): a remote machine downloads its one from this release and checks it against the SHA-256
+// in the assets.json inside the app. So nothing is published unless both apps carry the same assets.json, it names
+// this release, and the two files uploaded are the ones it lists. Their names carry no version: the release does.
+//
 // --dry-run builds and checks everything and prints what it would publish, and publishes nothing. --no-notarize is
 // for dry runs only: a release must be notarized.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ASSETS, release as linkRelease, sha256, versionIn } from './build-link.mjs'
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
@@ -90,7 +96,35 @@ for (const a of ['arm64', 'x64']) if (!feed.includes(`url: Flow-${version}-${a}.
 const bundled = JSON.parse(readFileSync(join(app, 'build', 'engine', '.bundled'), 'utf8'))
 if (bundled.commit !== commit) fail(`the engine in the app is ${bundled.commit}, not ${commit}.`)
 
-const paths = files.map((f) => join(app, 'release', f))
+// flow-link: the build is whole and from this commit's link/ (every file there, for its processor, as stamped).
+const linkDir = join(app, 'build', 'link')
+const linkAssets = [ASSETS.x64, ASSETS.arm64].map((f) => join(linkDir, 'release', f))
+if (spawnSync('node', ['scripts/build-link.mjs', '--check', '--all'], { cwd: app, stdio: 'inherit' }).status !== 0) fail('the flow-link build is not whole; nothing was published.')
+// Both apps carry the same assets.json, in the folder that was signed and in the zip that is uploaded.
+const manifestBytes = readFileSync(join(linkDir, 'assets.json'))
+const manifestIn = 'Contents/Resources/link/assets.json'
+for (const [a, dir] of [['arm64', 'mac-arm64'], ['x64', 'mac']]) {
+  const inApp = join(app, 'release', dir, 'Flow.app', manifestIn)
+  if (!existsSync(inApp) || !readFileSync(inApp).equals(manifestBytes)) fail(`the ${a} app's link/assets.json is not build/link/assets.json; nothing was published.`)
+  const inZip = spawnSync('unzip', ['-p', join(app, 'release', `Flow-${version}-${a}.zip`), `Flow.app/${manifestIn}`])
+  if (inZip.status !== 0 || !inZip.stdout.equals(manifestBytes)) fail(`the ${a} zip's link/assets.json is not build/link/assets.json; nothing was published.`)
+}
+// It names this release, so what a remote machine downloads is what is uploaded here.
+const manifest = JSON.parse(manifestBytes.toString('utf8'))
+if (manifest.version !== linkRelease().version) fail(`assets.json is for flow-link ${manifest.version}, not link/Cargo.toml's ${linkRelease().version}; nothing was published.`)
+if (manifest.base !== `https://github.com/${repo}/releases/download/${tag}`) fail(`assets.json downloads from ${manifest.base}, which is not ${tag} on ${repo}; nothing was published.`)
+for (const p of linkAssets) {
+  const f = basename(p)
+  if (!existsSync(p)) fail(`the build left out ${f}; nothing was published.`)
+  if (sha256(readFileSync(p)) !== manifest.files?.[f]?.sha256) fail(`${f} is not the file assets.json lists (its SHA-256 differs); nothing was published.`)
+}
+// And the flow-link in this Mac's app runs as signed, and is that version.
+const hostLink = join(app, 'release', process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'Flow.app', 'Contents', 'Resources', 'link', 'flow-link')
+const printed = spawnSync(hostLink, ['--version'], { encoding: 'utf8', timeout: 30_000 })
+if (printed.status !== 0 || versionIn(printed.stdout) !== manifest.version)
+  fail(`flow-link in the app says "${(printed.stdout || printed.stderr || String(printed.error ?? '')).trim()}" for --version, not ${manifest.version}; nothing was published.`)
+
+const paths = [...files.map((f) => join(app, 'release', f)), ...linkAssets]
 const mb = (p) => `${(statSync(p).size / 1e6).toFixed(1)} MB`
 const create = ['release', 'create', tag, '--repo', repo, '--target', commit, '--title', `Flow ${version}`, '--generate-notes', '--draft', ...paths]
 const publishIt = ['release', 'edit', tag, '--repo', repo, '--draft=false', '--latest']
@@ -105,7 +139,7 @@ if (dryRun) {
   process.exit(problems.length ? 1 : 0)
 }
 
-say(`uploading ${files.length} files to a draft release ${tag}`)
+say(`uploading ${paths.length} files to a draft release ${tag}`)
 execFileSync('gh', create, { cwd: app, stdio: 'inherit' })
 execFileSync('gh', publishIt, { cwd: app, stdio: 'inherit' })
 say(`published ${tag}: https://github.com/${repo}/releases/tag/${tag}`)

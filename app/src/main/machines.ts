@@ -116,9 +116,21 @@ async function result<T>(run: () => Promise<T>): Result<T> {
 
 const HOST = /^(?!-)[A-Za-z0-9_.@:[\]-]{1,200}$/
 
-export function registerMachinesIpc(ds: () => Promise<DataSource>, streamed: Streamed) {
+/** `forget`: Forget machine for a machine reached through remote access (link-flows.ts `forget`), which first takes it
+ * off that; it is given the forget every machine always had (`plain`) and runs it for any other machine unchanged. */
+export function registerMachinesIpc(ds: () => Promise<DataSource>, streamed: Streamed,
+  hooks: { forget?: (host: string, plain: () => Promise<void>) => Promise<void>; before?: () => Promise<void> } = {}) {
   const m = async () => machinesOf(await ds())
-  ipcMain.handle('machines', (_e, fresh: unknown) => result(async () => (await m()).list(fresh === true)))
+  // `before`: remote access, while it is starting (link.ts `settled`). The list asks every machine, and one reached
+  // through remote access can only answer once that runs.
+  ipcMain.handle('machines', (_e, fresh: unknown) => result(async () => {
+    try {
+      await hooks.before?.()
+    } catch {
+      // The list is asked anyway: a machine that can't be reached says so itself.
+    }
+    return (await m()).list(fresh === true)
+  }))
   ipcMain.handle('machine-add', (e, id: string, host: unknown) =>
     streamed(e.sender, id, async (onLine) => {
       const h = String(host ?? '').trim()
@@ -132,7 +144,11 @@ export function registerMachinesIpc(ds: () => Promise<DataSource>, streamed: Str
       if (!HOST.test(h)) throw new Error('Not a machine name.')
       return (await m()).update(h, force === true, onLine, auto === true)
     }))
-  ipcMain.handle('machine-forget', (_e, host: unknown) => result(async () => (await m()).forget(String(host ?? ''))))
+  ipcMain.handle('machine-forget', (_e, host: unknown) => result(async () => {
+    const h = String(host ?? '')
+    const plain = async () => (await m()).forget(h)
+    return hooks.forget ? hooks.forget(h, plain) : plain()
+  }))
   ipcMain.handle('placement', (_e, repos: unknown) =>
     result(async () => (await m()).placement(Array.isArray(repos) ? repos.map(String).slice(0, 5) : [])))
   ipcMain.handle('queue', (_e) => result(async () => (await m()).queue()))

@@ -17,7 +17,8 @@ import { ipcMain, type WebContents } from 'electron'
 import { packageWords, setupState, stripAnsi, type GoogleTool, type RemoteFacts, type SetupLine, type SetupProbe, type SetupRunId, type SetupState, type SetupStepId, type SignInStep } from '../shared/setup'
 import type { DoctorItem, StreamLine } from '../shared/types'
 import { SetupRunner, toolsArgs, type ExecOpts, type SetupInput } from './setup'
-import { flowKeyPath, identityArgs, lastLine, shellQuote } from './ssh'
+import { linkArgs } from './link'
+import { flowKeyPath, hostArgs, lastLine, shellQuote, sshSaid, sshSaidTo } from './ssh'
 
 /** What a non-login SSH session leaves off PATH: flow's ~/bin, Claude Code's ~/.local/bin, and Homebrew's on a Mac.
  * (Tests keep only their stand-ins: FLOW_APP_INHERIT_ENV, as setup.ts does.) */
@@ -155,7 +156,7 @@ export class RemoteSetup extends SetupRunner {
       // ssh says what is wrong with it
     }
     return ['-o', 'ControlMaster=auto', '-o', `ControlPath=${control}`, '-o', 'ControlPersist=120', '-o', 'BatchMode=yes',
-      '-o', 'ConnectTimeout=15', ...identityArgs(), ...(tty ? ['-tt'] : []), this.host]
+      '-o', 'ConnectTimeout=15', ...hostArgs(this.host), ...(tty ? ['-tt'] : []), this.host]
   }
 
   /** Every step's command goes over SSH; a password held for this setup goes with each one that neither is a terminal nor
@@ -183,6 +184,12 @@ export class RemoteSetup extends SetupRunner {
     return super.exec(['ssh', ...this.sshArgs(Boolean(o.tty)), command], onText, { key: o.key, input: o.input, env: {} })
   }
 
+  /** What a failed call of this.ssh said. Those calls share a connection that persists, where ssh hides remote
+   * access's own line: when ssh itself failed (255) without it, remote access is asked why (ssh.ts linkWhy). */
+  private async said(r: { code: number; out: string }): Promise<string | null> {
+    return r.code === 255 ? sshSaidTo(this.host, r.out, await this.env()) : sshSaid(r.out)
+  }
+
   /** A command on this Mac (the app's own engine putting Flow there). */
   private local(argv: string[], onText?: (t: string) => void) {
     return super.exec(argv, onText)
@@ -196,11 +203,11 @@ export class RemoteSetup extends SetupRunner {
       input: readFileSync(join(root, 'scripts', 'setup-machine.sh'), 'utf8')
     })
     if (put.code !== 0) {
-      const said = lastLine(put.out) ?? `ssh exited with ${put.code}`
+      const said = sshSaid(put.out) ?? `ssh exited with ${put.code}`
       // It answered, but doesn't know this Mac yet: a password once, or (when it takes only keys) Flow's key added there.
       const denied = /permission denied \(([^)]*)\)/i.exec(said)
       if (denied) throw new LoginNeeded(this.host, /password|keyboard-interactive/.test(denied[1]) ? 'password' : 'key', said)
-      throw new Error(`Couldn't reach ${this.host} over SSH: ${said}`)
+      throw new Error(`Couldn't reach ${this.host} over SSH: ${(await this.said(put)) ?? said}`)
     }
     const script = [
       `sh ${SCRIPT} --only system --only packages --dry-run --json 2>/dev/null`,
@@ -213,7 +220,7 @@ export class RemoteSetup extends SetupRunner {
       'true'
     ].join('\n')
     const r = await this.ssh(`sh -c ${shellQuote(remotePath() + script)}`)
-    if (r.code === 255) throw new Error(`Couldn't reach ${this.host} over SSH: ${lastLine(r.out) ?? 'the connection dropped'}`)
+    if (r.code === 255) throw new Error(`Couldn't reach ${this.host} over SSH: ${(await this.said(r)) ?? 'the connection dropped'}`)
     const { facts, doctor, doctorError } = readProbe(this.host, r.out, this.remote.engineCommit())
     // Settings there count as sent when This Mac has none to send (it runs on Flow's defaults too).
     this.facts = { ...facts, settings: facts.settings || !localSettings(), hasPassword: Boolean(this.password) }
@@ -246,13 +253,13 @@ export class RemoteSetup extends SetupRunner {
     try {
       r = await super.exec(['ssh', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'StrictHostKeyChecking=accept-new',
         '-o', 'PubkeyAuthentication=no', '-o', 'PreferredAuthentications=keyboard-interactive,password', '-o', 'NumberOfPasswordPrompts=1',
-        '-o', 'ConnectTimeout=15', this.host, `sh -c ${shellQuote(add)}`], undefined,
+        '-o', 'ConnectTimeout=15', ...linkArgs(this.host), this.host, `sh -c ${shellQuote(add)}`], undefined,
       { env: { SSH_ASKPASS: askpass, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: process.env.DISPLAY || ':0', FLOW_SSH_PASSWORD: password } })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
     if (r.code !== 0) {
-      const said = lastLine(r.out) ?? ''
+      const said = sshSaid(r.out) ?? ''
       if (/permission denied/i.test(said)) throw new LoginNeeded(this.host, 'password', said, `That password didn't work on ${this.host}.`)
       throw new Error(`Couldn't reach ${this.host} over SSH: ${said || 'the connection dropped'}`)
     }
@@ -345,7 +352,7 @@ export class RemoteSetup extends SetupRunner {
         res = await this.installAll(next.items.filter((d) => d.level !== 'ok' && d.id !== 'tool.docker'), emit, log)
         if (!res.ok) return res
         // Joining the docker group takes effect at the next login: the next command logs in afresh.
-        await this.local(['ssh', '-o', `ControlPath=${process.env.FLOW_APP_SSH_CONTROL || join(process.env.HOME || homedir(), '.ssh', 'flow-cm-%C')}`, '-O', 'exit', this.host])
+        await this.local(['ssh', '-o', `ControlPath=${process.env.FLOW_APP_SSH_CONTROL || join(process.env.HOME || homedir(), '.ssh', 'flow-cm-%C')}`, '-O', 'exit', ...linkArgs(this.host), this.host])
         status('Waiting for Docker to answer…')
         return this.until(async () => (await this.exec(['docker', 'info'])).code === 0, 90, `Docker is installed on ${this.host} but doesn't answer yet. Give it a minute, then check again.`)
       }
@@ -512,5 +519,5 @@ export function registerRemoteSetupIpc(streamed: Streamed, opts: RemoteOpts & { 
     runners.get(String(host))?.close()
     runners.delete(String(host))
   })
-  return { stopAll: () => runners.forEach((r) => r.close()) }
+  return { stopAll: () => runners.forEach((r) => r.close()), open: (host: string) => runners.has(host) }
 }

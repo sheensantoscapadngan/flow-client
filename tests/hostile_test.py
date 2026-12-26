@@ -213,7 +213,7 @@ def patterns_test():
 # agent wrote for a page, the logs a support export reads, and the plan, walkthrough and report a record is built from.
 MODULES = ("flowcast", "flowscenarios", "flowactivity", "flowfailure", "flowgithub", "flowprogress", "flowhttp",
            "flowinbox", "flowmeaning", "flowexplain", "flowdraft", "flowpty", "flowreplay", "flowwriting",
-           "flowsupport", "flowrecord", "flowpage", "flowdecidemcp", "flowcommands")
+           "flowsupport", "flowrecord", "flowpage", "flowdecidemcp", "flowcommands", "flowlink")
 
 
 def as_file(text, name="text.md"):
@@ -573,7 +573,36 @@ def script_names(m, s):
         return None
 
 
+def link_list(m, s):
+    """Remote access's list of machines (lib/flowlink.py), which a program beside Flow writes: hostile text as the
+    file, and as one machine's pipe path or device id in a file that is otherwise right. In a HOME of its own, never
+    this one's."""
+    home, kept = TMP / "link-home", os.environ.get("HOME")
+    folder = home / ".local" / "state" / "flow" / "link"
+    folder.mkdir(parents=True, exist_ok=True)
+    os.environ["HOME"] = str(home)
+    out = []
+    try:
+        for raw in (s, json.dumps({"v": 1, "hosts": {"build-box": {"pipe": s}}}),
+                    json.dumps({"v": 1, "hosts": {"build-box": {"pipe": "/" + s}}}),
+                    json.dumps({"v": 1, "hosts": {"build-box": {"id": s, "pipe": "/opt/acme/flow-link/pipe"}}})):
+            (folder / "hosts.json").write_text(raw, errors="replace")
+            try:
+                out.append(m.options("build-box"))
+            except m.LinkError as e:
+                out.append(e.line)
+    finally:
+        if kept is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = kept
+    return out
+
+
 READERS = {
+    "flowlink.options": link_list,
+    "flowlink.problem": lambda m, s: [(m.problem(t), m.line(t)) for t in (
+        s, "flow-link: " + s, "flow-link: failed: " + s, s + "\nflow-link: failed: " + s)],
     "flowreplay.tokens": lambda m, s: m.tokens(s),
     "flowreplay._regex_text": lambda m, s: (m._regex_text(s), m._regex_text("/" + s), m._regex_text("/%s/" % s)),
     "flowreplay._engine": selectors,

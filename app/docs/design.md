@@ -1078,6 +1078,9 @@ percent, from the `following` and `clone` lines.
 **Trust.**
 - A machine's host key is trusted the first time Flow connects (`StrictHostKeyChecking=accept-new`) and checked
   every time after; Forget also forgets its host key, so a machine added again under that name is trusted afresh.
+  For a machine reached through remote access (section 53) the key is remembered for the device, not the name
+  (`HostKeyAlias=flow-<its device id>`), so a new machine that takes a forgotten one's name is not refused; Forget
+  and Remove forget that key too.
 - The `cdp-container` browser (the Linux default) assumes a single-user server: its VNC has no password and its
   debugging port is on loopback, so anyone else logged in to that machine could drive it.
 
@@ -1101,7 +1104,8 @@ Containers (Docker Engine, then the service started and the docker group joined)
 identity (This Mac's, for that machine's commits). Flow's own update checks are not shown there: its version is
 the Flow step's to keep.
 
-**No SSH by hand.** Add asks only for an address. A new host key is taken the first time it is seen
+**No SSH by hand.** Add asks only for an address, or, once remote access is on, shows one line to paste on the
+machine (section 53). A new host key is taken the first time it is seen
 (`StrictHostKeyChecking=accept-new`), and never when it changed. A machine that doesn't know this Mac asks for its
 password once: Flow signs in with it (a throwaway askpass, never a command line) and adds its own key,
 `~/.ssh/flow_ed25519`, to the machine's `authorized_keys`; every ssh call after that, the app's and the engine's
@@ -1123,7 +1127,8 @@ that is signed out gets **Sign in** on its row (QA L10).
 
 **Plain words.** Why a machine can't be reached is one sentence ("Can't reach build-box. Is it on and on this
 network?"); what ssh said is under Details. Nothing on the Machines page or in Set up asks the person to run a
-command, and Repair points at the app's Sign in and Set up instead of a terminal.
+command, and Repair points at the app's Sign in and Set up instead of a terminal. The one exception is the line
+remote access has the person paste on a server or a machine (section 53), which the app shows with Copy.
 
 **Systems.** `setup-machine.sh` sets up macOS, Debian and Ubuntu (apt), and Fedora, RHEL (and Rocky, AlmaLinux,
 CentOS Stream) and Amazon Linux 2023 (dnf; Docker from Docker's repository, or Amazon Linux's own docker with the
@@ -1157,8 +1162,10 @@ average. A machine whose Flow is too old to report the CPU shows the rest. Anoth
 (`flow machines` runs `flow capacity` there over SSH), and the list is asked again every minute while it shows. The
 line never wraps (it is cut short at a narrow window). Add a machine is in the page header,
 Check again in its ⋯. With no other machine, one plain line under the list: "Only this Mac so far. Add a machine to
-run changes on your servers too." The Connections group (each sign-in on every machine) ends the page once there are
-others. The logic is `shared/fleet.ts` and the load's words `shared/machines.ts` (`capacityLine`, `loadMeters`,
+run changes on your servers too." Remote access (section 53) follows the list: one quiet line that offers it until
+it is set up, then a small group of its own, and one more quiet line on the row of each machine reached through it.
+A copy of the app without remote access shows none of this. The Connections group (each sign-in on every machine)
+ends the page once there are others. The logic is `shared/fleet.ts` and the load's words `shared/machines.ts` (`capacityLine`, `loadMeters`,
 `slotsLine`; unit-tested in `tests/unit/fleet.test.ts`, `machines.test.ts` and `demo-machines.test.ts`).
 
 **What runs is counted once.** "2 running" is how many of the machine's cards Flow runs something for now. Whether a
@@ -1191,9 +1198,10 @@ a machine counts `runsNow`, the sidebar's mark `underWay`, and nothing under way
 **A machine's page.** A row opens the machine's own page, with Machines as its way back. This Mac's is its checks
 (or, until it is set up, the setup checklist, "Set up this Mac", where the app opens on a Mac that isn't), then
 "Cards here", the engine line last. Another machine's has Set up or Repair in its header, and Check
-again, Set up again and Forget in ⋯; a status panel with why it can't be reached (Details for what ssh said), what is
-wrong there, where its Flow stands with Update now or Try now; then "Cards here", each card with its stage and a
-mark while Flow runs it.
+again, Set up again and Forget in ⋯ (and Use remote access, once remote access is on and the machine was added by
+its address); a status panel with why it can't be reached (Details for what ssh said), what is wrong there, where its
+Flow stands with Update now or Try now, and how it stands with remote access when it has to do with it (section 53);
+then "Cards here", each card with its stage and a mark while Flow runs it.
 A machine that answers but has no Flow is not "Not reachable": its status is Needs setup, and its row says "Flow
 isn't on this machine yet." with Put Flow there (`flow machine update`, as Set up's Flow step); one whose Flow fails
 says "Flow isn't answering", with what it said under Details. The engine's own text, written for `flow machines` in
@@ -8827,3 +8835,102 @@ changing something.
 Tests: `tests/guard_records_test.py` (every `flow` command and every file of a card, decided), `tests/chat_tools_test.py`
 (the tools; a kept edit made by a running service), `tests/notes_merge_test.py`, `tests/chats_test.py`,
 `tests/runners_test.py` (`records_test`), `app/tests/unit/chatsteps.test.ts`, `app/tests/e2e/chat-steps.spec.mts`.
+
+## 53. Remote access
+
+A machine added by its address is reached only from a network that can see it. Remote access reaches every machine
+from anywhere, through one small server of the person's own with a public IP address (the relay). It is optional. For
+someone who has not set it up nothing changes: no program runs, no file is made, and the Machines page has one more
+line. In a copy of the app that has no remote access in it (`available` false) not even that line shows.
+
+This section is the screens. The state they show, the calls they make and the files behind them are
+`docs/shapes-link.md`; the window reads one state (`LinkView`), which the main process sends on every change.
+
+**The offer.** Under the list of machines, one line of small muted text: "Reach your machines from anywhere. It needs
+one small server with a public IP address." and **Set up remote access**. It has no box, mark or colour, and it does
+not come back as a reminder anywhere else.
+
+**Set up remote access.** A dialog in the manner of Add a machine, with two numbered steps.
+
+1. *Its IP address.* The server's public IPv4 address. Anything else is answered at once in the state's words
+   ("Enter the server's public IPv4 address, like 203.0.113.5."), and what was typed stays, selected.
+2. *Paste this on it.* One line, in a box that never wraps it and is not a field: a click selects all of it, **Copy**
+   copies all of it. Under it, "Works once, for 10 minutes" and the time left. While the line is being made the step
+   says so; on a Mac it adds that the Mac may ask for an approval first, since the first setup makes this computer's
+   keys.
+
+When a server has run the line: "Is this yours?", its name, its system, and the words the server also shows in its
+terminal, in large type, with "The server shows these words in its terminal. Check that they are the same." **Use it**
+has the focus, so Enter is yes; **Not mine** ends the line. After Use it the dialog shows what happens in the state's
+words, each with a clock: waiting for the person's approval on this computer, then starting the relay, which can take
+a few minutes and says so. Then "Remote access is on. It starts again by itself." and **Done**.
+
+Every way it can end without being on shows the state's sentence and keeps the address, with **Try again**, which
+makes a new line: a line that ran out (amber), a failure (red, what the server said under Details), "Not mine" and
+the person's own no to the approval (plain notes, not errors). Escape and Cancel end a line that is still open. Once
+the approval has begun, the button reads Close and closing leaves the setup running: the offer line then says what it
+is doing, and the dialog opened again shows where it stands. The address last typed is kept while the app runs.
+
+**On the Machines page, once it is on.** A group "Remote access" between the machines and Connections. Its one row
+says "On", the relay server's address and its state in the state's words ("Connected"), with **Check again** and
+**Remove**. When Flow can't reach the relay, or remote access isn't running, the sentence takes a line of its own
+under the address, the mark turns, and what the program said is under Details. Under that row, only what needs a
+look: a machine that joined and was never set up (with Set up and Forget), a machine that was forgotten while it
+could not be reached ("…it still lets this Mac in" until it hears: Flow tells it when it answers again, and the line
+goes), a machine being added whose dialog was closed.
+
+Remove asks one question when no machine is reached through remote access. With machines still on it the click is
+taken all the same, and the answer is the state's own: "Machines are still reached through remote access. Forget them
+first.", on a row with Dismiss. The button is never disabled.
+
+**Add a machine, with remote access on.** The same dialog starts with a line instead of the address: "Paste this on
+it" (the line, Copy, how long it works), then "Check that it's yours": the machine's name ("lab-box wants to join"),
+its system, the words, **Add it** and **Not mine**. Under the steps, "Then Flow installs what's missing and takes you
+through each sign-in." Once the machine is added the dialog goes on into the checklist of section 13 for the name it
+joined under, through the same code as after an address (`connect` in `MachineSetup.tsx`); nothing of the checklist
+is copied. **Use its address instead** ends the line and shows the address box as it always was. With remote access
+not set up, Add a machine is the address box, unchanged.
+
+Add it is a yes for the machine whose words are on the screen and no other. A machine whose name Flow already has
+for one of its machines (one added by its address) does not join under it: the note says so, and that Use remote
+access on that machine is the way when it is the same one.
+
+**A machine added by its address.** Its ⋯ has **Use remote access**. One question first, "Use remote access for
+lab-2?", with the one thing to know: "An open terminal on lab-2 will close." The move then shows on the machine's
+page, in its checks, from the click: what Flow is doing in the state's words, with Cancel. A move that did not go
+through says why (what a program said under Details), that the machine is as it was, and has Try again and Dismiss.
+One that went through says so. The machine keeps its name and its cards.
+
+**Where a machine is shown.** A machine that has to do with remote access has one more quiet line on its row, and a
+row in its page's checks (`linkLine`, `shared/link.ts`). It is the first of these that applies: what Flow does on it
+now (a move, a removal, an update of its own remote access); why its move or its update did not go through; why it
+can't be reached through the relay; that its move or update went through; that it has not taken the newest list of
+who may reach it yet; else only "Reached through remote access". Forget machine is the same button as ever, and its
+question shows what Flow does while it runs.
+
+**Rules the screens keep.**
+- Every sentence is the state's own (`words`, `error`, `problem`) or comes from `shared/link.ts` ("the screens'
+  words"), which is unit-tested. Components write none.
+- Nothing internal reaches the person: no ids, codes, paths or program names. The pasted line is the only technical
+  text, and only in its box. What a program said is only under Details.
+- A click shows its result at once. The state is kept in the shared store (`shared/resource.ts`), and each click
+  lays what it expects over it (`overlay`) until the main process's own state shows it, or says no
+  (`renderer/src/link.ts`).
+- No button is disabled because something else runs. A click that can't be done now is answered in words.
+- Enter confirms a step's main action, Escape closes as in Add a machine.
+- No setting.
+
+Code: `app/src/shared/link.ts` (the state, its sentences, `linkLine`, `notSetUp`, `unheard`),
+`renderer/src/link.ts` (the store and the clicks), `components/RemoteAccess.tsx` (the offer, the group, the setup
+dialog, the pieces of a pasted line, a machine's line and row), `components/MachineSetup.tsx` (the line first),
+`components/Machines.tsx` (the rows, Use remote access, Forget), `views/Machine.tsx`; main: `main/link.ts`,
+`main/link-flows.ts`.
+
+Tests: `app/tests/unit/link-words.test.ts` (every sentence, a machine's line in each state, and that a click's first
+words are the flows' first words), `app/tests/e2e/remote-access.spec.mts` (the app against stand-ins for the program,
+ssh and the machines: no remote access in the app, not set up, a wrong address, a line that runs out, Not mine, no
+to the approval, a relay that does not start, closed midway and opened again, the whole setup with the line pasted in
+a shell, a machine added by its line into the checklist, one added and never set up, Use its address instead, a move
+that fails and one that goes through, a relay and a machine that can't be reached, an update, Remove with and without
+machines, Forget for a machine that answers and one that doesn't). Screenshots:
+`docs/ux/remote-access-*-{light,dark}.png`.

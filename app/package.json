@@ -1,6 +1,6 @@
 {
   "name": "flow-app",
-  "version": "0.6.6",
+  "version": "0.7.0",
   "private": true,
   "license": "AGPL-3.0-only",
   "homepage": "https://github.com/sheensantoscapadngan/flow-client",
@@ -15,9 +15,9 @@
     "test": "vitest run",
     "test:e2e": "node scripts/e2e.mjs",
     "fixtures": "python3 scripts/make-fixtures.py && python3 scripts/make-review-fixtures.py",
-    "package": "electron-vite build && node scripts/bundle-engine.mjs --committed && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --config electron-builder.yml --publish never",
+    "package": "node scripts/build-link.mjs --all && electron-vite build && node scripts/bundle-engine.mjs --committed && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --config electron-builder.yml --publish never",
     "package:signed": "node scripts/package-signed.mjs",
-    "package:linux": "electron-vite build && node scripts/bundle-engine.mjs --committed && electron-builder --linux --config electron-builder.yml --publish never",
+    "package:linux": "node scripts/build-link.mjs --linux && electron-vite build && node scripts/bundle-engine.mjs --committed && electron-builder --linux --config electron-builder.yml --publish never",
     "release": "node scripts/release.mjs",
     "test:live": "electron-vite build && playwright test -c playwright.live.config.mts"
   },

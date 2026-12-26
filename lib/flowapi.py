@@ -5784,12 +5784,13 @@ class Api:
             return 200, self.machines(query.get("fresh", ["0"])[0] in ("1", "true"))
         if method == "POST" and parts == ["machines"]:
             return 200, self.add_machine(body)
+        # A machine's name may hold an @ (you@build-box), which arrives encoded in the path.
         if method == "DELETE" and len(parts) == 2 and parts[0] == "machines":
-            return 200, self.forget_machine(parts[1])
+            return 200, self.forget_machine(unquote(parts[1]))
         if method == "POST" and len(parts) == 3 and parts[0] == "machines" and parts[2] == "update":
-            return 200, self.update_machine(parts[1], body)
+            return 200, self.update_machine(unquote(parts[1]), body)
         if method == "POST" and len(parts) == 3 and parts[0] == "machines" and parts[2] == "home":
-            return 200, self.machine_home(parts[1])
+            return 200, self.machine_home(unquote(parts[1]))
         if method == "GET" and parts == ["placement"]:
             return 200, self.placement(query)
         if method == "GET" and parts == ["queue"]:

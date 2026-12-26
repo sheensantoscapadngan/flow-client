@@ -16,6 +16,7 @@ import sys
 import time
 from pathlib import Path
 
+import flowlink
 import flowrunners
 import flowsignin
 
@@ -1197,11 +1198,23 @@ def local_manifest(config_dir):
     return json.loads(r.stdout or "{}")
 
 
-def remote_manifest(host, remote_dir, ssh=("ssh",)):
+def remote_manifest(host, remote_dir, ssh=None):
+    """The private folder's files on `host`, each with its hash. `ssh`: the argv before the host (bin/flow's ssh_cmd);
+    left out, a plain ssh that still reaches a machine on remote access through it, never directly (flowlink)."""
+    if ssh is None:
+        try:
+            ssh = ["ssh"] + flowlink.options(host)
+        except flowlink.LinkError as e:
+            raise OpsError(str(e))
     r = run(list(ssh) + [host, "python3", "-c", quote(MANIFEST_SCRIPT), quote(remote_dir),
                          quote(json.dumps(sorted(SKIP_SYNC)))], timeout=60)
     if r.returncode != 0:
-        raise OpsError("could not read %s:%s (%s)" % (host, remote_dir, (r.stderr or r.stdout).strip()[:300]))
+        # Remote access says why in a line of its own, before ssh's: in plain words, in place of both. ssh hides
+        # that line on a shared connection that persists (bin/flow's ssh_cmd, or the person's own ssh settings), so
+        # when ssh itself failed (255) without it, remote access is asked (flowlink.why).
+        said = flowlink.problem(r.stderr) or (flowlink.problem(flowlink.why(host)) if r.returncode == 255 else None)
+        raise OpsError(flowlink.sentence(said[0], host) if said else "could not read %s:%s (%s)" % (
+            host, remote_dir, (r.stderr or r.stdout).strip()[:300]))
     return json.loads(r.stdout or "{}")
 
 

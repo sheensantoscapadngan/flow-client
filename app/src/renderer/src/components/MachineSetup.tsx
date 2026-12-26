@@ -4,14 +4,22 @@
 // again and installs only what is missing. A machine that doesn't know this Mac yet asks for its password once: Flow
 // signs in with it and puts its own key there, so nothing asks again. The password is never saved, and is forgotten
 // when this closes. What ssh said stays under Details.
+//
+// With remote access on (design.md section 53), Add a machine starts with a line to paste on the machine instead of
+// its address: the machine that ran it is shown with the words both sides show, and once it is added the dialog goes
+// on into the same checklist, by the same way as an address (`connect`). "Use its address instead" is the address box
+// as it always was.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { NEXT_SETUP } from '../../../shared/link'
 import { addError } from '../../../shared/machines'
 import type { RemoteLogin, SetupApi, SetupState } from '../../../shared/setup'
 import { flow } from '../api'
+import { addMachine, cancelJoin } from '../link'
 import { Button } from '../ui/button'
 import { useEscape } from '../ui/escape'
 import { Banner } from '../ui/feedback'
 import { WaitLine } from './Progress'
+import { beyond, JoinAnswer, JoinLine, JoinStep, liveJoin, useEnter, useJoin } from './RemoteAccess'
 import { SetupChecklist, SetupProgress } from '../views/Setup'
 import { mod, thisMachine } from '../os'
 
@@ -43,6 +51,15 @@ export function MachineSetup({ host: given, onClose }: {
   const input = useRef<HTMLInputElement>(null)
   const api = useMemo(() => (on ? remoteApi(on) : undefined), [on])
   const changed = useRef(false)
+  // Remote access: the line first, unless the person chose the address or began to type one.
+  const j = useJoin('machine')
+  const [byAddress, setByAddress] = useState(false)
+  const [joined, setJoined] = useState<string | null>(null)
+  const lineFirst = !given && j.view.available && j.view.setUp && !byAddress
+  const byLine = lineFirst && !joined
+  /** The machine this dialog is on from the start: the one it was opened for, or the one that joined by its line. */
+  const fixed = given ?? joined ?? undefined
+  const dialog = useRef<HTMLDivElement>(null)
 
   type Answer = Awaited<ReturnType<ReturnType<typeof flow>['machines']['setup']['state']>>
   // What the machine answered: its checklist, a sign-in first, or why it couldn't be reached.
@@ -100,10 +117,39 @@ export function MachineSetup({ host: given, onClose }: {
     else input.current?.focus()
   }, [given, connect])
 
+  // A line of its own from the moment it opens, unless one is already open (the dialog was closed while a machine
+  // was being added, which goes on by itself).
+  const { join, begin } = j
+  const newLine = () => void begin(addMachine)
+  const begun = useRef(false)
+  useEffect(() => {
+    if (!byLine || begun.current) return
+    begun.current = true
+    dialog.current?.focus()
+    if (!liveJoin(join)) newLine()
+  })
+  // The machine is added: on into its checklist, exactly as after an address.
+  const added = byLine && join?.state === 'joined' ? join.host : null
+  useEffect(() => {
+    if (!added) return
+    changed.current = true
+    setJoined(added)
+    setHost(added)
+    void cancelJoin()
+    void connect(added)
+  }, [added, connect])
+  const byItsAddress = () => {
+    setByAddress(true)
+    j.leave()
+    setTimeout(() => input.current?.focus())
+  }
+
   const close = () => {
     const h = on ?? login?.host
     if (h) void flow().machines.setup.close(h)
-    onClose(changed.current || Boolean(on && !given))
+    if (byLine) j.leave()
+    // A machine on remote access that Flow reached here is on its list now: the page reads the list again.
+    onClose(changed.current || Boolean(on && (!given || j.view.hosts.some((h) => h.host === on))))
   }
   const keys = useRef({ close, connect, host })
   keys.current = { close, connect, host }
@@ -118,19 +164,36 @@ export function MachineSetup({ host: given, onClose }: {
 
   const name = on ?? host.trim()
   const system = state?.probe.remote?.system
-  const asking = !on && !given && !login
+  const asking = !on && !fixed && !login && !byLine
+  // A line that came to nothing: Try again makes a new one.
+  const ended = byLine && !liveJoin(join)
+  const retry = ended && Boolean(join || j.said || j.declined)
+  useEnter(newLine, Boolean(retry))
   return (
     <div className="overlay">
-      <div role="dialog" aria-modal="true" aria-label={on ? `Set up ${on}` : 'Add a machine'} data-testid="machine-setup"
-        className="flex max-h-[calc(100vh-48px)] w-[640px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
+      <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={on ? `Set up ${on}` : 'Add a machine'} data-testid="machine-setup"
+        className="outline-none flex max-h-[calc(100vh-48px)] w-[640px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
         <div>
-          <h1 className="m-0 text-[15px] font-semibold">{on ? `Set up ${on}` : given ? `Set up ${given}` : login ? `Add ${login.host}` : 'Add a machine'}</h1>
+          <h1 className="m-0 text-[15px] font-semibold">{on ? `Set up ${on}` : fixed ? `Set up ${fixed}` : login ? `Add ${login.host}` : 'Add a machine'}</h1>
           {system && <p className="m-0 mt-0.5 text-[12px] text-muted" data-testid="machine-system">{system}</p>}
         </div>
+        {byLine && (
+          <div className="flex flex-col gap-3.5" data-testid="machine-line">
+            <JoinStep n={1} label="Paste this on it" done={liveJoin(join) && !join.line && join.state !== 'waiting'}>
+              {liveJoin(join) && <JoinLine join={join} />}
+            </JoinStep>
+            <JoinStep n={2} label="Check that it's yours">
+              <div className="mt-1.5 empty:hidden">
+                <JoinAnswer mode="machine" join={join} said={j.said} declined={j.declined} onYes={j.yes} onNo={() => void j.no()} />
+              </div>
+            </JoinStep>
+            <p className="m-0 text-xs text-muted" data-testid="machine-line-next">{NEXT_SETUP}</p>
+          </div>
+        )}
         {asking && (
           <div>
             <label htmlFor="machine-host" className="mb-1.5 block text-[12px] font-medium">Address</label>
-            <input id="machine-host" ref={input} type="text" className="h-8 w-full px-2.5 text-[13px]" value={host} onChange={(e) => setHost(e.target.value)}
+            <input id="machine-host" ref={input} type="text" className="h-8 w-full px-2.5 text-[13px]" value={host} onChange={(e) => (setHost(e.target.value), setByAddress(true))}
               placeholder="inference-2, 10.0.0.5 or root@10.0.0.5" spellCheck={false} autoCapitalize="off" data-testid="machine-host"
               onKeyDown={(e) => e.key === 'Enter' && !mod(e) && void connect(host.trim())} />
             <p className="mt-1.5 mb-0 text-xs text-muted">Its name or IP address. Flow checks what it has, then sets up what's missing, step by step.</p>
@@ -148,9 +211,17 @@ export function MachineSetup({ host: given, onClose }: {
         )}
         {!(on && state?.done) && (
           <div className="flex items-center justify-end gap-2">
-            {on || given || login ? (
+            {byLine ? (
               <>
-                {error && given && !on && !login && <Button onClick={() => void connect(given)} data-testid="machine-setup-retry">Try again</Button>}
+                {/* Once the machine is being added there is no going back to its address: it goes on by itself. */}
+                {!beyond(join) && <Button variant="link" onClick={byItsAddress} data-testid="machine-by-address">Use its address instead</Button>}
+                <span className="flex-1" />
+                <Button variant="ghost" onClick={close} data-testid="machine-setup-close">{beyond(join) ? 'Close' : 'Cancel'}</Button>
+                {retry && <Button variant="default" onClick={newLine} data-testid="machine-line-retry">Try again</Button>}
+              </>
+            ) : on || fixed || login ? (
+              <>
+                {error && fixed && !on && !login && <Button onClick={() => void connect(fixed)} data-testid="machine-setup-retry">Try again</Button>}
                 <Button variant="ghost" onClick={close} data-testid="machine-setup-close">{on ? 'Close' : 'Cancel'}</Button>
               </>
             ) : (

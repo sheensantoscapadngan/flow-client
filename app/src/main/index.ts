@@ -18,7 +18,9 @@ import { installWebviewRules, LocalResolver, paneFavicon, Previews, registerPrev
 import { chatFileRequest, chatFileResponse, lockDownFiles } from './chat-files'
 import { FILES_PARTITION } from '../shared/pane-tabs'
 import { MachineResolvers } from './preview-ssh'
-import { SshManager } from './ssh'
+import { flowPublicKey, SshManager } from './ssh'
+import { linkDir } from './link'
+import { startLink } from './link-flows'
 import { helperScript, placeFile, registerTerminalIpc, resolveWhere, terminalEnv, Terminals } from './terminals'
 import { findPython, pythonProblem } from './python'
 import { spawn } from 'node:child_process'
@@ -111,6 +113,15 @@ let sourceNote = ''
 
 // Demo data is for development and the e2e tests only (FLOW_APP_DEMO=1, or FLOW_APP_DATA=fixtures).
 const demo = () => process.env.FLOW_APP_DEMO === '1' || process.env.FLOW_APP_DATA === 'fixtures'
+/** A run for a test: its own user data, the demo data, or a hidden window. */
+const isTestRun = () => process.env.FLOW_APP_DATA === 'fixtures' || Boolean(process.env.FLOW_APP_USER_DATA) || process.env.FLOW_APP_HIDDEN === '1'
+/** How long the machines list waits for remote access while that is starting (it answers in about a second). */
+const LINK_START_MS = 8000
+// Remote access (main/link.ts) belongs to the person's own Flow: with demo data and in a test run it is off, unless
+// the test brought a stand-in for its program (FLOW_APP_LINK). Such a run never reads or writes the person's own
+// folder for it under their home folder: FLOW_APP_LINK_DIR is the test's, else an empty one in the run's user data.
+const linkAllowed = () => !(demo() || isTestRun()) || Boolean(process.env.FLOW_APP_LINK)
+if ((demo() || isTestRun()) && !process.env.FLOW_APP_LINK_DIR) process.env.FLOW_APP_LINK_DIR = join(app.getPath('userData'), 'link')
 /** How long a click is kept and sent again while Flow can't be reached: the e2e tests shorten it on the demo data. */
 const outboxWindow = () => {
   const ms = (globalThis as { __flowOutboxMs?: number }).__flowOutboxMs
@@ -424,6 +435,8 @@ app.whenReady().then(() => {
     logStep: (host, step, ok, error) => logError(logFile(), 'setup', setupLine(host, step, ok, error)),
     added: async (host) => machinesOf(await own()).remember?.(host) })
   app.on('before-quit', () => (setup.stopAll(), machineSetup.stopAll()))
+  // Remote access's program (below) ends with the app, also on the restarts that leave without `before-quit`.
+  let stopLink = () => {}
 
   // This app replaced on disk under the running process (npm run package, a new Flow.app copied in): say so and offer a
   // restart, rather than keep showing the old build without a word.
@@ -439,10 +452,14 @@ app.whenReady().then(() => {
   ipcMain.handle('update-check', async () => (await updates).check())
   ipcMain.handle('update-restart', async () => {
     setup.stopAll()
-    ;(await updates).restart()
+    const u = await updates
+    // Restart leaves at once when a version is ready (the tests' stand-in with app.exit, which skips `before-quit`).
+    if (u.state().phase === 'ready') stopLink()
+    u.restart()
   })
   ipcMain.handle('app-restart', () => {
     setup.stopAll()
+    stopLink()
     app.relaunch()
     app.exit(0)
   })
@@ -1169,7 +1186,8 @@ app.whenReady().then(() => {
   const previews = new Previews(ds, resolvers)
   registerPreviewIpc(previews, streamed)
   // Other machines (design.md section 13): the Machines page, New card's Runs on, the board's queued cards.
-  registerMachinesIpc(ds, streamed)
+  // Forget machine also takes a machine off remote access when it is reached through it (link-flows.ts).
+  registerMachinesIpc(ds, streamed, { forget: (host, plain) => link.flows.forget(host, plain), before: () => link.settled(LINK_START_MS) })
   registerMocksIpc(ds, resolvers)
   installWebviewRules()
   // Every machine's cards as one (section 13): the boards list them all, each card's calls go to its own home, and
@@ -1191,6 +1209,8 @@ app.whenReady().then(() => {
   })
   powerMonitor.on('resume', () => {
     notices?.woke()
+    // Remote access's program first: the connections catchUp wakes may go through it.
+    link.wake()
     void catchUp.resume()
   })
   // Push (shared/feed.ts, feed.ts): one stream per machine for the cards the windows watch and, while a board is open,
@@ -1206,6 +1226,21 @@ app.whenReady().then(() => {
   // Notifications and the number on the icon (design.md "Notifications"). The demo data and every test run record what
   // they would show. A test asks for the boards to be watched, with waits it need not sit through.
   const testRun = process.env.FLOW_APP_DATA === 'fixtures' || Boolean(process.env.FLOW_APP_USER_DATA) || process.env.FLOW_APP_HIDDEN === '1'
+  // Remote access (docs/shapes-link.md): its program runs only while the app does and only once it is set up; its
+  // state goes to every window on each change. Never with demo data or in a test run without a stand-in.
+  const link = startLink({
+    appPath: app.getAppPath(), resourcesPath: process.resourcesPath, packaged: app.isPackaged, allowed: linkAllowed(), dir: linkDir(),
+    ssh, env: loginEnv, log: (line) => logError(logFile(), 'remote-access', line), send: (v) => toWindows('link-state', v),
+    forgetMachine: async (host) => machinesOf(await ds()).forget(host),
+    // The cached list is enough: a machine added a moment ago by its address was added through the same list.
+    machines: async () => (await machinesOf(await ds()).list(false)).filter((m) => !m.this).map((m) => m.host ?? m.id),
+    // Flow's own key is the only one a machine that joins lets in. It is made under the home folder when there is
+    // none: with demo data and in a test run under the app's own data folder, never the real home.
+    flowKey: async () => (demo() || testRun ? flowPublicKey(await loginEnv(), app.getPath('userData')) : flowPublicKey(await loginEnv())),
+    busy: (host) => machineSetup.open(host) || terminals.list().some((t) => t.machine === host && (t.state === 'starting' || t.state === 'running'))
+  })
+  stopLink = link.stop
+  app.on('before-quit', () => link.stop())
   // The demo data and the tests count as answered: Flow's question whether to notify is a bar over every page, which
   // would move the layout in every other test and screenshot. `ask` is quick, on a Mac nobody answered yet.
   const asked = process.env.FLOW_APP_NOTICES === 'ask'

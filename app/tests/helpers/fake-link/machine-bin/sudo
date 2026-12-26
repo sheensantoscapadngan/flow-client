@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in `sudo` for the machine in the remote access tests (tests/helpers/fake-link): it runs the command as it
+# is, and marks that it went through sudo (FAKE_SUDO_USED) and whether as `sudo -n` (FAKE_SUDO_NEVER_ASKS). An account that must type a password ($FAKE_SUDO is
+# "password", or the file $FAKE_LINK_DIR/fake/sudo-password is there) is refused, as `sudo -n` refuses it.
+never=""
+[ "$1" = "-n" ] && { never=1; shift; }
+if [ "$FAKE_SUDO" = "password" ] || { [ -n "$FAKE_LINK_DIR" ] && [ -f "$FAKE_LINK_DIR/fake/sudo-password" ]; }; then
+  echo "sudo: a password is required" >&2
+  exit 1
+fi
+FAKE_SUDO_USED=1 FAKE_SUDO_NEVER_ASKS=$never exec "$@"
