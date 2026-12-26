@@ -4,7 +4,7 @@
 // flows then publish (tests/helpers/fake-link stands in for the program; no network, every name invented).
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  codeSentence, FORGET_WARNING, forgetTitle, JOIN_ENDED, joinWords, LINE_LIFE, lineLeft, lineWait, LINK_FAILED, LINK_OFF, LINK_OFFER, LINKED, linkLine, moveTitle,
+  codeSentence, FORGET_WARNING, forgetTitle, JOIN_ENDED, joinWords, LINE_LIFE, lineLeft, lineWait, LINK_FAILED, LINK_OFF, LINK_OFFER, LINKED, RELAY_ABOUT, RELAY_STEPS, relayAddress, linkLine, moveTitle,
   moveWarning, nameTaken, NEXT_SETUP, noCandidateWords, notMineWords, notSetUp, notSetUpWords, pendingWords, phraseCheck, relayAddressOf, relayAt, REMOVE_TITLE,
   REMOVE_WARNING, STARTS_AGAIN, systemLine, unheard, WANTS_TO_JOIN, workStarts, type LinkHostView, type LinkView, type LinkWork
 } from '../../src/shared/link'
@@ -25,7 +25,11 @@ const BANNED = /connector|iroh|ticket|token|proxycommand|socket|flow-link|device
 
 describe('the sentences', () => {
   it('say what remote access is and what a line is, in plain words', () => {
-    expect(LINK_OFFER).toBe('Reach your machines from anywhere. It needs one small server with a public IP address.')
+    expect(LINK_OFFER).toBe('Reach your machines from anywhere, through a small relay server of your own.')
+    // The setup says what the server it asks for is, and that the machines come after: it is never taken for one of them.
+    expect(RELAY_ABOUT).toBe('Remote access goes through a relay: one small server of your own with a public IP address. It only passes connections along. You add your machines after this.')
+    expect(RELAY_STEPS).toEqual(["The relay server's IP address", 'Paste this on the relay server'])
+    for (const words of [LINK_OFFER, RELAY_ABOUT, ...RELAY_STEPS, joinWords('candidate', 'relay'), relayAddress('x').ok ? '' : (relayAddress('x') as { reason: string }).reason]) expect(words).toMatch(/relay/)
     expect(STARTS_AGAIN).toBe('It starts again by itself.')
     expect(LINE_LIFE).toBe('Works once, for 10 minutes')
     expect(NEXT_SETUP).toBe("Then Flow installs what's missing and takes you through each sign-in.")
@@ -87,7 +91,7 @@ describe('the sentences', () => {
   })
 
   it('never carry an internal name, a program name or an exclamation mark', () => {
-    const all = [LINK_OFFER, STARTS_AGAIN, LINE_LIFE, NEXT_SETUP, LINKED, WANTS_TO_JOIN, LINK_FAILED, lineLeft(30), lineLeft(300), lineWait('relay'), lineWait('machine'),
+    const all = [LINK_OFFER, RELAY_ABOUT, ...RELAY_STEPS, STARTS_AGAIN, LINE_LIFE, NEXT_SETUP, LINKED, WANTS_TO_JOIN, LINK_FAILED, lineLeft(30), lineLeft(300), lineWait('relay'), lineWait('machine'),
       phraseCheck('relay'), phraseCheck('machine'), noCandidateWords('relay'), noCandidateWords('machine'), notMineWords('relay'), notMineWords('machine'),
       relayAt('https://203.0.113.5'), moveTitle('build-box'), moveWarning('build-box'), REMOVE_TITLE, REMOVE_WARNING, forgetTitle('build-box'), FORGET_WARNING,
       notSetUpWords('build-box'), pendingWords('build-box', true), pendingWords('build-box', false), nameTaken('tester@build-box'),

@@ -1,7 +1,7 @@
 // Remote access (design.md section 53): reaching machines from anywhere through one small server of the person's own.
 // On the Machines page: a quiet offer until it is set up, then a small part that says it is on, with Check again and
 // Remove, and what needs a look. Set up remote access is a dialog in the manner of Add a machine: the server's
-// address, one line to paste there, "Is this yours?" with the words both sides show, then progress until it is on.
+// address, one line to paste there, "Is this your relay server?" with the words both sides show, then progress until it is on.
 // The pieces of a pasted line (the line with Copy, the question, the progress, what went wrong) are shared with Add a
 // machine (MachineSetup.tsx), which starts with a line once remote access is on. A machine's row and page say in one
 // quiet line how it stands with remote access.
@@ -11,7 +11,7 @@
 import { Check, LoaderCircle } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  FORGET_WARNING, forgetTitle, JOIN_ENDED, joinWords, LINE_LIFE, lineLeft, lineWait, LINK_OFFER, LINKED, linkLine, moveTitle, moveWarning, noCandidateWords, notMineWords, notSetUp, notSetUpWords,
+  FORGET_WARNING, forgetTitle, JOIN_ENDED, joinWords, LINE_LIFE, lineLeft, lineWait, LINK_OFFER, LINKED, RELAY_ABOUT, RELAY_STEPS, linkLine, moveTitle, moveWarning, noCandidateWords, notMineWords, notSetUp, notSetUpWords,
   pendingWords, phraseCheck, relayAddress, relayAt, REMOVE_TITLE, REMOVE_WARNING, STARTS_AGAIN, systemLine, unheard, WANTS_TO_JOIN,
   type JoinMode, type LinkJoinView, type LinkLine
 } from '../../../shared/link'
@@ -252,7 +252,7 @@ export function JoinAnswer({ mode, join, said, declined, onYes, onNo }: {
 let lastAddress = ''
 
 /**
- * Set up remote access: the server's address, the line to paste there, "Is this yours?" once a server ran it, then
+ * Set up remote access: the relay server's address, the line to paste there, "Is this your relay server?" once a server ran it, then
  * the approval and the relay starting as progress, then that it is on. Closed while a line is open, the line stops
  * working; closed while the relay starts, it goes on, and the dialog opened again shows where it stands.
  */
@@ -291,16 +291,16 @@ export function RemoteAccessSetup({ onClose }: { onClose: () => void }) {
         className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
         <div>
           <h1 className="m-0 text-[15px] font-semibold">Set up remote access</h1>
-          <p className="m-0 mt-0.5 text-[12px] text-muted">{LINK_OFFER}</p>
+          <p className="m-0 mt-0.5 text-[12px] text-muted" data-testid="remote-access-about">{RELAY_ABOUT}</p>
         </div>
-        <JoinStep n={1} label={asking ? <label htmlFor="relay-address">Its IP address</label> : 'Its IP address'} done={!asking}>
+        <JoinStep n={1} label={asking ? <label htmlFor="relay-address">{RELAY_STEPS[0]}</label> : RELAY_STEPS[0]} done={!asking}>
           {asking ? (
             <input id="relay-address" ref={input} type="text" className="mt-1.5 h-8 w-full px-2.5 font-mono text-[12px]" value={address}
               onChange={(e) => setAddress(e.target.value)} placeholder="203.0.113.5" spellCheck={false} autoCapitalize="off" autoComplete="off"
               data-testid="relay-address" onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), void start())} />
           ) : address && <div className="mt-0.5 truncate font-mono text-[12px] text-muted select-text" data-testid="relay-address-shown">{address}</div>}
         </JoinStep>
-        <JoinStep n={2} label="Paste this on it" done={on || (liveJoin(join) && !join.line && join.state !== 'waiting')}>
+        <JoinStep n={2} label={RELAY_STEPS[1]} done={on || (liveJoin(join) && !join.line && join.state !== 'waiting')}>
           {join && !asking && <JoinLine join={join} />}
         </JoinStep>
         {/* Under the steps' own text, as the line is. */}

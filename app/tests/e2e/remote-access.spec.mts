@@ -1,7 +1,7 @@
 // Remote access (design.md section 53): reaching machines from anywhere through one small server of the person's
 // own. The Machines page offers it in one quiet line until it is set up, and then says that it is on, with the relay
 // server's address, Check again and Remove. Set up remote access asks for the server's address, shows one line to
-// paste there, asks "Is this yours?" with the words both sides show, and says what it does until it is on. With it
+// paste there, asks "Is this your relay server?" with the words both sides show, and says what it does until it is on. With it
 // on, Add a machine starts with a line too and goes on into the same checklist as ever, "Use its address instead" is
 // the address box as it was, a machine added by its address has Use remote access, and Forget machine works for one
 // that can't be reached. A copy of the app without remote access shows none of it.
@@ -32,7 +32,9 @@ const { engineWords } = createRequire(import.meta.url)('../../src/shared/display
 const RELAY = { hostname: 'relay-box', os: 'Debian 12', arch: 'x86_64', user: 'root', phrase: 'apple brave candy delta eagle', name: 'relay-box' }
 const LAB = { hostname: 'lab-box', os: 'Ubuntu 24.04', arch: 'x86_64', user: 'tester', phrase: 'maple river stone cloud ember', name: 'lab-box' }
 const LAB_HOST = 'tester@lab-box'
-const OFFER = 'Reach your machines from anywhere. It needs one small server with a public IP address.'
+const OFFER = 'Reach your machines from anywhere, through a small relay server of your own.'
+// The setup's first lines: the server it asks for is the relay, and the machines come after it.
+const ABOUT = 'Remote access goes through a relay: one small server of your own with a public IP address. It only passes connections along. You add your machines after this.'
 const LIFE = 'Works once, for 10 minutes'
 
 interface World {
@@ -309,20 +311,20 @@ test.describe('setting up remote access', () => {
   test('the dialog asks for the server’s address, and says what an address is when it gets something else', async () => {
     await page.getByTestId('remote-access-setup').click()
     await expect(dialog().getByRole('heading')).toHaveText('Set up remote access')
-    await expect(dialog()).toContainText(OFFER)
-    await expect(dialog().getByTestId('join-step-label')).toHaveText(['Its IP address', 'Paste this on it'])
+    await expect(dialog().getByTestId('remote-access-about')).toHaveText(ABOUT)
+    await expect(dialog().getByTestId('join-step-label')).toHaveText(["The relay server's IP address", 'Paste this on the relay server'])
     await expect(dialog().getByTestId('relay-address')).toBeFocused()
     await shot(w, 'setup-address')
     // A name is not an address: said at once, what was typed stays, selected to fix.
     await dialog().getByTestId('relay-address').fill('relay.example.com')
     await page.keyboard.press('Enter')
-    await expect(note().getByTestId('join-note-words')).toHaveText("Enter the server's public IPv4 address, like 203.0.113.5.")
+    await expect(note().getByTestId('join-note-words')).toHaveText("Enter the relay server's public IPv4 address, like 203.0.113.5.")
     await expect(dialog().getByTestId('relay-address')).toHaveValue('relay.example.com')
     await expect(dialog().getByTestId('remote-access-continue')).toHaveText('Try again')
     // An address only its own network reaches can't be a relay's.
     await dialog().getByTestId('relay-address').fill('10.0.0.5')
     await dialog().getByTestId('remote-access-continue').click()
-    await expect(note().getByTestId('join-note-words')).toHaveText("10.0.0.5 is a private address, which works only on its own network. Enter the server's public address.")
+    await expect(note().getByTestId('join-note-words')).toHaveText("10.0.0.5 is a private address, which works only on its own network. Enter the relay server's public address.")
     await expect(dialog().getByTestId('relay-address')).toHaveValue('10.0.0.5')
     await expect(dialog().getByTestId('join-line')).toHaveCount(0)
     await plain(page)
@@ -383,7 +385,7 @@ test.describe('setting up remote access', () => {
     await toLine()
     const first = (await dialog().getByTestId('join-line').textContent())!
     const yours = dialog().getByTestId('join-candidate')
-    await expect(yours.getByTestId('join-question')).toHaveText('Is this yours?')
+    await expect(yours.getByTestId('join-question')).toHaveText('Is this your relay server?')
     await expect(yours.getByTestId('join-system')).toHaveText('relay-box · Debian 12 · x86_64')
     await expect(yours.getByTestId('join-phrase')).toHaveText('apple brave candy delta eagle')
     await expect(yours.getByTestId('join-phrase-check')).toHaveText('The server shows these words in its terminal. Check that they are the same.')
@@ -485,7 +487,7 @@ test.describe('with remote access', () => {
   const open = (id: string) => row(page, id).getByTestId('machine-name').click()
   const back = () => page.getByTestId('back').click()
 
-  test('setting it up: the address, the line pasted on the server, “Is this yours?”, and it is on', async () => {
+  test('setting it up: the address, the line pasted on the server, “Is this your relay server?”, and it is on', async () => {
     test.setTimeout(120_000)
     w.script({ join: { candidate: RELAY, signMs: 600, installMs: 1500 } })
     await page.getByTestId('remote-access-setup').click()
@@ -502,7 +504,7 @@ test.describe('with remote access', () => {
     expect(line).toBe(await dialog.getByTestId('join-line').textContent())
     const server = paste(w, line, join(w.userData, 'relay-box'))
     const yours = dialog.getByTestId('join-candidate')
-    await expect(yours.getByTestId('join-question')).toHaveText('Is this yours?', { timeout: 20_000 })
+    await expect(yours.getByTestId('join-question')).toHaveText('Is this your relay server?', { timeout: 20_000 })
     await expect(yours.getByTestId('join-system')).toHaveText('relay-box · Debian 12 · x86_64')
     await expect(yours.getByTestId('join-phrase')).toHaveText(RELAY.phrase)
     // The server's terminal shows the same words.

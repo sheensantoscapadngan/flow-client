@@ -373,7 +373,8 @@ export function joinWords(state: JoinState, mode: JoinMode, code: string | null 
     case 'waiting':
       return `Waiting for ${it} to run the line…`
     case 'candidate':
-      return 'Is this yours?'
+      // The server asked about is the relay, never a machine to work on: the question says which.
+      return mode === 'relay' ? 'Is this your relay server?' : 'Is this yours?'
     case 'signing':
       return `Waiting for you to approve it on ${thisMachine}…`
     case 'installing':
@@ -398,7 +399,7 @@ export type AddressCheck = { ok: true; address: string } | { ok: false; reason: 
  * unspecified one is refused with the reason (`allowPrivate` lifts that, for tests only). */
 export function relayAddress(text: unknown, allowPrivate = false): AddressCheck {
   const t = typeof text === 'string' ? text.trim() : ''
-  const example = "Enter the server's public IPv4 address, like 203.0.113.5."
+  const example = "Enter the relay server's public IPv4 address, like 203.0.113.5."
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(t)
   if (!m) return { ok: false, reason: example }
   const parts = m.slice(1)
@@ -407,7 +408,7 @@ export function relayAddress(text: unknown, allowPrivate = false): AddressCheck 
   const [a, b] = parts.map(Number)
   const address = parts.join('.')
   if (allowPrivate) return { ok: true, address }
-  const publicOne = "Enter the server's public address."
+  const publicOne = "Enter the relay server's public address."
   if (a === 0) return { ok: false, reason: `${address} isn't an address a server can be reached at. ${publicOne}` }
   if (a === 127) return { ok: false, reason: `${address} is ${thisMachine} itself. ${publicOne}` }
   if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168))
@@ -680,8 +681,12 @@ export const JOIN_ENDED: readonly JoinState[] = ['joined', 'failed', 'expired', 
 /** A call that gave no sentence of its own. */
 export const LINK_FAILED = "Remote access couldn't do that. Try again."
 
-/** What remote access is: the offer on the Machines page, and the first line of its setup. */
-export const LINK_OFFER = 'Reach your machines from anywhere. It needs one small server with a public IP address.'
+/** What remote access is: the offer on the Machines page. */
+export const LINK_OFFER = 'Reach your machines from anywhere, through a small relay server of your own.'
+/** The first lines of its setup: what the server asked for is, and that it is not one of the machines to reach. */
+export const RELAY_ABOUT = 'Remote access goes through a relay: one small server of your own with a public IP address. It only passes connections along. You add your machines after this.'
+/** The two steps of its setup, which name the server each time: it is the relay, not a machine to work on. */
+export const RELAY_STEPS = ["The relay server's IP address", 'Paste this on the relay server'] as const
 /** Under "Remote access is on." once the relay runs. */
 export const STARTS_AGAIN = 'It starts again by itself.'
 /** Under the line to paste. */
