@@ -814,6 +814,23 @@ design language is the common shadcn/Tailwind one.
   the person (the sidebar's Build and Review counts), that button carries an amber dot, so nothing waiting is hidden
   with it. The choice is kept in the page's storage (`flow.sidebar.hidden`, in the app's user data, as the terminal
   panel's height is), so it holds across restarts. `sidebar.spec.mts`; `docs/ux/sidebar-hidden-*.png`.
+- **Columns: any of them can be made wider or narrower**, whatever the window's width: the sidebar, the list of chats
+  (section 37), a change's files (section 27), a replay's steps (section 41), the Ask panel pinned to the side
+  (section 19), the browser pane (section 16) and a slide-over sheet. All have the one handle (`ui/column.tsx`
+  `ColumnHandle`), on the edge that faces what is beside them: a line that lights up under the pointer, dragged, moved
+  32 px by ← and → when in focus, and put back by a double-click ("Drag to resize, double-click to reset"). A click
+  alone changes nothing. From the press on, a cover over the window takes the pointer, since a page in the pane would
+  swallow it; and the handle never drags the window (`no-drag`), as the sidebar around it does.
+  `shared/columns.ts` has each column's start, its least and its most, and the room it leaves what is beside it: the
+  sidebar starts at 220 px (180 to 400), the list of chats at about a quarter of the page (180 to 480, a chat keeps
+  440), a change's files at 300 (180 to 640), a replay's steps at 208 (144 to 480), the pinned Ask panel at 40% of the
+  card (320 to 640). The width is kept as the person chose it (`flow.column.<id>`, across restarts): a smaller window
+  shows the column narrower, and a wider one brings it back. Storage that can't be used breaks none of it: the choice
+  then holds for that window (`ui/stored.ts`, which keeps what is hidden too). A slide-over never goes over a sidebar
+  dragged wide, and always leaves some of the page beside it. **A new column with a line down its side is a `Column`**:
+  `tests/unit/columns.test.ts` fails on one drawn at a fixed width, and `tests/e2e/columns.spec.mts` looks at every
+  page for one with no handle. Shots: `docs/ux/columns-files-*.png` (a change's files, dragged wide) and
+  `columns-ask-*.png` (the pinned Ask panel, the page moved over).
 - **⌘K is on screen.** The sidebar starts, above Build, with a quiet search field: a search icon, "Search", and the
   shortcut on the right (⌘K, Ctrl+K on Linux). It is a button, not an input: clicking it opens the same palette the
   shortcut does (App.tsx `openPalette`), where the typing happens. With the sidebar hidden it is just its icon in the
@@ -1640,6 +1657,24 @@ build and review card, so the user never opens Chrome to try a change.
   conversation and closes it; the pane's own button fills the window. The app remembers this per
   card, except the pane alone: a card left that way opens with the pane beside it, so the card itself always shows.
   While the pane covers the card, the card's title in the top bar brings it back.
+- **How wide the pane is.** Any pane can fill the window, and be made wider or narrower, whatever the window's width:
+  the card's app and pages, a replay, Try it's terminal and a chat's own pane. What the person chose (closed, open,
+  filling the window) is one thing, and how an open pane is laid out another (`shared/browser.ts` `paneShape`):
+  - **Beside the card**, half and half to start. The card keeps 440 px and the pane 480.
+  - **Over the card, as a sheet**, 70% of its width, with the card dimmed under it: in a window under 1200 px, and
+    wherever the two don't fit side by side (a sidebar dragged wide, the list of chats beside a chat). It starts with
+    a strip that has a grip, its handle: dragged, or moved with the arrow keys, between 440 px and all but 64 px of
+    the card, and put back by a double-click. Dragged far enough to the right it closes; a click on it does nothing.
+    Its width is one for all cards (`flow.pane.sheet`), kept across restarts.
+  - **Filling the window**: everything right of the sidebar (a chat's pane: right of the list of chats), at any width.
+  The toolbar has **Fill the window**, then **Back over the page** or **Back beside the page** ("the chat" for a
+  chat's), and over the card **Close the pane** beside it (`components/PaneTools.tsx`, the one pair for every pane).
+  Esc steps back the same way: from the whole window to where the pane was, then a sheet closes. A click on the dimmed
+  card closes it too. The page in the pane keeps its place in all of them, across 1200 px either way, so it never loads
+  again. Tests: `tests/unit/browser.test.ts`, `tests/unit/columns.test.ts` (every pane has the pair), and
+  `tests/e2e/pane-sizes.spec.mts` (everything a pane can show fills a window of 1134 px and goes back; a new kind of
+  tab not shown there fails it). Shots: `docs/ux/pane-sizes-sheet-*.png` (over the card in a small window) and
+  `pane-sizes-sheet-filled-*.png`.
 - **The card lays out from its own column, not the window** (2026-12-18). Beside the pane the card's column is
   narrower than the card's own width (832 px) even on a wide window: at 1920 px it is about 800. The card's page is a
   container (`@container/card`) and its rows choose their layout by its width (the `narrow:` variant in styles.css,
@@ -1652,7 +1687,7 @@ build and review card, so the user never opens Chrome to try a change.
   up with the title too, never mid-row. A wide column looks as before. Tests: narrow-column.spec.mts (1920 x 1080 with
   the pane open: titles wider than 60% of the row, chips lined up under them, nothing past the column on any tab;
   shots in its own test-results folder).
-- The pane's toolbar has **Fill the window** / **Back beside the card** in sight, and no Mocks:
+- The pane's toolbar has **Fill the window** in sight (above), and no Mocks:
   what the app's own stand-ins catch is a page like any other (the mail inbox is a tab of its own, below). Developer tools open in their own 960 by 640 window
   over Flow, a child window, so macOS never makes it a full-screen space.
 - A Mac whose container app is installed but stopped is set up: the boards show, with "Docker Desktop isn't running"
@@ -1721,9 +1756,9 @@ appeared once a page opened a new window.
 
 **A repository chat's pane** (`components/ChatPane.tsx`, section 37). The same pane beside a chat that has no card:
 no app and no pages, only files and addresses, from `openInPane('repo-chat:<id>', target)`. It sits in the chat's own
-split (BrowserSplit with the chat's `usePaneLayout`), so it resizes, fills the window and becomes a sheet below
-1200 px as the card's pane does; the pane and the split share one layout. It shows nothing until something opens and
-closes with its last tab (or ×). Its tabs are kept while it is hidden, so the chat's Browser toggle hides and shows it
+split (BrowserSplit with the chat's `usePaneLayout`), so it resizes, fills the window and becomes a sheet as the card's
+pane does; the list of chats takes room too, so that is in a wider window than a card's, and hiding the list (section
+37) gives the two their room back. It shows nothing until something opens and closes with its last tab (or ×). Its tabs are kept while it is hidden, so the chat's Browser toggle hides and shows it
 as it was. "+" offers that chat's recent files.
 
 Code: `shared/pane-tabs.ts` (the contract), `shared/pane-model.ts` (routing a typed address, "+"'s suggestions, the
@@ -2829,7 +2864,8 @@ minimised and opened again.
   Shot: `docs/ux/record-ask-dock-{light,dark}.png` (a minimized conversation's chip at the window's foot, marked with a
   reply that landed after it was minimized; `tests/e2e/ask.spec.mts`).
 - **Pinned, or a sheet.** The pin keeps the panel on the card's right edge, full height, its box at the foot, and
-  the page moves over to make room, so the panel never covers what it is about. A card narrower than 860 px has no
+  the page moves over to make room, so the panel never covers what it is about. Its left edge makes it wider or
+  narrower (section 10, "Columns"), and the page follows. A card narrower than 860 px has no
   pin (there is no room for both); one narrower than 760 px gets a bottom sheet instead, which minimizes the same way.
 - **Its own thread, kept.** A decision or piece of evidence has one thread under its record uid (`<task>/<id>`); a
   finding, its finding thread; a behaviour row, one for the row; any other passage, its own, `ask:<hash>` of where
@@ -5048,7 +5084,8 @@ opens the pane; open, it looks pressed and closes it (⌘K names it "Close the b
 does what it does, and so does ⌘B, which used to open and close the Browser; ⌘B no longer goes through the layouts.
 What the Browser's dot said is in Try it's state word, with the dot beside it: green Running, pulsing Starting or
 Claude is testing (Claude's browser is in the pane), red Didn't start. Filling the window is the pane's own button
-("Fill the window" / "Back beside the page"), or Esc to come back. On a finished card there is nothing left to try,
+("Fill the window" / "Back beside the page", and over the page in a small window; section 16, "How wide the pane is"),
+or Esc to come back. On a finished card there is nothing left to try,
 and the top bar has a quiet **Browser** toggle only while the pane still has a use: Claude's browser is testing in it,
 or the pane was left open, so it can be closed again (`paneControl` in shared/tryit.ts). Otherwise a finished card has
 no pane button at all.
@@ -5095,8 +5132,8 @@ line. It is now an explorer in the manner of GitHub's Files changed, over the ca
 
 - **The summary** in the top bar: "10 files changed" (and "in 3 repositories" for a card across several), then the
   lines added and removed, green and red.
-- **The files**, on the left, as a tree: folders first, by name; a folder that holds only one folder is one row
-  (`docs/auth`); each file has an icon for added, changed, moved or deleted (colour for state only) and its own
+- **The files**, on the left, in a column as wide as the person drags it (section 10, "Columns"), as a tree: folders
+  first, by name; a folder that holds only one folder is one row (`docs/auth`); each file has an icon for added, changed, moved or deleted (colour for state only) and its own
   counts. Folders close and open. "Find a file" narrows the tree and the diffs to the paths with every word typed; Esc
   in the box clears it before Esc closes the view. A card across repositories groups the tree by repository, the
   card's own first, each with its counts.
@@ -6506,7 +6543,12 @@ chat. A card's chats can use the card's running app in Flow's browser when asked
 **Chat, beside Build and Review.** The sidebar reads Build, Review, Chat: the boards keep ⌘1 and ⌘2 as they always
 had, and ⌘3 opens Chat, so the shortcuts read top to bottom. The page lists the chats on the left (title,
 repositories, when it was last said, and "Building: …" once it made a card; closed ones fold under Closed) and the open
-chat on the right, with its repositories and the changes it started in its header. **New chat** (⌘N on this page, and
+chat on the right, with its repositories and the changes it started in its header. The list is as wide as the person
+drags it (section 10, "Columns"), and **Hide chats** in the page's own header, right after its title, gives the open
+chat its room; the button stays in its place and says **Show chats** then, and ⌘K has both. Hidden or not is kept across
+restarts (`flow.chats.hidden`). However wide the list is, a chat keeps 440 px where the window has them, with its name
+cut short before any button, and its chips on lines of their own (`columns.spec.mts`; `docs/ux/columns-chats-widest-*.png`,
+`columns-chats-hidden-*.png`). **New chat** (⌘N on this page, and
 ⌘K) asks for one to three repositories with New change's picker, the one used last already chosen, and opens the chat
 with the cursor in the box. Its empty state says what it is for: "Talk through an idea, ask how something works, or
 explore before you build. When you know what to build, Flow turns this into a change."
@@ -7364,6 +7406,13 @@ the browser, and a pinned tab that goes away says "The replay's page was closed 
 from `GET …/replay` every second while the tab is open (`shared/poll.ts`, as a card's progress is followed), and
 every 15 seconds while a test is on screen; events.jsonl's `replay` events are the engine's record and the terminal's,
 not what the pane reads, since the view already holds the step, the tab and how it ended.
+
+**Hide steps**, first in the toolbar, over the list it hides, gives the page the whole pane, and **Show steps** brings
+the list back; the toolbar still says which step it is at. The list is dragged wider or narrower by its edge (section
+10, "Columns"). Both are kept for every replay, across restarts, and a test with no steps has no button. In a narrow pane the button is its icon, named
+on hover. The replay fills the window as every pane does (section 16, "How wide the pane is"). Its page is never
+connected again for any of it. `pane-sizes.spec.mts`; `docs/ux/pane-sizes-replay-{light,dark}.png` and
+`pane-sizes-replay-steps-hidden-*.png`.
 
 **A replay with commands** is the same tab with a terminal in the page's place (0.5.12): the step list beside it, the
 same words and controls, "Waiting its turn: <test>" with what for and Cancel while other work goes first. The terminal
