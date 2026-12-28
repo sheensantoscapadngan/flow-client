@@ -8,6 +8,7 @@
 // same way (BOARD_KEY): a `board` line reads the cards again at once (useBoardPush).
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { BOARD_KEY, mergeSections, SAFETY_POLL_MS, type CardPush, type FeedApi, type FeedState } from '../../shared/feed'
+import type { TaskStatus } from '../../shared/types'
 import { flow } from './api'
 import { address, taskStatus, walkthrough } from './resources'
 
@@ -50,6 +51,9 @@ export function useFeedHealthy(key: string): boolean {
   return useSyncExternalStore((l) => (healthListeners.add(l), () => void healthListeners.delete(l)), () => feedHealthy(key))
 }
 
+/** What runs on a card, as its owner lists it: which entries. */
+const whatRuns = (s: TaskStatus): string => (s.entries ?? []).map((e) => e.id).sort().join('|')
+
 /** One line for one card: laid over its status, or what it names read again; a `board` line: the cards read again. */
 export function onPush({ key, line }: CardPush) {
   if (line.type === 'card') {
@@ -58,7 +62,11 @@ export function onPush({ key, line }: CardPush) {
     const prev = taskStatus.base(key)
     // Nothing shown yet: the whole status is read.
     if (!prev) return void taskStatus.refresh(key)
-    taskStatus.seed(key, { ...mergeSections(prev, line.sections), rev: line.rev }, { rev: line.rev })
+    const next = { ...mergeSections(prev, line.sections), rev: line.rev }
+    // The line says what runs, not the rest of the status: once something else runs than the status was read with, the
+    // rest is from before that, until Flow has built it again and it is read (a `stale` line).
+    const moved = whatRuns(next) !== whatRuns(prev)
+    taskStatus.seed(key, moved ? { ...next, stale: true } : next, { rev: line.rev })
   } else if (line.type === 'stale') {
     const what = new Set(line.what)
     if (what.has('status') || !what.size) void taskStatus.refresh(key)

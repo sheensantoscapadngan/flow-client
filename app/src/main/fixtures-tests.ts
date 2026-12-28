@@ -10,6 +10,9 @@ interface Run {
   only: string[] | null
   started: number
   step: number
+  /** Told how it ended: true with its results, false when it was stopped. */
+  end: (ran: boolean) => void
+  over: Promise<boolean>
 }
 
 interface CardTests {
@@ -107,25 +110,33 @@ export class DemoTests {
     return { draft: item }
   }
 
-  /** Run all (only null), run one, or run the failed ones: each scenario's progress, then its result. How long it
-   * takes, in ms. */
-  run(name: string, only: string[] | null, all: string[]): number {
+  /** Run all (only null), run one, or run the failed ones: each scenario's progress, then its result. Answers once it
+   * is over: true when it ran to its end, false when it was stopped. */
+  run(name: string, only: string[] | null, all: string[]): Promise<boolean> {
     const c = this.of(name)
-    // Already running: it is, and that is what was asked (the engine answers it not needed); how long it has left.
-    if (c.run) return Math.max(0, c.run.started + c.run.step * (c.run.ids.length + 1) - Date.now())
+    // Already running: it is, and that is what was asked (the engine answers it not needed).
+    if (c.run) return c.run.over
     const ids = only ?? [...new Set([...all, ...this.ids(name)])]
     // Not scaled by the speed: the card's poll has to see each scenario run.
     // FLOW_APP_DEMO_TEST_MS: how long each scenario takes (a spec that looks at a run going on wants it longer).
-    c.run = { ids, only, started: Date.now(), step: Number(process.env.FLOW_APP_DEMO_TEST_MS) || 900 }
-    const ms = c.run.step * (ids.length + 1)
-    setTimeout(() => this.finish(name), ms)
-    return ms
+    let end: Run['end'] = () => {}
+    const over = new Promise<boolean>((done) => (end = done))
+    const run: Run = { ids, only, started: Date.now(), step: Number(process.env.FLOW_APP_DEMO_TEST_MS) || 900, end, over }
+    c.run = run
+    setTimeout(() => this.finish(name, run), run.step * (ids.length + 1))
+    return over
   }
 
-  private finish(name: string) {
+  /** Stop: the run ends where it is, and every scenario keeps the result it had. */
+  stop(name: string) {
     const c = this.of(name)
-    const run = c.run
-    if (!run) return
+    c.run?.end(false)
+    c.run = null
+  }
+
+  private finish(name: string, run: Run) {
+    const c = this.of(name)
+    if (c.run !== run) return
     const counts: TestedCounts = { cases: run.ids.length, again: Boolean(run.only), pass: 0, fail: 0, untestable: 0, needs_you: 0 }
     for (const id of run.ids) {
       const r = this.result(c, id)
@@ -138,6 +149,7 @@ export class DemoTests {
     const seq = 900000 + c.events.length * 2
     c.events.push({ seq, at: now(), type: 'stage', stage: 'test', status: 'running', was: 'done' },
       { seq: seq + 1, at: now(), type: 'stage', stage: 'test', status: 'done', was: 'running', tested: counts })
+    run.end(true)
   }
 
   /** What a run finds: an added case about an emoji fails on its first check; the rest pass. */

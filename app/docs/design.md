@@ -7600,10 +7600,15 @@ The Review board's inbox is one such resource (`resources.ts` `inbox`): its thre
 for a PR to arrive, the reads while a review starts, Refresh) each give their answer to it, and the engine numbers
 every answer as it puts it together (`rev`, `lib/flowinbox.py`), so a slower request's earlier answer is ignored.
 A pushed `card` line is laid over the engine's last value (`base`), never over what is shown, so a click's result stays
-the click's to take back. The one step back is a refused request's: its overlay is dropped, once, and the row says why
-with Try again (section 43). `tests/unit/never-back.test.ts` drives random orders of clicks, answers, refusals, reads,
-pushes and rebuilds against each Flow the app meets and checks every row after every step;
-`tests/e2e/never-back.spec.mts` watches the page in every frame after each kind of click with Flow slow and behind.
+the click's to take back. Work a click starts (a test run) is listed the moment it runs, on every read and pushed
+line, before the rest of the status is built again to show it: a line that changes what runs leaves the status marked
+`stale` until it is read again, and a request whose work is listed on a `stale` status keeps its own result until one
+that isn't (`intent.ts` `listedRunning`), so its row goes from the click to the run with nothing between. The one step
+back is a refused request's: its overlay is dropped, once, and the row says why with Try again (section 43).
+`tests/unit/never-back.test.ts` drives random orders of clicks, answers, refusals, reads, pushes, rebuilds, and runs
+from their click to their end, against each Flow the app meets and checks every row after every step;
+`tests/e2e/never-back.spec.mts` watches the page in every frame after each kind of click with Flow slow and behind,
+opening the choices that take a line first (a finding's Fix it, Drop and Later) to press what records them.
 
 ### Steady rules
 
@@ -7845,7 +7850,7 @@ Every button that sends a request carries `data-intent="<kind>"` and the part of
 for each, the button the instant spec clicks or why it has none, and `intents-inventory.test.ts` keeps it whole.
 
 Targets, measured in the renderer on busy demo cards (`FLOW_APP_DEMO_BUSY`: a write-up and a test pass running on
-every card, progress moving): a click shows its answer within 100 ms with Flow slowed to five seconds
+every card, progress moving, and a test run asked for after that pass listed as the owner lists it): a click shows its answer within 100 ms with Flow slowed to five seconds
 (`instant.spec.mts`), a tab seen once shows again within 50 ms with no placeholder (`tabs-speed.spec.mts`), a card
 opens from the board within 200 ms (`open-speed.spec.mts`), a pushed change shows within 300 ms (`push.spec.mts`).
 A Behaviour page of 53 items, most of them terminal recordings (`FLOW_APP_DEMO_MANY`), shows its first frame and takes
@@ -8308,7 +8313,8 @@ three deaths in 30 s, or a 404, mark it unhealthy, and the views poll at their u
 In the window, an open card is watched (`renderer/src/push.ts` `useCardPush`, through the preload's `feedWatch`): a
 `card` line is laid over its status in the shared store at once (a line older than the status shown, by `rev`, is
 ignored, and a click's overlay stays on top: a line carries no status, so it never says a click shows, and an
-older Flow's `applied` on it is not laid), and a `stale` line reads again what it
+older Flow's `applied` on it is not laid; when it changes what runs, the rest of the status is marked as from before
+that, section 42 "What is shown never goes back in time"), and a `stale` line reads again what it
 names. While the card's machine's feed is healthy its status is read only every 30 s as a safety net and the
 one-second progress poll stops (`live.ts`); while it is not (connecting, dying, or an older Flow) both are back. The
 demo data has no feed, as an older Flow, unless `FLOW_APP_DEMO_FEED=1` (`main/fixtures-feed.ts`), which streams

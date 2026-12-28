@@ -306,13 +306,12 @@ function settleOn(r: Rec, s: TaskStatus | undefined) {
     }
     const action = r.kind.startsWith('start.') ? r.kind.slice('start.'.length) : 'test'
     if ((s.applied ?? []).includes(r.id) || (!owner && arrived(action, r.where, s, whereOf(s)))) forget(r)
-    // Its work shows: the card says how it goes from here, and the request is followed quietly to its end.
-    else if (caughtUp(s, r.id, 'started')) running(r)
+    else if (caughtUp(s, r.id, 'started')) listedRunning(r, s)
   } else if (r.phase === 'saved') {
     // The owner lists it as saved: its own line shows from the status (Next panel). Once it started, it is followed
     // quietly as any running request.
     const listed = (s.intents ?? []).find((i) => i.id === r.id && !i.pending)
-    if (listed && (listed.state === 'starting' || listed.state === 'running')) running(r)
+    if (listed && (listed.state === 'starting' || listed.state === 'running')) listedRunning(r, s)
     else if (listed) unlay(r)
   } else if (r.phase === 'done' && !laid(r)) {
     // Every store it showed on now holds a value that includes it: nothing of the click's own is left to show.
@@ -351,7 +350,20 @@ function byOwner(r: Rec, s: TaskStatus): boolean {
 
 /** Whether the card's owner lists the request as starting or running. */
 const pickedUp = (r: Rec): boolean =>
-  (taskStatus.base(r.card)?.intents ?? []).some((i) => i.id === r.id && !i.pending && (i.state === 'starting' || i.state === 'running'))
+  (taskStatus.base(r.card)?.intents ?? []).some((i) => i.id === r.id && !i.pending && (i.state === 'starting' || i.state === 'running')) ||
+  caughtUp(taskStatus.base(r.card), r.id, 'started')
+
+/** The owner lists its work. What runs is said as it is now, on every read and pushed line, while the rest of a status
+ * Flow is building again (`stale`) can be from before it began: until one that isn't, the click's own result stays, or
+ * its row would go back to how it was before the click. From then on the card says how the work goes, and the request
+ * is followed quietly to its end. */
+function listedRunning(r: Rec, s: TaskStatus) {
+  if (!s.stale) return running(r)
+  if (r.phase === 'started') return
+  clearTimeout(r.timer)
+  set(r, { phase: 'started' })
+  lay(r)
+}
 
 /** Its work shows on the card: nothing of the click's own is laid any more, and its line goes. */
 function running(r: Rec) {

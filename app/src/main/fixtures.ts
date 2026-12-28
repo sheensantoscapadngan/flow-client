@@ -5,6 +5,7 @@
 import type { MeaningAsk, ReadSeen } from '../shared/readmarks'
 import { fromGithub, githubAnswers, githubBranches } from './fixtures-github'
 import { DemoBusy } from './fixtures-busy'
+import { legacyIntent } from './intents'
 import type { IntentAnswer, IntentBody } from '../shared/intent'
 import { standInStatus } from './behaviour'
 import { readFileSync, existsSync } from 'node:fs'
@@ -1471,19 +1472,36 @@ export class FixtureSource implements DataSource {
 
   /** A request on a busy demo card (fixtures-busy.ts), or a replay while Flow's browser is busy (fixtures-replay.ts):
    * saved while it is held; null for one done by its call (main/intents.ts legacyIntent), as an engine without an
-   * owner does it. */
+   * owner does it. A test run asked for on a busy card once its test pass is over is started by that same call, and
+   * followed to its end, as the card's owner follows it. */
   async intent(name: string, body: IntentBody): Promise<IntentAnswer | null> {
-    this.card(name)
-    return this.dueDemo.intent(name, body) ?? this.prNowDemo.intent(name, body) ?? this.replayDemo.intent(name, body) ?? this.addressDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
+    const c = this.card(name)
+    const held = this.dueDemo.intent(name, body) ?? this.prNowDemo.intent(name, body) ?? this.replayDemo.intent(name, body) ?? this.addressDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
+    if (held || !this.busyDemo.follows(body.kind)) return held
+    const answer = await legacyIntent(this, name, body)
+    if (answer.state === 'started') this.busyDemo.follow(name, body, () => this.busy(c))
+    return answer
   }
 
   async cancelIntent(name: string, id: string): Promise<IntentAnswer> {
+    // One whose test run has started (fixtures-busy.ts follow): the run is stopped.
+    const run = this.busyDemo.runOf(name, id)
+    if (run) {
+      await this.stopEntry(name, run)
+      return { id, state: 'cancelled' }
+    }
     return this.dueDemo.cancel(name, id) ?? this.prNowDemo.cancel(name, id) ?? this.replayDemo.cancel(name, id) ?? this.addressDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
   }
 
   /** Stop on one thing running; or Take it over: the terminal session the demo's message waits behind ends, and the
    * message goes on. */
   async stopEntry(name: string, entry: string) {
+    // A test run the person asked for on a busy card (fixtures-busy.ts follow).
+    if (this.busyDemo.endRun(name, entry)) {
+      this.tests.stop(name)
+      this.show.stop(name)
+      return { stopping: [entry] }
+    }
     if (!this.held.delete(`${name}\u0000${entry}`) && !this.prNowDemo.stop(name, entry) && !this.busyDemo.stop(name, entry)) await this.action(name, 'stop')
     return { stopping: [entry] }
   }
@@ -1569,11 +1587,10 @@ export class FixtureSource implements DataSource {
       this.repairDemo.retried(c.name)
       c.busy = 'test'
       // As long as the run (not scaled by the speed: the card's 1.5 s poll has to see each scenario run).
-      const ms = this.tests.run(c.name, only, (this.status(c).test?.scenarios ?? []).map((t) => t.id))
-      setTimeout(() => {
+      void this.tests.run(c.name, only, (this.status(c).test?.scenarios ?? []).map((t) => t.id)).then((ran) => {
         c.busy = null
-        c.proved = new Set([...(c.proved ?? []), ...(only ?? known)])
-      }, ms)
+        if (ran) c.proved = new Set([...(c.proved ?? []), ...(only ?? known)])
+      })
     }
   }
 
