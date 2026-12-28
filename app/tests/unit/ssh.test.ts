@@ -188,6 +188,8 @@ describe('the SSH connection', () => {
     next()
     await until(() => m.status('box')?.state === 'up')
     await until(async () => (await get(local).catch(() => '')).includes('host'))
+    // The forward serves a moment before ssh has said it is placed, which is when the app knows it.
+    await until(() => m.localPort('box', remote) !== null)
     expect(m.localPort('box', remote)).toBe(local)
     expect(m.status('box')).toMatchObject({ attempt: 0, error: null })
     expect(waiting).toHaveLength(0)
