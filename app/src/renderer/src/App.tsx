@@ -51,18 +51,10 @@ import { runsNow, underWayCount } from '../../shared/running'
 import type { ReactNode } from 'react'
 import { Button } from './ui/button'
 import { cn } from './ui/cn'
+import { Column } from './ui/column'
+import { useHidden } from './ui/stored'
 import { Page, PageHeader, TopBarSlot } from './ui/page'
 import { keys as keyLabel, mod, OS, otherMod, THIS_MACHINE, thisMachine } from './os'
-
-/** The sidebar is hidden (⌘\, its toggle or ⌘K), kept here across restarts as the terminal panel's height is. */
-const SIDEBAR_KEY = 'flow.sidebar.hidden'
-const sidebarHiddenAtLaunch = () => {
-  try {
-    return localStorage.getItem(SIDEBAR_KEY) === '1'
-  } catch {
-    return false
-  }
-}
 
 type Nav =
   | { view: 'board'; kind: BoardKind }
@@ -278,15 +270,8 @@ export function App() {
   ])
 
   // The sidebar can be hidden for more room (⌘\, as in other Mac apps that have one); a card that needs the person
-  // still shows, as an amber dot on the button that brings it back.
-  const [sidebarHidden, setSidebarHidden] = useState(sidebarHiddenAtLaunch)
-  const toggleSidebar = useCallback(() => setSidebarHidden((h) => {
-    try {
-      if (h) localStorage.removeItem(SIDEBAR_KEY)
-      else localStorage.setItem(SIDEBAR_KEY, '1')
-    } catch { /* not kept: it still hides for now */ }
-    return !h
-  }), [])
+  // still shows, as an amber dot on the button that brings it back. Kept across restarts, as its width is.
+  const [sidebarHidden, toggleSidebar] = useHidden('flow.sidebar.hidden')
   const sidebarNeeds = needs.total
   // What this window shows, for the main process: what is in front of the person is not told (design.md "Notifications").
   const chatHere = nav.view === 'chats' ? chatOpen(repoChats, nav.id)?.id ?? null : null
@@ -418,7 +403,7 @@ export function App() {
   return (
     <div className="shell flex h-full">
       {!sidebarHidden && (
-      <aside className="sidebar flex w-[220px] flex-none flex-col border-r border-border bg-sidebar px-2 pb-2 [-webkit-app-region:drag]" data-testid="sidebar">
+      <Column id="sidebar" label="Resize the sidebar" className="sidebar flex flex-col border-r border-border bg-sidebar px-2 pb-2 [-webkit-app-region:drag]" data-testid="sidebar">
         {/* The traffic lights sit in this strip (hiddenInset); the toggle that hides the sidebar at its end. */}
         <div className="flex h-10 flex-none items-center justify-end">
           <SidebarToggle hidden={false} onClick={toggleSidebar} />
@@ -458,7 +443,7 @@ export function App() {
             )} />
           <NavRow icon={<SettingsIcon />} label="Settings" active={section === 'settings'} onClick={() => setNav({ view: 'settings' })} testid="nav-settings" />
         </div>
-      </aside>
+      </Column>
       )}
       <main className="main relative flex min-w-0 flex-1 flex-col overflow-hidden bg-bg">
         <div className={cn('flex h-10 flex-none items-center border-b border-border [-webkit-app-region:drag]', sidebarHidden && (OS === 'mac' ? 'pl-[78px]' : 'pl-2'))}>

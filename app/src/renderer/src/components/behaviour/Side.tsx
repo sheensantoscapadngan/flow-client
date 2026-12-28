@@ -3,7 +3,7 @@
 import { ExternalLink, FileCode, MessageSquarePlus, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { anchorWords, fileDiff, plain, type CodeRef, type CommentAbout, type CommentDraft, type FileAt } from '../../../../shared/behaviour'
-import { defaultSheetWidth, readSheetRatio, sheetArea, SHEET_MIN, SHEET_STEP, sheetWidth } from '../../../../shared/sheet'
+import { besideSheet, defaultSheetWidth, readSheetRatio, sheetArea, PAGE_MIN, SHEET_MIN, sheetWidth } from '../../../../shared/sheet'
 import type { PatchEntry } from '../../../../shared/diff'
 import { codeChoices } from '../../../../shared/attention'
 import type { CardRecord, RecDecision } from '../../../../shared/record'
@@ -12,6 +12,8 @@ import { couldnt, plainError } from '../../../../shared/errors'
 import { flow } from '../../api'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
+import { ColumnHandle } from '../../ui/column'
+import { useStored } from '../../ui/stored'
 import { Banner, EmptyState } from '../../ui/feedback'
 import { Chat, type Pending } from '../Chat'
 import { useAskedHere } from '../InlineAsk'
@@ -24,24 +26,6 @@ import { mod } from '../../os'
 
 const windowWidth = () => window.innerWidth
 const onResize = (l: () => void) => (window.addEventListener('resize', l), () => window.removeEventListener('resize', l))
-const widthKey = (testid: string) => `flow.sheet.${testid}`
-
-function recallRatio(testid: string): number | null {
-  try {
-    return readSheetRatio(localStorage.getItem(widthKey(testid)))
-  } catch {
-    return null
-  }
-}
-
-function rememberRatio(testid: string, ratio: number | null) {
-  try {
-    if (ratio == null) localStorage.removeItem(widthKey(testid))
-    else localStorage.setItem(widthKey(testid), String(ratio))
-  } catch {
-    // private window, storage off: the sheet still resizes, it just forgets
-  }
-}
 
 /**
  * The card's area the sheet sits in (shared/sheet.ts sheetArea): with the browser pane open beside the card, the
@@ -62,7 +46,7 @@ function useSheetArea(self: RefObject<HTMLElement | null>) {
       // A hidden column (the pane filling the window) is no column.
       const c = column && column.clientWidth > 0 ? column.getBoundingClientRect() : null
       const p = (c ? column : content)?.getBoundingClientRect() ?? null
-      const next: Box = { column: c && { left: c.left, right: c.right }, page: p && { top: p.top, bottom: p.bottom }, height: window.innerHeight }
+      const next: Box = { column: c && { left: c.left, right: c.right }, page: p && { top: p.top, bottom: p.bottom, left: p.left }, height: window.innerHeight }
       setBox((b) => (JSON.stringify(b) === JSON.stringify(next) ? b : next))
     }
     read()
@@ -71,60 +55,24 @@ function useSheetArea(self: RefObject<HTMLElement | null>) {
     window.addEventListener('resize', read)
     return () => (ro.disconnect(), window.removeEventListener('resize', read))
   }, [self, layout])
-  return sheetArea(box.column, box.page, { width: win, height: box.height })
+  // On the card's own column the room is that column; over the whole page it is the window, sidebar and all.
+  return { ...sheetArea(box.column, box.page, { width: win, height: box.height }), beside: box.column ? PAGE_MIN : besideSheet(box.page?.left ?? 0) }
 }
 
-type Box = { column: { left: number; right: number } | null; page: { top: number; bottom: number } | null; height: number }
+type Box = { column: { left: number; right: number } | null; page: { top: number; bottom: number; left: number } | null; height: number }
 
 /**
- * A sheet's width (shared/sheet.ts) in the room it has (`span`, the card's column), and its left edge, which drags it
- * wider or narrower, moves it SHEET_STEP px per arrow key and goes back to the default on a double-click. The width the
- * person chose is kept per kind of sheet, as a share of that room.
+ * A sheet's width (shared/sheet.ts) in the room it has (`span`, the card's column), and its left edge, which sizes it as
+ * every column's does (ui/column.tsx). The width the person chose is kept per kind of sheet, as a share of that room.
  */
-function useSheetWidth(testid: string, wide: boolean, area: { right: number; span: number }) {
+function useSheetWidth(testid: string, wide: boolean, area: { span: number; beside: number }) {
   const win = area.span
-  const [ratio, setRatio] = useState(() => recallRatio(testid))
-  const [dragging, setDragging] = useState(false)
-  const width = sheetWidth(ratio != null ? ratio * win : defaultSheetWidth(win, wide), win)
-  const to = (px: number, keep = true) => {
-    const next = sheetWidth(px, win) / win
-    setRatio(next)
-    if (keep) rememberRatio(testid, next)
-  }
-  const startDrag = (e: React.PointerEvent) => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    // The cover goes up only once the pointer moves: a click (or the double-click that resets) stays on the edge.
-    let moved = false
-    const move = (ev: PointerEvent) => {
-      if (!moved) (moved = true, setDragging(true))
-      to(window.innerWidth - area.right - ev.clientX, false)
-    }
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      setDragging(false)
-      if (moved) to(window.innerWidth - area.right - ev.clientX)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-  }
+  const [kept, keep] = useStored(`flow.sheet.${testid}`)
+  const ratio = readSheetRatio(kept)
+  const width = sheetWidth(ratio != null ? ratio * win : defaultSheetWidth(win, wide), win, area.beside)
   const edge = (
-    <>
-      <div role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabIndex={0}
-        aria-valuenow={width} aria-valuemin={SHEET_MIN} aria-valuemax={sheetWidth(win, win)}
-        title="Drag to resize, double-click to reset"
-        onPointerDown={startDrag} onDoubleClick={() => (setRatio(null), rememberRatio(testid, null))}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowLeft') (e.preventDefault(), to(width + SHEET_STEP))
-          if (e.key === 'ArrowRight') (e.preventDefault(), to(width - SHEET_STEP))
-        }}
-        className="group absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize outline-none" data-testid="sheet-resize">
-        <span className={cn('absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors duration-150 group-hover:bg-ring group-focus-visible:bg-ring', dragging && 'bg-ring')} />
-      </div>
-      {/* While dragging, the page under the pointer (a webview in the browser pane) would swallow it. */}
-      {dragging && <div className="fixed inset-0 z-50 cursor-col-resize" />}
-    </>
+    <ColumnHandle edge="left" label="Resize the panel" testid="sheet-resize" width={width} min={SHEET_MIN} max={sheetWidth(win, win, area.beside)}
+      onSize={(px, done) => keep(String(sheetWidth(px, win, area.beside) / win), done)} onReset={() => keep(null)} />
   )
   return { width, edge }
 }

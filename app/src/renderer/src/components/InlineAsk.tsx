@@ -25,6 +25,7 @@ import { displayText } from '../../../shared/display'
 import { passageKey, passageOf, passagePreface, repliesLine } from '../../../shared/record'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
+import { ColumnHandle, useColumn, type Sizing } from '../ui/column'
 import { useEscape } from '../ui/escape'
 import { Pill, pillAt } from '../ui/pill'
 import { useCardChanges, useOffer } from '../changeThis'
@@ -187,10 +188,9 @@ function useArea(root: React.RefObject<HTMLElement | null>) {
 /** Below this card width the panel is a bottom sheet. */
 const NARROW = 760
 const WIDTH = 448
-/** Pinned, the panel takes the card's right side and the page makes room for it; below this width there is not room
- * for both, so the panel floats. */
+/** Pinned, the panel takes the card's right side, as wide as the person drags it, and the page makes room for it; below
+ * this width there is not room for both, so the panel floats. */
 const PIN_MIN = 860
-const pinWidth = (area: DOMRect) => Math.min(WIDTH, Math.max(360, Math.round(area.width * 0.4)))
 
 type Mode = 'float' | 'pinned' | 'sheet'
 
@@ -254,7 +254,8 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
     return () => void (sources.current.get(key) === answer && sources.current.delete(key))
   }, [])
   // Pinned, the page moves over so the panel never covers what it is about (nothing floats over text).
-  const push = open && mode === 'pinned' ? pinWidth(area) + 24 : 0
+  const pin = useColumn('ask-pin', area.width)
+  const push = open && mode === 'pinned' ? pin.width + 24 : 0
   useLayoutEffect(() => {
     const el = root.current?.closest<HTMLElement>('.content')
     if (!el || !push) return
@@ -481,7 +482,7 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
         {task && <Markers root={root} task={task} place={place} passages={passages} threads={threads} open={open} onOpen={openAt} />}
       </div>
       {current && createPortal(
-        <Panel key={open!} entry={current} session={current.t.session ?? session} mode={mode} area={area}
+        <Panel key={open!} entry={current} session={current.t.session ?? session} mode={mode} area={area} pin={pin}
           onMinimize={() => minimize()} onClose={() => close(open!)} onPin={() => setPinned((p) => !p)} onSaid={() => said(open!)}
           onSeen={(answers) => void read.current.set(open!, answers)} />,
         document.body
@@ -542,11 +543,13 @@ function place(anchor: DOMRect | null, area: DOMRect): CSSProperties {
 }
 
 /** The thread: a raised panel over the page, anchored to its source, following it as the page scrolls. */
-function Panel({ entry, session, mode, area, onMinimize: toDock, onClose, onPin, onSaid, onSeen }: {
+function Panel({ entry, session, mode, area, pin, onMinimize: toDock, onClose, onPin, onSaid, onSeen }: {
   entry: Entry
   session: 'plan' | 'discuss'
   mode: Mode
   area: DOMRect
+  /** Its width while pinned. */
+  pin: Sizing
   onMinimize: () => void
   onClose: () => void
   onPin: () => void
@@ -612,7 +615,7 @@ function Panel({ entry, session, mode, area, onMinimize: toDock, onClose, onPin,
     // Over the card's foot, never over what sits below it (the terminals, the dock of conversations).
     ? { left: area.left, width: area.width, bottom: Math.max(0, window.innerHeight - area.bottom), maxHeight: Math.round(window.innerHeight * 0.6) }
     : mode === 'pinned'
-      ? { right: Math.max(12, window.innerWidth - area.right + 12), top: area.top + 12, bottom: Math.max(12, window.innerHeight - area.bottom + 12), width: pinWidth(area) }
+      ? { right: Math.max(12, window.innerWidth - area.right + 12), top: area.top + 12, bottom: Math.max(12, window.innerHeight - area.bottom + 12), width: pin.width }
       : { ...place(anchor(), area), width: WIDTH }
   return (
     <div role="dialog" aria-label={t.conversation?.label ?? (changing ? 'Change this' : 'Ask about this')} data-testid="inline-ask" data-thread={t.key} data-mode={mode} data-inline-ask="" style={style}
@@ -620,6 +623,8 @@ function Panel({ entry, session, mode, area, onMinimize: toDock, onClose, onPin,
       onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && e.currentTarget.contains(e.target as Node) && (e.preventDefault(), e.stopPropagation(), onMinimize())}
       className={cn('fixed z-30 flex flex-col overflow-hidden border border-border bg-surface-raised shadow-[var(--shadow-raised)]',
         mode === 'sheet' ? 'rounded-t-[var(--radius)] border-b-0' : 'rounded-[var(--radius)]')}>
+      {/* Inside the panel, which clips what is past its edge: its line is on the edge all the same. */}
+      {mode === 'pinned' && <ColumnHandle {...pin} edge="left" label="Resize the panel" testid="ask-pin-resize" className="left-0 [&>span]:left-0 [&>span]:translate-x-0" />}
       <div className="flex flex-none items-start gap-1.5 border-b border-border py-2 pr-2 pl-3">
         <div className="min-w-0 flex-1">
           {changing && <div className="mb-1 text-[13px] font-medium text-text" data-testid="inline-change">Change this</div>}

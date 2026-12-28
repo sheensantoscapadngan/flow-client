@@ -1,7 +1,7 @@
 // A slide-over sheet's width (shared/sheet.ts): half the window for a sheet one reads, kept between its own minimum
 // and what the card beside it needs, and the width the person dragged it to read back safely.
 import { describe, expect, it } from 'vitest'
-import { defaultSheetWidth, PAGE_MIN, readSheetRatio, sheetArea, SHEET_MIN, SHEET_NARROW, sheetWidth, TOP_BAR } from '../../src/shared/sheet'
+import { besideSheet, defaultSheetWidth, PAGE_MIN, readSheetRatio, sheetArea, SHEET_MIN, SHEET_NARROW, sheetWidth, TOP_BAR } from '../../src/shared/sheet'
 
 describe('defaultSheetWidth', () => {
   it('opens a sheet one reads (the plan) at half the window, and one beside the page narrow', () => {
@@ -25,6 +25,13 @@ describe('sheetWidth', () => {
   it('always leaves the card beside it a usable width', () => {
     expect(sheetWidth(1400, 1440)).toBe(1440 - PAGE_MIN)
     expect(sheetWidth(2000, 1158)).toBe(1158 - PAGE_MIN)
+  })
+
+  it('leaves some of the page beside a sidebar of any width, never reaching over the sidebar', () => {
+    // At the sidebar's own width, and hidden, as it was.
+    expect(besideSheet(220)).toBe(PAGE_MIN)
+    expect(besideSheet(0)).toBe(PAGE_MIN)
+    expect(1440 - sheetWidth(1400, 1440, besideSheet(400))).toBeGreaterThan(400)
   })
 
   it('in a window too narrow for both, keeps its minimum, and never runs past the window', () => {
