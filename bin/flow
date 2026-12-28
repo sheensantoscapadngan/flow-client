@@ -21913,7 +21913,8 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
         slot, why, code, cause = None, lines[0], "slot_failed", lines[-1][:300]
     else:
         why, code = NO_STACK_WHY, "no_stack"
-    # With no stack anywhere, the project's own tests are the pass; only a repository without them is not tested.
+    # With no stack anywhere, the project's own tests are the pass, or the command it is for; only a repository with
+    # nothing to run is not tested.
     suites = project_suites(t.worktree) if not slot and code == "no_stack" else []
     if not slot and not suites and only:
         raise FlowError("cannot rerun %s: %s" % (", ".join(only), why))
@@ -21946,15 +21947,18 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     # What it reruns is saved with its running state, never after: a Test again saved meanwhile is read against it
     # (lib/flowapi.py test_covers), and the last pass's `only` would say this one reruns what it does not.
     st.update({"status": "running", "started": now(), "session_id": str(uuid.uuid4()), "skipped": None,
-               "skipped_code": None, "skipped_cause": None, "suite_only": bool(suites), "has_app": None,
+               "skipped_code": None, "skipped_cause": None, "suite_only": bool(suites),
+               "own_command": runs_own_command(suites), "has_app": None,
                "scope": {k: scope[k] for k in ("of", "must", "since", "because")} if scope else None,
                "only": list(only) if only else None})
     t.save()
     if suites and t.kind == "review":
         intent = ("- PR context (the author's intent, and any verification steps): %s\n- A PR under review with no app "
-                  "to run: its CI runs the same tests, but here they are this pass's only evidence, so run them (the "
-                  "skill's \"No stack\" section); step 3's rule against suites on a PR does not apply."
-                  % t.p("pr-context.md"))
+                  "to run: %s" % (t.p("pr-context.md"), "its command is this pass's only evidence, so run it (the "
+                                  "skill's \"No stack\" section)." if runs_own_command(suites) else
+                                  "its CI runs the same tests, but here they are this pass's only evidence, so run "
+                                  "them (the skill's \"No stack\" section); step 3's rule against suites on a PR does "
+                                  "not apply."))
     elif t.kind == "review":
         intent = ("- PR context (the author's intent, and any verification steps): %s\n- A PR under review: its CI "
                   "runs the repository's test suites, so run none of them (skip step 3); test only through the "
@@ -22088,8 +22092,9 @@ def run_test(t, hand_off=False, only=None, anew=False, narrow=False):
     # terminal keeps none, and the earlier recordings of the tests it ran go with their results (land_test_media).
     capture = None
     if suites:
-        doing = "Testing the change with the project's own tests (%s), in a copy of the worktree" % ", ".join(
-            s["command"] for s in suites)
+        doing = "Testing the change %s (%s), in a copy of the worktree" % (
+            "by running the project's own command" if runs_own_command(suites) else "with the project's own tests",
+            ", ".join(s["command"] or s["found"] for s in suites))
         browser = test_browser_args(t, spec, own=True) if pages else test_mcp_args(t, None, spec) + ["--no-chrome"]
     else:
         doing = ("Testing the change end to end in %s (your slot, %s), in a Playwright browser that records each UI "
@@ -23928,34 +23933,21 @@ def kept_reasons(data, progress, every, rerun):
 NO_STACK_WHY = "neither this worktree nor a linked one has a stack to run the app in"
 
 
+def suites_lib():
+    sys.path.insert(0, str(ROOT / "lib"))
+    import flowsuites
+    return flowsuites
+
+
 def project_suites(worktree):
-    """The repository's own test commands, read from its manifests the way stack-init reads a repository, as
-    [{"command", "from"}]: what a test pass runs when there is no stack to run the app in. Empty when none is found."""
-    w = Path(worktree)
-    has = lambda *names: next((n for n in names if (w / n).exists()), None)  # noqa: E731
-    found = []
-    python = has("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
-    if python and (has("pytest.ini", "tox.ini", "conftest.py", "tests", "test")
-                   or "pytest" in ((w / python).read_text(errors="replace") if (w / python).is_file() else "")):
-        found.append({"command": "pytest", "from": python})
-    try:
-        scripts = json.loads((w / "package.json").read_text()).get("scripts") or {}
-    except (OSError, ValueError, AttributeError):
-        scripts = {}
-    # `npm init` writes a test script that only fails, which is no suite.
-    if isinstance(scripts, dict) and scripts.get("test") and "no test specified" not in str(scripts["test"]):
-        tool = "pnpm" if has("pnpm-lock.yaml") else "yarn" if has("yarn.lock") else "npm"
-        found.append({"command": "%s test" % tool, "from": "package.json"})
-    for marker, command in (("go.mod", "go test ./..."), ("Cargo.toml", "cargo test"), ("mix.exs", "mix test"),
-                            ("pom.xml", "mvn test")):
-        if has(marker):
-            found.append({"command": command, "from": marker})
-    gradle = has("build.gradle", "build.gradle.kts")
-    if gradle:
-        found.append({"command": "./gradlew test" if has("gradlew") else "gradle test", "from": gradle})
-    if has("Gemfile") and has("spec", "test"):
-        found.append({"command": "bundle exec rspec" if has("spec") else "bundle exec rake test", "from": "Gemfile"})
-    return found
+    """What a test pass runs when there is no stack to run the app in: the project's own tests, or with none the
+    command it is for (lib/flowsuites.py found). Empty when there is nothing to run."""
+    return suites_lib().found(worktree)
+
+
+def runs_own_command(suites):
+    """Whether a pass with no stack found no tests of the project's, only the command it is for."""
+    return bool(suites) and all(s.get("product") for s in suites)
 
 
 def suite_files(worktree):
@@ -24018,15 +24010,26 @@ def suite_refresh(t):
 
 
 def suite_lines(t, suites, pages=False):
-    """For a pass with no stack: the project's own tests are its evidence (the skill's "No stack" section). `pages`:
-    it has a browser of its own, for a scenario about a page."""
+    """For a pass with no stack: the project's own tests are its evidence, or the command it is for (the skill's "No
+    stack" section). What was found is named as it is, with a command only where the repository has one. `pages`: it
+    has a browser of its own, for a scenario about a page."""
     env, src = suite_copy(t)
-    return ["- No stack: there is no app running for this change, so this pass runs the project's own tests, as the "
-            "skill's \"No stack: the project's own tests\" section says. Test commands found in the repository: %s. "
+    commands = "; ".join("`%s` (%s)" % (s["command"], s["from"]) for s in suites if s["command"])
+    others = "; ".join(s["found"] for s in suites if not s["command"])
+    if runs_own_command(suites):
+        runs = ("the command the project is for, as the skill's \"No stack: the project's own tests\" section says for a "
+                "project with no tests. No tests of its own were found. Found in the repository: %s."
+                % "; ".join(x for x in (commands, others) if x))
+    else:
+        runs = "the project's own tests, as the skill's \"No stack: the project's own tests\" section says."
+        runs += " Test commands found in the repository: %s." % commands if commands else ""
+        runs += (" Found with no command that says how it runs: %s. Work out how from the files themselves (their "
+                 "first lines, the README, the CI workflows)." % others) if others else ""
+    return ["- No stack: there is no app running for this change, so this pass runs %s "
             "flow copied the worktree as it is now (without .git) to %s: install and run there, with any tools and "
             "dependencies (a virtualenv, node_modules, a cargo target folder) under %s, never in the worktree. The "
             "base commit is %s.%s"
-            % ("; ".join("`%s` (%s)" % (s["command"], s["from"]) for s in suites), src, env / "tools", t.base(),
+            % (runs, src, env / "tools", t.base(),
                "" if pages else " There is no browser and no videos folder in this pass.")] + (
         [test_browser_prompt_line(t, own=True) + " Only a scenario about a page needs it: one the project serves "
          "itself or a public one the change is about."] if pages else [])
@@ -24062,10 +24065,11 @@ def app_not_started_now(t):
 def no_stack_stop(t=None):
     """The one stop a task shows when there is no stack to test it in: every new repository with an app, until `flow
     stack init` runs. It does not hold the card in needs_you (`blocks` is false): the rest of the run goes on. After a
-    pass that ran the project's own tests, it says those ran."""
-    suite = t is not None and (t.state["stages"].get("test") or {}).get("suite_only")
-    return {"code": "no_stack", "title": "Tested with the project's own tests; Flow can't run it in a browser yet"
-            if suite else "Flow can't run this yet, so nothing was tested in a browser",
+    pass that ran the project's own tests, or its own command, it says so."""
+    st = (t.state["stages"].get("test") or {}) if t is not None else {}
+    ran = "by running its own command" if st.get("own_command") else "with the project's own tests"
+    return {"code": "no_stack", "title": "Tested %s; Flow can't run it in a browser yet" % ran
+            if st.get("suite_only") else "Flow can't run this yet, so nothing was tested in a browser",
             "detail": "This repository has no stack: how to start its app in a slot on this %s." % ("Mac" if sys.platform == "darwin" else "computer"),
             "action": "stack_init", "action_label": "Set up how it runs", "blocks": False}
 
@@ -24129,7 +24133,8 @@ def skip_test(t, why, code, cause=None):
                "inputs": current_inputs(t, "test"), "finished": now()})
     stamp_asked(st)
     if not results_stand(t):
-        st.update({"failed": [], "scenario_diffs": {}, "tested": None, "suite_only": False, "has_app": None})
+        st.update({"failed": [], "scenario_diffs": {}, "tested": None, "suite_only": False, "own_command": False,
+                   "has_app": None})
     t.save()
 
 
@@ -27667,7 +27672,8 @@ def draft_cases(t, bodies, status=None):
     for n, body in enumerate(bodies):
         given = fs.draft_input(body.get("words"), check_of=body.get("check_of"), correct=body.get("correct"),
                                report=report, added=fs.load(t.dir), behaviours=rec.get("behaviours") or [],
-                               criteria=criteria, kind=t.kind, suite=bool(st.get("suite_only")) and not body.get("app"),
+                               criteria=criteria, kind=t.kind,
+                               suite=bool(st.get("suite_only") and not st.get("own_command")) and not body.get("app"),
                                decisions=[d for d in rec.get("decisions") or [] if d.get("status", "current") == "current"])
         stem = "scenario-%s%s" % (time.strftime("%Y%m%d-%H%M%S"), "-%d" % n if n else "")
         source, out = folder / ("%s-input.json" % stem), folder / ("%s.md" % stem)
@@ -27911,7 +27917,7 @@ def test_expected_named(t, expected):
 
 def added_test_lines(t, only, suites):
     """The test pass's lines for the cases the person added and kept (lib/flowscenarios.py)."""
-    return scenarios_lib().prompt_lines(t.dir, only=only, suite=bool(suites))
+    return scenarios_lib().prompt_lines(t.dir, only=only, suite=bool(suites), command=runs_own_command(suites))
 
 
 def waiting_step_lines(t, only):
@@ -28808,8 +28814,9 @@ def test_owed(t, locks):
         return None
     if why in ("no_setup", "stand_in") and stop_dismissed(t, "no_stack"):
         return None
+    # Skipped once for want of anything to run, it can run now that there is something, a stack or not.
     needs = "run_code" if not code_trust(t)["allowed"] else None if slot_worktree(t) or (
-        why not in ("no_setup", "stand_in") and project_suites(t.worktree)) else "setup"
+        why != "stand_in" and project_suites(t.worktree)) else "setup"
     return {"why": why, "needs": needs, "said": st.get("skipped_cause") or st.get("skipped") or None}
 
 
@@ -29124,11 +29131,12 @@ def merges_unchecked_stop(t):
 
 
 def no_stack_now(t):
-    """Whether the last test pass was skipped for want of a stack, or ran only the project's own tests on a repository
-    with an app, and there is still no stack."""
+    """Whether the last test pass was skipped for want of a stack and there is still nothing to run (test_owed says
+    when there is), or it ran only the project's own tests on a repository with an app that still has no stack."""
     st = t.state["stages"].get("test") or {}
-    return bool((st.get("skipped_code") == "no_stack" and st.get("skipped")) or (st.get("suite_only") and st.get(
-        "has_app"))) and not slot_worktree(t)
+    if st.get("skipped_code") == "no_stack" and st.get("skipped"):
+        return not slot_worktree(t) and not project_suites(t.worktree)
+    return bool(st.get("suite_only") and st.get("has_app")) and not slot_worktree(t)
 
 
 # The stops a person may set aside for one card (`flow dismiss`, the app's "Not needed for this review"), each with

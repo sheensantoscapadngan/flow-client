@@ -7207,6 +7207,24 @@ pass's last sign-in before it; and so does one that signs out as part of the tes
 Decided here: going back, reload, getByAltText and getByTitle are outside the accepted forms (the plan's list), so a test
 using them is not replayable until they are added.
 
+**With no stack: what the pass runs.** A change that can be checked by running something gets a test pass; a missing
+manifest is no reason to skip one. `lib/flowsuites.py found` (bin/flow `project_suites`) looks in this order, and the
+first of them the repository has is the pass:
+1. the test commands its manifests say (`pytest`, `npm test`, `go test ./...`);
+2. a test target in a Makefile, justfile or Taskfile, and a test script (`scripts/test`, `bin/test`, `test.sh`);
+3. test files that nothing says how to run: a `tests/` or `test/` folder of them, or at the top;
+4. with no tests at all, the command the repository is for: an executable script at the top or in `bin/`, or one that
+   package.json or pyproject.toml installs. Scripts that install, build, publish or start something are never taken
+   for it.
+
+The tester is told what was found and where, with a command only where the repository has one, and works out the rest
+from the files; Flow never makes one up. Nothing is run while looking, and it costs one `git ls-files` and a few small
+reads, so the status asks too: a card skipped once for having nothing to run offers its test, not the setup, once there
+is something (`test_owed`, `no_stack_now`). Where only a command was found (`own_command` in the test step), the skill
+checks each scenario by running it, recorded, and there is no "the project's tests" result. A repository with an app
+and no tests (a compose file, a Procfile, a dev server's script) is not tested through its scripts: it is skipped and
+offers to set the app up, as one with nothing to run does. One with an app and tests runs them and still offers it.
+
 **With no stack (0.5.12).** A pass on the project's own tests (`suite_lines`; the skill's "No stack") may still be
 about a page: the project's docs, a static site. It had no browser because it was made for libraries, so a page was
 checked by a script of the tester's own, which leaves a person nothing to step through. It now has one, recorded like
@@ -7221,8 +7239,8 @@ pass, to check what a person could repeat (a command, a request, a page) one at 
 Code: `lib/flowreplay.py`, bin/flow `keep_test_replays`, `test_browser_args` (`own`), `slot_login_password`,
 `replay_fields`, `pump_stream`'s `tap`; `lib/flowtestmcp.py` `step_started`; skills/implement-plan (Replayable steps,
 `setup`, `needs`, `fresh`).
-Tests: `tests/replay_test.py`, `tests/run.py` `test_replay_record_test`, `suite_pass_test` and `suite_page_test`,
-`tests/unit_test.py` `test_extras_test` and `browser_test`, `tests/scenarios_test.py`, `tests/hostile_test.py`.
+Tests: `tests/replay_test.py`, `tests/run.py` `test_replay_record_test`, `suite_pass_test`, `suite_page_test` and
+`nothing_said_how_test`, `tests/unit_test.py` `found_to_run_test`, `test_extras_test` and `browser_test`, `tests/scenarios_test.py`, `tests/hostile_test.py`.
 
 ## 41. Replay a test: the replay itself (0.4.2, step 2 of 4)
 

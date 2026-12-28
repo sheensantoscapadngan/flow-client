@@ -237,8 +237,9 @@ notification).
   it is **headless and isolated**, so nobody can watch it; in the cdp modes it attaches to that Chrome over
   `cdp_endpoint` and opens its own tab.
 - Slots: `flow stack up|ls|url` (Docker Compose, Postgres required by `stack.json`). `ensure_slot` starts
-  one for the task's worktree when none runs. Slot URLs are `http://slot<N>.localhost:<base+N>`. A repo
-  with no stack profile gets a "NOT TESTED" report and the run goes on.
+  one for the task's worktree when none runs. Slot URLs are `http://slot<N>.localhost:<base+N>`. In a repo
+  with no stack profile the pass runs the project's own tests, or the command it is for (lib/flowsuites.py);
+  one with nothing to run is skipped ("NOT TESTED") and the run goes on.
 - `flow home` already serves `/tasks/<task>/<file>` for page files (`.html .md .png .jpg .webp .gif .mp4
   .webm`) with byte ranges, and `/health` with version and pid. `flow home start` replaces a server left
   running by an older flow (version = hash of bin/flow, flowhome.py, flowstack.py).

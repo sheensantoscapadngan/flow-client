@@ -263,8 +263,8 @@ Test mode and verify mode run scenarios against the app in a slot (`flow stack`)
 the browser URL and the API URL. The slot is the one the user runs this worktree in, and they may be
 testing in it by hand at the same time, so flow does not reset it, and you reset it only when a scenario
 needs a fresh one (see `needs-you` below). When there is no
-stack, no app runs: the pass runs the project's own tests instead ("No stack: the project's own tests" under
-Mode: test), and what the rules below say of the slot does not apply.
+stack, no app runs: the pass runs the project's own tests instead, or the command it is for when it has none ("No
+stack: the project's own tests" under Mode: test), and what the rules below say of the slot does not apply.
 
 - **Check what a person could repeat**: a command as they would type it, a request, or a page opened with the
   browser's own tools, one at a time, as the rules below say. Never a script of your own with the checking inside: it
@@ -826,10 +826,13 @@ tests are the evidence. This holds for a PR under review too: with no running ap
 gives way. The browser is for a scenario about a page: one the project serves itself (its docs, a static site, its
 dev server) or a public one the change is about. A pass without one never opens it.
 
-1. **Find how the project runs its tests.** Your prompt lists the commands flow found in its manifests. Check
-   them against the CI workflows, the README or CONTRIBUTING, and `tox.ini`, `noxfile.py` or the Makefile: the
-   language version, what the tests install (`pip install -e '.[test]'`, `requirements-dev.txt`), and any service
-   a test needs.
+1. **Find how the project runs its tests.** Your prompt lists what flow found by reading, without running any of
+   it: test commands, or test files and scripts that nothing says how to run. Check the commands against the CI
+   workflows, the README or CONTRIBUTING, and `tox.ini`, `noxfile.py` or the Makefile: the language version, what the
+   tests install (`pip install -e '.[test]'`, `requirements-dev.txt`), and any service a test needs. For files and
+   scripts with no command, work it out from the same places, the files' first lines and what they load, then run
+   them as they are meant to be run. Never report a command as the project's when nothing there says it: `did` is what
+   you ran.
 2. **Install in the throwaway copy, never in the worktree.** flow copied the worktree, as it is now and without
    `.git`, to the folder your prompt names, and names a tools folder beside it. Run everything in the copy, with
    tools there: a virtualenv (`python3 -m venv <tools>/venv`), `npm ci` in the copy, `CARGO_TARGET_DIR=<tools>/target`.
@@ -859,6 +862,12 @@ dev server) or a public one the change is about. A pass without one never opens 
    Its note names the change's failures and those that predate it. When no scenario maps to a test, this one is
    the pass's evidence.
 7. Give `has_app` in the report (see test-report.md).
+
+**A project with no tests** has only the command it is for, and your prompt names it. Read what it does and what it
+would touch before you run it: in the copy, with a home folder, settings and data of your own under the tools folder,
+never the person's files or accounts. Steps 2 and 7 hold; there is no suite to run or to record. Check each scenario,
+and what else the change could have broken, by running the command as a person would type it, through `flow rec`
+(`via: cli`), with input made for the scenario. One the command cannot show is `needs-you`, as step 5 says.
 
 ## Mode: before
 
