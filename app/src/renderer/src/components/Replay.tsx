@@ -156,7 +156,7 @@ export function Replay({ task, scenario, label, named, more, testAgainBeside, cl
       <div className="flex w-full min-w-0 flex-col items-start gap-1.5" data-testid="replay-earlier-of">
         {line}
         <Button variant="outline" size="sm" className="ml-[22px]" loading={busy} onClick={() => void press()} data-testid="replay-earlier" data-intent="replay.start" title={RUNS_EARLIER}>
-          {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.earlier.playing ? 'Show the replay' : replayRunOf(offer.earlier.at)}
+          <MonitorPlay />{offer.earlier.playing ? 'Show the replay' : replayRunOf(offer.earlier.at)}
         </Button>
         {!elsewhere && said}
       </div>
@@ -174,7 +174,7 @@ export function Replay({ task, scenario, label, named, more, testAgainBeside, cl
   return (
     <span className={cn('inline-flex max-w-[260px] flex-col items-start gap-1 self-center', className)}>
       <Button variant="outline" size="sm" loading={busy} onClick={() => void press()} data-testid="replay" data-intent="replay.start" title={RUNS}>
-        {busy ? <Loader2 className="animate-spin" /> : <MonitorPlay />}{offer.playing ? 'Show the replay' : named ? `Replay ${short(offer.name)}` : label ?? 'Replay'}
+        <MonitorPlay />{offer.playing ? 'Show the replay' : named ? `Replay ${short(offer.name)}` : label ?? 'Replay'}
       </Button>
       {!elsewhere && said}
     </span>

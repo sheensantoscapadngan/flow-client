@@ -156,7 +156,7 @@ export function ChatStrip({ chats, ended, className }: { chats: CardChats; ended
             setCreating(true)
             void chats.create().finally(() => setCreating(false))
           }}>
-          {!creating && <MessageSquarePlus aria-hidden />}New chat
+          <MessageSquarePlus aria-hidden />New chat
         </Button>
       )}
       <span className="flex-1" />

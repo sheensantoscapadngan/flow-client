@@ -24,11 +24,13 @@ export const buttonVariants = cva(
   }
 )
 
-/** `loading`: a spinner before the label, the button disabled and its width kept. `kbd`: a shortcut hint after it. */
+/** `loading`: a spinner in the place of the button's icon, or before its label when it has none, and the button
+ * disabled. The button draws it and hides its icon, so no caller adds a spinner of its own. `kbd`: a shortcut hint
+ * after the label. */
 export function Button({ className, variant, size, asChild, loading, kbd, children, disabled, ...props }: ComponentProps<'button'> & VariantProps<typeof buttonVariants> & { asChild?: boolean; loading?: boolean; kbd?: string }) {
   if (asChild) return <Slot className={cn(buttonVariants({ variant, size }), className)} {...props}>{children}</Slot>
   return (
-    <button className={cn(buttonVariants({ variant, size }), className)} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
+    <button className={cn(buttonVariants({ variant, size }), loading && '[&>svg~svg]:hidden', className)} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
       {loading && <LoaderCircle className="animate-spin" aria-hidden />}
       {children}
       {kbd && <kbd className="ml-0.5 font-sans text-[11px] font-medium opacity-60">{keys(kbd)}</kbd>}

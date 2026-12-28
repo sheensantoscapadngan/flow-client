@@ -1378,9 +1378,7 @@ export function ScreenNote({ shot, path, onSend, onClose }: { shot: File; path: 
         <div className="flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-xs text-muted">It joins your findings; Flow drafts the comment.</span>
           <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-          <Button variant="outline" size="sm" disabled={!text.trim() || sending} onClick={() => void send()} data-testid="screen-note-send">
-            {sending && <Loader2 className="animate-spin" />}Add finding
-          </Button>
+          <Button variant="outline" size="sm" loading={sending} disabled={!text.trim()} onClick={() => void send()} data-testid="screen-note-send">Add finding</Button>
         </div>
       </div>
     </div>
