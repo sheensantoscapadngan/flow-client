@@ -91,7 +91,19 @@ def fetch(worktree, base_ref, timeout=60):
         return None
     r = git(["fetch", "--quiet", "--no-tags", remote, "+refs/heads/%s:refs/remotes/%s/%s" % (branch, remote, branch)],
             worktree, timeout=timeout)
+    if r.returncode and "find remote ref" in r.stderr:
+        return "%s isn't on %s any more: it was deleted or renamed there" % (branch, remote)
     return None if r.returncode == 0 else (first_line(r.stderr or r.stdout) or "git fetch failed")
+
+
+def on_remote(worktree, base_ref, timeout=60):
+    """Whether the base branch is on its remote now: True or False, None for a local branch or when the remote could
+    not be asked."""
+    remote, branch = split_ref(worktree, base_ref)
+    if not remote:
+        return None
+    code = git(["ls-remote", "--exit-code", "--heads", remote, "refs/heads/" + branch], worktree, timeout=timeout).returncode
+    return {0: True, 2: False}.get(code)
 
 
 def count(worktree, spec):
@@ -456,7 +468,8 @@ def github_state(pr):
 
 def view(task_dir, repos, update=None):
     """The card's `base`: {repos: [{name, worktree, base, base_ref, primary, behind, ahead, conflicts, files, github,
-    fetched_at, fetch_error, error}], update}. `repos`: [{name, worktree, base_ref, primary, pr (status's PR shape or None)}]."""
+    fetched_at, fetch_error, error, gone}], update}. `repos`: [{name, worktree, base_ref, gone, primary, pr (status's PR
+    shape or None)}]. `error`: no_worktree, no_base (nothing says which branch it is), or base_gone (`gone` in words)."""
     path = Path(task_dir) / CHECK_FILE
     data = read_json(path, {}) or {}
     known = data.get("compared") or {}
@@ -468,7 +481,7 @@ def view(task_dir, repos, update=None):
                "behind": None,
                "ahead": None, "conflicts": None, "files": [], "github": github_state(r.get("pr")),
                "fetched_at": (seen.get(name) or {}).get("at"), "fetch_error": (seen.get(name) or {}).get("error"),
-               "error": None}
+               "error": None, "gone": None}
         if not wt or not Path(wt).is_dir():
             row["error"] = "no_worktree"
         elif not ref:
@@ -477,7 +490,9 @@ def view(task_dir, repos, update=None):
             row["base"] = base_name(wt, ref)
             c = compare(wt, ref, known.get(name))
             row.update({k: c.get(k) for k in ("behind", "ahead", "conflicts", "files")})
-            row["error"] = c.get("error")
+            # The branch it had is not here any more (deleted or renamed); `gone` says so for the person.
+            row["error"] = "base_gone" if c.get("error") == "no_base" else c.get("error")
+            row["gone"] = r.get("gone")
             keep = {k: c.get(k) for k in ("head", "base_sha", "tree", "conflicts", "files")}
             if known.get(name) != keep and c.get("base_sha"):
                 known[name] = keep

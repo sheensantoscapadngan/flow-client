@@ -30,7 +30,8 @@ from pathlib import Path
 import flowpreview
 
 MAX_REPOS = 5
-# The task folder's record of how its repositories were made (bases, at creation), and the linked ones' PR lookups.
+# Where a card made before its base was kept in its state has each repository's (lib/flowbase.py kept), and the linked
+# repositories' PR lookups.
 REPOS_FILE = ".repos.json"
 PRS_FILE = ".prs.json"
 PR_MAX_AGE = 300
@@ -251,13 +252,6 @@ class Card:
         return [own] + [dict({k: m[k] for k in ("name", "repo", "worktree", "base", "cloned")}, primary=False)
                         for m in made]
 
-    @staticmethod
-    def remember(task_dir, repos):
-        """Keeps each repository's base as the card was made, for status (a PR says its own base later)."""
-        if task_dir and Path(task_dir).is_dir():
-            write_json(Path(task_dir) / REPOS_FILE, {"repos": [{"worktree": r["worktree"], "base": r["base"]}
-                                                                for r in repos]})
-
 
 # ---------------------------------------------------------------------------------------------------- status
 
@@ -322,14 +316,14 @@ def lookup_prs(task_dir, links, force=False, max_age=PR_MAX_AGE, details=None):
 def repos(task_dir, state, pr=None, lookup=True, force=False, details=None):
     """The card's repositories for its status, its own first: [{name, repo, worktree, branch, base, primary, pr}].
     `pr` is status's own `pr` (the card's repository); each linked repository's comes from `lookup_prs` (or the cache
-    alone without `lookup`)."""
+    alone without `lookup`). A PR says its own base; before there is one, it is the one the card keeps (lib/flowbase.py)."""
+    import flowbase
     state = state or {}
     wt = state.get("worktree") or ""
-    made = {r.get("worktree"): r.get("base") for r in (read_json(Path(task_dir) / REPOS_FILE, {}) or {}).get("repos")
-            or [] if isinstance(r, dict)}
     github = github_of(wt) if wt and Path(wt).is_dir() else None
     own_pr = pr if isinstance(pr, dict) else None
-    base = ((own_pr or {}).get("details") or {}).get("base") or (own_pr or {}).get("base") or made.get(wt)
+    base = ((own_pr or {}).get("details") or {}).get("base") or (own_pr or {}).get("base") \
+        or flowbase.plain((flowbase.kept(state, wt, task_dir) or {}).get("ref"))
     out = [{"name": short_name(wt, github) if wt and Path(wt).is_dir() else Path(wt or "repo").name.lower(),
             "repo": github, "worktree": wt, "branch": state.get("branch"), "base": base, "primary": True,
             "pr": own_pr}]
@@ -342,9 +336,7 @@ def repos(task_dir, state, pr=None, lookup=True, force=False, details=None):
         cached = read_json(Path(task_dir) / PRS_FILE, {})
     for link in links:
         view = pr_view(link.get("pr"), cached.get(link.get("name")))
-        base_ref = link.get("base_ref")
-        base = ((view.get("details") or {}).get("base") or made.get(link.get("worktree"))
-                or (re.sub(r"^origin/", "", base_ref) if base_ref else None))
+        base = (view.get("details") or {}).get("base") or flowbase.plain(link.get("base_ref"))
         out.append({"name": link.get("name"), "repo": link.get("repo"), "worktree": link.get("worktree"),
                     "branch": link.get("branch"), "base": base, "primary": False, "pr": view})
     return out

@@ -3,6 +3,7 @@
 
 Runs with a throwaway HOME and private folder; nothing outside a temp folder is read or written.
 """
+import ast
 import importlib.machinery
 import importlib.util
 import io
@@ -1308,6 +1309,23 @@ def python_version_test():
     check(r.returncode == 0 and "commit" in r.stdout, "flow runs on this Python (%s)" % platform.python_version())
 
 
+def base_one_place_test():
+    print("== a change's base branch is found in one place")
+    root = Path(HERE).parent
+    readers = []
+    for path in [root / "bin" / "flow"] + sorted((root / "lib").glob("*.py")):
+        tree = ast.parse(path.read_text())
+        inside = [(n.lineno, n.end_lineno) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "named"] \
+            if path.name == "flowbase.py" else []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and (node.value == "base_branches" or (
+                    node.value == "origin/main" and path.name != "flowbase.py")) \
+                    and not any(a <= node.lineno <= b for a, b in inside):
+                readers.append("%s:%d" % (path.relative_to(root), node.lineno))
+    check(not readers, "only lib/flowbase.py `named` reads the settings' base_branches, and nothing else guesses "
+          "origin/main; ask bin/flow own_base (or linked_ref) for a change's base instead: %s" % readers)
+
+
 def project_suites_test():
     print("== a repository's own test commands, read from its manifests")
     flow = load_flow()
@@ -2338,7 +2356,7 @@ def run_out(fn):
 
 try:
     for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, land_media_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test, walkthrough_keys_test,
-              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, skill_description_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test, push_refused_test, threads_unread_test):
+              doc_part_failure_test, python_version_test, base_one_place_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, skill_description_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test, push_refused_test, threads_unread_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

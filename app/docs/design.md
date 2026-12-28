@@ -6412,6 +6412,31 @@ words), `components/Update.tsx` (the About Flow row; the bar is in `App.tsx`), `
 A change's branch falls behind its base while it is built and reviewed. Bringing main in is Flow's step, not the
 person's: they never run git, and they never see a conflict marker.
 
+**The base is the branch the change was made on** ("main" below stands for it). It is kept on the card as the card is
+made: state.json's `base` ({ref, commit}: the branch, and the commit where the change last met it), and on each linked
+repository's link (`base_ref`, `base_commit`). Everything that asks which branch a change is compared with, updated
+from or opened into asks one function (`lib/flowbase.py of`, through bin/flow `own_base` and `linked_ref`), which
+answers with the first of these that is there:
+1. the base of the pull request a review is about; for the update line, the base GitHub has for the change's own PR;
+2. the one kept on the card;
+3. the repository's `base_branches`, where the person set them (its own repo.json, or shared settings that say
+   something else than Flow's own `origin/main`, `main`);
+4. the remote's default branch, then `main` or `master`.
+
+New change with no base picked starts from 3 and 4 as well. A card from before bases were kept has none: between 3 and
+4 it takes the branch Flow made its worktree from, read from git's log of the branch ("branch: Created from
+origin/release/4.2"), then `origin/main` or `main` as it always did, so nothing that worked changes. That log line is
+trusted only in a worktree Flow made, where it is the base the person picked; `branch.<name>.merge` is not used, since
+a push points it at the branch itself. `tests/unit_test.py base_one_place_test` fails when anything else reads
+`base_branches`.
+
+**A base that is gone** (deleted or renamed on the remote) never stops the status. The change is measured from the
+commit kept beside it, the card's `base` row says `base_gone` with the reason in `gone`, and what needs the branch
+itself says so and does nothing: opening the pull request asks the remote before it pushes, and an update stops before
+it merges. A branch this checkout only never fetched is fetched instead. Naming another in the repository's
+`base_branches` puts it in its place. When the PR was moved to another base on GitHub, bringing that one in makes it the
+card's base (`update_kept_base`); Undo puts the earlier one back.
+
 **The line.** A quiet line in the change's head row, by the PR, says where the branch stands against its base:
 "Up to date with main", "3 commits behind main · Update", or "Conflicts with main · Resolve". A change across
 repositories names the ones behind ("2 commits behind main in sdk"). It is hidden while the plan is written and once
@@ -6478,7 +6503,7 @@ reads "The last update from main is waiting for you", what Flow did, and **Push 
 same place. `flow update-base` in the terminal answers with the reason `ask.update_waiting` and both commands to run
 (`flow update-base --push`, `flow update-base --undo`). Shot: `docs/ux/update-base-chat-waiting-*.png`.
 
-Code: `lib/flowupdate.py` (fetch, compare, merge or rebase, `in_progress` and `carry_on`, `stop`/`take`/`drop` for
+Code: `lib/flowbase.py` (which branch the base is), `lib/flowupdate.py` (fetch, compare, merge or rebase, `in_progress` and `carry_on`, `stop`/`take`/`drop` for
 kept work, push, undo, the status's `base`), `bin/flow` (`cmd_update_base`, `update_one`, `resolve_conflicts`,
 `update_attempt` and `update_stopped`, `update_settle`, `update_base_accept`, `base_update_stop`), `lib/flowapi.py`
 (actions `update-base`, `update-base-push`, `update-base-undo`, `update-base-accept`; `base_fetch_later`),
@@ -6486,7 +6511,8 @@ kept work, push, undo, the status's `base`), `bin/flow` (`cmd_update_base`, `upd
 `skills/draft-record` (`update_base`); app `shared/base.ts`, `components/BaseUpdate.tsx`, `components/ChatPlan.tsx`
 (UpdateBaseCard), demo `main/fixtures-base.ts` (`FLOW_APP_DEMO_BASE`). Tests: `tests/run.py update_base_test`,
 `update_base_kept_test` (a file the base deleted, the guard, kept work used and discarded, a merge or rebase begun by
-hand, both methods) and `update_base_multi_test`, `tests/draft_test.py`, `app/tests/unit/base.test.ts`,
+hand, both methods) and `update_base_multi_test`, `tests/base_test.py` (a master repository, another base picked, an
+older card, a base that is gone or moved, several repositories), `tests/draft_test.py`, `app/tests/unit/base.test.ts`,
 `app/tests/e2e/update-base.spec.mts` and `update-base-kept.spec.mts`. Shots, light and dark:
 `docs/ux/update-base-behind-*.png` and `update-base-conflicts-*.png` (the line), `update-base-resolved-*.png` (the
 sheet, Details open), `update-base-removed-*.png` (a deleted file listed first), `update-base-stopped-*.png` (an

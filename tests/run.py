@@ -13156,11 +13156,13 @@ def update_base_test():
         release()
     check(waited and "Waiting for" in out and e.git("rev-parse", "HEAD") == head,
           "a card whose code a turn is changing makes the update wait, saying so, never refused (%s)" % out[-300:])
-    repo_json = os.path.join(FIXTURE_REPO, "repo.json")
-    open(repo_json, "w").write(json.dumps({"base_branches": ["origin/nope"]}) + "\n")
+    st = e.state("TEST-7")
+    kept = st["base"]
+    json.dump(dict(st, base=dict(kept, ref="origin/release/4.2")), open(task + "/state.json", "w"))
     out = e.flow("update-base", expect=1)
-    open(repo_json, "w").write("{}\n")
-    check("Flow can't tell which branch repo is based on" in out, "a repository with no base is refused")
+    json.dump(dict(e.state("TEST-7"), base=kept), open(task + "/state.json", "w"))
+    check("release/4.2, the branch this change was made on (repo), isn't there any more" in out
+          and e.git("rev-parse", "HEAD") == head, "a repository whose base branch is gone is refused, saying so")
 
     # A clean merge: Flow's own uncommitted work is committed first, the merge checked, and pushed to the PR.
     st = e.state("TEST-7")
@@ -13274,6 +13276,7 @@ def update_base_test():
           "POST .../actions/update-base-undo undoes it")
 
     # A rebase, when the repository's settings say so: replayed onto main, pushed over the commit it was at.
+    repo_json = os.path.join(FIXTURE_REPO, "repo.json")
     open(repo_json, "w").write(json.dumps({"update_base": "rebase"}) + "\n")
     try:
         out = e.flow("update-base")

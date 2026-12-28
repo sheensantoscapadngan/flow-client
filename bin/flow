@@ -895,22 +895,33 @@ class Task:
         if not reading_ahead():
             ensure_merge_hooks(self)
 
-    def init(self, ticket):
+    def init(self, ticket, base=None):
+        """`base`: the ref the card's worktree was just made from (New change)."""
         for d in (self.dir, self.pending, self.logs):
             d.mkdir(parents=True, exist_ok=True)
         if not self.state:
             # A new task's fingerprints are the current kind from the start (diff_hash_v: nothing to migrate).
             self.state = {"ticket": ticket or self.branch, "branch": self.branch, "worktree": str(self.worktree), "repo": self.repo,
-                          "created": now(), "stages": {}, "diff_hash_v": DIFF_HASH_V}
+                          "base": self.new_base(base), "created": now(), "stages": {}, "diff_hash_v": DIFF_HASH_V}
+            self._base = None
             self.save()
+
+    def new_base(self, made=None):
+        """The base a card made now keeps (lib/flowbase.py): its change's own when the branch already has a build card
+        (a review or a check of it compares with what the change does), else the one its worktree was made from."""
+        build = card_build(self)
+        if build:
+            return kept_base(build)
+        return base_lib().start(str(self.worktree), repo_settings(self.worktree), self.branch, made=made)
 
     def init_review(self):
         for d in (self.dir, self.pending, self.logs):
             d.mkdir(parents=True, exist_ok=True)
         if not self.state:
             self.state = {"kind": "review", "ticket": self.branch, "branch": self.branch,
-                          "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {}, "review": {},
-                          "diff_hash_v": DIFF_HASH_V}
+                          "worktree": str(self.worktree), "repo": self.repo, "base": self.new_base(), "created": now(),
+                          "stages": {}, "review": {}, "diff_hash_v": DIFF_HASH_V}
+            self._base = None
             if self.since:
                 self.state["review"]["since"] = self.since
             self.kind = "review"
@@ -962,8 +973,9 @@ class Task:
             d.mkdir(parents=True, exist_ok=True)
         if not self.state:
             self.state = {"kind": "address", "ticket": self.branch, "branch": self.branch,
-                          "worktree": str(self.worktree), "repo": self.repo, "created": now(), "stages": {}, "address": {},
-                          "diff_hash_v": DIFF_HASH_V}
+                          "worktree": str(self.worktree), "repo": self.repo, "base": self.new_base(), "created": now(),
+                          "stages": {}, "address": {}, "diff_hash_v": DIFF_HASH_V}
+            self._base = None
             self.kind = "address"
             self.save()
 
@@ -1101,15 +1113,10 @@ class Task:
 
     def pr_base(self, at="HEAD"):
         """Where the branch, as it is `at` a commit, leaves its base branch, whatever --since says."""
-        review_base = ((self.state or {}).get("review", {}).get("base_ref")
-                       or (self.state or {}).get("fixes", {}).get("base_ref"))
-        branches = repo_settings(self.worktree)["base_branches"]
-        for cand in ([review_base] if review_base else []) + branches:
-            ok = repos_lib().looked_up(["git", "rev-parse", "--verify", "-q", cand], cwd=str(self.worktree),
-                                       capture_output=True).returncode == 0
-            if ok:
-                return sh(["git", "merge-base", at, cand], cwd=self.worktree).strip()
-        raise FlowError("none of %s exist; set base_branches in the repo's settings" % branches)
+        base = own_base(self)
+        if not (base.ref or base.commit):
+            raise FlowError(base_lib().words(base))
+        return sh(["git", "merge-base", at, base.ref or base.commit], cwd=self.worktree).strip()
 
     def pathspec(self, where=None):
         """The pathspec for a diff in `where` (default: this worktree), leaving out that repository's "exclude"."""
@@ -2747,7 +2754,7 @@ _REPO_SETTINGS = {}
 def repo_settings(path):
     """CONFIG with the matching repos/<name>/repo.json on top, for the repository that holds `path`. A repo.json
     matches by its "remote" (`owner/name`, any case), or by its folder name when it sets none. Its folder is kept
-    as "_repo_dir" so the notes beside it can be found."""
+    as "_repo_dir" so the notes beside it can be found, and the keys it sets as "_own"."""
     top = repos_lib().looked_up(["git", "rev-parse", "--show-toplevel"], cwd=str(path), capture_output=True,
                                 text=True).stdout.strip() or str(path)
     known = _REPO_SETTINGS.get(top)
@@ -2761,7 +2768,7 @@ def repo_settings(path):
         remote = data.get("remote")
         if (remote.lower() == slug.lower()) if remote else f.parent.name.lower() == slug.split("/")[-1].lower():
             merged.update({k: v for k, v in data.items() if k != "remote"})
-            merged["_repo_dir"] = f.parent
+            merged["_repo_dir"], merged["_own"] = f.parent, frozenset(data)
             break
     _REPO_SETTINGS[top] = merged
     return merged
@@ -4274,8 +4281,41 @@ def card_build(t):
     return build if build.state and build.state.get("kind", "build") == "build" else None
 
 
+def base_lib():
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowbase
+    return flowbase
+
+
+def own_base(t, pr=None):
+    """The base branch of the card's own repository, a lib/flowbase.py Base: what everything that compares the change,
+    updates it or opens it asks. `pr`: the base GitHub has for its PR, where the caller knows it. The comments on the
+    card's own PR (the address task) are the same change: its build's."""
+    card = (card_build(t) if t.kind == "address" else None) or t
+    return base_lib().of(card.state, str(card.worktree), repo_settings(card.worktree), card=card.dir, pr=pr,
+                         branch=card.branch)
+
+
+def kept_base(t):
+    """The base as another card of the same change keeps it (Task.new_base): the one `t` has kept, else the one `t` is
+    compared with."""
+    if (t.state or {}).get("base"):
+        return dict(t.state["base"])
+    return base_lib().start(str(t.worktree), repo_settings(t.worktree), t.branch, made=own_base(t).ref)
+
+
+def linked_ref(link):
+    """What a linked repository's change is compared with: its base branch, else, once that is gone, the commit where it
+    last met it (own_base's rule)."""
+    base = base_lib().of_link(link, repo_settings(link["worktree"]))
+    if not (base.ref or base.commit):
+        raise FlowError(base_lib().words(base, link["name"]))
+    return base.ref or base.commit
+
+
 def linked_base(link):
-    return link.get("since") or sh(["git", "merge-base", "HEAD", link["base_ref"]], cwd=link["worktree"]).strip()
+    return link.get("since") or sh(["git", "merge-base", "HEAD", linked_ref(link)], cwd=link["worktree"]).strip()
 
 
 def worktree_diff(worktree, rev_args, pathspec, untracked):
@@ -4316,8 +4356,8 @@ def github_repo(path):
 def link_worktree(t, path, pr=None, base_ref=None):
     """Makes another repository's worktree part of this task's change: its files join the manifest as `name:path`,
     every review and page covers them, and comments on them go to its own PR. `base_ref` is what it compares against
-    (a new card's base for that repository); else its PR's base or the first of base_branches it has. Returns the
-    link, or None when the path is this worktree."""
+    (a new card's base for that repository); else its PR's base, else what a card made there would have
+    (lib/flowbase.py start). Returns the link, or None when the path is this worktree."""
     top = sh(["git", "rev-parse", "--show-toplevel"], cwd=os.path.expanduser(path), check=False).strip()
     if not top:
         raise FlowError("%s is not a git worktree" % path)
@@ -4328,23 +4368,19 @@ def link_worktree(t, path, pr=None, base_ref=None):
         r = subprocess.run(["gh", "pr", "view", "--json", "number,url,headRefName,headRefOid,baseRefName"], cwd=top,
                            capture_output=True, text=True)
         pr = json.loads(r.stdout) if r.returncode == 0 else None
-    exists = lambda ref: subprocess.run(["git", "rev-parse", "--verify", "-q", ref], cwd=top,
-                                        capture_output=True).returncode == 0
-    base_ref = base_ref if base_ref and exists(base_ref) else None
-    if pr and not base_ref:
+    if pr:
         sh(["git", "fetch", "--quiet", "origin", pr["baseRefName"]], cwd=top, check=False)
-        base_ref = next((r for r in ("origin/" + pr["baseRefName"], pr["baseRefName"]) if exists(r)), None)
-    branches = repo_settings(top)["base_branches"]
-    base_ref = base_ref or next((b for b in branches if exists(b)), None)
-    if not base_ref:
-        raise FlowError("%s has none of %s to compare against" % (top, branches))
+    branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=top).strip()
+    base = base_lib().start(top, repo_settings(top), branch, made=base_ref, pr=pr["baseRefName"] if pr else None)
+    if not base:
+        raise FlowError(base_lib().words(base_lib().of(None, top, repo_settings(top)), Path(top).name))
     links = [l for l in linked(t) if Path(l["worktree"]).resolve() != Path(top).resolve()]
     taken = {l["name"] for l in links}
     name = (repo.split("/")[1] if repo else Path(top).name).lower()
     while name in taken:
         name += "2"
-    link = {"name": name, "worktree": top, "repo": repo, "base_ref": base_ref,
-            "branch": sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=top).strip()}
+    link = {"name": name, "worktree": top, "repo": repo, "base_ref": base["ref"], "base_commit": base["commit"],
+            "branch": branch}
     if pr and repo:
         owner, name_ = repo.split("/")
         link["pr"] = {"number": pr["number"], "url": pr["url"], "owner": owner, "repo": name_}
@@ -5173,14 +5209,14 @@ def tickets():
     return flowtickets
 
 
-def plan_request(t, words, notes=None):
+def plan_request(t, words, notes=None, base=None):
     """Starts or updates the task from what `flow plan` was given: a ticket, or a description of what to build. A
     ticket from a connected source is read into ticket.md; without one, Claude fetches it with its own tools. `notes`
-    are the user's own words beside a ticket (the app's New card)."""
+    are the user's own words beside a ticket (the app's New card), and `base` the ref its worktree was made from."""
     ft = tickets()
     source, ref = ft.find(words) if words else (None, None)
     is_ticket = bool(TICKET.match(words)) or bool(source)
-    t.init(words if is_ticket else None)
+    t.init(words if is_ticket else None, base)
     if is_ticket:
         t.state["ticket"] = words
         if source and source.connected():
@@ -6460,7 +6496,7 @@ def plan_app(t, args):
     if args.turn:
         st = (t.state or {}).get("stages", {}).get("plan") or {}
         if not st.get("session_id") or args.new:
-            plan_request(t, ticket or words, notes=words if ticket else None)
+            plan_request(t, ticket or words, notes=words if ticket else None, base=getattr(args, "base_ref", None))
             plan_started_from(t, getattr(args, "title", None), getattr(args, "from_chat", None))
         # A card across several repositories (the app's New card) links their worktrees before the first turn, so
         # the planner sees every one.
@@ -11758,7 +11794,7 @@ def followup_links(t, marks):
             print("note: %s's PR was force-pushed since you last looked; this round skips it. `flow review` covers "
                   "it again." % link["name"])
             continue
-        own = ["%s..HEAD" % start, "--not", link["base_ref"]]
+        own = ["%s..HEAD" % start, "--not", linked_ref(link)]
         commits = sh(["git", "log", "--no-merges", "--format=- %h %s"] + own, cwd=wt).strip()
         files = sorted(set(f for f in sh(["git", "log", "--no-merges", "--name-only", "--format="] + own,
                                          cwd=wt).splitlines() if f.strip()))
@@ -11767,7 +11803,7 @@ def followup_links(t, marks):
         diff = re.sub(r"^(diff --git )a/(\S+) b/(\S+)", lambda m: "%sa/%s:%s b/%s:%s" % (m.group(1), name, m.group(2),
                                                                                        name, m.group(3)), diff, flags=re.M)
         diff = re.sub(r"^(---|\+\+\+) (a|b)/", r"\1 \2/%s:" % name, diff, flags=re.M)
-        base, _ = followup_review_base(t, start, link["base_ref"], (t.state["review"].get("followup") or {}).get("round", 0) + 1,
+        base, _ = followup_review_base(t, start, linked_ref(link), (t.state["review"].get("followup") or {}).get("round", 0) + 1,
                                        worktree=wt, tag="-" + name)
         moved[name] = {"from": start, "to": head, "base": base, "commits": commits, "diff": diff}
     return moved
@@ -16319,16 +16355,6 @@ def cmd_diff(t, args):
     return 0
 
 
-def own_base_ref(t):
-    """The base branch's ref whose commits are not the change's own: a review's base, else the repository's first
-    base branch that exists. None when none does."""
-    review_base = ((t.state or {}).get("review") or {}).get("base_ref")
-    for cand in ([review_base] if review_base else []) + repo_settings(t.worktree)["base_branches"]:
-        if subprocess.run(["git", "rev-parse", "--verify", "-q", cand], cwd=str(t.worktree), capture_output=True).returncode == 0:
-            return cand
-    return None
-
-
 def diff_since(t, args):
     """`flow diff --json --since COMMIT`: what changed after COMMIT (the commit a reviewer last reviewed) up to the
     worktree, in the app's diff shape, with the commits in between. Only the change's own commits count: what a merge
@@ -16341,8 +16367,8 @@ def diff_since(t, args):
     since = r.stdout.strip()
     if subprocess.run(["git", "merge-base", "--is-ancestor", since, "HEAD"], cwd=wt).returncode != 0:
         raise FlowError("commit %s is not in this branch's history (was the branch force-pushed?)" % since[:12])
-    base_ref = own_base_ref(t)
-    own = ["%s..HEAD" % since] + (["--not", base_ref] if base_ref else [])
+    base = own_base(t)
+    own = ["%s..HEAD" % since] + (["--not", base.ref or base.commit] if base.ref or base.commit else [])
     exclude = set(repo_settings(t.worktree).get("exclude", []))
     commits = [dict(zip(("sha", "subject"), line.split("\t", 1))) for line in
                sh(["git", "log", "--reverse", "--no-merges", "--format=%H%x09%s"] + own, cwd=wt).splitlines() if line.strip()]
@@ -17395,7 +17421,7 @@ def check_fixes(t, origin, sources, watch):
         except FlowError:
             diff_base = base
         link_bases = {n: fix_check_base(t, places[n]["worktree"], s_["commit"],
-                                        sh(["git", "merge-base", "HEAD", places[n]["base_ref"]],
+                                        sh(["git", "merge-base", "HEAD", linked_ref(places[n])],
                                            cwd=places[n]["worktree"]).strip(), n)
                       for n, s_ in base_links.items() if n in places}
         links_same = all(tree_of(places[n]["worktree"]) == sh(["git", "rev-parse", c + "^{tree}"],
@@ -17409,6 +17435,7 @@ def check_fixes(t, origin, sources, watch):
         ft = Task(kind="fixes", fix_base=base)
         ft.fix_base = diff_base
         ft.init_fixes(origin, sources)
+        ft.state["base"] = kept_base(t)
         if t.kind == "review":
             ft.state["fixes"].update(on_pr=True, base_ref=t.state["review"].get("base_ref"))
         ft.state["linked"] = [dict(l, since=link_bases[l["name"]]) for l in linked(t) if l["name"] in link_bases]
@@ -18897,9 +18924,7 @@ MERGE_SCOPE_DIFF_LINES = 3000
 
 
 def base_refs(t):
-    return [c for c in repo_settings(t.worktree)["base_branches"]
-            if repos_lib().looked_up(["git", "rev-parse", "--verify", "-q", c], cwd=str(t.worktree),
-                                     capture_output=True).returncode == 0]
+    return base_lib().refs(own_base(t), str(t.worktree))
 
 
 def is_ancestor(t, a, b):
@@ -19416,29 +19441,29 @@ def update_lib():
 
 def update_repos(t):
     """The card's repositories as the update sees them, its own first: [{name, worktree, branch, base_ref, primary,
-    pr}]. The card's own base is its PR's base when GitHub told the PR lookup, else the one the card was made on, else
-    the first of the repository's base_branches that exists. `pr` is that repository's open PR, or None."""
+    pr}]. The card's own base is its PR's when GitHub told the PR lookup, else the card's (own_base). One that is gone
+    keeps its name in `base_ref`, so fetching it can bring it back, and `gone` says why it can't be used. `pr` is that
+    repository's open PR, or None."""
     import flowmulti
-    fu = update_lib()
+    fb = base_lib()
     wt = str(t.worktree)
     try:
         cached = json.loads(t.p(PR_CACHE).read_text())
     except (OSError, ValueError):
         cached = {}
     details = cached.get("details") if isinstance(cached.get("details"), dict) else {}
-    made = {r.get("worktree"): r.get("base") for r in (flowmulti.read_json(t.p(flowmulti.REPOS_FILE), {}) or {})
-            .get("repos") or [] if isinstance(r, dict)}
-    wanted = [b for b in (details.get("base"), made.get(wt)) if b]
-    candidates = [c for b in wanted for c in ("origin/" + b, b)] + list(repo_settings(t.worktree)["base_branches"])
-    own = next((c for c in candidates if fu.exists(wt, c)), None)
+    name = flowmulti.short_name(wt)
+    said = lambda base, name: {"base_ref": base.gone or base.ref, "gone": fb.words(base, name) if base.gone else None}  # noqa: E731
     open_pr = lambda pr: pr if pr and pr.get("url") and (pr.get("state") or "open") in ("open", "draft") else None  # noqa: E731
-    out = [{"name": flowmulti.short_name(wt), "worktree": wt, "branch": t.branch, "base_ref": own, "primary": True,
-            "pr": open_pr(pr_view(t))}]
+    out = [dict(said(own_base(t, pr=details.get("base")), name), name=name, worktree=wt, branch=t.branch, primary=True,
+                pr=open_pr(pr_view(t)))]
     prs = flowmulti.read_json(t.p(flowmulti.PRS_FILE), {}) or {}
     for link in linked(t):
         view = flowmulti.pr_view(link.get("pr"), prs.get(link.get("name")))
-        out.append({"name": link["name"], "worktree": link["worktree"], "branch": link.get("branch"),
-                    "base_ref": link.get("base_ref"), "primary": False, "pr": open_pr(view)})
+        base = fb.of_link(link, repo_settings(link["worktree"])) if Path(link["worktree"]).is_dir() else \
+            fb.Base(link["base_ref"], None, None, [])
+        out.append(dict(said(base, link["name"]), name=link["name"], worktree=link["worktree"],
+                        branch=link.get("branch"), primary=False, pr=open_pr(view)))
     return out
 
 
@@ -19789,9 +19814,26 @@ def update_stopped(t, rec, why, whole=False):
     save_update(t, rec)
 
 
+def update_kept_base(t, rec):
+    """After an update's merges: each repository's base is kept as the branch just brought in, met where it was (a PR
+    moved to another base on GitHub is compared with that one from here on). `base_was` puts it back at an undo."""
+    fb = base_lib()
+    links = {l["name"]: l for l in linked(t)}
+    for item in rec["repos"]:
+        met = fb.met(item["worktree"], item["base_ref"])
+        if item.get("primary"):
+            if fb.KEY in t.state:
+                item["base_was"] = t.state[fb.KEY]
+            t.state[fb.KEY] = {"ref": item["base_ref"], "commit": met}
+        elif item["name"] in links:
+            links[item["name"]]["base_commit"] = met
+    t._base = None
+
+
 def update_settle(t, rec):
     """What follows the merges: each one checked for what it broke, then the update pushed to the PR when nothing needs
     the person, or left waiting for their Push or Undo when Flow resolved conflicts or the check found something."""
+    update_kept_base(t, rec)
     resolved = sum(len(i["conflicts"]) for i in rec["repos"])
     findings, check_error = 0, None
     for item in rec["repos"]:
@@ -19966,8 +20008,10 @@ def update_ready(t, repos):
         if not Path(wt).is_dir():
             raise Refusal("failed.worktree_gone", "%s's worktree is gone (%s)" % (r["name"], wt))
         if not r["base_ref"]:
-            raise FlowError("Flow can't tell which branch %s is based on. Set base_branches in its repository's "
-                            "settings." % r["name"])
+            raise FlowError(base_lib().words(base_lib().Base(None, None, None, []), r["name"]))
+        # A base that isn't here may only not have been fetched yet: the remote is asked before it is called gone.
+        if r["gone"] and (fu.fetch(wt, r["base_ref"]) or not fu.exists(wt, r["base_ref"])):
+            raise FlowError(r["gone"])
         op = fu.in_progress(wt)
         if op:
             if not fu.brings_in(wt, op, r["base_ref"]):
@@ -20089,6 +20133,9 @@ def update_base_undo(t, args):
         if err:
             raise FlowError("Flow couldn't undo the update in %s: %s" % (item["name"], err))
         (t.state.get("merge_checks") or {}).pop(item["after"], None)
+        if item.get("primary"):
+            t.state.pop("base", None)
+            t.state.update({"base": item["base_was"]} if "base_was" in item else {})
         print("%s is back at %s." % (item["name"], item["before"][:12]))
     rec.update(state="undone", finished=now())
     save_update(t, rec)
@@ -20110,7 +20157,8 @@ def update_base_check(t, args):
         return 0
     for r in view["repos"]:
         if r.get("error"):
-            print("%-16s %s" % (r["name"], {"no_base": "no base branch found", "no_worktree": "worktree gone"}.get(
+            print("%-16s %s" % (r["name"], {"no_base": "no base branch found", "no_worktree": "worktree gone",
+                                            "base_gone": "%s isn't there any more (deleted or renamed)" % r["base"]}.get(
                 r["error"], r["error"])))
         elif not r.get("behind"):
             print("%-16s up to date with %s" % (r["name"], r["base"]))
@@ -20990,6 +21038,17 @@ def push_for_pr(worktree):
                                               else "fix that, "), **fields)
 
 
+def pr_goes_into(worktree, base, name=None):
+    """The branch a pull request is opened into, by its name on GitHub: the change's base (a lib/flowbase.py Base).
+    Asked of the remote first, so one that was deleted or renamed there is said before anything is pushed."""
+    fu = update_lib()
+    ref = base.gone or base.ref
+    on = fu.on_remote(worktree, ref) if ref else None
+    if not ref or on is False or (base.gone and not on):
+        raise FlowError(base_lib().words(base._replace(gone=ref), name))
+    return fu.base_name(worktree, ref)
+
+
 def cmd_pr(t, args):
     if getattr(args, "add", None) is not None or getattr(args, "add_file", None) or getattr(args, "drop", None) \
             or getattr(args, "additions", False):
@@ -21072,6 +21131,11 @@ def cmd_pr(t, args):
                t, "done", code="pr_pushed", url=existing)
         keep_record(t)
         return 0
+    # Known before anything is pushed: each pull request goes into the branch its change was made on.
+    into = pr_goes_into(t.worktree, own_base(t))
+    link_into = {link["name"]: pr_goes_into(link["worktree"], base_lib().of_link(link, repo_settings(link["worktree"])),
+                                            link["name"]) for link, _, _ in others}
+    print("Into:   %s" % ", ".join([into] + ["%s (%s)" % (b, n) for n, b in link_into.items()]))
     if not getattr(args, "yes", False) and input("Push and open %s%s? [y/N] " % ("the PR" if not others else "all %d PRs" % (len(others) + 1),
                                              " as drafts" if args.draft and others else " as a draft" if args.draft else "")
              ).strip().lower() != "y":
@@ -21092,17 +21156,16 @@ def cmd_pr(t, args):
         ltitle, lbody = draft.read_text().split("\n", 1)
         lbody_path = t.p("pr-%s-body.md" % link["name"])
         lbody_path.write_text(without_attribution(lbody))
-        lurl = open_pr(link["worktree"], ltitle[2:].strip(), lbody_path, link["base_ref"].split("/")[-1])
+        lurl = open_pr(link["worktree"], ltitle[2:].strip(), lbody_path, link_into[link["name"]])
         opened.append((link, lurl, lbody_path))
         print(lurl)
     if opened:
         body_path.write_text(body_path.read_text().rstrip() + "\n\nCompanion PR%s: %s\n"
                              % ("" if len(opened) == 1 else "s", ", ".join(u for _, u, _ in opened)))
-    base_branch = repo_settings(t.worktree)["base_branches"][-1].split("/")[-1]
     added = pending_description(t)
     if added:
         body_path.write_text(body_path.read_text().rstrip() + "\n\n" + added + "\n")
-    url = open_pr(t.worktree, title, body_path, base_branch)
+    url = open_pr(t.worktree, title, body_path, into)
     # The PR exists from here: kept at once, so nothing that stops this command later reads it as never opened (Open
     # the PR now's pr_now included).
     t.state["stages"]["pr"] = {"status": "done", "url": url, "at": now(), "companions": [u for _, u, _ in opened]}
@@ -37061,6 +37124,7 @@ def main():
     p.add_argument("--attach", action="append", metavar="FILE", help=argparse.SUPPRESS)
     p.add_argument("--ticket", help=argparse.SUPPRESS)
     p.add_argument("--link-json", help=argparse.SUPPRESS)
+    p.add_argument("--base-ref", help=argparse.SUPPRESS)
     p.add_argument("--title", help=argparse.SUPPRESS)
     p.add_argument("--from-chat", metavar="FILE", help=argparse.SUPPRESS)
     p.add_argument("--reopen", action="store_true",

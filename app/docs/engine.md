@@ -93,6 +93,8 @@ can save concurrently):
 
 ```
 ticket, request, branch, worktree, repo, created, kind ("build" default), linked[], rework[], findings_summary
+base = {ref, commit}    <- the branch the card was made on and where the change last met it (lib/flowbase.py); a
+                           linked repository's is on its link (base_ref, base_commit)
 stages.<name> = {status: pending|running|done|failed|blocked|incomplete, started, finished, error,
                  inputs: {plan, diff, ...}   <- freshness fingerprint; a done stage with changed inputs is "stale"
                  session_id                  <- Claude session (plan, discuss, implement, test, finish...)
