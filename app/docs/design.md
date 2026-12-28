@@ -1123,8 +1123,8 @@ the Flow step's to keep.
 
 **Add a machine says what to do** (0.7.2). Its first step is the address and, under it, what someone who has never
 added one needs: how to write it (an IP address or the name used with SSH, with the user in front when it isn't the
-one here), what the machine needs (SSH on and reachable, a system Flow sets up, memory if the software runs there) and
-what happens after Connect, in three numbered lines. The words are in `shared/machines.ts` (`ADD_*`), and a unit test
+one here), what the machine needs (SSH on and reachable, a system Flow sets up; no amount of memory, which depends on
+the person's own software) and what happens after Connect, in three numbered lines. The words are in `shared/machines.ts` (`ADD_*`), and a unit test
 keeps the systems they name to those `setup-machine.sh` takes. From Connect on that steps aside for the clock, and
 then for why it didn't work.
 - *As wide as what it shows.* 460 px for the address, the password and the key; 560 for the line, as Set up remote
