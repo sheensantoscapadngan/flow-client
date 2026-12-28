@@ -13,8 +13,8 @@ import {
 import { readSheetRatio } from '../../../shared/sheet'
 import { LIVE_TAB, type PaneTarget, type StackPage } from '../../../shared/pane-tabs'
 import {
-  appName, fileName, fullAddress, liveDriver, pageAt, pageTabs, paneFor, pathOf, placeLive, routeTyped, suggest, targetKey, toRequest, webName,
-  type OpenDetail, type PaneRequest, type Route, type Suggestion
+  appName, fileName, fullAddress, liveDriver, pageAsked, pageAt, pageMissing, pageTabs, PAGES_WAIT, paneFor, pathOf, placeLive, routeTyped,
+  suggest, targetKey, toRequest, webName, type OpenDetail, type PaneRequest, type Route, type Suggestion
 } from '../../../shared/pane-model'
 import type { LiveFrame, LiveStatus, TaskStatus } from '../../../shared/types'
 import { heldNow, mayStart, startsByItself, TRY_TITLE, type TryHeld } from '../../../shared/tryit'
@@ -25,7 +25,7 @@ import { appState, appStreaming } from '../resources'
 import { startPoll, windowShown } from '../../../shared/poll'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
-import { ColumnHandle, useRoom } from '../ui/column'
+import { SizeHandle, useRoom } from '../ui/column'
 import { useStored } from '../ui/stored'
 import type { Tone } from '../ui/badge'
 import { useAppTabs } from './AppTabs'
@@ -347,7 +347,7 @@ export function BrowserSplit({ at, pane, children }: { at: PaneAt; pane: ReactNo
         style={shape === 'full' ? undefined : { width: `${share * 100}%`, minWidth: rule.min, maxWidth: `calc(100% - ${rule.rest}px)` }}
         data-testid={asSheet ? 'browser-sheet' : undefined}>
         {shape !== 'full' && (
-          <ColumnHandle edge="left" grip={asSheet} width={width} min={rule.min} max={max} onSize={size} onReset={() => resize(null, true)}
+          <SizeHandle edge="left" grip={asSheet} size={width} min={rule.min} max={max} onSize={size} onReset={() => resize(null, true)}
             label="Resize the browser" testid={asSheet ? 'sheet-handle' : 'browser-handle'} />
         )}
         {pane}
@@ -435,6 +435,7 @@ function HeldNote({ held }: { held: PaneHeld }) {
   return <Empty title={held.title} line={held.line} testid="try-held">{held.action}</Empty>
 }
 
+const NO_PAGES: StackPage[] = []
 const RESET: Partial<Tab> = { src: null, partition: null, base: null, url: '', wc: null, title: '', favicon: null, back: false, forward: false, failed: null, next: undefined }
 
 export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, runsItself = false, held: heldBy = null, notice = null }: PaneProps) {
@@ -485,10 +486,10 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   const readyOf = (repo: string | undefined) => (appTabs.length ? appTabs.find((a) => a.repo === repo)?.ready ?? false : app?.ready ?? false)
   const anyReady = appTabs.length ? appTabs.some((a) => a.ready) : (app?.ready ?? false)
   // A state line without the pages (a start's own lines) keeps the ones known while the stack runs.
-  const known = useRef<StackPage[]>([])
-  if (!anyReady) known.current = []
+  const known = useRef<StackPage[] | null>(null)
+  if (!anyReady) known.current = null
   else if (app?.pages) known.current = app.pages
-  const pages = known.current
+  const pages = known.current ?? NO_PAGES
   const appTabsNow = tabs.filter((t) => t.kind === 'app')
   const shownPages = pageTabs(pages, appTabsNow.map((t) => t.base))
   const repos: (string | undefined)[] = appTabs.length ? appTabs.map((a) => a.repo) : [undefined]
@@ -730,25 +731,35 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   const startingItself = selfStart && (selfTried !== task || busy != null)
   const pageUp = readyOf(repo) && appTab?.wc != null
   useEffect(() => {
-    if (!waiting || driving) return
+    if (!waiting || driving || waiting.req.kind !== 'path') return
     const req = waiting.req
-    if (req.kind === 'page') {
-      if (!anyReady) return
-      const p = shownPages.find((x) => x.id === req.id)
-      const t = p && tabs.find((x) => x.kind === 'page' && x.page === p.id)
-      if (t) (opened(waiting.n), setActive(t.id))
-      // The stack runs and says its pages, without this one.
-      else if (app?.pages) opened(waiting.n)
-      return
-    }
     if (!pageUp || !appTab) return
     opened(waiting.n)
     startedFor.current = null
     setActive(appTab.id)
     // No path (Try it): the pane's first page is the app's own start, already loading; a second load would undo a
     // page the person went to meanwhile.
-    if (req.kind === 'path' && req.path) void flow().app.go(task, req.path, appTab.repo).then((u) => u && load(appTab.id, u))
-  }, [waiting, pageUp, driving, anyReady, shownPages.length]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (req.path) void flow().app.go(task, req.path, appTab.repo).then((u) => u && load(appTab.id, u))
+  }, [waiting, pageUp, driving]) // eslint-disable-line react-hooks/exhaustive-deps
+  // One of the stack's pages, asked for before its tab is there: kept until it is, and said when it isn't coming.
+  const askedPage = waiting?.req.kind === 'page' && !driving ? waiting.req.id : null
+  const running = app?.state === 'running'
+  const now = askedPage === null ? null : pageAsked(askedPage, { running, listed: known.current, appUrls: appTabsNow.map((t) => t.base) })
+  const askedTab = now === 'page' ? tabs.find((t) => t.kind === 'page' && t.page === askedPage)?.id
+    : now === 'app' ? (appTabsNow.find((t) => t.base && pageAt(t.base, pages)?.id === askedPage) ?? appTab)?.id : undefined
+  useEffect(() => {
+    if (!waiting || askedPage === null) return
+    const missing = () => (opened(waiting.n), setNote({ text: pageMissing(askedPage), ok: false, testid: 'page-missing' }))
+    if (askedTab !== undefined) {
+      opened(waiting.n)
+      setActive(askedTab)
+      setNote((n) => (n?.testid === 'page-missing' ? null : n))
+    } else if (now === 'none') missing()
+    else if (running) {
+      const t = setTimeout(missing, PAGES_WAIT)
+      return () => clearTimeout(t)
+    }
+  }, [waiting, askedPage, now, askedTab, running, opened, setActive])
 
   // ---------------------------------------------------------------------------------------------- "+"
   const [draft, setDraft] = useState('')
@@ -803,7 +814,8 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         ...(chatDriving ? { state: { tone: 'running' as Tone, word: 'Flow is using it', pulse: true } } : {}) }
     return { id: t.id, name: webName(t.title, t.url), icon: 'web', favicon: t.favicon, closable: true }
   })
-  const extra = tabs.some((t) => t.kind !== 'app' && t.kind !== 'page')
+  // Something opened beside the app: a file, an address, or, for software with no web UI, a page once it was asked for.
+  const extra = tabs.some((t) => t.kind === 'page' ? ownPane(app) && (t.id === active || t.src !== null) : t.kind !== 'app')
   const onApp = tab?.kind === 'app'
   // Flow's browser shows live: in the app's own tab while Flow tests the change, or in its own tab (a chat drives it).
   const testLive = driving && onApp
@@ -893,7 +905,15 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   // Anything but a web UI opens Try it's own pane: a terminal, a run log, a job's output (TryIt.tsx). With files or
   // pages opened beside it, it is the first tab.
   const tryPane = ownPane(app) && !driving
-  if (tryPane && !extra) return <TryPane task={task} status={status} app={appState} held={held && <HeldNote held={held} />} notice={notice} />
+  // What the pane has to say for a moment (Flow finished, a page that isn't there), under its toolbar.
+  const said = note && (
+    <div className={cn('flex min-h-7 flex-none items-center gap-2 border-b border-border bg-surface-2 px-3 py-1 text-xs', note.ok ? 'text-muted' : 'text-failed')}
+      role="status" data-testid={note.testid}>
+      {note.ok && <Check className="size-3.5 flex-none text-ready" />}<span className="min-w-0 flex-1">{note.text}</span>
+      {!note.ok && <IconButton label="Dismiss" small onClick={() => setNote(null)}><X /></IconButton>}
+    </div>
+  )
+  if (tryPane && !extra) return <TryPane task={task} status={status} app={appState} held={held && <HeldNote held={held} />} notice={<>{said}{notice}</>} />
 
   return (
     <div ref={root} className="relative flex min-h-0 min-w-0 flex-1 flex-col border-l border-border bg-surface" data-testid="browser-pane" data-state={app?.state ?? 'loading'}>
@@ -973,13 +993,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
           <IconButton label="Dismiss" small onClick={() => setChangedHidden(true)}><X /></IconButton>
         </div>
       )}
-      {note && (
-        <div className={cn('flex min-h-7 flex-none items-center gap-2 border-b border-border bg-surface-2 px-3 py-1 text-xs', note.ok ? 'text-muted' : 'text-failed')}
-          role="status" data-testid={note.testid}>
-          {note.ok && <Check className="size-3.5 flex-none text-ready" />}<span className="min-w-0 flex-1">{note.text}</span>
-          {!note.ok && <IconButton label="Dismiss" small onClick={() => setNote(null)}><X /></IconButton>}
-        </div>
-      )}
+      {said}
 
       {showPage && tab?.kind !== 'file' && unanswered && tab?.wc === unanswered.wc && (
         <div className="flex min-h-7 flex-none items-center gap-2 border-b border-border bg-surface-2 px-3 py-1 text-xs text-muted"
@@ -1378,9 +1392,7 @@ export function ScreenNote({ shot, path, onSend, onClose }: { shot: File; path: 
         <div className="flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-xs text-muted">It joins your findings; Flow drafts the comment.</span>
           <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-          <Button variant="outline" size="sm" disabled={!text.trim() || sending} onClick={() => void send()} data-testid="screen-note-send">
-            {sending && <Loader2 className="animate-spin" />}Add finding
-          </Button>
+          <Button variant="outline" size="sm" loading={sending} disabled={!text.trim()} onClick={() => void send()} data-testid="screen-note-send">Add finding</Button>
         </div>
       </div>
     </div>

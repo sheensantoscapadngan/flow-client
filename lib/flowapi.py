@@ -4021,14 +4021,15 @@ class Api:
             return subprocess.CompletedProcess(args, 1, "", "git took longer than %d seconds" % timeout)
 
     def base_ref(self, repo):
-        """What a new card branches from: the remote's default branch, else main or master, else HEAD."""
-        r = self.git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], repo)
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip()
-        for name in ("main", "master"):
-            if self.git(["rev-parse", "--verify", "--quiet", "refs/heads/%s" % name], repo).returncode == 0:
-                return name
-        return "HEAD"
+        """What a new card branches from when no base is picked (lib/flowbase.py default): the branch the repository's
+        settings name, else the remote's default branch, else main or master, else the one checked out."""
+        import flowbase
+        import flowmulti
+        own = flowmulti.repo_config(self.config_dir, repo)[1]
+        ref = flowbase.default(repo, dict(self.settings() or {}, **dict(own, _own=set(own))))
+        if ref:
+            return ref
+        return self.git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo).stdout.strip() or "HEAD"
 
     # ---------------------------------------------------------------------------------------- repositories
 
@@ -4362,14 +4363,12 @@ class Api:
                       "worktree": str(where), "cloned": bool(clone),
                       "ticket": flowtickets.summary(ticket) if ticket else None, "not_connected": unconnected},
                      **({"repos": spans} if spans else {})))
-            args = (["plan", "--turn", "--message-file", msg] + (["--ticket", ref] if ref else []) + uploads
+            args = (["plan", "--turn", "--message-file", msg, "--base-ref", start] + (["--ticket", ref] if ref else []) + uploads
                     + flowmulti.Card.args(made) + (["--title=" + " ".join(title.split())] if title else [])
                     + (["--from-chat", str(chat_file)] if chat_file else []))
             for line in self.stream(args, where, None, logs / ("new-card-%s.log" % time.strftime("%Y%m%d-%H%M%S"))):
                 put(line)
             task = self.task_for(where)
-            if spans and task:
-                flowmulti.Card.remember(self.work / task, spans)
             put({"type": "flow", "event": "card_ready", "task": task})
 
         # The card's first turn copies each uploaded file into the task; the uploads folder keeps none of them.

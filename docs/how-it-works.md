@@ -131,8 +131,7 @@ Changes can run on a Linux server or another Mac, and keep going while your lapt
 **Add a machine** and give its name or address. Flow checks what it has, installs what is missing and takes you through
 each sign-in. Everything stays on the same boards.
 
-Flow reaches the machine over SSH. Debian, Ubuntu, Fedora, Red Hat and Amazon Linux work, on Intel, AMD or ARM. If your
-software runs there too, give it 16 GB of memory.
+Flow reaches the machine over SSH. Debian, Ubuntu, Fedora, Red Hat and Amazon Linux work, on Intel, AMD or ARM.
 
 Remote access lets Flow reach your machines from any network. It goes through a relay: one small server of your own
 with a public IP address, which only passes connections along and is not one of the machines you work on. Under

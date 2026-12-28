@@ -816,11 +816,12 @@ design language is the common shadcn/Tailwind one.
   panel's height is), so it holds across restarts. `sidebar.spec.mts`; `docs/ux/sidebar-hidden-*.png`.
 - **Columns: any of them can be made wider or narrower**, whatever the window's width: the sidebar, the list of chats
   (section 37), a change's files (section 27), a replay's steps (section 41), the Ask panel pinned to the side
-  (section 19), the browser pane (section 16) and a slide-over sheet. All have the one handle (`ui/column.tsx`
-  `ColumnHandle`), on the edge that faces what is beside them: a line that lights up under the pointer, dragged, moved
-  32 px by ← and → when in focus, and put back by a double-click ("Drag to resize, double-click to reset"). A click
-  alone changes nothing. From the press on, a cover over the window takes the pointer, since a page in the pane would
-  swallow it; and the handle never drags the window (`no-drag`), as the sidebar around it does.
+  (section 19), the browser pane (section 16) and a slide-over sheet; and the terminals panel (section 39) taller or
+  shorter. All have the one handle (`ui/column.tsx` `SizeHandle`), on the edge that faces what is beside them: a line
+  that lights up under the pointer, dragged, moved 32 px by ← and → when in focus (the terminals panel's, along its top,
+  by ↑ and ↓), and put back by a double-click ("Drag to resize, double-click to reset"). A click alone changes nothing.
+  From the press on, a cover over the window takes the pointer, since a page in the pane, beside the handle or above it,
+  would swallow it; and the handle never drags the window (`no-drag`), as the sidebar around it does.
   `shared/columns.ts` has each column's start, its least and its most, and the room it leaves what is beside it: the
   sidebar starts at 220 px (180 to 400), the list of chats at about a quarter of the page (180 to 480, a chat keeps
   440), a change's files at 300 (180 to 640), a replay's steps at 208 (144 to 480), the pinned Ask panel at 40% of the
@@ -828,9 +829,9 @@ design language is the common shadcn/Tailwind one.
   shows the column narrower, and a wider one brings it back. Storage that can't be used breaks none of it: the choice
   then holds for that window (`ui/stored.ts`, which keeps what is hidden too). A slide-over never goes over a sidebar
   dragged wide, and always leaves some of the page beside it. **A new column with a line down its side is a `Column`**:
-  `tests/unit/columns.test.ts` fails on one drawn at a fixed width, and `tests/e2e/columns.spec.mts` looks at every
-  page for one with no handle. Shots: `docs/ux/columns-files-*.png` (a change's files, dragged wide) and
-  `columns-ask-*.png` (the pinned Ask panel, the page moved over).
+  `tests/unit/columns.test.ts` fails on one drawn at a fixed width and on a second handle, for a width or a height, and
+  `tests/e2e/columns.spec.mts` looks at every page for one with no handle. Shots: `docs/ux/columns-files-*.png` (a
+  change's files, dragged wide) and `columns-ask-*.png` (the pinned Ask panel, the page moved over).
 - **⌘K is on screen.** The sidebar starts, above Build, with a quiet search field: a search icon, "Search", and the
   shortcut on the right (⌘K, Ctrl+K on Linux). It is a button, not an input: clicking it opens the same palette the
   shortcut does (App.tsx `openPalette`), where the typing happens. With the sidebar hidden it is just its icon in the
@@ -1123,8 +1124,8 @@ the Flow step's to keep.
 
 **Add a machine says what to do** (0.7.2). Its first step is the address and, under it, what someone who has never
 added one needs: how to write it (an IP address or the name used with SSH, with the user in front when it isn't the
-one here), what the machine needs (SSH on and reachable, a system Flow sets up, memory if the software runs there) and
-what happens after Connect, in three numbered lines. The words are in `shared/machines.ts` (`ADD_*`), and a unit test
+one here), what the machine needs (SSH on and reachable, a system Flow sets up; no amount of memory, which depends on
+the person's own software) and what happens after Connect, in three numbered lines. The words are in `shared/machines.ts` (`ADD_*`), and a unit test
 keeps the systems they name to those `setup-machine.sh` takes. From Connect on that steps aside for the clock, and
 then for why it didn't work.
 - *As wide as what it shows.* 460 px for the address, the password and the key; 560 for the line, as Set up remote
@@ -1751,7 +1752,11 @@ appeared once a page opened a new window.
   never in the files profile. Images open in the media viewer over the chat instead.
 - Opened from elsewhere with `openInPane(task, target)`: `{kind: 'page', id}`, `{kind: 'file', chat, path}` (always the
   pane of the chat that made it) or `{kind: 'url', url}`. The older `openInPane(task, path)` still opens the app at a
-  path. A path or a page starts the app first when it is not running; a file or an address opens at once.
+  path. A path or a page starts the app first when it is not running; a file or an address opens at once. A page asked
+  for before the stack has said its pages is kept, and shows once its tab is there (`shared/pane-model.ts` `pageAsked`);
+  one the running app doesn't list is said in the pane ("The app is running, but “reports” isn’t one of its pages."), as
+  is one still not listed after 10 seconds. The card's own app, asked for by the stack's name for it, is its first tab.
+  On software with no web UI (section 26) the page opens beside Try it's own pane, which is then the first tab.
 - ⋯ holds Copy link and Open in browser for a web page, and Developer tools; a file has no link to copy.
 
 **A repository chat's pane** (`components/ChatPane.tsx`, section 37). The same pane beside a chat that has no card:
@@ -6412,6 +6417,32 @@ words), `components/Update.tsx` (the About Flow row; the bar is in `App.tsx`), `
 A change's branch falls behind its base while it is built and reviewed. Bringing main in is Flow's step, not the
 person's: they never run git, and they never see a conflict marker.
 
+**The base is the branch the change was made on** ("main" below stands for it). It is kept on the card as the card is
+made: state.json's `base` ({ref, commit}: the branch, and the commit where the change last met it), and on each linked
+repository's link (`base_ref`, `base_commit`). Everything that asks which branch a change is compared with, updated
+from or opened into asks one function (`lib/flowbase.py of`, through bin/flow `own_base` and `linked_ref`), which
+answers with the first of these that is there:
+1. the base of the pull request a review is about; for the update line, the base GitHub has for the change's own PR;
+2. the one kept on the card;
+3. the repository's `base_branches`, where the person set them (its own repo.json, or shared settings that say
+   something else than Flow's own `origin/main`, `main`);
+4. the remote's default branch, then `main` or `master`.
+
+New change with no base picked starts from 3 and 4 as well. A card from before bases were kept has none: between 3 and
+4 it takes the branch Flow made its worktree from, read from git's log of the branch ("branch: Created from
+origin/release/4.2"), then `origin/main` or `main` as it always did, so nothing that worked changes. That log line is
+trusted only in a worktree Flow made, where it is the base the person picked; `branch.<name>.merge` is not used, since
+a push points it at the branch itself. For a branch that was on GitHub before its worktree was made, the log names the
+branch's own copy there; that is never its base, and the next in line is taken. `tests/unit_test.py
+base_one_place_test` fails when anything else reads `base_branches`.
+
+**A base that is gone** (deleted or renamed on the remote) never stops the status. The change is measured from the
+commit kept beside it, the card's `base` row says `base_gone` with the reason in `gone`, and what needs the branch
+itself says so and does nothing: opening the pull request asks the remote before it pushes, and an update stops before
+it merges. A branch this checkout only never fetched is fetched instead. Naming another in the repository's
+`base_branches` puts it in its place. When the PR was moved to another base on GitHub, bringing that one in makes it the
+card's base (`update_kept_base`); Undo puts the earlier one back.
+
 **The line.** A quiet line in the change's head row, by the PR, says where the branch stands against its base:
 "Up to date with main", "3 commits behind main · Update", or "Conflicts with main · Resolve". A change across
 repositories names the ones behind ("2 commits behind main in sdk"). It is hidden while the plan is written and once
@@ -6478,7 +6509,7 @@ reads "The last update from main is waiting for you", what Flow did, and **Push 
 same place. `flow update-base` in the terminal answers with the reason `ask.update_waiting` and both commands to run
 (`flow update-base --push`, `flow update-base --undo`). Shot: `docs/ux/update-base-chat-waiting-*.png`.
 
-Code: `lib/flowupdate.py` (fetch, compare, merge or rebase, `in_progress` and `carry_on`, `stop`/`take`/`drop` for
+Code: `lib/flowbase.py` (which branch the base is), `lib/flowupdate.py` (fetch, compare, merge or rebase, `in_progress` and `carry_on`, `stop`/`take`/`drop` for
 kept work, push, undo, the status's `base`), `bin/flow` (`cmd_update_base`, `update_one`, `resolve_conflicts`,
 `update_attempt` and `update_stopped`, `update_settle`, `update_base_accept`, `base_update_stop`), `lib/flowapi.py`
 (actions `update-base`, `update-base-push`, `update-base-undo`, `update-base-accept`; `base_fetch_later`),
@@ -6486,7 +6517,8 @@ kept work, push, undo, the status's `base`), `bin/flow` (`cmd_update_base`, `upd
 `skills/draft-record` (`update_base`); app `shared/base.ts`, `components/BaseUpdate.tsx`, `components/ChatPlan.tsx`
 (UpdateBaseCard), demo `main/fixtures-base.ts` (`FLOW_APP_DEMO_BASE`). Tests: `tests/run.py update_base_test`,
 `update_base_kept_test` (a file the base deleted, the guard, kept work used and discarded, a merge or rebase begun by
-hand, both methods) and `update_base_multi_test`, `tests/draft_test.py`, `app/tests/unit/base.test.ts`,
+hand, both methods) and `update_base_multi_test`, `tests/base_test.py` (a master repository, another base picked, an
+older card, a base that is gone or moved, several repositories), `tests/draft_test.py`, `app/tests/unit/base.test.ts`,
 `app/tests/e2e/update-base.spec.mts` and `update-base-kept.spec.mts`. Shots, light and dark:
 `docs/ux/update-base-behind-*.png` and `update-base-conflicts-*.png` (the line), `update-base-resolved-*.png` (the
 sheet, Details open), `update-base-removed-*.png` (a deleted file listed first), `update-base-stopped-*.png` (an
@@ -6912,12 +6944,14 @@ named **Terminal**, then **Terminal 2**, **Terminal 3** (a number is not reused 
 in the card's folder; the panel's strip says where the shown one runs, in mono. A card on another machine opens it on
 that machine, in the card's folder there. A card has its terminals as long as its folder is there: also with its PR
 merged on GitHub and not cleaned up yet, and after a cleanup that kept the worktree for work not pushed (`hasFolder`).
-Once the folder is gone, its page is like any page that isn't a card (below). Every panel is the same component (`TerminalPanel`): the height is dragged from the top edge and
-remembered, though a smaller window never leaves the page above it without room, and whether a panel shows and which
-terminal is up are kept for the window's session, so a reload shows it as it was (a new start of the
-app shows none, and a panel with no terminal left hides). A slide-over sheet on the card (the code behind a reference, a
-thread, the plan, the PR's description) sits in the card's own area, the column beside the browser pane when that is
-open, and ends where the panel starts, following it as it opens, closes and is resized (`shared/sheet.ts`
+Once the folder is gone, its page is like any page that isn't a card (below). Every panel is the same component
+(`TerminalPanel`): its height is sized by its top edge, with the handle every column has (section 10, "Columns"), over a
+page in the browser pane too. It starts at 300 px, goes down to 140, and leaves the page above it 160 (`shared/columns.ts`
+`TERMINALS_HEIGHT`); it is kept as the person chose it (`flow.terminals.height`), so a smaller window shows it shorter
+and a taller one brings it back. Whether a panel shows and which terminal is up are kept for the window's session, so a
+reload shows it as it was (a new start of the app shows none, and a panel with no terminal left hides). A slide-over
+sheet on the card (the code behind a reference, a thread, the plan, the PR's description) sits in the card's own area,
+the column beside the browser pane when that is open, and ends where the panel starts, following it as it opens, closes and is resized (`shared/sheet.ts`
 `sheetArea`).
 
 **Outside a card (0.5.12).** The same terminal button is on every page that isn't a card: Build and Review, Chat (its
@@ -7181,6 +7215,24 @@ pass's last sign-in before it; and so does one that signs out as part of the tes
 Decided here: going back, reload, getByAltText and getByTitle are outside the accepted forms (the plan's list), so a test
 using them is not replayable until they are added.
 
+**With no stack: what the pass runs.** A change that can be checked by running something gets a test pass; a missing
+manifest is no reason to skip one. `lib/flowsuites.py found` (bin/flow `project_suites`) looks in this order, and the
+first of them the repository has is the pass:
+1. the test commands its manifests say (`pytest`, `npm test`, `go test ./...`);
+2. a test target in a Makefile, justfile or Taskfile, and a test script (`scripts/test`, `bin/test`, `test.sh`);
+3. test files that nothing says how to run: a `tests/` or `test/` folder of them, or at the top;
+4. with no tests at all, the command the repository is for: an executable script at the top or in `bin/`, or one that
+   package.json or pyproject.toml installs. Scripts that install, build, publish or start something are never taken
+   for it.
+
+The tester is told what was found and where, with a command only where the repository has one, and works out the rest
+from the files; Flow never makes one up. Nothing is run while looking, and it costs one `git ls-files` and a few small
+reads, so the status asks too: a card skipped once for having nothing to run offers its test, not the setup, once there
+is something (`test_owed`, `no_stack_now`). Where only a command was found (`own_command` in the test step), the skill
+checks each scenario by running it, recorded, and there is no "the project's tests" result. A repository with an app
+and no tests (a compose file, a Procfile, a dev server's script) is not tested through its scripts: it is skipped and
+offers to set the app up, as one with nothing to run does. One with an app and tests runs them and still offers it.
+
 **With no stack (0.5.12).** A pass on the project's own tests (`suite_lines`; the skill's "No stack") may still be
 about a page: the project's docs, a static site. It had no browser because it was made for libraries, so a page was
 checked by a script of the tester's own, which leaves a person nothing to step through. It now has one, recorded like
@@ -7195,8 +7247,8 @@ pass, to check what a person could repeat (a command, a request, a page) one at 
 Code: `lib/flowreplay.py`, bin/flow `keep_test_replays`, `test_browser_args` (`own`), `slot_login_password`,
 `replay_fields`, `pump_stream`'s `tap`; `lib/flowtestmcp.py` `step_started`; skills/implement-plan (Replayable steps,
 `setup`, `needs`, `fresh`).
-Tests: `tests/replay_test.py`, `tests/run.py` `test_replay_record_test`, `suite_pass_test` and `suite_page_test`,
-`tests/unit_test.py` `test_extras_test` and `browser_test`, `tests/scenarios_test.py`, `tests/hostile_test.py`.
+Tests: `tests/replay_test.py`, `tests/run.py` `test_replay_record_test`, `suite_pass_test`, `suite_page_test` and
+`nothing_said_how_test`, `tests/unit_test.py` `found_to_run_test`, `test_extras_test` and `browser_test`, `tests/scenarios_test.py`, `tests/hostile_test.py`.
 
 ## 41. Replay a test: the replay itself (0.4.2, step 2 of 4)
 
@@ -7593,10 +7645,15 @@ The Review board's inbox is one such resource (`resources.ts` `inbox`): its thre
 for a PR to arrive, the reads while a review starts, Refresh) each give their answer to it, and the engine numbers
 every answer as it puts it together (`rev`, `lib/flowinbox.py`), so a slower request's earlier answer is ignored.
 A pushed `card` line is laid over the engine's last value (`base`), never over what is shown, so a click's result stays
-the click's to take back. The one step back is a refused request's: its overlay is dropped, once, and the row says why
-with Try again (section 43). `tests/unit/never-back.test.ts` drives random orders of clicks, answers, refusals, reads,
-pushes and rebuilds against each Flow the app meets and checks every row after every step;
-`tests/e2e/never-back.spec.mts` watches the page in every frame after each kind of click with Flow slow and behind.
+the click's to take back. Work a click starts (a test run) is listed the moment it runs, on every read and pushed
+line, before the rest of the status is built again to show it: a line that changes what runs leaves the status marked
+`stale` until it is read again, and a request whose work is listed on a `stale` status keeps its own result until one
+that isn't (`intent.ts` `listedRunning`), so its row goes from the click to the run with nothing between. The one step
+back is a refused request's: its overlay is dropped, once, and the row says why with Try again (section 43).
+`tests/unit/never-back.test.ts` drives random orders of clicks, answers, refusals, reads, pushes, rebuilds, and runs
+from their click to their end, against each Flow the app meets and checks every row after every step;
+`tests/e2e/never-back.spec.mts` watches the page in every frame after each kind of click with Flow slow and behind,
+opening the choices that take a line first (a finding's Fix it, Drop and Later) to press what records them.
 
 ### Steady rules
 
@@ -7838,7 +7895,7 @@ Every button that sends a request carries `data-intent="<kind>"` and the part of
 for each, the button the instant spec clicks or why it has none, and `intents-inventory.test.ts` keeps it whole.
 
 Targets, measured in the renderer on busy demo cards (`FLOW_APP_DEMO_BUSY`: a write-up and a test pass running on
-every card, progress moving): a click shows its answer within 100 ms with Flow slowed to five seconds
+every card, progress moving, and a test run asked for after that pass listed as the owner lists it): a click shows its answer within 100 ms with Flow slowed to five seconds
 (`instant.spec.mts`), a tab seen once shows again within 50 ms with no placeholder (`tabs-speed.spec.mts`), a card
 opens from the board within 200 ms (`open-speed.spec.mts`), a pushed change shows within 300 ms (`push.spec.mts`).
 A Behaviour page of 53 items, most of them terminal recordings (`FLOW_APP_DEMO_MANY`), shows its first frame and takes
@@ -8301,7 +8358,8 @@ three deaths in 30 s, or a 404, mark it unhealthy, and the views poll at their u
 In the window, an open card is watched (`renderer/src/push.ts` `useCardPush`, through the preload's `feedWatch`): a
 `card` line is laid over its status in the shared store at once (a line older than the status shown, by `rev`, is
 ignored, and a click's overlay stays on top: a line carries no status, so it never says a click shows, and an
-older Flow's `applied` on it is not laid), and a `stale` line reads again what it
+older Flow's `applied` on it is not laid; when it changes what runs, the rest of the status is marked as from before
+that, section 42 "What is shown never goes back in time"), and a `stale` line reads again what it
 names. While the card's machine's feed is healthy its status is read only every 30 s as a safety net and the
 one-second progress poll stops (`live.ts`); while it is not (connecting, dying, or an older Flow) both are back. The
 demo data has no feed, as an older Flow, unless `FLOW_APP_DEMO_FEED=1` (`main/fixtures-feed.ts`), which streams

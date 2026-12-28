@@ -209,6 +209,26 @@ export function pageTabs(pages: StackPage[], appUrls: (string | null)[]): StackP
   })
 }
 
+/**
+ * What a page asked for by its id does now (`openInPane(task, { kind: 'page', id })`), which may be before there is
+ * anything to show it in: it shows (`page`: its own tab; `app`: the card's app, when that is the page), it waits, or it
+ * isn't there. It waits while the app starts, until the stack has said its pages (`listed`, null before that), and,
+ * for another of the stack's apps, until the card's own app's address says which of the two this is (pageTabs).
+ */
+export function pageAsked(id: string, at: { running: boolean; listed: StackPage[] | null; appUrls: (string | null)[] }): 'page' | 'app' | 'wait' | 'none' {
+  const page = at.listed?.find((p) => p.id === id)
+  if (!page) return at.running && at.listed ? 'none' : 'wait'
+  if (pageTabs(at.listed!, at.appUrls).some((p) => p.id === id)) return 'page'
+  return at.appUrls.some((u) => u == null) ? 'wait' : 'app'
+}
+
+/** How long a page asked for waits for a running stack to say its pages, before the pane says it isn't there: an older
+ * flow never says them. */
+export const PAGES_WAIT = 10_000
+
+/** What the pane says of a page asked for that the app doesn't have. */
+export const pageMissing = (id: string): string => `The app is running, but “${id}” isn’t one of its pages.`
+
 /** The app tab's name: the stack's own name for it when it lists the app among its pages, else the app's label. */
 export function appName(label: string | null | undefined, pages: StackPage[], appUrl: string | null): string {
   const at = originOf(appUrl)

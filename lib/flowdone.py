@@ -211,11 +211,14 @@ def prs_closed(prs):
     return "merged" if all(p["state"] == "merged" for p in known) else "closed"
 
 
-def no_pr_yet(prs, state):
+def no_pr_yet(prs, state, task_dir=None):
     """Whether one of the card's repositories holds work with no PR: a file not committed, or a commit its base
     branch does not have. The card's merged PRs do not end that work, so nothing ends the card by itself. One linked
     only to be read holds none."""
+    import flowbase
     bases = {l.get("worktree"): l.get("base_ref") for l in (state or {}).get("linked") or [] if isinstance(l, dict)}
+    own = (state or {}).get("worktree")
+    bases[own] = (flowbase.kept(state, own, task_dir) or {}).get("ref")
     for p in prs:
         wt = p.get("worktree")
         if p.get("url") or not wt or not Path(wt).is_dir():
@@ -938,7 +941,7 @@ def auto_due(task_dir, state):
         return None
     if begun and rec.get("error") and (not rec.get("still") or any(alive(p) for p in rec["still"])):
         return None
-    if not begun and (closed != "merged" or no_pr_yet(prs, state)):
+    if not begun and (closed != "merged" or no_pr_yet(prs, state, d)):
         return None
     return closed
 

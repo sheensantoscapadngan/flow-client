@@ -19,6 +19,7 @@ export const rect = (of: Locator): Promise<Rect> => of.evaluate((el) => {
   return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }
 })
 export const widthOf = async (of: Locator) => Math.round((await rect(of)).width)
+export const heightOf = async (of: Locator) => Math.round((await rect(of)).height)
 
 /** What the page shows now is on the screen. Which page a press goes to (the window, or the one in the browser pane) is
  * told from the last frame drawn: a press right after a handle moved, sooner than a person's could be, would go to the
@@ -36,15 +37,21 @@ export async function reset(page: Page, handle: Locator) {
 }
 
 /** Drags a handle `by` px to the right (less than 0: to the left), let go there, or at the window's edge before it. */
-export async function drag(page: Page, handle: Locator, by: number) {
+export const drag = (page: Page, handle: Locator, by: number) => dragBy(page, handle, by, 0)
+/** Drags a handle `by` px down (less than 0: up), the same way. */
+export const dragDown = (page: Page, handle: Locator, by: number) => dragBy(page, handle, 0, by)
+
+async function dragBy(page: Page, handle: Locator, right: number, down: number) {
   await drawn(page)
   const r = await rect(handle)
   const [x, y] = [r.left + r.width / 2, r.top + Math.min(r.height / 2, 300)]
-  const to = Math.min(Math.max(x + by, 1), (await page.evaluate(() => innerWidth)) - 2)
+  const win = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  const [toX, toY] = [Math.min(Math.max(x + right, 1), win.width - 2), Math.min(Math.max(y + down, 1), win.height - 2)]
   await page.mouse.move(x, y)
   await page.mouse.down()
-  await page.mouse.move((x + to) / 2, y, { steps: 3 })
-  await page.mouse.move(to, y + 4, { steps: 3 })
+  await page.mouse.move((x + toX) / 2, (y + toY) / 2, { steps: 3 })
+  // A hand is never quite straight: a little off to the side, which changes nothing.
+  await page.mouse.move(toX + (down ? 4 : 0), toY + (right ? 4 : 0), { steps: 3 })
   await page.mouse.up()
 }
 

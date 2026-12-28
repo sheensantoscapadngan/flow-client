@@ -630,9 +630,10 @@ def kept(task_dir):
             [c for c in data["checks"] if c.get("status") == "kept"])
 
 
-def prompt_lines(task_dir, only=None, suite=False):
+def prompt_lines(task_dir, only=None, suite=False, command=False):
     """The test pass's lines for the cases the person added: each kept scenario to run under its own id, and each
-    kept check to add to its scenario's `checks`."""
+    kept check to add to its scenario's `checks`. `suite`: there is no app to run; `command`: nor tests, only the
+    project's own command."""
     scenarios, checks = kept(task_dir)
     if only:
         scenarios = [s for s in scenarios if s["id"] in only]
@@ -642,6 +643,8 @@ def prompt_lines(task_dir, only=None, suite=False):
         lines.append("- Scenarios the person added (run each one too, under its own id, with these steps and checks; "
                      "report each check in its `checks` with its own result, keep `added_by` \"you\", and copy its "
                      "`proves` and `decisions`)%s:" % (
+                         ". With no app to run, run the project's own command in the copy for each"
+                         if command else
                          ". With no app to run, write each as a small test in the suite copy and run it there"
                          if suite else ""))
         for s in scenarios:

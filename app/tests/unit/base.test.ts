@@ -28,6 +28,13 @@ describe('the base line by the PR', () => {
     expect(toBase({ repos: 'nope' })).toEqual({ repos: [], update: null })
   })
 
+  it('says a base that was deleted or renamed is gone, and why under it, before anything else about it', () => {
+    const why = 'release/4.2, the branch this change was made on, isn’t there any more: it was deleted or renamed.'
+    const lost = { base: 'release/4.2', base_ref: 'origin/release/4.2', behind: null, error: 'base_gone', gone: why }
+    expect(baseLine(view([repo(lost)]))).toEqual({ state: 'gone', text: 'release/4.2 isn’t there any more', action: null, note: why })
+    expect(baseLine(view([repo({ behind: 2 }), repo({ ...lost, name: 'sdk', primary: false })]), { multi: true })?.text).toBe('release/4.2 isn’t there any more in sdk')
+  })
+
   it('names the repositories behind on a change across several', () => {
     const v = view([repo(), repo({ name: 'sdk', primary: false, behind: 2 })])
     expect(baseLine(v, { multi: true })?.text).toBe('2 commits behind main in sdk')

@@ -1,7 +1,8 @@
 // The browser pane's tabs (design.md section 16) on demo data: one strip with the card's app, the stack's own pages by
 // name (an admin, a mail inbox with a count of new mail), "+" with the address focused and what it suggests, a typed
 // address in the kept web profile with its full address, the stack's own address opening its named tab, a chat's file
-// in the locked-down files profile, and a repository chat's own pane (ChatPane). The demo stack (main/preview.ts,
+// in the locked-down files profile, a page asked for before the app has said its pages, and a repository chat's own pane
+// (ChatPane). The demo stack (main/preview.ts,
 // main/fixtures-pages.ts) serves the app and its pages, and a little server here stands in for the web, so nothing
 // leaves this computer. Views go to docs/ux/pane-tabs-*.png in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -34,7 +35,8 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20', FLOW_APP_DEMO_SPEED: '3' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '20', FLOW_APP_DEMO_SPEED: '3',
+      FLOW_APP_DEMO_KIND: JSON.stringify({ 'review-dark-mode': 'service' }) } as Record<string, string>
   })
   await app.evaluate(({ shell }) => {
     shell.openExternal = async () => {}
@@ -83,6 +85,24 @@ async function inView(match: string, script: string) {
     const view = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && !w.isDestroyed() && w.getURL().includes(m))
     return view ? view.executeJavaScript(code, true) : 'no such view'
   }, [match, script] as const)
+}
+
+/** What the running stack says of its pages, from now on. */
+async function listing(how: 'as it is' | 'admin is an app' | 'no pages') {
+  await app.evaluate(({ ipcMain }, how) => {
+    type State = { pages?: { id: string; kind: string }[] }
+    const g = globalThis as unknown as { pagesSaid?: string }
+    const first = g.pagesSaid === undefined
+    g.pagesSaid = how
+    if (!first) return
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => Promise<State>> })._invokeHandlers
+    const state = handlers.get('app-state')!
+    handlers.set('app-state', async (...a: unknown[]) => {
+      const { pages, ...rest } = await state(...a)
+      if (!pages || g.pagesSaid === 'no pages') return rest
+      return { ...rest, pages: g.pagesSaid === 'admin is an app' ? pages.map((p) => (p.id === 'admin' ? { ...p, kind: 'app' } : p)) : pages }
+    })
+  }, how)
 }
 
 test("one strip: the card's app by its name, then the stack's pages with their icons and the mail's count", async () => {
@@ -220,6 +240,72 @@ test('the older openInPane(task, path) still opens the app at that path, and a p
   await page.evaluate(([t]) => window.dispatchEvent(new CustomEvent('flow:open-in-pane', { detail: { task: t, target: { kind: 'page', id: 'admin' } } })), [TASK])
   await expect(tab('Admin')).toHaveAttribute('aria-selected', 'true')
   await page.getByTestId('try-it-header').click()
+})
+
+test('a page asked for before the app runs, or before it says its pages, opens once it is there', async () => {
+  // A card whose app was never started: asking for its admin starts it.
+  await page.getByTestId('nav-build').click()
+  await page.getByText('Make average handle empty lists', { exact: true }).first().click()
+  await expect(page.getByTestId('head-row')).toBeVisible()
+  await expect(pane()).toHaveCount(0)
+  // Its admin is another web app of the change here: which app each page is is known once the card's own app's address is.
+  await listing('admin is an app')
+  const ask = (id: string) => page.evaluate((id) => window.dispatchEvent(new CustomEvent('flow:open-in-pane', {
+    detail: { task: 'average-empty-lists', target: { kind: 'page', id } }
+  })), id)
+  await ask('admin')
+  // At once: the pane, with the app starting in it.
+  await expect(pane().getByTestId('app-starting')).toBeVisible()
+  await expect(tab('Admin')).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 })
+  await expect.poll(() => inView('admin.slot1', 'document.title')).toBe('Admin')
+  await expect(pane().getByTestId('page-missing')).toHaveCount(0)
+  // The app itself, by the name the stack lists it under, is its own tab.
+  await ask('web')
+  await expect(tab('Acme')).toHaveAttribute('aria-selected', 'true')
+  // One it doesn't have is said, and nothing else changes; asking for one it has takes that away.
+  await ask('reports')
+  await expect(pane().getByTestId('page-missing')).toHaveText('The app is running, but “reports” isn’t one of its pages.')
+  await expect(tab('Acme')).toHaveAttribute('aria-selected', 'true')
+  await ask('mail')
+  await expect(tab('Mail inbox')).toHaveAttribute('aria-selected', 'true')
+  await expect(pane().getByTestId('page-missing')).toHaveCount(0)
+  // An older Flow never says the pages: the pane says it can't show the one asked for, and doesn't wait for good.
+  await listing('no pages')
+  await page.reload()
+  await page.getByTestId('nav-build').click()
+  await page.getByText('Make average handle empty lists', { exact: true }).first().click()
+  await expect(tabs()).toHaveText(['demo'])
+  await ask('mail')
+  await expect(pane().getByTestId('page-missing')).toHaveText('The app is running, but “mail” isn’t one of its pages.', { timeout: 15_000 })
+  await listing('as it is')
+  await expect(tab('Mail inbox')).toBeVisible()
+  await expect(tab('Acme')).toHaveAttribute('aria-selected', 'true')
+  await page.getByTestId('try-it-header').click()
+})
+
+test('a page asked for on software with no web UI opens beside its own pane', async () => {
+  await page.getByTestId('nav-review').click()
+  await page.getByTestId('tile').filter({ hasText: 'Dark mode for the dashboard' }).locator('.tile-title').click()
+  await expect(page.getByTestId('head-row')).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('flow:open-in-pane', {
+    detail: { task: 'review-dark-mode', target: { kind: 'page', id: 'mail' } }
+  })))
+  await expect(tab('Mail inbox')).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 })
+  await expect.poll(() => inView('mail.slot1', 'document.title')).toBe('Inbox')
+  // Try it's pane is its first tab, and the page stays there to come back to.
+  await tabs().first().click()
+  await expect(pane().getByTestId('try-pane')).toBeVisible()
+  await tab('Mail inbox').click()
+  await expect(pane().getByTestId('try-pane')).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(pane()).toHaveCount(0)
+  // One it doesn't have is said there too, over its run log.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('flow:open-in-pane', {
+    detail: { task: 'review-dark-mode', target: { kind: 'page', id: 'reports' } }
+  })))
+  await expect(page.getByTestId('try-pane').getByTestId('page-missing')).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+b')
+  await expect(page.getByTestId('try-pane')).toHaveCount(0)
 })
 
 test("a repository chat's own pane opens with what the chat opened, and closes with its last tab", async () => {

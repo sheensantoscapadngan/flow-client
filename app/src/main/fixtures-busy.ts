@@ -3,9 +3,10 @@
 // holds the app), each with progress that moves with the clock. What the person asks for that needs the app (Test
 // again, Show it working, Go ahead, Give it to Flow, a replay) is saved until the test pass is done, as the owner
 // saves it, with what it waits for and Cancel; everything else is done at once, beside both. Stop on an entry ends it.
-// Flow's reply in a chat is listed too while it runs, as the owner lists a conversation's turn.
+// Flow's reply in a chat is listed too while it runs, as the owner lists a conversation's turn. So is a test run asked
+// for once the pass is over: under the request that started it while it runs, and applied when it ends.
 // The timing and no-refusal guards (instant, tabs-speed, open-speed, no-refusal specs) run on these cards.
-import type { CardIntent, IntentAnswer, IntentBody, RegistryEntry } from '../shared/intent'
+import { startsWork, type CardIntent, type IntentAnswer, type IntentBody, type IntentKind, type RegistryEntry } from '../shared/intent'
 import type { TaskStatus } from '../shared/types'
 
 export const busyOn = () => process.env.FLOW_APP_DEMO_BUSY === '1'
@@ -14,6 +15,9 @@ export const busyOn = () => process.env.FLOW_APP_DEMO_BUSY === '1'
 const NEEDS_APP = new Set(['test.again', 'test.show', 'step.unblock', 'go_ahead', 'replay.start', 'start.test'])
 /** The kinds that write the code, which the test pass reads meanwhile (Run their code): saved behind it too. */
 const WRITES_CODE = new Set(['start.run-code'])
+
+/** The ones of them that run the card's tests (main/intents.ts legacyIntent answers them started). */
+const RUNS_TESTS = new Set<string>(['test.again', 'test.show', 'step.unblock', 'start.test'])
 
 /** How long the demo's test pass has left, from the app's start. */
 const TEST_ETA_S = 360
@@ -28,6 +32,8 @@ interface Busy {
   applied: string[]
   /** The conversations Flow is answering in now (a session: `discuss`, `plan`, `chat:<id>`, `thread:<key>`). */
   turns: string[]
+  /** The test runs the person's requests started: each until `going` says it is over. */
+  followed: { id: string; kind: IntentKind; started: number; going: () => boolean }[]
 }
 
 /** A turn's running code, as the engine names each conversation's (bin/flow hold). */
@@ -39,7 +45,7 @@ export class DemoBusy {
 
   private of(card: string): Busy {
     let b = this.cards.get(card)
-    if (!b) this.cards.set(card, (b = { writeup: true, test: true, saved: [], rev: 1, applied: [], turns: [] }))
+    if (!b) this.cards.set(card, (b = { writeup: true, test: true, saved: [], rev: 1, applied: [], turns: [], followed: [] }))
     return b
   }
 
@@ -55,6 +61,7 @@ export class DemoBusy {
   over(card: string, s: TaskStatus): TaskStatus {
     if (!busyOn()) return s
     const b = this.of(card)
+    this.ended(b)
     const entries: RegistryEntry[] = []
     if (b.writeup)
       entries.push({ id: `w-${card}-writeup`, what: { code: 'running.review.writeup' }, holds: { walkthrough: 'x' }, by: 'you',
@@ -67,7 +74,46 @@ export class DemoBusy {
     for (const session of b.turns)
       entries.push({ id: `w-${card}-turn-${session}`, what: { code: turnCode(session) }, holds: { [`conversation:${session.replace(':', '-')}`]: 'turn' }, by: 'you',
         started: iso(this.began), where: { kind: 'service' }, stop: { how: 'signal', confirm: false } })
+    for (const f of b.followed)
+      entries.push({ id: `w-${card}-${f.id}`, what: { code: startsWork(f.kind)! }, holds: { code: 'read', app: 'drive' }, by: 'you', intent: f.id, kind: f.kind,
+        started: iso(f.started), where: { kind: 'service' }, stop: { how: 'signal', confirm: false } })
     return { ...s, entries, intents: b.saved.map((i) => ({ ...i })), applied: [...b.applied], rev: b.rev }
+  }
+
+  /** Whether a request of this kind, not saved, is followed to its end once its call started it. */
+  follows(kind: string): boolean {
+    return busyOn() && RUNS_TESTS.has(kind)
+  }
+
+  /** A test run this request started: listed under it while it is `going`, applied once it is over. */
+  follow(card: string, body: IntentBody, going: () => boolean) {
+    const b = this.of(card)
+    b.followed.push({ id: body.id, kind: body.kind, started: Date.now(), going })
+    b.rev++
+  }
+
+  /** The entry of the test run this request started, while it is listed. */
+  runOf(card: string, id: string): string | null {
+    return this.of(card).followed.some((f) => f.id === id) ? `w-${card}-${id}` : null
+  }
+
+  /** Stop on such a run: listed no more, and never applied. False for any other entry. */
+  endRun(card: string, entry: string): boolean {
+    const b = this.of(card)
+    const left = b.followed.filter((f) => entry !== `w-${card}-${f.id}`)
+    if (left.length === b.followed.length) return false
+    b.followed = left
+    b.rev++
+    return true
+  }
+
+  /** What is over by now is applied, and listed no more. */
+  private ended(b: Busy) {
+    const over = b.followed.filter((f) => !f.going())
+    if (!over.length) return
+    b.followed = b.followed.filter((f) => !over.includes(f))
+    b.applied = [...b.applied, ...over.map((f) => f.id)].slice(-200)
+    b.rev++
   }
 
   /** Flow's reply in one of the card's conversations: listed while it runs. Returns what ends it. */

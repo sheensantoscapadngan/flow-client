@@ -281,8 +281,8 @@ test.describe('machines', () => {
     await expect(host).toBeFocused()
     await expect(dialog.getByTestId('machine-about')).toHaveText(`Flow can run your changes on it, and they keep going while ${thisMachine} sleeps.`)
     await expect(dialog.getByTestId('machine-host-help')).toContainText('put it in front, like ubuntu@10.0.0.5.')
-    await expect(dialog.getByTestId('machine-needs').locator('dt')).toHaveText(['SSH', 'System', 'Memory'])
-    await expect(dialog.getByTestId('machine-needs').locator('dd')).toHaveText([/^Turned on, and reachable from .* Remote Login/, /^macOS, or Linux: Debian, Ubuntu, /, /^16 GB, /])
+    await expect(dialog.getByTestId('machine-needs').locator('dt')).toHaveText(['SSH', 'System'])
+    await expect(dialog.getByTestId('machine-needs').locator('dd')).toHaveText([/^Turned on, and reachable from .* Remote Login/, /^macOS, or Linux: Debian, Ubuntu, /])
     await expect(dialog.getByTestId('machine-next').locator('li')).toHaveText([/Flow signs in\./, /installs what's missing/, /You sign in to GitHub and your AI tools/])
     // Whole, with nothing to scroll, at a small laptop's window; at the smallest Flow can be, nothing sticks out.
     await expect.poll(at).toMatchObject({ width: 460, scrolls: false })

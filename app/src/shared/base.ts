@@ -19,6 +19,8 @@ export interface BaseRepo {
   github: { conflicts: boolean; behind: boolean } | null
   fetchError: string | null
   error: string | null
+  /** The base was deleted or renamed: why nothing can be brought in, and what to do, in the engine's words. */
+  gone: string | null
 }
 
 export interface BaseConflict {
@@ -85,7 +87,7 @@ export function toBase(v: unknown): BaseView | null {
       conflicts: typeof r.conflicts === 'boolean' ? r.conflicts : null,
       files: Array.isArray(r.files) ? r.files.filter((f): f is string => typeof f === 'string') : [],
       github: g ? { conflicts: Boolean(g.conflicts), behind: Boolean(g.behind) } : null,
-      fetchError: str(r.fetch_error), error: str(r.error)
+      fetchError: str(r.fetch_error), error: str(r.error), gone: str(r.gone)
     }]
   })
   const u = b.update && typeof b.update === 'object' ? (b.update as Raw) : null
@@ -117,14 +119,14 @@ export function toBase(v: unknown): BaseView | null {
   return { repos, update }
 }
 
-export type BaseLineState = 'current' | 'behind' | 'conflicts' | 'running' | 'waiting'
+export type BaseLineState = 'current' | 'behind' | 'conflicts' | 'running' | 'waiting' | 'gone'
 
 export interface BaseLine {
   state: BaseLineState
   text: string
   /** Update or Resolve brings the base in; Review opens what Flow did. */
   action: { label: string; does: 'update' | 'review' } | null
-  /** The last update stopped: why, in one line under the line. */
+  /** The last update stopped, or the base is gone: why, in one line under the line. */
   note: string | null
   /** That update kept what it had resolved: the note opens it. */
   kept?: boolean
@@ -193,6 +195,9 @@ export function baseLine(v: BaseView | null, opts: { running?: boolean; multi?: 
   if (opts.running || u?.state === 'running') return { state: 'running', text: `Bringing in ${base}…`, action: null, note: null }
   const waiting = updateWaiting(v)
   if (waiting) return { state: 'waiting', text: waitingWords(waiting, base), action: { label: 'Review', does: 'review' }, note: null }
+  // Deleted or renamed: nothing can be brought in, and no pull request opened into it, until another is named.
+  const gone = v.repos.find((r) => r.error === 'base_gone' && r.base)
+  if (gone) return { state: 'gone', text: `${gone.base} isn’t there any more${opts.multi && v.repos.length > 1 ? ` in ${gone.name}` : ''}`, action: null, note: gone.gone }
   const rows = v.repos.filter((r) => !r.error && r.base)
   if (!rows.length) return null
   // The last try ended without bringing it in: said once under the line, until the next try.

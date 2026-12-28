@@ -140,6 +140,20 @@ describe('a click on a card', () => {
     expect(runningEntries(taskStatus.get('shop').value).map((e) => e.id)).toEqual(['w-1'])
   })
 
+  it.each(['started', 'saved'] as const)('keeps a %s request on its row while the status that lists its run is being built again', async (state) => {
+    const { runIntent, taskStatus, intentsOf } = await load()
+    answer = async (b) => ({ id: b.id, state })
+    const v = runIntent('shop', 'test.again', {}, { line: true })
+    await flush()
+    const running = { ...status, entries: [{ id: 'w-1', what: { code: 'running.test' }, intent: v.id }], intents: [{ id: v.id, kind: 'test.again' as const, state: 'running' as const }] }
+    // What runs is said as it is now; the rest of this status can be from before the run began.
+    taskStatus.seed('shop', { ...running, stale: true })
+    expect(intentsOf('shop').map((x) => x.phase)).toEqual(['started'])
+    expect(runningEntries(taskStatus.get('shop').value).map((e) => e.id)).toEqual(['w-1'])
+    taskStatus.seed('shop', running)
+    expect(intentsOf('shop')).toEqual([])
+  })
+
   // Settled against the engine's own status, never the one the click laid over it: the click's pending entry must
   // not make an engine without an owner look like one, nor its saved line hide the owner's listing.
   it('settles a start on an engine without an owner once a run shows', async () => {

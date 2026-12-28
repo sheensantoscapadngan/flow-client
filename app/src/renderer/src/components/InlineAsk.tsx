@@ -25,7 +25,7 @@ import { displayText } from '../../../shared/display'
 import { passageKey, passageOf, passagePreface, repliesLine } from '../../../shared/record'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
-import { ColumnHandle, useColumn, type Sizing } from '../ui/column'
+import { SizeHandle, useColumn, type Sizing } from '../ui/column'
 import { useEscape } from '../ui/escape'
 import { Pill, pillAt } from '../ui/pill'
 import { useCardChanges, useOffer } from '../changeThis'
@@ -255,7 +255,7 @@ export function InlineAsk({ task, kind, session, at, place, passages, threads, c
   }, [])
   // Pinned, the page moves over so the panel never covers what it is about (nothing floats over text).
   const pin = useColumn('ask-pin', area.width)
-  const push = open && mode === 'pinned' ? pin.width + 24 : 0
+  const push = open && mode === 'pinned' ? pin.size + 24 : 0
   useLayoutEffect(() => {
     const el = root.current?.closest<HTMLElement>('.content')
     if (!el || !push) return
@@ -615,7 +615,7 @@ function Panel({ entry, session, mode, area, pin, onMinimize: toDock, onClose, o
     // Over the card's foot, never over what sits below it (the terminals, the dock of conversations).
     ? { left: area.left, width: area.width, bottom: Math.max(0, window.innerHeight - area.bottom), maxHeight: Math.round(window.innerHeight * 0.6) }
     : mode === 'pinned'
-      ? { right: Math.max(12, window.innerWidth - area.right + 12), top: area.top + 12, bottom: Math.max(12, window.innerHeight - area.bottom + 12), width: pin.width }
+      ? { right: Math.max(12, window.innerWidth - area.right + 12), top: area.top + 12, bottom: Math.max(12, window.innerHeight - area.bottom + 12), width: pin.size }
       : { ...place(anchor(), area), width: WIDTH }
   return (
     <div role="dialog" aria-label={t.conversation?.label ?? (changing ? 'Change this' : 'Ask about this')} data-testid="inline-ask" data-thread={t.key} data-mode={mode} data-inline-ask="" style={style}
@@ -624,7 +624,7 @@ function Panel({ entry, session, mode, area, pin, onMinimize: toDock, onClose, o
       className={cn('fixed z-30 flex flex-col overflow-hidden border border-border bg-surface-raised shadow-[var(--shadow-raised)]',
         mode === 'sheet' ? 'rounded-t-[var(--radius)] border-b-0' : 'rounded-[var(--radius)]')}>
       {/* Inside the panel, which clips what is past its edge: its line is on the edge all the same. */}
-      {mode === 'pinned' && <ColumnHandle {...pin} edge="left" label="Resize the panel" testid="ask-pin-resize" className="left-0 [&>span]:left-0 [&>span]:translate-x-0" />}
+      {mode === 'pinned' && <SizeHandle {...pin} edge="left" label="Resize the panel" testid="ask-pin-resize" className="left-0 [&>span]:left-0 [&>span]:translate-x-0" />}
       <div className="flex flex-none items-start gap-1.5 border-b border-border py-2 pr-2 pl-3">
         <div className="min-w-0 flex-1">
           {changing && <div className="mb-1 text-[13px] font-medium text-text" data-testid="inline-change">Change this</div>}

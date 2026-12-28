@@ -83,6 +83,9 @@ def unit_test():
           and "H2" not in "".join(lines), "kept cases and checks are what the test pass is told to run")
     check(fs.prompt_lines(d, only=["T1"]) == lines[2:] and "small test in the suite copy" in fs.prompt_lines(d, suite=True)[0],
           "a rerun of some scenarios gets only theirs; with no app, each case becomes a test in the suite copy")
+    own = fs.prompt_lines(d, suite=True, command=True)[0]
+    check("run the project's own command in the copy" in own and "small test" not in own,
+          "and with no tests either, each is seen by running the project's command")
     kept_check = fs.kept(d)[1][0]
     check(fs.check_reported(kept_check, {"id": "T1", "checks": [{"what": "The form sends nothing to /orders/42", "added": "T1+1",
                                                            "result": "pass"}]}),

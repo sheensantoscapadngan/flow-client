@@ -74,7 +74,23 @@ test('Replay it, in the pane of a row whose test was recorded, opens the replay 
   await openRow('scenario:T1')
   const replay = pane().getByTestId('replay')
   await expect(replay).toHaveText('Replay it')
+  // While it starts, the button shows one loader, in its icon's place, and keeps its width. Starting can be over in a
+  // moment, so the page itself notes what the button showed.
+  const width = (await replay.boundingBox())!.width
+  await replay.evaluate((el) => {
+    const seen: { marks: number; width: number }[] = []
+    Object.assign(window, { busySeen: seen })
+    new MutationObserver(() => {
+      if (el.getAttribute('aria-busy') !== 'true') return
+      seen.push({ marks: [...el.querySelectorAll('svg')].filter((x) => x.getClientRects().length).length, width: el.getBoundingClientRect().width })
+    }).observe(el, { attributes: true, childList: true, subtree: true })
+  })
   await replay.click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { busySeen: unknown[] }).busySeen.length)).toBeGreaterThan(0)
+  for (const seen of await page.evaluate(() => (window as unknown as { busySeen: { marks: number; width: number }[] }).busySeen)) {
+    expect(seen.marks).toBe(1)
+    expect(Math.abs(seen.width - width)).toBeLessThan(1)
+  }
   await expect(replayTab()).toHaveAttribute('aria-selected', 'true')
   await expect(browser().getByTestId('replay-toolbar')).toBeVisible()
   // The row's pane stays open as the browser pane opens beside the card, and sits beside it, not over it.
