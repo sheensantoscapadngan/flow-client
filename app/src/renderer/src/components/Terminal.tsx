@@ -15,11 +15,13 @@ import {
   type TermHere, type TermInfo, type TermWhere
 } from '../../../shared/terminal'
 import { encodeKey, isAnswer } from '../../../shared/termkeys'
+import { TERMINALS_HEIGHT } from '../../../shared/columns'
 import { flow } from '../api'
 import { useRepos } from '../picks'
 import { OS } from '../os'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
+import { SizeHandle, useRoom, useSizing } from '../ui/column'
 import { Confirm } from '../ui/confirm'
 import { useMenu } from '../ui/menu'
 import { TabStrip, type StripTab } from './PaneTabs'
@@ -457,15 +459,6 @@ export function TerminalView({ id, visible, keyboard, replay }: {
 
 // ------------------------------------------------------------------------------------------------ the panel
 
-const PANEL_KEY = 'flow.terminals.height'
-const panelHeight = () => {
-  try {
-    return Math.max(160, Number(localStorage.getItem(PANEL_KEY)) || 300)
-  } catch {
-    return 300
-  }
-}
-
 /** Tabs for terminals, as the pane's strip draws them. */
 export function termStrip(list: TermInfo[]): StripTab[] {
   return list.map((t) => ({
@@ -479,10 +472,11 @@ export function termStrip(list: TermInfo[]): StripTab[] {
 /**
  * A pane's terminals in a panel at the foot of the page: a card's below its page and its browser pane, so a page and a
  * terminal show together; the others on every other page. Tabs, "+" for another here (outside a card, "+▾" for one
- * anywhere else Flow knows), where the shown one runs, and the height dragged from its top edge and remembered. The
- * terminal button, Ctrl+` and ⌘K show and hide it (togglePanel): it shows at once, and a terminal opens after if it
- * needs one (termToShow). Hiding it, or closing its last terminal, ends nothing else. It takes the keyboard when the
- * person shows it or picks in it; coming back with a page it is already on, it leaves the keyboard where it is.
+ * anywhere else Flow knows), where the shown one runs, and the height sized by its top edge as every column's width is
+ * (ui/column.tsx) and remembered. The terminal button, Ctrl+` and ⌘K show and hide it (togglePanel): it shows at once,
+ * and a terminal opens after if it needs one (termToShow). Hiding it, or closing its last terminal, ends nothing else. It
+ * takes the keyboard when the person shows it or picks in it; coming back with a page it is already on, it leaves the
+ * keyboard where it is.
  */
 export function TerminalPanel({ pane, here, toast }: { pane: string; here: TermHere; toast?: (text: string, tone?: 'error' | 'info') => void }) {
   const home = pane === HOME_PANE
@@ -497,7 +491,10 @@ export function TerminalPanel({ pane, here, toast }: { pane: string; here: TermH
     upIn.set(pane, id)
     bump()
   }, [pane])
-  const [height, setHeight] = useState(panelHeight)
+  // Its own height, but never so much that a smaller window has no page left above it.
+  const self = useRef<HTMLElement>(null)
+  const room = useRoom(self, { parent: true, tall: true })
+  const height = useSizing('flow.terminals.height', TERMINALS_HEIGHT, room ?? window.innerHeight)
   // Terminals asked for and not answered yet: the panel waits for them instead of hiding as empty.
   const opening = useRef(0)
   // The page as it is now, for what runs later (a chat's list is read again every few seconds).
@@ -538,32 +535,11 @@ export function TerminalPanel({ pane, here, toast }: { pane: string; here: TermH
     if (left.length && id === shown?.id) up(left[Math.max(0, list.findIndex((t) => t.id === id) - 1)].id)
   }, [list, shown, up]))
 
-  const drag = (e: React.PointerEvent) => {
-    const start = e.clientY
-    const was = height
-    const move = (ev: PointerEvent) => setHeight(Math.max(140, Math.min(window.innerHeight - 160, was + start - ev.clientY)))
-    const up = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      setHeight((h) => {
-        try {
-          localStorage.setItem(PANEL_KEY, String(Math.round(h)))
-        } catch {
-          // storage off: the height is kept for this window only
-        }
-        return h
-      })
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-  }
-
   const byN = (n: number) => list.find((t) => t.n === n)
   return (
-    // Its own height, but never so much that a smaller window has no page left above it.
-    <section className="relative flex max-h-[max(140px,calc(100%-160px))] flex-none flex-col border-t border-border bg-surface" style={{ height }} aria-label="Terminals"
+    <section ref={self} className="relative flex flex-none flex-col border-t border-border bg-surface" style={{ height: height.size }} aria-label="Terminals"
       data-terminals data-testid={home ? 'terminal-panel' : 'card-terminal-panel'}>
-      <div className="absolute -top-1 right-0 left-0 z-10 h-2 cursor-row-resize" onPointerDown={drag} aria-hidden data-testid="terminal-panel-resize" />
+      <SizeHandle {...height} edge="top" label="Resize the terminals" testid="terminal-panel-resize" />
       <div className="flex flex-none items-center bg-surface-2 pr-1.5 [&>[data-testid=pane-tabs]]:min-w-0 [&>[data-testid=pane-tabs]]:flex-1 [&>[data-testid=pane-tabs]]:border-b-0">
         <TabStrip tabs={termStrip(list)} active={shown?.n ?? null} onPick={(n) => up(byN(n)?.id ?? null)}
           onClose={(n) => { const t = byN(n); if (t) void close(t.id) }} onNew={() => void open(here.start)} newLabel={anotherLabel(here)} />

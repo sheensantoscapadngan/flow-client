@@ -3,7 +3,8 @@
 // folder named for the card (the demo never opens one in a real repository); the browser page and a terminal show
 // together; what is typed runs and its output shows; a second terminal is numbered; closing one at its prompt just
 // closes it, and closing one running a program asks first; the pane's "+" New terminal opens one in the panel, not as
-// a tab; hiding the panel, leaving the card and a reload bring the terminals back with what they showed; Ctrl+` is the
+// a tab; hiding the panel, leaving the card and a reload bring the terminals back with what they showed; its height is
+// dragged from its top edge, the pointer over the browser page or not, moved by the arrow keys and put back; Ctrl+` is the
 // card's panel on a card and the panel of the terminals outside any card elsewhere. The shell is /bin/sh with a
 // throwaway HOME, so nobody's startup files run. Views go to docs/ux/terminal-{light,dark}.png,
 // card-terminal-{light,dark}.png, terminal-panel-{light,dark}.png and terminal-narrow.png.
@@ -12,6 +13,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
+import { dragDown, heightOf, rect, reset } from '../helpers/sizes.mts'
 
 const root = join(import.meta.dirname, '..', '..')
 const shots = join(root, 'docs', 'ux')
@@ -155,6 +157,60 @@ test('with Try it open, the browser page and a terminal show together', async ()
   await expect(pane().getByTestId('terminal')).toHaveCount(0)
   await expect(pane().getByTestId('pane-new-terminal')).toHaveCount(0)
   await shot('card-terminal')
+})
+
+test('the panel is made taller and shorter by its top edge, over the page above it too, by keys, and put back', async () => {
+  const size = async (width: number, height: number) => {
+    await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])
+    await page.setViewportSize({ width, height })
+  }
+  await size(1134, 760)
+  const edge = panel().getByTestId('terminal-panel-resize')
+  const is = (px: number, what: string) => expect.poll(async () => Math.abs((await heightOf(panel())) - px), what).toBeLessThanOrEqual(1)
+  /** The page in the pane is the one that was there: loaded again, it has lost the mark. */
+  const inPage = (script: string) => app.evaluate(async ({ webContents }, code) =>
+    webContents.getAllWebContents().find((w) => w.getType() === 'webview' && !w.isDestroyed())!.executeJavaScript(code, true), script)
+  await inPage('window.__here = 1')
+  await is(300, 'where it starts')
+  // The app's page is right above the panel, where the drag goes.
+  const [web, at] = [await rect(pane().locator('webview:visible').first()), await rect(edge)]
+  expect(Math.abs(web.bottom - at.bottom)).toBeLessThan(8)
+  expect(web.left).toBeLessThan(at.left + at.width / 2)
+  await edge.click()
+  await is(300, 'after a click')
+  await dragDown(page, edge, -150)
+  await is(450, 'dragged up over the page')
+  await dragDown(page, edge, 100)
+  await is(350, 'dragged down')
+  // The page above always keeps room, and the panel enough for a few lines.
+  await dragDown(page, edge, -700)
+  await is(760 - 160, 'at its most')
+  await expect(edge).toHaveAttribute('aria-valuenow', String(760 - 160))
+  await expect(edge).toHaveAttribute('aria-valuemax', String(760 - 160))
+  await dragDown(page, edge, 700)
+  await is(140, 'at its least')
+  await edge.focus()
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowUp')
+  await is(140 + 64, 'the arrow keys, up')
+  await page.keyboard.press('ArrowDown')
+  await is(140 + 32, 'the arrow keys, down')
+  await reset(page, edge)
+  await is(300, 'after a double-click')
+  // Kept as the person left it: a smaller window shows it shorter, a taller one brings it back, and so does a reload.
+  await dragDown(page, edge, -200)
+  await size(1134, 600)
+  await is(600 - 160, 'in a smaller window')
+  await size(1134, 760)
+  await is(500, 'with room again')
+  expect(await inPage('window.__here')).toBe(1)
+  await page.reload()
+  await openCard()
+  await is(500, 'after a reload')
+  await expect(pane().locator('webview:visible').first()).toBeVisible({ timeout: 15_000 })
+  await reset(page, edge)
+  await is(300, 'put back')
+  await size(1440, 900)
 })
 
 test('a second terminal is numbered; one at its prompt closes at once, one running a program asks first', async () => {

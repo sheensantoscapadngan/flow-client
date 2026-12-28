@@ -4,10 +4,11 @@
 // is looked at in every frame after a click until it has settled:
 //   - a finding decided with a remark leaves Needs you once and never shows there again, the next one takes the
 //     keyboard and keeps it, and the remark is on the row where decided findings go;
-//   - every [data-intent] on the toured cards' tabs: the part of the page the click changes never shows again a state
-//     it had left, whatever kind of request the button sends (a new kind's button is toured by default);
+//   - every [data-intent] on the toured cards' tabs, the ones behind a choice that opens a line first too: the part of
+//     the page the click changes never shows again a state it had left, whatever kind of request the button sends (a new
+//     kind's button is toured by default);
 //   - two rows marked read one after the other each go read once.
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { _electron as electron, expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,6 +25,9 @@ const TOUR: [string, string[]][] = [
   ['Show reports in the viewer’s timezone', ['decisions']]
 ]
 const MUST = ['decide']
+// Choices that send nothing themselves: each opens a line in its row, and the line's own button records it (a finding's
+// Fix it, Drop and Later, components/panels.tsx DecideRow).
+const OPENS = '[data-testid=decide] button:visible:not([data-testid=decide-cancel])'
 // The kinds Flow does at once (a record written), as the engine lists them: done when answered.
 const RECORDS = Object.entries(JSON.parse(readFileSync(join(root, '..', 'lib', 'flowintent_kinds.json'), 'utf8')) as Record<string, { records_only: boolean }>)
   .filter(([, k]) => k.records_only).map(([kind]) => kind)
@@ -68,8 +72,9 @@ async function behind(delay: number, lag: number) {
       intent: {
         delay,
         change: (value: { state?: string } | null, card: string, body: { id: string; kind: string }) => {
-          // Flow lists a request as applied once it is done: a record at its answer, work it starts when that ends.
-          // The demo data without an owner answers nothing here, and the request is then done by its older call.
+          // Flow lists a request as applied once it is done: a record at its answer, here; work it starts when that
+          // ends, which the demo data lists itself (main/fixtures-busy.ts). The demo data without an owner answers
+          // nothing here, and the request is then done by its older call.
           if (value ? value.state === 'done' : records.includes(body.kind)) w.ids.push(body.id)
           w.until.set(card, Date.now() + lag)
           return value
@@ -79,14 +84,15 @@ async function behind(delay: number, lag: number) {
       task: {
         change: (value: Status, name: string) => {
           const was = w.before.get(name)
+          const applied = [...((value.applied as string[] | undefined) ?? []), ...w.ids]
           const live = Object.fromEntries(['rev', 'entries', 'intents'].filter((k) => k in value).map((k) => [k, value[k]]))
           if (Date.now() < (w.until.get(name) ?? 0)) {
             if (!was) return value
             w.served++
-            return { ...was, ...live, applied: [...w.ids], stale: true }
+            return { ...was, ...live, applied, stale: true }
           }
           w.before.set(name, structuredClone(value))
-          return { ...value, applied: [...w.ids] }
+          return { ...value, applied }
         }
       }
     }
@@ -122,6 +128,24 @@ async function watch(what: string, ms: number) {
     })
   }, { what, ms })
   return () => page.evaluate(() => (window as unknown as { __watched: Promise<string[]> }).__watched)
+}
+
+/** Opens the next choice on the page not opened yet (`done`), and types its line where it needs one: the button that
+ * records it, or null when there is none left. */
+async function openChoice(done: Set<string>) {
+  const all = page.locator(OPENS)
+  for (let i = 0, count = await all.count(); i < count; i++) {
+    const id = `opens|${await all.nth(i).getAttribute('data-testid')}`
+    if (done.has(id)) continue
+    done.add(id)
+    await all.nth(i).click()
+    const line = page.getByTestId('decide-reason')
+    const save = line.getByTestId('decide-save')
+    if (await save.isDisabled()) await line.getByRole('textbox').fill('It can wait for the next release.')
+    await expect(save).toBeEnabled()
+    return { b: save, kind: (await save.getAttribute('data-intent')) ?? '' }
+  }
+  return null
 }
 
 /** The states that showed, left, and showed again. */
@@ -185,9 +209,13 @@ test('a finding decided with a remark leaves Needs you once and never shows ther
 
 test('after any click, the part of the page it changes never shows again a state it had left', async () => {
   test.setTimeout(600_000)
-  await launch({ FLOW_APP_DEMO_BUSY: '1', FLOW_APP_DEMO_FINDINGS: 'average-empty-lists', FLOW_APP_DEMO_REVIEWERS: '1' })
+  // A test run a click starts goes on for longer than the click is watched: one that ended meanwhile would rightly show
+  // its row as it was before the click, tested just now.
+  await launch({ FLOW_APP_DEMO_BUSY: '1', FLOW_APP_DEMO_FINDINGS: 'average-empty-lists', FLOW_APP_DEMO_REVIEWERS: '1', FLOW_APP_DEMO_TEST_MS: '3000' })
   await behind(500, 2500)
   const clicks: { kind: string; where: string; back: string[]; seen: string[] }[] = []
+  // Behaviour's row for running the tests while one it started goes on: its buttons are there again once that ends.
+  const testing = page.locator('[data-testid^=run-tests][data-state=testing]')
   for (const [title, tabs] of TOUR) {
     await openCard('build', title)
     await settled(TOUR.findIndex((t) => t[0] === title) + 1)
@@ -196,7 +224,7 @@ test('after any click, the part of the page it changes never shows again a state
       const done = new Set<string>()
       for (let n = 0; n < 25; n++) {
         const all = page.locator('[data-intent]:visible:not([disabled])')
-        let next: { b: ReturnType<typeof all.nth>; kind: string } | null = null
+        let next: { b: Locator; kind: string } | null = null
         for (let i = 0, count = await all.count(); i < count && !next; i++) {
           const b = all.nth(i)
           const kind = (await b.getAttribute('data-intent')) ?? ''
@@ -204,6 +232,11 @@ test('after any click, the part of the page it changes never shows again a state
           if (!kind || SKIP.has(kind) || done.has(id)) continue
           done.add(id)
           next = { b, kind }
+        }
+        next ??= await openChoice(done)
+        if (!next && (await testing.count())) {
+          await expect(testing).toHaveCount(0, { timeout: 60_000 })
+          continue
         }
         if (!next) break
         // The part of the page the click changes: the outermost [data-intent-region] around the button, by its words

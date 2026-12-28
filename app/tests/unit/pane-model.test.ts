@@ -2,7 +2,7 @@
 // tab's count, which tab shows after one closes, and which webviews may attach in which profile.
 import { describe, expect, it } from 'vitest'
 import {
-  afterClose, appName, chatKey, fileName, fileOf, fullAddress, mailBadge, pageAt, pageTabs, paneFor, paneOf, pathOf, readRecent,
+  afterClose, appName, chatKey, fileName, fileOf, fullAddress, mailBadge, pageAsked, pageAt, pageTabs, paneFor, paneOf, pathOf, readRecent,
   rememberFile, routeTyped, seenMail, suggest, targetKey, toRequest, typedUrl, unseenMail, webName, RECENT_MAX
 } from '../../src/shared/pane-model'
 import { FILES_PARTITION, WEB_PARTITION, toStackPages, type StackPage } from '../../src/shared/pane-tabs'
@@ -109,6 +109,28 @@ describe('tabs', () => {
     expect(appName(null, [SHOP, ADMIN], 'http://slot1.localhost:8200/orders')).toBe('Shop')
     expect(appName('app', [ADMIN], APP)).toBe('app')
     expect(appName(undefined, [], null)).toBe('App')
+  })
+
+  it('keeps a page asked for before its tab can be there, and says so only when it is not coming', () => {
+    const asked = (id: string, at: Partial<Parameters<typeof pageAsked>[1]> = {}) => pageAsked(id, { running: true, listed: [SHOP, ADMIN, MAIL], appUrls: [APP], ...at })
+    // The app starts, or runs and hasn't said its pages yet: it waits, whatever was asked for.
+    for (const id of ['admin', 'shop', 'nothing']) {
+      expect(asked(id, { running: false, listed: null, appUrls: [null] })).toBe('wait')
+      expect(asked(id, { listed: null })).toBe('wait')
+    }
+    expect(asked('admin')).toBe('page')
+    expect(asked('mail', { appUrls: [null] })).toBe('page')
+    // Another web app of the change waits for the card's own app's address (pageTabs), then has its tab.
+    const back: StackPage = { ...SHOP, id: 'back-office', url: 'http://back.slot1.localhost:8200/' }
+    expect(asked('back-office', { listed: [SHOP, back], appUrls: [null] })).toBe('wait')
+    expect(asked('back-office', { listed: [SHOP, back] })).toBe('page')
+    // The card's own app, by the stack's name for it.
+    expect(asked('shop', { appUrls: [null] })).toBe('wait')
+    expect(asked('shop')).toBe('app')
+    // Not there: said once the whole card runs, as one of its apps still starting may bring it.
+    expect(asked('nothing', { running: false })).toBe('wait')
+    expect(asked('nothing')).toBe('none')
+    expect(asked('nothing', { listed: [] })).toBe('none')
   })
 
   it('reads the engine pages tolerantly', () => {

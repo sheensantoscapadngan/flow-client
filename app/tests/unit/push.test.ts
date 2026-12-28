@@ -52,6 +52,19 @@ describe('a pushed change', () => {
     expect(reads).toEqual([])
   })
 
+  it('marks the status as from before a run that starts or ends, until it is read again', async () => {
+    const { onPush, taskStatus } = await load()
+    taskStatus.seed('shop', structuredClone(base))
+    onPush(card(5, { entries: [entry] }))
+    expect(taskStatus.base('shop')?.stale).toBe(true)
+    taskStatus.seed('shop', { ...structuredClone(base), rev: 6, entries: [entry] } as unknown as TaskStatus)
+    // The same run a step further says nothing new of the rest.
+    onPush(card(7, { entries: [{ ...entry, working: { step: 2 } }] }))
+    expect(taskStatus.base('shop')?.stale).toBeUndefined()
+    onPush(card(8, { entries: [] }))
+    expect(taskStatus.base('shop')?.stale).toBe(true)
+  })
+
   it('lays its head over the title and the stage shown, before the status is built again', async () => {
     const { onPush, taskStatus } = await load()
     taskStatus.seed('shop', { ...structuredClone(base), task: { name: 'shop', title: 'Shop export' }, reached: { stage: 'planning' } } as unknown as TaskStatus)

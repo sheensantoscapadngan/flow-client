@@ -6,6 +6,8 @@
 // the one a refused request makes, once. Run against each Flow the app meets: one without an owner (the demo data, an
 // older Flow), today's owner (a status lists the requests it shows), and an older owner (it lists every request
 // applied to date on a status from before them, and on its pushed lines).
+// Then the same for work a click starts (a test run): Flow says at once what runs, on its reads and its pushed lines,
+// and shows it in the rest of the card's status only once that is built again.
 import { afterEach, describe, expect, it } from 'vitest'
 import type { IntentAnswer, IntentBody } from '../../src/shared/intent'
 import type { TaskStatus } from '../../src/shared/types'
@@ -276,6 +278,142 @@ describe('what the person sees never goes back in time', () => {
       // The orders did refuse requests, and a refusal did step back: the rule is tested, not skipped.
       expect(refused).toBeGreaterThan(50)
       expect(backs).toBeGreaterThan(20)
+    }, 60_000)
+  }
+})
+
+/** Flow with one test run a click asks for: what runs and what waits are always said as they are now; `going` and `ran`
+ * (the runs that ended) are in the status it built last. */
+class Runs {
+  truth = { going: false, ran: 0 }
+  built = { ...this.truth, applied: [] as string[], of: 0 }
+  writes = 0
+  rev = 1
+  applied: string[] = []
+  now: { id: string; state: 'saved' | 'running' } | null = null
+  reads: (() => void)[] = []
+  answers: (() => void)[] = []
+
+  constructor(readonly mode: Exclude<Mode, 'no owner'>) {}
+
+  live() {
+    const n = this.now
+    return { entries: n?.state === 'running' ? [{ id: `w-${n.id}`, what: { code: 'running.test' }, intent: n.id }] : [],
+      intents: n ? [{ id: n.id, kind: 'test.again' as const, state: n.state }] : [] }
+  }
+
+  status(): TaskStatus {
+    const stale = this.built.of !== this.writes
+    const applied = this.mode === 'owner' && stale ? this.built.applied : this.applied
+    const { going, ran } = this.built
+    return { phase: 'review', going, ran, rev: this.rev, applied: [...applied], stale, ...this.live() } as unknown as TaskStatus
+  }
+}
+
+/** Presses Test again over and over while Flow does everything around it in a random order: the states its row showed
+ * that are from before one already shown. */
+async function runs(mode: Exclude<Mode, 'no owner'>, seed: number, steps: number) {
+  const flow = new Runs(mode)
+  const rand = rng(seed)
+  ;(globalThis as { window?: unknown }).window = {
+    flow: {
+      task: () => { const value = flow.status(); return new Promise((done) => flow.reads.push(() => done(value))) },
+      intent: (_card: string, b: IntentBody) => new Promise<IntentAnswer>((answer) => {
+        const state = rand() < 0.5 ? 'saved' as const : 'started' as const
+        flow.now = { id: b.id, state: state === 'saved' ? 'saved' : 'running' }
+        if (state === 'started') (flow.truth.going = true, flow.writes++)
+        const rev = ++flow.rev
+        flow.answers.push(() => answer({ id: b.id, state, rev }))
+      }),
+      onCaughtUp: () => () => {}
+    }
+  }
+  const { runIntent, intentsOf } = await import('../../src/renderer/src/intent')
+  const { taskStatus } = await import('../../src/renderer/src/resources')
+  const { onPush } = await import('../../src/renderer/src/push')
+  const log: string[] = []
+  const wrong: string[] = []
+  let last = 0
+  let clicks = 0
+  // The row: how many runs ended, and between two of them whether one is asked for or going on.
+  const look = () => {
+    const s = taskStatus.get(CARD).value as unknown as { going: boolean; ran: number } | undefined
+    if (!s) return
+    const at = s.ran * 2 + (s.going || intentsOf(CARD).some((v) => v.phase !== 'failed') ? 1 : 0)
+    if (at < last) wrong.push(`${last} -> ${at} after "${log[log.length - 1]}"`)
+    last = Math.max(last, at)
+  }
+  const line = (l: { type: 'card'; sections: object } | { type: 'stale'; what: 'status'[] }) =>
+    onPush({ key: CARD, machine: null, line: { ...l, card: CARD, rev: ++flow.rev } as Parameters<typeof onPush>[0]['line'] })
+  const steppers: Record<string, () => boolean> = {
+    click: () => {
+      if (flow.now || flow.answers.length || last % 2 || flow.built.of !== flow.writes) return false
+      runIntent(CARD, 'test.again', {}, { line: true })
+      clicks++
+      log.push('click')
+      return true
+    },
+    answer: () => (flow.answers.length ? (flow.answers.shift()!(), log.push('answered'), true) : false),
+    drain: () => {
+      if (flow.now?.state !== 'saved' || flow.answers.length) return false
+      flow.now.state = 'running'
+      flow.truth.going = true
+      flow.writes++
+      flow.rev++
+      log.push('the saved one starts')
+      return true
+    },
+    // A run takes longer than Flow takes to build the status that shows it, and the app to read that.
+    end: () => {
+      if (flow.now?.state !== 'running' || !flow.built.going || !(taskStatus.base(CARD) as unknown as { going: boolean }).going) return false
+      flow.truth = { going: false, ran: flow.truth.ran + 1 }
+      flow.applied.push(flow.now.id)
+      flow.now = null
+      flow.writes++
+      flow.rev++
+      log.push('the run ends')
+      return true
+    },
+    build: () => {
+      if (flow.built.of === flow.writes) return false
+      flow.built = { ...flow.truth, applied: [...flow.applied], of: flow.writes }
+      log.push('status built again')
+      line({ type: 'stale', what: ['status'] })
+      return true
+    },
+    push: () => (log.push('a card line'), line({ type: 'card', sections: flow.live() }), true),
+    read: () => (log.push('a read starts'), void taskStatus.refresh(CARD), true),
+    land: () => (flow.reads.length ? (log.push('a read lands'), flow.reads.shift()!(), true) : false)
+  }
+  void taskStatus.refresh(CARD)
+  await settle()
+  steppers.land()
+  await settle()
+  const offs = [taskStatus.listen(CARD, look), taskStatus.listenBase(CARD, look)]
+  const names = Object.keys(steppers)
+  for (let i = 0; i < steps; i++) {
+    if (steppers[names[Math.floor(rand() * names.length)]]()) await settle()
+    look()
+  }
+  offs.forEach((off) => off())
+  return { wrong, log, clicks, ran: flow.truth.ran }
+}
+
+describe('a run a click starts', () => {
+  for (const mode of ['owner', 'older owner'] as const) {
+    it(`shows from the click until it ends, whatever order Flow says so in, on Flow with ${mode}`, async () => {
+      let ran = 0
+      for (let seed = 1; seed <= 150; seed++) {
+        const r = await runs(mode, seed, 120)
+        expect(r.wrong, `seed ${seed}:\n${r.log.join('\n')}`).toEqual([])
+        ran += r.ran
+        const { clearIntents } = await import('../../src/renderer/src/intent')
+        const { taskStatus } = await import('../../src/renderer/src/resources')
+        clearIntents()
+        taskStatus.clear()
+      }
+      // The orders did take runs from the click to their end.
+      expect(ran).toBeGreaterThan(150)
     }, 60_000)
   }
 })

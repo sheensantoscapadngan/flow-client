@@ -1,11 +1,11 @@
 // The widths of the app's columns (shared/columns.ts), and the guard for the principle behind them: a person can size
 // any column, and any pane can fill the window. A bordered column at a fixed width, a pane without Fill the window, or a
-// second resize handle beside the one everything uses fails here, by reading the code; tests/e2e/columns.spec.mts looks at
-// the same on the screen.
+// second resize handle beside the one everything uses, for a width or a height, fails here, by reading the code;
+// tests/e2e/columns.spec.mts looks at the same on the screen.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { COLUMN_STEP, columnMax, COLUMNS, columnWidth, draggedWidth, readWidth, steppedWidth, type ColumnRule } from '../../src/shared/columns'
+import { COLUMN_STEP, columnMax, COLUMNS, columnWidth, draggedSize, readWidth, steppedSize, TERMINALS_HEIGHT, type ColumnRule } from '../../src/shared/columns'
 
 const all = Object.entries(COLUMNS) as [string, ColumnRule][]
 
@@ -52,13 +52,33 @@ describe('a column', () => {
   })
 
   it('follows the pointer and the arrow keys on whichever edge its handle is', () => {
-    expect(draggedWidth(220, 40, 'right')).toBe(260)
-    expect(draggedWidth(500, 40, 'left')).toBe(460)
-    expect(steppedWidth(220, 'ArrowRight', 'right')).toBe(220 + COLUMN_STEP)
-    expect(steppedWidth(220, 'ArrowLeft', 'right')).toBe(220 - COLUMN_STEP)
-    expect(steppedWidth(500, 'ArrowLeft', 'left')).toBe(500 + COLUMN_STEP)
-    expect(steppedWidth(500, 'ArrowRight', 'left')).toBe(500 - COLUMN_STEP)
-    for (const key of ['ArrowUp', 'Enter', 'Escape', 'Tab', 'a']) expect(steppedWidth(500, key, 'left')).toBeNull()
+    expect(draggedSize(220, 40, 'right')).toBe(260)
+    expect(draggedSize(500, 40, 'left')).toBe(460)
+    expect(steppedSize(220, 'ArrowRight', 'right')).toBe(220 + COLUMN_STEP)
+    expect(steppedSize(220, 'ArrowLeft', 'right')).toBe(220 - COLUMN_STEP)
+    expect(steppedSize(500, 'ArrowLeft', 'left')).toBe(500 + COLUMN_STEP)
+    expect(steppedSize(500, 'ArrowRight', 'left')).toBe(500 - COLUMN_STEP)
+    for (const key of ['ArrowUp', 'ArrowDown', 'Enter', 'Escape', 'Tab', 'a']) expect(steppedSize(500, key, 'left')).toBeNull()
+  })
+})
+
+describe('the terminals panel', () => {
+  it('is sized by its top edge: up makes it taller, down shorter', () => {
+    expect(draggedSize(300, -120, 'top')).toBe(420)
+    expect(draggedSize(300, 40, 'top')).toBe(260)
+    expect(steppedSize(300, 'ArrowUp', 'top')).toBe(300 + COLUMN_STEP)
+    expect(steppedSize(300, 'ArrowDown', 'top')).toBe(300 - COLUMN_STEP)
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Tab', 'a']) expect(steppedSize(300, key, 'top')).toBeNull()
+  })
+
+  it('starts at 300 px, and always leaves the page above it some room, whatever the window’s height', () => {
+    expect(columnWidth(null, 900, TERMINALS_HEIGHT)).toBe(300)
+    expect(columnWidth(9999, 900, TERMINALS_HEIGHT)).toBe(740)
+    expect(columnWidth(9999, 2400, TERMINALS_HEIGHT)).toBe(2240)
+    expect(columnWidth(1, 900, TERMINALS_HEIGHT)).toBe(140)
+    expect(columnWidth(500, 600, TERMINALS_HEIGHT)).toBe(440)
+    // Zoomed far in, it keeps a few lines.
+    expect(columnWidth(500, 250, TERMINALS_HEIGHT)).toBe(140)
   })
 })
 
@@ -76,6 +96,10 @@ function fixedColumns(src: string): string[] {
     return words.some((w) => /^border-[rl]$/.test(w)) && words.some((w) => /^w-(\[|\d+\/)/.test(w) || Number(/^w-(\d+)$/.exec(w)?.[1]) >= 24)
   })
 }
+
+/** Whether the code makes a resize handle: a resize cursor of any kind, a drag followed on the window, or a separator that
+ * takes the keyboard. */
+const handles = (src: string) => /cursor-(col|row|[ns]|[ew]|ns|ew|nesw|nwse|[ns][ew])-resize|cursor: *['"]?[a-z]+-resize|addEventListener\('(pointer|mouse)move'|role="separator"[^>]*\btabIndex=\{0\}/.test(src)
 
 /** The components shown as a pane beside a card or a chat, and the toolbars of a file without the pane's own buttons. */
 const panesIn = (src: string) => [...src.matchAll(/<BrowserSplit\b[^>]*?\bpane=\{\s*<(\w+)/g)].map((m) => m[1])
@@ -98,8 +122,15 @@ describe('every column and every pane is the person’s to size', () => {
     expect(fixedColumns(`<div className="w-3 border-l">`)).toEqual([])
   })
 
-  it('there is one handle: nothing else in the app is dragged sideways to size it', () => {
-    expect(code.filter(({ src }) => src.includes('cursor-col-resize')).map((c) => c.file)).toEqual([join('ui', 'column.tsx')])
+  it('there is one handle: nothing else in the app is dragged sideways, or up and down, to size it', () => {
+    expect(code.filter(({ src }) => handles(src)).map((c) => c.file)).toEqual([join('ui', 'column.tsx')])
+    // What it would catch, in the shapes a handle of its own had or could have, and what it leaves alone.
+    expect(handles(`<div className="absolute -top-1 h-2 cursor-row-resize" onPointerDown={drag} />`)).toBe(true)
+    expect(handles(`<div style={{ cursor: 'ns-resize' }} />`)).toBe(true)
+    expect(handles(`window.addEventListener('pointermove', move)`)).toBe(true)
+    expect(handles(`<div role="separator" aria-label="Resize" tabIndex={0} />`)).toBe(true)
+    expect(handles(`<textarea className="resize-y rounded-md" />`)).toBe(false)
+    expect(handles(`<div role="separator" data-testid="divider">Today</div>`)).toBe(false)
   })
 
   it('every pane beside a card or a chat has Fill the window, on each of its toolbars', () => {
