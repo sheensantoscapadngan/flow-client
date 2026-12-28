@@ -186,9 +186,10 @@ def test_files(w, names):
     folders = {}
     for name in names:
         folder = name.split("/", 1)[0] if "/" in name else ""
-        if folder and folder.lower() not in TEST_FOLDERS or NOT_CODE.search(name):
+        file = name.rsplit("/", 1)[-1]
+        if folder and folder.lower() not in TEST_FOLDERS or NOT_CODE.search(name) or file.startswith("."):
             continue
-        if TEST_FILE.search(name.rsplit("/", 1)[-1]) or folder and script(w, name):
+        if TEST_FILE.search(file) or folder and script(w, name):
             folders.setdefault(folder, []).append(name)
     return [{"command": None, "from": folder + "/" if folder else files[0],
              "found": "%s (%s%s)" % ("%d test file%s %s" % (len(files), "" if len(files) == 1 else "s",

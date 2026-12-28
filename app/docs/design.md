@@ -6432,8 +6432,9 @@ New change with no base picked starts from 3 and 4 as well. A card from before b
 4 it takes the branch Flow made its worktree from, read from git's log of the branch ("branch: Created from
 origin/release/4.2"), then `origin/main` or `main` as it always did, so nothing that worked changes. That log line is
 trusted only in a worktree Flow made, where it is the base the person picked; `branch.<name>.merge` is not used, since
-a push points it at the branch itself. `tests/unit_test.py base_one_place_test` fails when anything else reads
-`base_branches`.
+a push points it at the branch itself. For a branch that was on GitHub before its worktree was made, the log names the
+branch's own copy there; that is never its base, and the next in line is taken. `tests/unit_test.py
+base_one_place_test` fails when anything else reads `base_branches`.
 
 **A base that is gone** (deleted or renamed on the remote) never stops the status. The change is measured from the
 commit kept beside it, the card's `base` row says `base_gone` with the reason in `gone`, and what needs the branch

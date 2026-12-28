@@ -80,15 +80,16 @@ def default(worktree, settings=None, branch=None):
 def made_from(worktree, branch):
     """The branch git says `branch` was made from: its log's first line, "branch: Created from origin/release/4.2",
     which `git branch`, `git switch -c` and `git worktree add -b` write and a push leaves as it is (unlike
-    branch.<name>.merge, which a push points at the branch itself). None when it was made from HEAD or a commit, when
-    that branch is gone, or when git no longer keeps the line."""
+    branch.<name>.merge, which a push points at the branch itself). None when it was made from HEAD, a commit or its own
+    copy on the remote (a branch that was there first), when that branch is gone, or when git no longer keeps the
+    line."""
     if not branch:
         return None
     log = git(["log", "-g", "--format=%gs", "refs/heads/" + branch, "--"], worktree)
     m = re.match(r"^branch: Created from (?:refs/(?:heads|remotes)/)?(\S+)$",
                  (log.stdout.strip().splitlines() or [""])[-1]) if log.returncode == 0 else None
     ref = m.group(1) if m else None
-    if not ref or ref == branch:
+    if not ref or branch in (ref, plain(ref)):
         return None
     return ref if any(there(worktree, "refs/%s/%s" % (kind, ref)) for kind in ("remotes", "heads")) else None
 

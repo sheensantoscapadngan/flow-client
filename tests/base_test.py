@@ -214,6 +214,18 @@ def older_test():
           "made on another base, it is compared with the branch Flow made its worktree from (%s)" % base_of(where))
     git("push", "-q", "-u", "origin", "HEAD", cwd=where)
     check(base_of(where).get("base") == "release/4.2", "still so once it is pushed")
+    # A branch that was on GitHub first: git says it was made from its own copy there, which is never what it goes into.
+    git("push", "-q", "origin", "origin/release/4.2:refs/heads/print-receipts", cwd=plain)
+    git("fetch", "-q", "origin", cwd=plain)
+    where = plain.parent / (plain.name + "-worktrees") / "print-receipts"
+    git("worktree", "add", "-q", "--track", "-b", "print-receipts", str(where), "origin/print-receipts", cwd=plain)
+    work(where)
+    flow(where, "plan", "--turn", "--message", "Print the receipts")
+    kept = state(WORK / "print-receipts").get("base") or {}
+    check(kept.get("ref") == "origin/main", "a card made on a branch already on GitHub keeps main (%s)" % kept)
+    state(WORK / "print-receipts", base=None)
+    check(base_of(where).get("base") == "main" and "totals.txt" in changed(where) and len(changed(where)) == 2,
+          "and an older one is compared with main, not with its own branch on GitHub (%s)" % base_of(where))
     # In a worktree of the person's own, what the branch was made from says nothing about where it goes: as before.
     where = SRC / "stacked"
     git("worktree", "add", "-q", "-b", "stacked", str(where), "origin/release/4.2", cwd=plain)

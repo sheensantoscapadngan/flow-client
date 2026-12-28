@@ -1408,6 +1408,8 @@ def found_to_run_test():
           and [s["from"] for s in suites({"shop.py": "", "test_shop.py": ""})] == ["test_shop.py"]
           and runs({"tests/orders.json": "{}", "tests/README.md": "how"}) == [],
           "so is one of scripts that run, and a test file at the top; a folder of data is no tests")
+    check(runs({".env.test.sample": "PORT=1\n", ".env.test": "PORT=1\n", "tests/.env.test.sample": "PORT=1\n"}) == [],
+          "settings for tests, in files whose names start with a dot, are no tests")
     check(runs({"pyproject.toml": "[project]\nname='x'\n", "Makefile": "test:\n\ttrue\n"}) == [("make test", "Makefile")]
           and runs({"go.mod": "module x\n", "Makefile": "test:\n\ttrue\n"}) == [("go test ./...", "go.mod")],
           "a manifest that says how to test comes first; one that doesn't is no reason to stop looking")
