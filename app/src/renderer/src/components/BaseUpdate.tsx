@@ -12,7 +12,7 @@ import { cn } from '../ui/cn'
 import { Confirm } from '../ui/confirm'
 import { Sheet } from './behaviour/Side'
 
-const TONE: Record<BaseLine['state'], Tone> = { current: 'ready', behind: 'neutral', conflicts: 'failed', running: 'running', waiting: 'needs' }
+const TONE: Record<BaseLine['state'], Tone> = { current: 'ready', behind: 'neutral', conflicts: 'failed', running: 'running', waiting: 'needs', gone: 'needs' }
 
 /** The line in the card's head row: what it says, then its one action as a quiet link. */
 export function BaseLineView({ line, onAct, busy }: { line: BaseLine; onAct: () => void; busy?: boolean }) {
