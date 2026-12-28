@@ -54,7 +54,7 @@ Shared (`config.json`) or per repository (`repo.json`):
 
 | Key | Meaning |
 |---|---|
-| `base_branches` | Branches a change is compared against, first that exists wins. |
+| `base_branches` | The base branch of a new change with none picked, and of a change whose own base branch is gone: the first that exists. Without it, the remote's default branch. A card keeps the branch it was made on, so changing this doesn't move it. |
 | `exclude` | Local-only paths never reviewed or committed (a local patch to a config file). |
 | `groups`, `match_order` | How changed files are grouped and ordered for reviews and walkthroughs. |
 | `skim` | Generated files reviews only skim (lockfiles, snapshots). |

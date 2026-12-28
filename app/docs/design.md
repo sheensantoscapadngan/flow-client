@@ -6417,6 +6417,31 @@ words), `components/Update.tsx` (the About Flow row; the bar is in `App.tsx`), `
 A change's branch falls behind its base while it is built and reviewed. Bringing main in is Flow's step, not the
 person's: they never run git, and they never see a conflict marker.
 
+**The base is the branch the change was made on** ("main" below stands for it). It is kept on the card as the card is
+made: state.json's `base` ({ref, commit}: the branch, and the commit where the change last met it), and on each linked
+repository's link (`base_ref`, `base_commit`). Everything that asks which branch a change is compared with, updated
+from or opened into asks one function (`lib/flowbase.py of`, through bin/flow `own_base` and `linked_ref`), which
+answers with the first of these that is there:
+1. the base of the pull request a review is about; for the update line, the base GitHub has for the change's own PR;
+2. the one kept on the card;
+3. the repository's `base_branches`, where the person set them (its own repo.json, or shared settings that say
+   something else than Flow's own `origin/main`, `main`);
+4. the remote's default branch, then `main` or `master`.
+
+New change with no base picked starts from 3 and 4 as well. A card from before bases were kept has none: between 3 and
+4 it takes the branch Flow made its worktree from, read from git's log of the branch ("branch: Created from
+origin/release/4.2"), then `origin/main` or `main` as it always did, so nothing that worked changes. That log line is
+trusted only in a worktree Flow made, where it is the base the person picked; `branch.<name>.merge` is not used, since
+a push points it at the branch itself. `tests/unit_test.py base_one_place_test` fails when anything else reads
+`base_branches`.
+
+**A base that is gone** (deleted or renamed on the remote) never stops the status. The change is measured from the
+commit kept beside it, the card's `base` row says `base_gone` with the reason in `gone`, and what needs the branch
+itself says so and does nothing: opening the pull request asks the remote before it pushes, and an update stops before
+it merges. A branch this checkout only never fetched is fetched instead. Naming another in the repository's
+`base_branches` puts it in its place. When the PR was moved to another base on GitHub, bringing that one in makes it the
+card's base (`update_kept_base`); Undo puts the earlier one back.
+
 **The line.** A quiet line in the change's head row, by the PR, says where the branch stands against its base:
 "Up to date with main", "3 commits behind main · Update", or "Conflicts with main · Resolve". A change across
 repositories names the ones behind ("2 commits behind main in sdk"). It is hidden while the plan is written and once
@@ -6483,7 +6508,7 @@ reads "The last update from main is waiting for you", what Flow did, and **Push 
 same place. `flow update-base` in the terminal answers with the reason `ask.update_waiting` and both commands to run
 (`flow update-base --push`, `flow update-base --undo`). Shot: `docs/ux/update-base-chat-waiting-*.png`.
 
-Code: `lib/flowupdate.py` (fetch, compare, merge or rebase, `in_progress` and `carry_on`, `stop`/`take`/`drop` for
+Code: `lib/flowbase.py` (which branch the base is), `lib/flowupdate.py` (fetch, compare, merge or rebase, `in_progress` and `carry_on`, `stop`/`take`/`drop` for
 kept work, push, undo, the status's `base`), `bin/flow` (`cmd_update_base`, `update_one`, `resolve_conflicts`,
 `update_attempt` and `update_stopped`, `update_settle`, `update_base_accept`, `base_update_stop`), `lib/flowapi.py`
 (actions `update-base`, `update-base-push`, `update-base-undo`, `update-base-accept`; `base_fetch_later`),
@@ -6491,7 +6516,8 @@ kept work, push, undo, the status's `base`), `bin/flow` (`cmd_update_base`, `upd
 `skills/draft-record` (`update_base`); app `shared/base.ts`, `components/BaseUpdate.tsx`, `components/ChatPlan.tsx`
 (UpdateBaseCard), demo `main/fixtures-base.ts` (`FLOW_APP_DEMO_BASE`). Tests: `tests/run.py update_base_test`,
 `update_base_kept_test` (a file the base deleted, the guard, kept work used and discarded, a merge or rebase begun by
-hand, both methods) and `update_base_multi_test`, `tests/draft_test.py`, `app/tests/unit/base.test.ts`,
+hand, both methods) and `update_base_multi_test`, `tests/base_test.py` (a master repository, another base picked, an
+older card, a base that is gone or moved, several repositories), `tests/draft_test.py`, `app/tests/unit/base.test.ts`,
 `app/tests/e2e/update-base.spec.mts` and `update-base-kept.spec.mts`. Shots, light and dark:
 `docs/ux/update-base-behind-*.png` and `update-base-conflicts-*.png` (the line), `update-base-resolved-*.png` (the
 sheet, Details open), `update-base-removed-*.png` (a deleted file listed first), `update-base-stopped-*.png` (an
@@ -7188,6 +7214,24 @@ pass's last sign-in before it; and so does one that signs out as part of the tes
 Decided here: going back, reload, getByAltText and getByTitle are outside the accepted forms (the plan's list), so a test
 using them is not replayable until they are added.
 
+**With no stack: what the pass runs.** A change that can be checked by running something gets a test pass; a missing
+manifest is no reason to skip one. `lib/flowsuites.py found` (bin/flow `project_suites`) looks in this order, and the
+first of them the repository has is the pass:
+1. the test commands its manifests say (`pytest`, `npm test`, `go test ./...`);
+2. a test target in a Makefile, justfile or Taskfile, and a test script (`scripts/test`, `bin/test`, `test.sh`);
+3. test files that nothing says how to run: a `tests/` or `test/` folder of them, or at the top;
+4. with no tests at all, the command the repository is for: an executable script at the top or in `bin/`, or one that
+   package.json or pyproject.toml installs. Scripts that install, build, publish or start something are never taken
+   for it.
+
+The tester is told what was found and where, with a command only where the repository has one, and works out the rest
+from the files; Flow never makes one up. Nothing is run while looking, and it costs one `git ls-files` and a few small
+reads, so the status asks too: a card skipped once for having nothing to run offers its test, not the setup, once there
+is something (`test_owed`, `no_stack_now`). Where only a command was found (`own_command` in the test step), the skill
+checks each scenario by running it, recorded, and there is no "the project's tests" result. A repository with an app
+and no tests (a compose file, a Procfile, a dev server's script) is not tested through its scripts: it is skipped and
+offers to set the app up, as one with nothing to run does. One with an app and tests runs them and still offers it.
+
 **With no stack (0.5.12).** A pass on the project's own tests (`suite_lines`; the skill's "No stack") may still be
 about a page: the project's docs, a static site. It had no browser because it was made for libraries, so a page was
 checked by a script of the tester's own, which leaves a person nothing to step through. It now has one, recorded like
@@ -7202,8 +7246,8 @@ pass, to check what a person could repeat (a command, a request, a page) one at 
 Code: `lib/flowreplay.py`, bin/flow `keep_test_replays`, `test_browser_args` (`own`), `slot_login_password`,
 `replay_fields`, `pump_stream`'s `tap`; `lib/flowtestmcp.py` `step_started`; skills/implement-plan (Replayable steps,
 `setup`, `needs`, `fresh`).
-Tests: `tests/replay_test.py`, `tests/run.py` `test_replay_record_test`, `suite_pass_test` and `suite_page_test`,
-`tests/unit_test.py` `test_extras_test` and `browser_test`, `tests/scenarios_test.py`, `tests/hostile_test.py`.
+Tests: `tests/replay_test.py`, `tests/run.py` `test_replay_record_test`, `suite_pass_test`, `suite_page_test` and
+`nothing_said_how_test`, `tests/unit_test.py` `found_to_run_test`, `test_extras_test` and `browser_test`, `tests/scenarios_test.py`, `tests/hostile_test.py`.
 
 ## 41. Replay a test: the replay itself (0.4.2, step 2 of 4)
 

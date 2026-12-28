@@ -3104,6 +3104,84 @@ def suite_pass_test():
           "that stop is emitted once")
 
 
+def nothing_said_how_test():
+    print("== no stack and no manifest: what can be run is tested all the same, and only a repository with nothing to run is not")
+
+    def pr_env(name, files, executable=()):
+        """A PR on a repository of these files, whose change adds a line to its command."""
+        e = Env(name)
+        e.env.update(FAKE_PR_BRANCH="feature", FAKE_PR_ASSOCIATION="COLLABORATOR")
+        e.git("init", "-q", "-b", "main")
+        for path, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(e.repo, path)), exist_ok=True)
+            open(os.path.join(e.repo, path), "w").write(text)
+            os.chmod(os.path.join(e.repo, path), 0o755 if path in executable else 0o644)
+        e.git("add", ".")
+        e.commit("init")
+        e.git("checkout", "-qb", "feature")
+        with open(os.path.join(e.repo, sorted(files)[-1]), "a") as f:
+            f.write("echo 'total 42.00'\n")
+        e.commit("change")
+        return e
+
+    def said(e):
+        d = json.loads(e.flow("status", "--json"))
+        return d, [x["title"] for x in d.get("needs_you", []) if x["code"] == "no_stack"], d["owes"]["test"]
+
+    shop = "#!/bin/sh\necho 'Exported 3 orders'\n"
+    e = pr_env("found-tests", {"bin/shop": shop, "README.md": "shop\n", "tests/export_test.sh": "#!/bin/sh\nbin/shop\n"},
+               ["bin/shop"])
+    out = e.flow("test")
+    prompt = open(e.count + "/test-last-prompt").read() if e.n("test") else ""
+    line = next((l for l in prompt.splitlines() if l.startswith("- No stack:")), "")
+    d, stops, _ = said(e)
+    check(e.n("test") == 1 and "NOT TESTED" not in out and d["test"]["status"] == "done" and not d["test"]["skipped"]
+          and "with the project's own tests (1 test file in tests/ (tests/export_test.sh))" in out,
+          "a tool with a tests folder and no manifest gets a test pass (%s)" % out[-300:])
+    check("Found with no command that says how it runs: 1 test file in tests/ (tests/export_test.sh). Work out how" in line
+          and "Test commands found" not in line, "the tester is told what was found and where, and no command is made up (%s)" % line)
+
+    e = pr_env("found-command", {"README.md": "shop\n", "bin/shop": shop}, ["bin/shop"])
+    out = e.flow("test", env={"FAKE_REC": "./bin/shop"})
+    prompt = open(e.count + "/test-last-prompt").read() if e.n("test") else ""
+    line = next((l for l in prompt.splitlines() if l.startswith("- No stack:")), "")
+    d, stops, owed = said(e)
+    t2 = next((s for s in d["test"]["scenarios"] if s["id"] == "T2"), {})
+    check(e.n("test") == 1 and "by running the project's own command (./bin/shop)" in out
+          and "No tests of its own were found. Found in the repository: `./bin/shop` (bin/shop)." in line
+          and "rule against suites" not in prompt and "its command is this pass's only evidence" in prompt,
+          "a repository that is a command with no tests is tested by running it (%s %s)" % (out[-300:], line[:300]))
+    check(t2.get("via") == "cli" and "total 42.00" in ((t2.get("exchanges") or [{}])[0].get("response") or "")
+          and not stops and owed is None,
+          "what the changed command printed is the evidence, and nothing is left to set up (%r %s %s)" % (t2, stops, owed))
+    open(e.repo + "/bin/shop", "a").write("echo again\n")
+    e.flow("test", env={"FAKE_HAS_APP": "1"})
+    check(said(e)[1] == ["Tested by running its own command; Flow can't run it in a browser yet"],
+          "where the pass says there is an app as well, the stop to set it up says what ran (%s)" % said(e)[1])
+
+    cannot = ["Flow can't run this yet, so nothing was tested in a browser"]
+    e = pr_env("found-nothing", {"README.md": "shop\n", "docs/orders.md": "orders\n"})
+    out = e.flow("review", "--yes", "--no-triage", expect=None)
+    d, stops, owed = said(e)
+    check(e.n("test") == 0 and "NOT TESTED end to end" in out and d["test"]["skipped_code"] == "no_stack" and stops == cannot
+          and (owed["why"], owed["needs"]) == ("no_setup", "setup"),
+          "a repository with nothing to run is skipped with the same stop as before (%s %s)" % (stops, owed))
+    os.makedirs(e.repo + "/tests")
+    open(e.repo + "/tests/links_test.sh", "w").write("#!/bin/sh\ntrue\n")
+    d, stops, owed = said(e)
+    check(stops == [] and (owed["why"], owed["needs"]) == ("no_setup", None),
+          "once it has something to run, its card offers the test instead of the setup (%s %s)" % (stops, owed))
+    e.flow("test")
+    check(e.n("test") == 1 and said(e)[2] is None, "and running it settles that")
+
+    e = pr_env("found-app", {"Procfile": "web: bin/shop\n", "bin/shop": shop}, ["bin/shop"])
+    e.flow("review", "--yes", "--no-triage", expect=None)
+    d, stops, owed = said(e)
+    check(e.n("test") == 0 and stops == cannot and (owed["why"], owed["needs"]) == ("no_setup", "setup")
+          and [x["action"] for x in d["needs_you"] if x["code"] == "no_stack"] == ["stack_init"],
+          "an app with no stack still waits to be set up (%s %s)" % (stops, owed))
+
+
 def rec_test():
     print("== a command-line test is recorded, not retyped: its recording is the evidence, with a before on the base")
     e = Env("rec")
@@ -13156,11 +13234,13 @@ def update_base_test():
         release()
     check(waited and "Waiting for" in out and e.git("rev-parse", "HEAD") == head,
           "a card whose code a turn is changing makes the update wait, saying so, never refused (%s)" % out[-300:])
-    repo_json = os.path.join(FIXTURE_REPO, "repo.json")
-    open(repo_json, "w").write(json.dumps({"base_branches": ["origin/nope"]}) + "\n")
+    st = e.state("TEST-7")
+    kept = st["base"]
+    json.dump(dict(st, base=dict(kept, ref="origin/release/4.2")), open(task + "/state.json", "w"))
     out = e.flow("update-base", expect=1)
-    open(repo_json, "w").write("{}\n")
-    check("Flow can't tell which branch repo is based on" in out, "a repository with no base is refused")
+    json.dump(dict(e.state("TEST-7"), base=kept), open(task + "/state.json", "w"))
+    check("release/4.2, the branch this change was made on (repo), isn't there any more" in out
+          and e.git("rev-parse", "HEAD") == head, "a repository whose base branch is gone is refused, saying so")
 
     # A clean merge: Flow's own uncommitted work is committed first, the merge checked, and pushed to the PR.
     st = e.state("TEST-7")
@@ -13274,6 +13354,7 @@ def update_base_test():
           "POST .../actions/update-base-undo undoes it")
 
     # A rebase, when the repository's settings say so: replayed onto main, pushed over the commit it was at.
+    repo_json = os.path.join(FIXTURE_REPO, "repo.json")
     open(repo_json, "w").write(json.dumps({"update_base": "rebase"}) + "\n")
     try:
         out = e.flow("update-base")
@@ -17840,13 +17921,23 @@ def replay_terminal_test():
         # A new pass with no stack while they work there: the copy is put aside for them, never taken away.
         view = api.route("GET", "/api/tasks/%s/replay" % task, {"terminal": ["1"]}, None)[1]
         check(view["now"]["state"] == "yours" and view["now"]["scenario"] == "T2", "the view says it is theirs")
-        e.flow("test", expect=None)
+        results = os.path.join(TMP, "replay-terminal", "results")
+        shutil.copytree(folder, results, ignore=lambda d, names: [n for n in names if d == folder and n not in (
+            "test-record.json", "test-casts")])
+        ran = e.n("test")
+        e.flow("test")
         term2.type("ls node_modules; echo still here\n")
-        check(term2.until("\nstill here\n") and "dep.txt" in term2.text().split("ls node_modules")[-1],
+        check(term2.until("\nstill here\n") and "dep.txt" in term2.text().split("ls node_modules")[-1]
+              and e.n("test") == ran + 1 and not os.path.exists(os.path.join(copy, "node_modules")),
               "a test pass that makes its copy anew leaves theirs as it was (%r)" % term2.text()[-120:])
         check(json.loads(e.flow("replay", task, "T2", "--stop", "--json")) == {"result": "closed"} and term2.close(),
               "closed, their shell ends")
-        os.makedirs(copy, exist_ok=True)
+        # The tests as they were before that pass, whose stand-in ran no command.
+        shutil.copy(os.path.join(results, "test-record.json"), folder)
+        shutil.rmtree(os.path.join(folder, "test-casts"), ignore_errors=True)
+        shutil.copytree(os.path.join(results, "test-casts"), os.path.join(folder, "test-casts"))
+        os.makedirs(os.path.join(copy, "node_modules"))
+        open(os.path.join(copy, "node_modules", "dep.txt"), "w").write("installed\n")
         # How a command ended then is what it is held to.
         term = opened("T3")
         check(state("T3")["state"] == "done", "a test that failed then and fails the same way now plays to its end")
@@ -20249,7 +20340,7 @@ def pid_alive(pid):
 
 suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, nothing_said_how_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

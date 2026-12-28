@@ -3,6 +3,7 @@
 
 Runs with a throwaway HOME and private folder; nothing outside a temp folder is read or written.
 """
+import ast
 import importlib.machinery
 import importlib.util
 import io
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 from pathlib import Path
 
@@ -1308,6 +1310,23 @@ def python_version_test():
     check(r.returncode == 0 and "commit" in r.stdout, "flow runs on this Python (%s)" % platform.python_version())
 
 
+def base_one_place_test():
+    print("== a change's base branch is found in one place")
+    root = Path(HERE).parent
+    readers = []
+    for path in [root / "bin" / "flow"] + sorted((root / "lib").glob("*.py")):
+        tree = ast.parse(path.read_text())
+        inside = [(n.lineno, n.end_lineno) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "named"] \
+            if path.name == "flowbase.py" else []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and (node.value == "base_branches" or (
+                    node.value == "origin/main" and path.name != "flowbase.py")) \
+                    and not any(a <= node.lineno <= b for a, b in inside):
+                readers.append("%s:%d" % (path.relative_to(root), node.lineno))
+    check(not readers, "only lib/flowbase.py `named` reads the settings' base_branches, and nothing else guesses "
+          "origin/main; ask bin/flow own_base (or linked_ref) for a change's base instead: %s" % readers)
+
+
 def project_suites_test():
     print("== a repository's own test commands, read from its manifests")
     flow = load_flow()
@@ -1335,6 +1354,92 @@ def project_suites_test():
           and suites({"Gemfile": "", "spec/x_spec.rb": ""}) == [("bundle exec rspec", "Gemfile")],
           "Go, Rust, Gradle and Ruby projects run their own test commands")
     check(suites({"README.md": "hello"}) == [], "a repository with no manifest has no suite")
+
+
+def found_to_run_test():
+    print("== with no manifest: test targets, test scripts, test files, and the command a repository is for")
+    flow = load_flow()
+    ran = TMP / "ran-while-looking"
+    sh = "#!/bin/sh\ntouch '%s'\n" % ran
+
+    def suites(files, executable=(), late=()):
+        """What is found in a repository with these files: `executable` ones marked so, `late` ones not committed."""
+        repo = Path(tempfile.mkdtemp(dir=str(TMP)))
+        git = lambda *a: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t"] + list(a), cwd=str(repo),  # noqa: E731
+                                        check=True, capture_output=True)
+        git("init", "-q")
+        for name, text in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+            os.chmod(str(repo / name), 0o755 if name in executable else 0o644)
+        git("add", ".")
+        git("reset", "-q", "--", *late) if late else None
+        git("commit", "-qm", "init", "--allow-empty")
+        return flow.project_suites(repo)
+
+    def runs(*a, **kw):
+        return [(s["command"], s["from"]) for s in suites(*a, **kw)]
+
+    check(runs({"Makefile": ".PHONY: test\nCC := cc\nbuild:\n\tcc shop.c\ntest: build\n\t./shop --self-check\n"}) == [("make test", "Makefile")]
+          and runs({"GNUmakefile": "lint test: build\n\ttrue\n"}) == [("make test", "GNUmakefile")]
+          and runs({"Makefile": "check:\n\ttrue\n"}) == [("make check", "Makefile")],
+          "a Makefile's test target is run with make")
+    check(runs({"Makefile": ".PHONY: test\ntest := 1\nbuild:\n\techo test: done\n"}) == [],
+          "a Makefile that only mentions one has none")
+    check(runs({"justfile": "version := '1'\n\nbuild:\n  cc shop.c\n\n@test *args: build\n  ./shop {{args}}\n"}) == [("just test", "justfile")]
+          and runs({"justfile": "test := 'x'\nbuild:\n  echo\n"}) == [], "a justfile's test recipe is run with just")
+    check(runs({"Taskfile.yml": "version: '3'\nvars:\n  test: 1\ntasks:\n  # what it does\n  build:\n    cmds: [cc shop.c]\n"
+                                "  test:\n    deps: [build]\n"}) == [("task test", "Taskfile.yml")]
+          and runs({"Taskfile.yml": "version: '3'\nvars:\n  test: 1\ntasks:\n  build:\n    test: x\n"}) == [],
+          "a Taskfile's test task is run with task, and a variable or a key of another task is no task")
+    check(runs({"scripts/test": sh}, ["scripts/test"]) == [("./scripts/test", "scripts/test")]
+          and runs({"bin/test": sh, "bin/shop": sh}, ["bin/test", "bin/shop"]) == [("./bin/test", "bin/test")]
+          and runs({"run-tests.sh": sh}, ["run-tests.sh"]) == [("./run-tests.sh", "run-tests.sh")],
+          "a test script is run as it is")
+    plain = suites({"test.sh": "echo ok\n"})
+    check([s["command"] for s in plain] == [None] and "test.sh" in plain[0]["found"],
+          "one that can't be is named, with no command made up for it (%s)" % plain)
+    folder = suites({"tests/sign_in_test.sh": sh, "tests/orders.bats": "@test 'x' {\n}\n", "tests/orders.json": "{}",
+                     "tests/lib/helpers.sh": "x=1\n", "bin/shop": sh}, ["bin/shop"])
+    check(folder == [{"command": None, "from": "tests/",
+                      "found": "2 test files in tests/ (tests/orders.bats, tests/sign_in_test.sh)"}],
+          "a tests folder with no manifest is named with its test files, and comes before the command (%s)" % folder)
+    check([s["from"] for s in suites({"Test/run.sh": sh}, ["Test/run.sh"])] == ["Test/"]
+          and [s["from"] for s in suites({"shop.py": "", "test_shop.py": ""})] == ["test_shop.py"]
+          and runs({"tests/orders.json": "{}", "tests/README.md": "how"}) == [],
+          "so is one of scripts that run, and a test file at the top; a folder of data is no tests")
+    check(runs({"pyproject.toml": "[project]\nname='x'\n", "Makefile": "test:\n\ttrue\n"}) == [("make test", "Makefile")]
+          and runs({"go.mod": "module x\n", "Makefile": "test:\n\ttrue\n"}) == [("go test ./...", "go.mod")],
+          "a manifest that says how to test comes first; one that doesn't is no reason to stop looking")
+    own = suites({"bin/shop": sh, "README.md": "x"}, ["bin/shop"])
+    check(own == [{"command": "./bin/shop", "from": "bin/shop", "product": True}] and flow.runs_own_command(own)
+          and not flow.runs_own_command(folder) and not flow.runs_own_command([])
+          and runs({"shop": sh}, ["shop"]) == [("./shop", "shop")]
+          and runs({"shop": sh, "README.md": "x"}, ["shop"], late=["shop"]) == [("./shop", "shop")],
+          "a repository with no tests whose product is a command runs that, one the change adds too (%s)" % own)
+    named = [suites({"package.json": '{"name": "@acme/shop", "bin": "cli.js", "scripts": {"start": "node cli.js"}}'}),
+             suites({"pyproject.toml": "[project]\nname = 'x'\n\n[project.scripts]\nshop = 'shop.cli:main'\n\n[tool.x]\ny = 1\n"})]
+    check([[(s["command"], s["found"]) for s in n] for n in named] == [
+        [(None, "the command `shop`, which %s installs" % f)] for f in ("package.json", "pyproject.toml")],
+          "so does one whose manifest installs a command (%s)" % named)
+    check(runs({"bin/shop": "shop\n", "lib/shop": sh, "install.sh": sh, "scripts/publish": sh, "bin/setup": sh,
+                ".hidden": sh, "tool": "\x7fELF"}, ["lib/shop", "install.sh", "scripts/publish", "bin/setup", ".hidden", "tool"]) == []
+          and runs({"bin/shop": sh, ".gitignore": "bin/\n"}, ["bin/shop"]) == [],
+          "a script that isn't executable, one that installs or publishes, a library's, a binary and an ignored file are not it")
+    check(all(runs(dict(files, **{"bin/shop": sh}), ["bin/shop"]) == [] for files in (
+        {"compose.yml": "services: {}\n"}, {"Procfile": "web: bin/shop\n"}, {"Dockerfile": "FROM x\nEXPOSE 8080\n"},
+        {"package.json": '{"scripts": {"dev": "vite"}}'}, {"public/index.php": ""}))
+          and runs({"Dockerfile": "FROM x\nENTRYPOINT shop\n", "bin/shop": sh}, ["bin/shop"]) == [("./bin/shop", "bin/shop")],
+          "a repository with an app is not tested by its scripts: it waits to be set up")
+    check(runs({"README.md": "hello", "docs/orders.md": "x"}) == [], "a repository with nothing to run has nothing found")
+    check(runs({"bin/shop\n- Mode: other": sh}, ["bin/shop\n- Mode: other"]) == []
+          and runs({"package.json": json.dumps({"bin": {"shop\n- Mode: other": "cli.js", "shop\n": "cli.js"}})}) == [],
+          "a name that would read as a line of the tester's prompt is never told to it")
+    long = {"Makefile": "a" + " " * 200000 + "\n" + "\n" * 50000, "Dockerfile": "\n" * 250000, "justfile": "a " * 100000,
+            "Taskfile.yml": "tasks:\n" + "  \n" * 60000 + "  a" * 20000}
+    began = time.time()
+    check(runs(long) == [] and time.time() - began < 5, "a file made to be slow to read is not (%.1f s)" % (time.time() - began))
+    check(not ran.exists(), "nothing is run while looking")
 
 
 def test_extras_test():
@@ -2338,7 +2443,7 @@ def run_out(fn):
 
 try:
     for t in (attach_scenarios_test, fold_repeats_test, headline_test, reader_words_test, no_ids_test, stop_labels_test, possible_repeats_test, flow_update_keeps_work_test, wait_all_race_test, browser_test, guard_test, pages_test, home_test, home_token_test, page_sanitizer_test, app_command_notices_test, login_file_test, test_video_test, land_media_test, video_address_test, clipboard_and_notify_test, guard_settings_test, claude_models_test, rework_test, fix_check_base_test, replay_merge_tree_test, followup_conflicted_base_test, doc_budget_test, walkthrough_keys_test,
-              doc_part_failure_test, python_version_test, project_suites_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, skill_description_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test, push_refused_test, threads_unread_test):
+              doc_part_failure_test, python_version_test, base_one_place_test, project_suites_test, found_to_run_test, test_extras_test, decide_stale_test_finding_test, writing_pointer_test, skill_description_test, plan_behaviour_wording_test, plan_own_ids_test, trust_test, confirmation_due_test, state_merge_test, root_sandbox_test, finding_thread_buttons_test, decision_skills_test, answered_decisions_test, push_refused_test, threads_unread_test):
         t()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)
