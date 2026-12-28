@@ -12,7 +12,7 @@ import { couldnt, plainError } from '../../../../shared/errors'
 import { flow } from '../../api'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
-import { ColumnHandle } from '../../ui/column'
+import { SizeHandle } from '../../ui/column'
 import { useStored } from '../../ui/stored'
 import { Banner, EmptyState } from '../../ui/feedback'
 import { Chat, type Pending } from '../Chat'
@@ -71,7 +71,7 @@ function useSheetWidth(testid: string, wide: boolean, area: { span: number; besi
   const ratio = readSheetRatio(kept)
   const width = sheetWidth(ratio != null ? ratio * win : defaultSheetWidth(win, wide), win, area.beside)
   const edge = (
-    <ColumnHandle edge="left" label="Resize the panel" testid="sheet-resize" width={width} min={SHEET_MIN} max={sheetWidth(win, win, area.beside)}
+    <SizeHandle edge="left" label="Resize the panel" testid="sheet-resize" size={width} min={SHEET_MIN} max={sheetWidth(win, win, area.beside)}
       onSize={(px, done) => keep(String(sheetWidth(px, win, area.beside) / win), done)} onReset={() => keep(null)} />
   )
   return { width, edge }

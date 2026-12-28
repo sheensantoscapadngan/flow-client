@@ -25,7 +25,7 @@ import { appState, appStreaming } from '../resources'
 import { startPoll, windowShown } from '../../../shared/poll'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
-import { ColumnHandle, useRoom } from '../ui/column'
+import { SizeHandle, useRoom } from '../ui/column'
 import { useStored } from '../ui/stored'
 import type { Tone } from '../ui/badge'
 import { useAppTabs } from './AppTabs'
@@ -347,7 +347,7 @@ export function BrowserSplit({ at, pane, children }: { at: PaneAt; pane: ReactNo
         style={shape === 'full' ? undefined : { width: `${share * 100}%`, minWidth: rule.min, maxWidth: `calc(100% - ${rule.rest}px)` }}
         data-testid={asSheet ? 'browser-sheet' : undefined}>
         {shape !== 'full' && (
-          <ColumnHandle edge="left" grip={asSheet} width={width} min={rule.min} max={max} onSize={size} onReset={() => resize(null, true)}
+          <SizeHandle edge="left" grip={asSheet} size={width} min={rule.min} max={max} onSize={size} onReset={() => resize(null, true)}
             label="Resize the browser" testid={asSheet ? 'sheet-handle' : 'browser-handle'} />
         )}
         {pane}

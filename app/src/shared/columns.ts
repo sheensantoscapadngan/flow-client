@@ -1,7 +1,8 @@
 // How wide the app's columns are (ui/column.tsx draws them, each with the one handle): the sidebar, the list of chats,
-// the files of a change, a replay's steps, and the Ask panel pinned to the side. Each starts at a width of its own, is
-// dragged between its least and its most, and always leaves what is beside it the room that needs. The width a person
-// chose is kept as they chose it: a smaller window shows the column narrower, and a wider one brings their width back.
+// the files of a change, a replay's steps, and the Ask panel pinned to the side; and how tall the terminals panel at the
+// page's foot is, by the same rules. Each starts at a width of its own, is dragged between its least and its most, and
+// always leaves what is beside it the room that needs. The width a person chose is kept as they chose it: a smaller
+// window shows the column narrower, and a wider one brings their width back.
 
 export interface ColumnRule {
   /** The width before the person drags it, in the room there is. */
@@ -24,7 +25,13 @@ export const COLUMNS = {
 } satisfies Record<string, ColumnRule>
 export type ColumnId = keyof typeof COLUMNS
 
-/** One arrow key press on a column's handle. */
+/** The terminals panel's height, in the height of the page: the page above it always keeps some. */
+export const TERMINALS_HEIGHT: ColumnRule = { start: 300, min: 140, max: Infinity, rest: 160 }
+
+/** Where a handle is: on the side of a column, or along the top of a panel. */
+export type Edge = 'left' | 'right' | 'top'
+
+/** One arrow key press on a handle. */
 export const COLUMN_STEP = 32
 
 /** The widest a column goes in `room`. */
@@ -44,13 +51,14 @@ export function readWidth(raw: string | null | undefined): number | null {
   return Number.isFinite(v) && v > 0 && v < 10_000 ? v : null
 }
 
-/** The width a drag makes: the handle is on the column's `edge`, and the pointer went `by` px to the right since the
- * column was `was` px wide. */
-export function draggedWidth(was: number, by: number, edge: 'left' | 'right'): number {
+/** The size a drag makes: the handle is on this `edge` of what was `was` px wide (along its top: tall), and the pointer
+ * went `by` px to the right (along the top: down) since. */
+export function draggedSize(was: number, by: number, edge: Edge): number {
   return edge === 'right' ? was + by : was - by
 }
 
-/** The width an arrow key makes (the handle moves the way the arrow points), or null for any other key. */
-export function steppedWidth(was: number, key: string, edge: 'left' | 'right'): number | null {
-  return key === 'ArrowLeft' ? draggedWidth(was, -COLUMN_STEP, edge) : key === 'ArrowRight' ? draggedWidth(was, COLUMN_STEP, edge) : null
+/** The size an arrow key makes (the handle moves the way the arrow points), or null for any other key. */
+export function steppedSize(was: number, key: string, edge: Edge): number | null {
+  const [back, on] = edge === 'top' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight']
+  return key === back ? draggedSize(was, -COLUMN_STEP, edge) : key === on ? draggedSize(was, COLUMN_STEP, edge) : null
 }

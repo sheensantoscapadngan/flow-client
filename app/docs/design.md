@@ -816,11 +816,12 @@ design language is the common shadcn/Tailwind one.
   panel's height is), so it holds across restarts. `sidebar.spec.mts`; `docs/ux/sidebar-hidden-*.png`.
 - **Columns: any of them can be made wider or narrower**, whatever the window's width: the sidebar, the list of chats
   (section 37), a change's files (section 27), a replay's steps (section 41), the Ask panel pinned to the side
-  (section 19), the browser pane (section 16) and a slide-over sheet. All have the one handle (`ui/column.tsx`
-  `ColumnHandle`), on the edge that faces what is beside them: a line that lights up under the pointer, dragged, moved
-  32 px by ← and → when in focus, and put back by a double-click ("Drag to resize, double-click to reset"). A click
-  alone changes nothing. From the press on, a cover over the window takes the pointer, since a page in the pane would
-  swallow it; and the handle never drags the window (`no-drag`), as the sidebar around it does.
+  (section 19), the browser pane (section 16) and a slide-over sheet; and the terminals panel (section 39) taller or
+  shorter. All have the one handle (`ui/column.tsx` `SizeHandle`), on the edge that faces what is beside them: a line
+  that lights up under the pointer, dragged, moved 32 px by ← and → when in focus (the terminals panel's, along its top,
+  by ↑ and ↓), and put back by a double-click ("Drag to resize, double-click to reset"). A click alone changes nothing.
+  From the press on, a cover over the window takes the pointer, since a page in the pane, beside the handle or above it,
+  would swallow it; and the handle never drags the window (`no-drag`), as the sidebar around it does.
   `shared/columns.ts` has each column's start, its least and its most, and the room it leaves what is beside it: the
   sidebar starts at 220 px (180 to 400), the list of chats at about a quarter of the page (180 to 480, a chat keeps
   440), a change's files at 300 (180 to 640), a replay's steps at 208 (144 to 480), the pinned Ask panel at 40% of the
@@ -828,9 +829,9 @@ design language is the common shadcn/Tailwind one.
   shows the column narrower, and a wider one brings it back. Storage that can't be used breaks none of it: the choice
   then holds for that window (`ui/stored.ts`, which keeps what is hidden too). A slide-over never goes over a sidebar
   dragged wide, and always leaves some of the page beside it. **A new column with a line down its side is a `Column`**:
-  `tests/unit/columns.test.ts` fails on one drawn at a fixed width, and `tests/e2e/columns.spec.mts` looks at every
-  page for one with no handle. Shots: `docs/ux/columns-files-*.png` (a change's files, dragged wide) and
-  `columns-ask-*.png` (the pinned Ask panel, the page moved over).
+  `tests/unit/columns.test.ts` fails on one drawn at a fixed width and on a second handle, for a width or a height, and
+  `tests/e2e/columns.spec.mts` looks at every page for one with no handle. Shots: `docs/ux/columns-files-*.png` (a
+  change's files, dragged wide) and `columns-ask-*.png` (the pinned Ask panel, the page moved over).
 - **⌘K is on screen.** The sidebar starts, above Build, with a quiet search field: a search icon, "Search", and the
   shortcut on the right (⌘K, Ctrl+K on Linux). It is a button, not an input: clicking it opens the same palette the
   shortcut does (App.tsx `openPalette`), where the typing happens. With the sidebar hidden it is just its icon in the
@@ -6912,12 +6913,14 @@ named **Terminal**, then **Terminal 2**, **Terminal 3** (a number is not reused 
 in the card's folder; the panel's strip says where the shown one runs, in mono. A card on another machine opens it on
 that machine, in the card's folder there. A card has its terminals as long as its folder is there: also with its PR
 merged on GitHub and not cleaned up yet, and after a cleanup that kept the worktree for work not pushed (`hasFolder`).
-Once the folder is gone, its page is like any page that isn't a card (below). Every panel is the same component (`TerminalPanel`): the height is dragged from the top edge and
-remembered, though a smaller window never leaves the page above it without room, and whether a panel shows and which
-terminal is up are kept for the window's session, so a reload shows it as it was (a new start of the
-app shows none, and a panel with no terminal left hides). A slide-over sheet on the card (the code behind a reference, a
-thread, the plan, the PR's description) sits in the card's own area, the column beside the browser pane when that is
-open, and ends where the panel starts, following it as it opens, closes and is resized (`shared/sheet.ts`
+Once the folder is gone, its page is like any page that isn't a card (below). Every panel is the same component
+(`TerminalPanel`): its height is sized by its top edge, with the handle every column has (section 10, "Columns"), over a
+page in the browser pane too. It starts at 300 px, goes down to 140, and leaves the page above it 160 (`shared/columns.ts`
+`TERMINALS_HEIGHT`); it is kept as the person chose it (`flow.terminals.height`), so a smaller window shows it shorter
+and a taller one brings it back. Whether a panel shows and which terminal is up are kept for the window's session, so a
+reload shows it as it was (a new start of the app shows none, and a panel with no terminal left hides). A slide-over
+sheet on the card (the code behind a reference, a thread, the plan, the PR's description) sits in the card's own area,
+the column beside the browser pane when that is open, and ends where the panel starts, following it as it opens, closes and is resized (`shared/sheet.ts`
 `sheetArea`).
 
 **Outside a card (0.5.12).** The same terminal button is on every page that isn't a card: Build and Review, Chat (its
