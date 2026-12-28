@@ -13,26 +13,23 @@
 // waits for it.
 //
 // Where it sits: in the chat's BrowserSplit, with `usePaneLayout('repo-chat:<id>')` for its layout, exactly as a card's
-// BrowserPane does, so it resizes, fills the window and becomes a sheet below 1200 px as that one does. A request opens
-// that layout (usePaneLayout listens for it). This pane shares the layout (usePaneMemory): Fill the window and × change
-// it, and closing its last tab closes the pane. It renders nothing while it has no tab. Its tabs are kept while it is
+// BrowserPane does, so it resizes, fills the window and becomes a sheet over a narrow chat as that one does. A request
+// opens that layout (usePaneLayout listens for it). This pane shares the layout (usePaneMemory): closing its last tab, or
+// ×, closes the pane. It renders nothing while it has no tab. Its tabs are kept while it is
 // out of sight (useTabs), so hiding the pane and showing it again keeps them.
-import { ChevronLeft, ChevronRight, Maximize2, Minimize2, RotateCw, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { SHEET_BELOW } from '../../../shared/browser'
+import { ChevronLeft, ChevronRight, RotateCw } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { chatKey, fileName, fullAddress, routeTyped, suggest, targetKey, webName, type Suggestion } from '../../../shared/pane-model'
 import { flow, READ_EACH_TIME } from '../api'
 import { usePaneMemory, useOpenRequests } from './BrowserPane'
 import { AddressField, IconButton, newWindowFrom, NewTabPage, Overflow, recentFiles, TabStrip, useTabs, WebTab, type StripTab } from './PaneTabs'
-
-const sheet = () => window.innerWidth < SHEET_BELOW
+import { PaneTools } from './PaneTools'
 
 export function ChatPane({ chat }: { chat: string }) {
   const key = chatKey(chat)
   const ops = useTabs(key)
   const { tabs, setTabs, active, setActive, tab, views, view, patch, close, load } = ops
   const pane = usePaneMemory(key)
-  const asSheet = useSyncExternalStore((l) => (window.addEventListener('resize', l), () => window.removeEventListener('resize', l)), sheet)
 
   // openInPane for this chat: files and web addresses open at once; anything else is not this pane's.
   const [wanted, opened] = useOpenRequests(key)
@@ -117,7 +114,7 @@ export function ChatPane({ chat }: { chat: string }) {
   const address = !tab || tab.kind === 'new' ? '' : tab.kind === 'file' ? tab.file?.path ?? '' : fullAddress(tab.url)
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col border-l border-border bg-surface" data-testid="chat-pane" data-chat={key}>
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col border-l border-border bg-surface" data-testid="chat-pane" data-chat={key}>
       <TabStrip tabs={strip} active={active} onPick={setActive} onClose={close}
         onNew={() => (setDraft(''), setMarked(-1), ops.openNew(), setFocusAt(Date.now()))}
         onBrokenIcon={(id) => patch(id, { favicon: null })} />
@@ -129,13 +126,7 @@ export function ChatPane({ chat }: { chat: string }) {
           placeholder={tab?.kind === 'new' ? 'Type an address, or pick a file' : undefined}
           focus={tab?.kind === 'new' ? focusAt : null} onDraft={(v) => (setDraft(v), setMarked(-1))} onKey={onKey} />
         {showPage && <Overflow url={tab?.url ?? null} wc={tab?.wc ?? null} />}
-        {!asSheet && (
-          <IconButton label={pane.layout === 'full' ? 'Back beside the chat' : 'Fill the window'} testid="pane-expand"
-            onClick={() => pane.set({ layout: pane.layout === 'full' ? 'split' : 'full' })}>
-            {pane.layout === 'full' ? <Minimize2 /> : <Maximize2 />}
-          </IconButton>
-        )}
-        <IconButton label="Close the pane" testid="chat-pane-close" onClick={shut}><X /></IconButton>
+        <PaneTools over="chat" onClose={shut} />
       </div>
       <div className="relative min-h-0 flex-1 bg-bg">
         {tabs.map((t) => t.src && t.partition && (

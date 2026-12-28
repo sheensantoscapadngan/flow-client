@@ -302,7 +302,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   // Set up how it runs, in the pane beside the card.
   const setUp = () => {
     openStackSetup(name)
-    if (pane.layout === 'closed') pane.cycle()
+    pane.open()
   }
   // Someone else's PR Flow has not run (lib/flowtrust.py): nothing of it runs until Run their code.
   const notRun = ended ? null : codeNotRun(s)
@@ -419,8 +419,8 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   }
 
   return (
-    <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
-      pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="review" status={s} app={app}
+    <BrowserSplit at={pane}
+      pane={<BrowserPane task={name} kind="review" status={s} app={app}
         notice={ended ? null : <RunTests s={s} retest={retest} place="pane" />}
         // You started this review: its pane runs the PR's app itself, unless Flow may not run their code yet: then it
         // says why, with Run their code.

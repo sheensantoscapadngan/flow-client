@@ -1,10 +1,10 @@
 // Chat (design.md section 37): a place beside Build and Review for talking with Flow about a repository before
-// there is anything to build. The list of chats on the left (title, repositories, when, and the change it started);
-// the open chat on the right, the same conversation as a card's. When the talk lands on something to build, Flow
-// proposes it above the box ("Ready to build: …", Build this or Not yet), and Build this is always in the chat's
-// header; Start building makes the card as New change does and opens it in Build. The chat stays, saying what it is
-// building, for more talk.
-import { ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, GitBranch, GitCommitVertical, Hammer, Plus } from 'lucide-react'
+// there is anything to build. The list of chats on the left (title, repositories, when, and the change it started), as
+// wide as the person drags it, or hidden from the page's header for more room; the open chat on the right, the same
+// conversation as a card's. When the talk lands on something to build, Flow proposes it above the box ("Ready to
+// build: …", Build this or Not yet), and Build this is always in the chat's header; Start building makes the card as
+// New change does and opens it in Build. The chat stays, saying what it is building, for more talk.
+import { ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, GitBranch, GitCommitVertical, Hammer, List, Plus } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { chatLinks, chatOpen, chatRepoRequest, linkKey, MAX_CHAT_REPOS, PR_QUESTIONS, prChatEmpty, prLine, READ_NEWER, REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatLink, type ChatPr, type ChatRepo, type NewerCommits, type RepoChat } from '../../../shared/chats'
 import { ChatBranchSheet } from '../components/ChatBranch'
@@ -21,6 +21,8 @@ import { AddChatRepo, BuildSheet } from '../components/NewChat'
 import { ProposalIcon } from '../components/record/RecordDecision'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
+import { Column } from '../ui/column'
+import { useHidden } from '../ui/stored'
 import { Confirm } from '../ui/confirm'
 import { EmptyState, Skeleton } from '../ui/feedback'
 import { MoreMenu } from '../ui/menu'
@@ -45,17 +47,21 @@ export function Chats({ chats, refresh, openId, onOpen, onNew, onOpenCard, onBui
   const current = chatOpen(chats, openId)
   const [showClosed, setShowClosed] = useState(Boolean(current?.closed))
 
+  const [hidden, toggleList] = useHidden('flow.chats.hidden')
+  const listed = !chats || chats.length > 0
   const header = (
-    <PageHeader title="Chat">
+    <PageHeader title="Chat" beside={listed && <ListToggle hidden={hidden} onClick={toggleList} />}>
       <Button variant="default" size="sm" onClick={onNew} title={`New chat (${keys('⌘N')})`} kbd="⌘N" data-testid="repo-chat-new"><Plus />New chat</Button>
     </PageHeader>
   )
   if (!chats) return (
     <div className="flex h-full min-h-0" data-testid="chats-page">
       {header}
-      <div className="flex w-[260px] flex-none flex-col gap-2 border-r border-border p-3">
-        <Skeleton className="h-14" /><Skeleton className="h-14" /><Skeleton className="h-14" />
-      </div>
+      {!hidden && (
+        <Column id="chats" label="Resize the list of chats" className="flex flex-col gap-2 border-r border-border p-3">
+          <Skeleton className="h-14" /><Skeleton className="h-14" /><Skeleton className="h-14" />
+        </Column>
+      )}
     </div>
   )
   if (!chats.length) return (
@@ -68,7 +74,8 @@ export function Chats({ chats, refresh, openId, onOpen, onNew, onOpenCard, onBui
   return (
     <div className="flex h-full min-h-0" data-testid="chats-page">
       {header}
-      <aside className="flex w-[clamp(220px,26%,280px)] flex-none flex-col border-r border-border" aria-label="Chats">
+      {!hidden && (
+      <Column id="chats" label="Resize the list of chats" className="flex flex-col border-r border-border" aria-label="Chats" data-testid="repo-chats">
         <div className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto p-2" data-testid="repo-chat-list">
           {open.map((c) => <Row key={c.id} c={c} active={c.id === current?.id} onOpen={() => onOpen(c.id)} />)}
           {!open.length && <p className="m-0 px-2 py-3 text-[12px] text-muted">No open chats. Start one with New chat.</p>}
@@ -82,14 +89,26 @@ export function Chats({ chats, refresh, openId, onOpen, onNew, onOpenCard, onBui
             </>
           )}
         </div>
-      </aside>
+      </Column>
+      )}
       {current ? (
         <OpenChat key={current.id} chat={current} refresh={refresh} onOpenCard={onOpenCard} onBuild={(b) => onBuild(current, b)} toast={toast}
           onGone={() => onOpen(null)} />
       ) : (
-        <EmptyState title="Pick a chat" line="Open one on the left, or start a new one." className="flex-1" testid="chats-none" />
+        <EmptyState title="Pick a chat" line={hidden ? 'Open one from Show chats, or start a new one.' : 'Open one on the left, or start a new one.'} className="flex-1" testid="chats-none" />
       )}
     </div>
+  )
+}
+
+/** Hides the list of chats, so the open one has the page, or shows it again: always in the page's header, in the same
+ * place and in words, so a hidden list is never lost. ⌘K offers it too. */
+function ListToggle({ hidden, onClick }: { hidden: boolean; onClick: () => void }) {
+  const label = hidden ? 'Show the list of chats' : 'Hide the list of chats'
+  return (
+    <Button variant="ghost" size="sm" onClick={onClick} title={label} aria-expanded={!hidden} data-testid="chats-toggle" data-palette={label}>
+      <List strokeWidth={1.75} />{hidden ? 'Show chats' : 'Hide chats'}
+    </Button>
   )
 }
 
@@ -204,8 +223,8 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   // Its own pane (design.md sections 16 and 37): beside the chat once the chat opens something there (a file Flow made,
   // a link), resizable as a card's; the Browser toggle hides and shows it again.
   const key = `repo-chat:${chat.id}`
-  const pane = usePaneLayout(key)
   const opened = useChatOpened(key) > 0
+  const pane = usePaneLayout(key, opened)
   const [newer, readNewer] = useNewer(chat, snap.running)
   // Links pasted in the box: each joins the chat, read from its next answer on, with the message it is sent with.
   const [links, setLinksState] = useState<ChatLink[]>(() => pastedLinks.get(chat.id) ?? [])
@@ -338,7 +357,7 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
         ]} />
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
-      <BrowserSplit layout={opened ? pane.layout : 'closed'} ratio={pane.ratio} onLayout={pane.set} pane={<ChatPane chat={key} />}>
+      <BrowserSplit at={pane} pane={<ChatPane chat={key} />}>
       <div className="flex h-full min-h-0 flex-col">
       {/* A closed chat is put away, never locked: sending a message reopens it (bin/flow repo_chat_turn). */}
       <Chat task={chat.id} session="repo" bare autoFocus={!chat.turns && !chat.closed}

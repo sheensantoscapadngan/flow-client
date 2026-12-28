@@ -90,6 +90,8 @@ test("a reply's chart shows inline and opens in the media viewer", async () => {
 })
 
 test('the files the turn made are chips: a picture opens the viewer, a page a tab beside the chat', async () => {
+  // Wide enough for the list of chats, the chat and its pane side by side: narrower, the pane is over the chat.
+  await page.setViewportSize({ width: 1440, height: 820 })
   const chips = page.getByTestId('file-chip')
   await expect(chips).toHaveCount(2)
   await expect(chips.nth(0)).toHaveText('demo.html')

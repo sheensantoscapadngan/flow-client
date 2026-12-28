@@ -3,13 +3,14 @@
 // Take over. It starts the app on demand and says every state in plain words. Ports, hosts and slot numbers never
 // show: the main process hands over the URL, and the address bar shows the path.
 import {
-  Camera, Check, ChevronLeft, ChevronRight, Copy, Loader2, Maximize2, Minimize2, PanelRight, Play, RotateCw, X
+  Camera, Check, ChevronLeft, ChevronRight, Copy, Loader2, PanelRight, Play, RotateCw, X
 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  claudeDriving, displayAddress, dragTo, elapsed, readMemory, stopNote, SHEET_BELOW, liveBlank, stepRows, testEntry, testingLine, testRuns, toggleDot, toggleLayout,
-  type AppLine, type AppState, type PaneLayout, type PaneMemory
+  claudeDriving, displayAddress, dragTo, elapsed, escPane, PANE_BESIDE, PANE_SHEET, paneMax, paneNarrow, paneShape, readMemory, stopNote, liveBlank, stepRows, testEntry,
+  testingLine, testRuns, toggleDot, type AppLine, type AppState, type PaneLayout, type PaneMemory, type PaneShape
 } from '../../../shared/browser'
+import { readSheetRatio } from '../../../shared/sheet'
 import { LIVE_TAB, type PaneTarget, type StackPage } from '../../../shared/pane-tabs'
 import {
   appName, fileName, fullAddress, liveDriver, pageAt, pageTabs, paneFor, pathOf, placeLive, routeTyped, suggest, targetKey, toRequest, webName,
@@ -24,6 +25,8 @@ import { appState, appStreaming } from '../resources'
 import { startPoll, windowShown } from '../../../shared/poll'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
+import { ColumnHandle, useRoom } from '../ui/column'
+import { useStored } from '../ui/stored'
 import type { Tone } from '../ui/badge'
 import { useAppTabs } from './AppTabs'
 import {
@@ -32,7 +35,8 @@ import {
 } from './PaneTabs'
 import { NoStack, StackSetup, useStackSetupOpen } from './StackSetup'
 import { useEscape } from '../ui/escape'
-import { SplitCtx, type SplitShape } from './splitLayout'
+import { SplitCtx, type Split } from './splitLayout'
+import { PaneTools } from './PaneTools'
 import { ProgressBar } from './Progress'
 import { TestLogins, useTestAccess } from './TestLogins'
 import { fillScript } from '../../../shared/test-logins'
@@ -167,7 +171,7 @@ function changeLayout(task: string, update: (m: PaneMemory) => PaneMemory) {
 }
 
 /** A pane's layout and a way to change it, without the keys and requests usePaneLayout also answers: for the pane
- * itself (ChatPane's Fill the window, and closing with its last tab). */
+ * itself (ChatPane, closing with its last tab). */
 export function usePaneMemory(task: string) {
   const mem = useSyncExternalStore(
     useCallback((l: () => void) => {
@@ -191,48 +195,65 @@ export function usePaneMemory(task: string) {
   return { mem, setMem, set, layout: mem.layout, ratio: mem.ratio }
 }
 
-/** The card's pane layout, remembered per card. ⌘T and ⌘B are the top bar's (TryIt.tsx TryItButton): open or close. */
-export function usePaneLayout(task: string) {
+const onResize = (l: () => void) => (window.addEventListener('resize', l), () => window.removeEventListener('resize', l))
+
+/** What a card or a chat knows of its pane, and what BrowserSplit lays it out by. */
+export interface PaneAt {
+  layout: PaneLayout
+  /** How it shows in the room there is (shared/browser.ts paneShape). */
+  shape: PaneShape
+  narrow: boolean
+  ratio: number
+  set: (patch: Partial<PaneMemory>) => void
+  open: () => void
+  toggle: () => void
+  /** The card is out of sight: the pane alone, or the sheet over it. `showCard` brings it back (the title in the top bar). */
+  covered: boolean
+  showCard: () => void
+  /** The room the card and the pane share, as BrowserSplit measures it. */
+  onRoom: (room: number) => void
+}
+
+/** The card's pane layout, remembered per card. ⌘T and ⌘B are the top bar's (TryIt.tsx TryItButton): open or close.
+ * `there`: the pane has something to show (a chat's has nothing until the chat opens something); without it the pane is
+ * closed, whatever is remembered. */
+export function usePaneLayout(task: string, there = true): PaneAt {
   const { mem, setMem, set } = usePaneMemory(task)
-  const cycle = useCallback(() => setMem((m) => {
-    const next = { ...m, layout: toggleLayout(m.layout, window.innerWidth) }
-    keep(task, next)
-    return next
-  }), [task])
+  const layout: PaneLayout = there ? mem.layout : 'closed'
+  const [room, setRoom] = useState<number | null>(null)
+  // Only the side of the line matters: a window or a column being dragged draws the card again when it crosses it.
+  const narrow = useSyncExternalStore(onResize, () => paneNarrow(window.innerWidth, room))
+  const shape = paneShape(layout, narrow)
+  const onRoom = useCallback((r: number) => setRoom((was) => (was !== null && paneNarrow(Infinity, was) === paneNarrow(Infinity, r) ? was : r)), [])
+  // From the layout as it is when pressed, not as it was when this was made: a press right after another acts on it.
+  const change = useCallback((next: (now: PaneLayout) => PaneLayout) => setMem((m) => {
+    const to = next(m.layout)
+    if (to === m.layout) return m
+    const now = { ...m, layout: to }
+    keep(task, now)
+    return now
+  }), [task, setMem])
+  const open = useCallback(() => change((now) => (now === 'closed' ? 'split' : now)), [change])
   // openInPane: open the pane if it is closed.
   useEffect(() => {
-    const l = (t: string) => {
-      if (t !== task) return
-      setMem((m) => {
-        if (m.layout !== 'closed') return m
-        const next = { ...m, layout: toggleLayout('closed', window.innerWidth) }
-        remember(task, next)
-        return next
-      })
-    }
-    if (requests.get(task)?.length) l(task)
+    const l = (t: string) => t === task && open()
+    if (requests.get(task)?.length) open()
     return onRequest(l)
-  }, [task])
-  // Esc: the sheet closes; the full pane goes back beside the card. The bottom layer: anything opened over the card
-  // (a slide-over, a menu, a dialog) closes first. A field or the page in the pane keeps its own Esc.
+  }, [task, open])
+  // Esc: the sheet closes; the full pane goes back beside the card, or over it. The bottom layer: anything opened over
+  // the card (a slide-over, a menu, a dialog) closes first. A field or the page in the pane keeps its own Esc.
   useEscape(() => {
     const a = document.activeElement
     if (a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || a?.tagName === 'WEBVIEW') return false
-    if (!(mem.layout === 'full' || (mem.layout === 'split' && sheet()))) return false
-    set({ layout: sheet() ? 'closed' : 'split' })
-  }, mem.layout !== 'closed')
-  // The card is out of sight: the pane alone, or the sheet over it. `showCard` brings it back (the title in the top bar).
-  const covered = mem.layout === 'full' || (mem.layout !== 'closed' && sheet())
-  const showCard = useCallback(() => set({ layout: sheet() ? 'closed' : 'split' }), [set])
+    const next = escPane(shape)
+    if (!next) return false
+    set({ layout: next })
+  }, layout !== 'closed')
+  const showCard = useCallback(() => set({ layout: narrow ? 'closed' : 'split' }), [set, narrow])
   // The top bar's button opens and closes, nothing more: the pane alone is its own Fill the window's (2026-12-14:
   // a click that took the pane over the whole card left them stuck).
-  // From the layout as it is when pressed, not as it was when this was made: a press right after another acts on it.
-  const toggle = useCallback(() => setMem((m) => {
-    const next = { ...m, layout: m.layout === 'closed' ? toggleLayout('closed', window.innerWidth) : 'closed' as PaneLayout }
-    keep(task, next)
-    return next
-  }), [task])
-  return { layout: mem.layout, ratio: mem.ratio, set, cycle, toggle, covered, showCard }
+  const toggle = useCallback(() => change((now) => (now === 'closed' ? 'split' : 'closed')), [change])
+  return { layout, shape, narrow, ratio: mem.ratio, set, open, toggle, covered: shape === 'full' || shape === 'sheet', showCard, onRoom }
 }
 
 /** The top bar's quiet toggle, when there is nothing to try but the pane still has a use (TryIt.tsx TryItButton).
@@ -254,53 +275,41 @@ export function BrowserToggle({ layout, onClick, dot }: { layout: PaneLayout; on
   )
 }
 
-const sheet = () => window.innerWidth < SHEET_BELOW
-function useSheet() {
-  return useSyncExternalStore((l) => (window.addEventListener('resize', l), () => window.removeEventListener('resize', l)), sheet)
-}
+/** How much of the card the sheet covers, for every pane: the window is what makes it a sheet, not the card. */
+const SHEET_KEY = 'flow.pane.sheet'
 
 /**
- * The card's body beside the pane: split (resizable), the pane alone (full), or the body alone (closed). Below
- * SHEET_BELOW an open pane is a sheet over the right 70% of the card, which it dims, with a handle that closes it.
- * The window's width now decides, whatever layout the card remembers. The body's place in the tree is the same in
- * every layout, closed included (its wrappers draw no box then, so the page scrolls as before), so opening or closing
- * the pane never rebuilds the card: an open row's pane, a box being typed in, a recording playing all stay. The page
+ * The card's body beside the pane: split, the pane alone (full), or the body alone (closed). Where the two don't fit side
+ * by side (shared/browser.ts paneNarrow) an open pane is a sheet over the card's right side, which it dims. Beside the
+ * card or over it, the pane is sized by its left edge (ui/column.tsx), and dragging that far enough right closes it.
+ * The body's and the pane's place in the tree is the same in every layout, closed included (the body's wrappers draw no
+ * box then, so the page scrolls as before), so opening, filling or closing the pane never rebuilds the card and never
+ * loads the page in the pane again: an open row's pane, a box being typed in, a recording playing all stay. The page
  * keeps how far it was scrolled when its scrolling area changes with the layout.
  */
-export function BrowserSplit({ layout, ratio, onLayout, pane, children }: {
-  layout: PaneLayout
-  ratio: number
-  onLayout: (patch: Partial<PaneMemory>) => void
-  pane: ReactNode
-  children: ReactNode
-}) {
+export function BrowserSplit({ at, pane, children }: { at: PaneAt; pane: ReactNode; children: ReactNode }) {
+  const { shape, narrow, ratio, set, onRoom } = at
   const box = useRef<HTMLDivElement>(null)
-  const [dragging, setDragging] = useState(false)
-  const startDrag = (e: React.PointerEvent) => {
-    e.preventDefault()
-    const el = box.current
-    if (!el) return
-    setDragging(true)
-    const move = (ev: PointerEvent) => {
-      const r = el.getBoundingClientRect()
-      const next = dragTo(r.right - ev.clientX, r.width)
-      if (next.layout === 'closed') return
-      onLayout({ ratio: next.ratio })
-    }
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      setDragging(false)
-      const r = el.getBoundingClientRect()
-      const next = dragTo(r.right - ev.clientX, r.width)
-      onLayout(next.layout === 'closed' ? { layout: 'closed' } : { ratio: next.ratio })
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+  const closed = shape === 'closed'
+  const asSheet = shape === 'sheet'
+  const measured = useRoom(box, { on: !closed })
+  useLayoutEffect(() => {
+    if (!closed && measured !== null) onRoom(measured)
+  }, [closed, measured, onRoom])
+  const [kept, keepSheet] = useStored(SHEET_KEY)
+  const rule = asSheet ? PANE_SHEET : PANE_BESIDE
+  const share = asSheet ? readSheetRatio(kept) ?? rule.start : ratio
+  const room = measured ?? 0
+  const max = paneMax(room, rule)
+  const width = Math.round(Math.min(Math.max(share * room, rule.min), max))
+  const resize = (to: number | null, done: boolean) =>
+    asSheet ? keepSheet(to === null ? null : String(to), done) : set({ ratio: to ?? rule.start })
+  const size = (px: number, done: boolean, was: number) => {
+    const next = dragTo(px, room, rule)
+    if (next.layout !== 'closed') return resize(next.ratio, done)
+    // Dragged shut: open again, it is as wide as it was.
+    if (done) (resize(was / room, true), set({ layout: 'closed' }))
   }
-  const asSheet = useSheet()
-  const closed = layout === 'closed'
-  const shape: SplitShape = closed ? 'closed' : asSheet ? 'sheet' : layout
   // Where the body scrolls: the page's own area while closed, the body's column while open. How far it was scrolled
   // is kept as it scrolls, and given to the other when the layout changes.
   const left = useRef<HTMLDivElement>(null)
@@ -320,42 +329,28 @@ export function BrowserSplit({ layout, ratio, onLayout, pane, children }: {
     const el = scroller()
     if (el) el.scrollTop = scrolled.current
   }, [shape, scroller])
+  const split = useMemo<Split>(() => ({ shape, narrow, set: (layout) => set({ layout }) }), [shape, narrow, set])
   return (
-    <SplitCtx.Provider value={shape}>
+    <SplitCtx.Provider value={split}>
     <div ref={box} className={cn(closed ? 'contents' : 'h-full min-h-0 w-full', !closed && (asSheet ? 'relative' : 'flex'))}
-      data-testid={closed ? undefined : 'browser-split'} data-layout={closed ? undefined : asSheet ? 'sheet' : layout}>
-      <div ref={left} className={cn(closed ? 'contents' : 'browser-left overflow-y-auto', !closed && (asSheet ? 'h-full' : 'min-w-[440px] flex-1'), !closed && !asSheet && layout === 'full' && 'hidden')}>{children}</div>
+      data-testid={closed ? undefined : 'browser-split'} data-layout={closed ? undefined : shape}>
+      <div ref={left} className={cn(closed ? 'contents' : 'browser-left overflow-y-auto', !closed && (asSheet ? 'h-full' : 'min-w-0 flex-1'), shape === 'full' && 'hidden')}>{children}</div>
       {!closed && <>
       {/* The card under the sheet is dimmed, so its cut-off left part reads as behind the sheet, not as a column
-          beside it. A click there closes the sheet, as the handle and Esc do. */}
+          beside it. A click there closes the sheet, as Close and Esc do. */}
       {asSheet && (
-        <div className="absolute inset-0 z-20 animate-[fade-in_140ms_ease-out] bg-overlay" onClick={() => onLayout({ layout: 'closed' })}
+        <div className="absolute inset-0 z-20 animate-[fade-in_140ms_ease-out] bg-overlay" onClick={() => set({ layout: 'closed' })}
           aria-hidden data-testid="sheet-scrim" />
       )}
-      {layout === 'split' && !asSheet && (
-        <div role="separator" aria-orientation="vertical" aria-label="Resize the browser" tabIndex={0}
-          onPointerDown={startDrag} onDoubleClick={() => onLayout({ ratio: 0.5 })}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowLeft') onLayout({ ratio: Math.min(0.8, ratio + 0.03) })
-            if (e.key === 'ArrowRight') onLayout({ ratio: Math.max(0.25, ratio - 0.03) })
-          }}
-          className="group relative z-10 -mx-1 w-2 flex-none cursor-col-resize outline-none" data-testid="browser-handle">
-          <span className={cn('absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border transition-colors duration-150 group-hover:bg-ring group-focus-visible:bg-ring', dragging && 'bg-ring')} />
-        </div>
-      )}
-      <div className={cn('flex', asSheet ? 'absolute inset-y-0 right-0 z-30 w-[70%] min-w-[440px] shadow-[-12px_0_32px_-16px_rgb(0_0_0/0.35)]'
-        : cn('min-w-[480px] flex-col', layout === 'full' ? 'flex-1' : 'flex-none'))}
-        style={layout === 'split' && !asSheet ? { width: `${ratio * 100}%` } : undefined} data-testid={asSheet ? 'browser-sheet' : undefined}>
-        {asSheet && (
-          <button type="button" onClick={() => onLayout({ layout: 'closed' })} title="Close the browser (Esc)" aria-label="Close the browser"
-            className="group flex w-8 flex-none cursor-pointer items-center justify-center border-l border-border bg-surface-2 outline-none transition-colors duration-150 ease-out hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
-            data-testid="sheet-handle">
-            <span className="h-10 w-1 rounded-full bg-border-strong transition-colors duration-150 group-hover:bg-muted" />
-          </button>
+      <div className={cn('flex min-w-0', asSheet ? 'absolute inset-y-0 right-0 z-30 shadow-[-12px_0_32px_-16px_rgb(0_0_0/0.35)]'
+        : cn('relative flex-col', shape === 'full' ? 'flex-1' : 'flex-none'))}
+        style={shape === 'full' ? undefined : { width: `${share * 100}%`, minWidth: rule.min, maxWidth: `calc(100% - ${rule.rest}px)` }}
+        data-testid={asSheet ? 'browser-sheet' : undefined}>
+        {shape !== 'full' && (
+          <ColumnHandle edge="left" grip={asSheet} width={width} min={rule.min} max={max} onSize={size} onReset={() => resize(null, true)}
+            label="Resize the browser" testid={asSheet ? 'sheet-handle' : 'browser-handle'} />
         )}
         {pane}
-        {/* While dragging, the webview would swallow the pointer. */}
-        {dragging && <div className="fixed inset-0 z-50 cursor-col-resize" />}
       </div>
       </>}
     </div>
@@ -416,9 +411,6 @@ export interface PaneProps {
   app: ReturnType<typeof useAppState>
   /** Drawn over the page's foot, e.g. the review card's comment on a screenshot. */
   overlay?: ReactNode
-  /** The card's pane layout, and a way to change it: the pane's own Fill the window / Back beside the card. */
-  layout?: PaneLayout
-  onLayout?: (layout: PaneLayout) => void
   /** A review the person started, whose PR's code Flow may run: the pane starts its app by itself when it is not
    * running, instead of offering Run this PR (shared/tryit.ts startsByItself). */
   runsItself?: boolean
@@ -445,11 +437,10 @@ function HeldNote({ held }: { held: PaneHeld }) {
 
 const RESET: Partial<Tab> = { src: null, partition: null, base: null, url: '', wc: null, title: '', favicon: null, back: false, forward: false, failed: null, next: undefined }
 
-export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, layout, onLayout, runsItself = false, held: heldBy = null, notice = null }: PaneProps) {
+export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: appState, overlay, runsItself = false, held: heldBy = null, notice = null }: PaneProps) {
   const { app, busy, act } = appState
   // What holds Try it back, while it shows (never over an app that runs or starts anyway).
   const held = heldBy && heldNow(heldBy.state, app) ? heldBy : null
-  const asSheet = useSheet()
   // A card across repositories: an app tab per repository's app (none of this for a card of one).
   const { apps: appTabs } = useAppTabs(task, app)
   const ops = useTabs(task)
@@ -905,7 +896,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
   if (tryPane && !extra) return <TryPane task={task} status={status} app={appState} held={held && <HeldNote held={held} />} notice={notice} />
 
   return (
-    <div ref={root} className="relative flex min-h-0 flex-1 flex-col border-l border-border bg-surface" data-testid="browser-pane" data-state={app?.state ?? 'loading'}>
+    <div ref={root} className="relative flex min-h-0 min-w-0 flex-1 flex-col border-l border-border bg-surface" data-testid="browser-pane" data-state={app?.state ?? 'loading'}>
       {showStrip && (
         <TabStrip tabs={strip} active={active} onPick={pick} onClose={closeTab} onNew={plus}
           onBrokenIcon={(id) => patch(id, { favicon: null })} />
@@ -966,14 +957,9 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         {/* No Mocks button: the stack's mail inbox and its other pages are tabs of their own, and Claude reads what the
             stand-ins caught behind the scenes. */}
         {showPage && <Overflow url={tab?.url ?? null} wc={tab?.wc ?? null} />}
-        {/* The pane over the whole card and back, in sight, so filling the window is never hidden. */}
-        {layout && onLayout && !asSheet && (
-          <IconButton label={layout === 'full' ? 'Back beside the page' : 'Fill the window'} testid="pane-expand"
-            onClick={() => onLayout(layout === 'full' ? 'split' : 'full')}>
-            {layout === 'full' ? <Minimize2 /> : <Maximize2 />}
-          </IconButton>
-        )}
         {!driving && onApp && app?.state === 'starting' && <Button variant="ghost" size="sm" onClick={() => void stop()} data-testid="stop-app">Stop</Button>}
+        {/* The pane over the whole card and back, in sight, so filling the window is never hidden. */}
+        <PaneTools />
       </div>
       )}
 
@@ -1042,13 +1028,7 @@ export function BrowserPane({ task, kind, status, onCapture, onOpenCard, app: ap
         {onReplay && tab?.replay && (
           <div className="absolute inset-0 flex flex-col" data-testid="replay-pane">
             <ReplayTab task={task} ask={tab.replay} taken={tab.replay.taken}
-              onTaken={() => patch(tab.id, { replay: { ...tab.replay!, taken: true } })} onCancel={() => closeTab(tab.id)}
-              tools={layout && onLayout && !asSheet && (
-                <IconButton label={layout === 'full' ? 'Back beside the page' : 'Fill the window'} testid="pane-expand"
-                  onClick={() => onLayout(layout === 'full' ? 'split' : 'full')}>
-                  {layout === 'full' ? <Minimize2 /> : <Maximize2 />}
-                </IconButton>
-              )} />
+              onTaken={() => patch(tab.id, { replay: { ...tab.replay!, taken: true } })} onCancel={() => closeTab(tab.id)} />
           </div>
         )}
         {flash && <div className="pointer-events-none absolute inset-0 bg-white/20" data-testid="capture-flash" />}

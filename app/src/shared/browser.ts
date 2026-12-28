@@ -288,36 +288,52 @@ export function partitionFor(stack: string | null | undefined, slot: number | st
 
 // ------------------------------------------------------------------------------------------------ the split
 
+/** What the person chose for the pane: closed, open beside the card, or filling the window. */
 export type PaneLayout = 'closed' | 'split' | 'full'
+/** How an open pane shows: beside the card, as a sheet over it where the two don't fit side by side, or alone. */
+export type PaneShape = 'closed' | 'split' | 'sheet' | 'full'
 
 export const LEFT_MIN = 440
 export const PANE_MIN = 480
 export const SNAP_CLOSED = 320
 
-/** closed → split → full → closed; straight to full when the window cannot fit both sides. Opening is its first step. */
-export function nextLayout(now: PaneLayout, width: number): PaneLayout {
-  const fits = width >= LEFT_MIN + PANE_MIN
-  if (now === 'closed') return fits ? 'split' : 'full'
-  if (now === 'split') return 'full'
-  return 'closed'
-}
-
 /** Below this window width the open pane is a sheet over the card's right side, not a column beside it. */
 export const SHEET_BELOW = 1200
 
-/** Opening the pane (Try it, ⌘T, ⌘B) in a window `windowWidth` wide: the sheet opens or closes; wider, nextLayout. The
- * sheet is kept as split, so widening the window puts the pane beside the card, never over all of it. */
-export function toggleLayout(now: PaneLayout, windowWidth: number, sidebar = 220): PaneLayout {
-  if (windowWidth < SHEET_BELOW) return now === 'closed' ? 'split' : 'closed'
-  return nextLayout(now, windowWidth - sidebar)
+/** The pane and the card don't fit side by side: a small window, or not the room for both where they are (a wide
+ * sidebar or list of chats beside them). `room` is null until the pane is open to measure. */
+export function paneNarrow(windowWidth: number, room: number | null): boolean {
+  return windowWidth < SHEET_BELOW || (room !== null && room < LEFT_MIN + PANE_MIN)
 }
 
-/** The pane's share of the width after a drag to `paneWidth` px: kept within both minimums, or closed when dragged
+/** Only a pane beside the card depends on the room: one that fills the window fills it at any width, and stays so as
+ * the window is resized. */
+export function paneShape(layout: PaneLayout, narrow: boolean): PaneShape {
+  return layout === 'split' && narrow ? 'sheet' : layout
+}
+
+/** What Esc does to the pane: filling the window, it goes back beside the card or over it; a sheet closes; beside the
+ * card, Esc is not the pane's (null). */
+export function escPane(shape: PaneShape): PaneLayout | null {
+  return shape === 'full' ? 'split' : shape === 'sheet' ? 'closed' : null
+}
+
+/** The pane's share of the room, dragged by its left edge: where it starts, its least, and what it leaves beside it. */
+export interface PaneRule { start: number; min: number; rest: number }
+export const PANE_BESIDE: PaneRule = { start: 0.5, min: PANE_MIN, rest: LEFT_MIN }
+/** The sheet leaves a strip of the dimmed card, so it still reads as over the card and a click there closes it. */
+export const PANE_SHEET: PaneRule = { start: 0.7, min: 440, rest: 64 }
+
+/** The widest the pane goes in `room`. */
+export function paneMax(room: number, rule: PaneRule): number {
+  return Math.max(rule.min, room - rule.rest)
+}
+
+/** The pane's share of the room after a drag to `px`: kept within what it and the card need, or closed when dragged
  * under SNAP_CLOSED. */
-export function dragTo(paneWidth: number, width: number): { layout: PaneLayout; ratio: number } {
-  if (paneWidth < SNAP_CLOSED) return { layout: 'closed', ratio: 0.5 }
-  const px = Math.min(Math.max(paneWidth, PANE_MIN), Math.max(PANE_MIN, width - LEFT_MIN))
-  return { layout: 'split', ratio: width ? px / width : 0.5 }
+export function dragTo(px: number, room: number, rule: PaneRule = PANE_BESIDE): { layout: PaneLayout; ratio: number } {
+  if (px < SNAP_CLOSED) return { layout: 'closed', ratio: rule.start }
+  return { layout: 'split', ratio: room ? Math.min(Math.max(px, rule.min), paneMax(room, rule)) / room : rule.start }
 }
 
 export interface PaneMemory {

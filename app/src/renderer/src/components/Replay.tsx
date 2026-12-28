@@ -4,7 +4,7 @@
 // the page live in Flow's browser, or the terminal its commands run in, with the test's steps beside it (the done ones
 // ticked, the current one marked), the toolbar saying where it is, and one control, Pause and take over, after which the
 // page or the terminal is the person's for good (no Hand back, no Continue). Its outcome is said plainly when it ends. Nothing here names a test's id, a port or a host.
-import { AlertCircle, Check, ChevronLeft, ChevronRight, Loader2, MonitorPlay, RotateCw } from 'lucide-react'
+import { AlertCircle, Check, ChevronLeft, ChevronRight, ListOrdered, Loader2, MonitorPlay, RotateCw } from 'lucide-react'
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { replayRunOf } from '../../../shared/earlier-run'
 import { couldnt } from '../../../shared/errors'
@@ -23,7 +23,10 @@ import { RetestLink } from './record/Retest'
 import { loadReplays, replaysNow, useReplayFollow, useReplayRead, useReplays } from '../replay'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
+import { Column } from '../ui/column'
+import { useHidden } from '../ui/stored'
 import { LiveView, openInPane } from './BrowserPane'
+import { PaneTools } from './PaneTools'
 import { AddressField, IconButton } from './PaneTabs'
 import { openTerminal, TerminalView, useTerminals } from './Terminal'
 
@@ -322,16 +325,15 @@ const STEP_ICON: Record<ReplayStepState, ReactNode> = {
  * the terminal it plays in, with the steps beside it. A test's commands run in a terminal of the tab's own (`ask.term`),
  * which nothing typed reaches until it is taken over; a test with both shows the one its step is in, and both once it is
  * the person's. `taken`: the person took it over here, which is final; `onTaken` keeps that on the tab. `onCancel`: a
- * replay waiting its turn is called off (the tab closes). `tools`: the pane's own buttons at the toolbar's end (Fill the
- * window).
+ * replay waiting its turn is called off (the tab closes). The steps are as wide as the person drags them, or hidden from
+ * the toolbar, and stay so for every replay: the page or the terminal takes the room.
  */
-export function ReplayTab({ task, ask, taken, onTaken, onCancel, tools }: {
+export function ReplayTab({ task, ask, taken, onTaken, onCancel }: {
   task: string
   ask: ReplayAsk
   taken: boolean
   onTaken: () => void
   onCancel: () => void
-  tools?: ReactNode
 }) {
   const view = useReplays(task)
   const [clock, setClock] = useState(() => Date.now())
@@ -360,6 +362,7 @@ export function ReplayTab({ task, ask, taken, onTaken, onCancel, tools }: {
   const [picked, setPicked] = useState<'page' | 'terminal' | null>(null)
   const both = Boolean(ask.term && page && !replayGoing(phase))
   const show = both && picked ? picked : place
+  const [stepsHidden, toggleSteps] = useHidden('flow.replay.steps.hidden')
   const keyboard = useRef(false)
   keyboard.current = yours && show === 'terminal'
 
@@ -387,8 +390,10 @@ export function ReplayTab({ task, ask, taken, onTaken, onCancel, tools }: {
   const waiting = phase.kind === 'starting' || phase.kind === 'setting-up'
   return (
     <>
-      <div className="flex h-9 flex-none items-center gap-1 border-b border-border px-2" data-testid="replay-toolbar" data-phase={phase.kind}
+      <div className="@container/replay flex h-9 flex-none items-center gap-1 border-b border-border px-2" data-testid="replay-toolbar" data-phase={phase.kind}
         data-why={phase.kind === 'ended' ? phase.why : undefined}>
+        {/* First, over the list it hides: at the other end it would slide under the pointer as Take over goes. */}
+        {steps.length > 0 && <StepsToggle hidden={stepsHidden} onClick={toggleSteps} />}
         <PhaseDot phase={phase} />
         {/* The test's name gives way in a narrow pane, never the step it is on. */}
         <span className={cn('flex min-w-0 px-1 text-xs whitespace-pre text-text', yours && 'font-medium')} title={words} data-testid="replay-words">
@@ -411,7 +416,7 @@ export function ReplayTab({ task, ask, taken, onTaken, onCancel, tools }: {
             {control === 'pause' ? 'Pause and take over' : 'Take over'}
           </Button>
         )}
-        {tools}
+        <PaneTools />
       </div>
       {(note || error) && (
         <div className={cn('flex flex-none flex-col gap-0.5 border-b border-border bg-surface-2 px-3 py-1.5 text-xs', error ? 'text-failed' : 'text-text')}
@@ -425,9 +430,9 @@ export function ReplayTab({ task, ask, taken, onTaken, onCancel, tools }: {
       {left && <div className="flex-none border-b border-border bg-surface-2 px-3 py-1.5 text-xs text-muted" data-testid="replay-left-out">{left}</div>}
       <div className="relative flex min-h-0 flex-1">
         {/* A test that only looked at a page has no steps: its page has the whole tab. */}
-        {steps.length > 0 && (
-          <ol className="m-0 flex w-52 flex-none list-none flex-col gap-0.5 overflow-y-auto border-r border-border bg-surface p-2" data-testid="replay-steps"
-            aria-label="The test’s steps">
+        {steps.length > 0 && !stepsHidden && (
+          <Column id="replay-steps" label="Resize the steps" className="flex flex-col border-r border-border bg-surface">
+          <ol className="m-0 flex min-h-0 flex-1 list-none flex-col gap-0.5 overflow-y-auto p-2" data-testid="replay-steps" aria-label="The test’s steps">
             {steps.map((s) => (
               <li key={s.n} data-testid="replay-step" data-state={s.state} aria-current={s.state === 'current' ? 'step' : undefined}
                 className={cn('flex min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-[12px]',
@@ -442,6 +447,7 @@ export function ReplayTab({ task, ask, taken, onTaken, onCancel, tools }: {
               </li>
             ))}
           </ol>
+          </Column>
         )}
         <div className="relative min-w-0 flex-1 bg-bg" data-testid="replay-place" data-show={show}>
           {ask.term && info && <TerminalView key={ask.term} id={ask.term} visible={show === 'terminal'} keyboard={keyboard} replay={{ locked: !yours }} />}
@@ -461,6 +467,17 @@ export function ReplayTab({ task, ask, taken, onTaken, onCancel, tools }: {
         </div>
       </div>
     </>
+  )
+}
+
+/** Hides the test's steps, so the page or the terminal has the whole tab, or shows them again; the toolbar says which
+ * step it is on either way. In words where they fit, else its icon with the same words on it. */
+function StepsToggle({ hidden, onClick }: { hidden: boolean; onClick: () => void }) {
+  const label = hidden ? 'Show steps' : 'Hide steps'
+  return (
+    <Button variant="ghost" size="sm" onClick={onClick} title={label} aria-label={label} aria-expanded={!hidden} data-testid="replay-steps-toggle" className="flex-none">
+      <ListOrdered strokeWidth={1.75} /><span className="@max-[540px]/replay:hidden">{label}</span>
+    </Button>
   )
 }
 

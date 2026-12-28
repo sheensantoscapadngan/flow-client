@@ -40,7 +40,7 @@ import { openTerminal, showTerminal } from './Terminal'
 interface Pane {
   layout: string
   covered: boolean
-  cycle: () => void
+  open: () => void
   showCard: () => void
 }
 
@@ -63,7 +63,7 @@ export function useYourStep(task: string, s: TaskStatus | null | undefined, pane
     if (pane.layout !== 'closed' || !steps.some((x) => x.inApp)) return
     const start = steps.find((x) => x.start)?.start
     if (start) openInPane(task, start)
-    else pane.cycle()
+    else pane.open()
   }
   return { steps, groups, at, show }
 }
