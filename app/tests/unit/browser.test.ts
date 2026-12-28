@@ -2,7 +2,7 @@
 // the session per slot, the ⌘B layout, and when Claude is the one driving.
 import { describe, expect, it } from 'vitest'
 import {
-  claudeDriving, liveBlank, testEntry, testingLine, testRuns, displayAddress, dragTo, elapsed, firstPage, fitPath, linkTarget, middle, paneMayHave, stopNote, nextLayout, partitionFor, plainError, readMemory, toggleLayout,
+  claudeDriving, liveBlank, testEntry, testingLine, testRuns, displayAddress, dragTo, elapsed, firstPage, fitPath, linkTarget, middle, escPane, PANE_SHEET, paneMayHave, paneNarrow, paneShape, stopNote, partitionFor, plainError, readMemory,
   resolveAddress, stepRows, toAppState, toggleDot
 } from '../../src/shared/browser'
 import { LocalResolver, toAppLine } from '../../src/main/preview.ts'
@@ -164,23 +164,41 @@ describe('partitionFor', () => {
 })
 
 describe('layout', () => {
-  it('cycles closed, split, full, and goes straight to full when both sides do not fit', () => {
-    expect(nextLayout('closed', 1200)).toBe('split')
-    expect(nextLayout('split', 1200)).toBe('full')
-    expect(nextLayout('full', 1200)).toBe('closed')
-    expect(nextLayout('closed', 900)).toBe('full')
-    // Below 1200 px the pane is a sheet: the toggle opens and closes it; wider, the cycle above.
-    expect(toggleLayout('closed', 1100)).toBe('split')
-    expect(toggleLayout('split', 1100)).toBe('closed')
-    expect(toggleLayout('full', 980)).toBe('closed')
-    expect(toggleLayout('closed', 1440)).toBe('split')
-    expect(toggleLayout('split', 1440)).toBe('full')
+  it('is a sheet in a small window, and wherever the card and the pane have no room side by side', () => {
+    expect(paneNarrow(1134, 914)).toBe(true)
+    expect(paneNarrow(1199, null)).toBe(true)
+    expect(paneNarrow(1200, null)).toBe(false)
+    expect(paneNarrow(1200, 980)).toBe(false)
+    // A wide sidebar, or the list of chats beside a chat, takes the room both need.
+    expect(paneNarrow(1200, 800)).toBe(true)
+    expect(paneNarrow(1440, 919)).toBe(true)
+    expect(paneNarrow(1440, 920)).toBe(false)
+  })
+  it('fills the window at any width, and only the pane beside the card becomes a sheet', () => {
+    for (const narrow of [true, false]) {
+      expect(paneShape('closed', narrow)).toBe('closed')
+      expect(paneShape('full', narrow)).toBe('full')
+    }
+    expect(paneShape('split', true)).toBe('sheet')
+    expect(paneShape('split', false)).toBe('split')
+  })
+  it('goes back one step on Esc: from the whole window to the card or the sheet, and a sheet closes', () => {
+    expect(escPane('full')).toBe('split')
+    expect(escPane('sheet')).toBe('closed')
+    expect(escPane('split')).toBeNull()
+    expect(escPane('closed')).toBeNull()
   })
   it('keeps a drag within both minimums and closes under 320 px', () => {
     expect(dragTo(200, 1200)).toEqual({ layout: 'closed', ratio: 0.5 })
     expect(dragTo(400, 1200).ratio).toBeCloseTo(480 / 1200)
     expect(dragTo(1000, 1200).ratio).toBeCloseTo(760 / 1200)
     expect(dragTo(600, 1200).ratio).toBeCloseTo(0.5)
+  })
+  it('drags the sheet the same way, leaving a strip of the card, and closes it under 320 px', () => {
+    expect(dragTo(319, 914, PANE_SHEET).layout).toBe('closed')
+    expect(dragTo(320, 914, PANE_SHEET)).toEqual({ layout: 'split', ratio: 440 / 914 })
+    expect(dragTo(700, 914, PANE_SHEET).ratio).toBeCloseTo(700 / 914)
+    expect(dragTo(914, 914, PANE_SHEET).ratio).toBeCloseTo((914 - 64) / 914)
   })
   it('remembers sanely', () => {
     expect(readMemory('{"layout":"split","ratio":0.4}')).toEqual({ layout: 'split', ratio: 0.4 })

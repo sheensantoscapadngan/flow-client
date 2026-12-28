@@ -10,12 +10,14 @@ export const TopBarSlot = createContext<HTMLElement | null>(null)
  * The page's title and actions, rendered into the top bar; `back` puts the page it came from before the title. `crumb`:
  * the page has its own heading (a change's name), so the title here is only where you are, not a second h1.
  */
-export function PageHeader({ title, back, crumb, onTitle, children }: {
+export function PageHeader({ title, back, crumb, onTitle, beside, children }: {
   title: ReactNode
   back?: { label: string; onClick: () => void }
   crumb?: boolean
   /** The page is out of sight (the browser pane covers it): a click on the title brings it back. */
   onTitle?: () => void
+  /** A control right after the title: what shows or hides a part of the page (the list of chats). */
+  beside?: ReactNode
   children?: ReactNode
 }) {
   const Title = crumb ? 'div' : 'h1'
@@ -39,6 +41,7 @@ export function PageHeader({ title, back, crumb, onTitle, children }: {
           {title}
         </button>
       ) : <Title className="min-w-0 truncate text-[13px] font-medium text-text">{title}</Title>}
+      {beside && <div className="flex flex-none items-center [-webkit-app-region:no-drag]">{beside}</div>}
       <span className="flex-1" />
       {/* The actions keep their size: the title gives way first, so a button is never cut at the window's edge. */}
       <div className="flex flex-none items-center gap-1.5 whitespace-nowrap [-webkit-app-region:no-drag]">{children}</div>

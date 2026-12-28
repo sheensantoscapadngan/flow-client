@@ -21,6 +21,7 @@ import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { MocksDrawer, useMocks } from './Mocks'
 import { BrowserToggle, openInPane, type useAppState } from './BrowserPane'
+import { PaneTools } from './PaneTools'
 import { ButtonProgress } from './Progress'
 import { NoStack } from './StackSetup'
 import { mockTitle, countText } from '../../../shared/mocks'
@@ -230,12 +231,13 @@ export function TryPane({ task, status, app: appState, held, notice = null }: {
   const { app } = appState
   const kind: SoftwareKind = app?.kind ?? 'cli'
   return (
-    <div className="flex min-h-0 flex-1 flex-col border-l border-border bg-surface" data-testid="try-pane" data-kind={kind}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-border bg-surface" data-testid="try-pane" data-kind={kind}>
       <div className="flex h-9 flex-none items-center gap-2 border-b border-border px-3" data-testid="try-toolbar">
         <SquareTerminal className="size-3.5 text-muted" strokeWidth={1.75} />
-        <span className="text-xs font-medium text-text">{TRY_TITLE[kind]}</span>
+        <span className="min-w-0 truncate text-xs font-medium text-text">{TRY_TITLE[kind]}</span>
         <span className="flex-1" />
         {startsOnTry(kind) && !held && <SoftwareState app={appState} />}
+        <PaneTools />
       </div>
       {!held && notice}
       {held ? (

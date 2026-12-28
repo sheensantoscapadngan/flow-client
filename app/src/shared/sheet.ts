@@ -7,25 +7,31 @@
 export const SHEET_MIN = 400
 /** What a sheet always leaves of the window beside it, so the card under it stays usable. */
 export const PAGE_MIN = 360
+/** What a sheet over the card's whole page always leaves of the page itself, beside the sidebar. */
+export const PAGE_STRIP = 140
 /** Where a sheet with no page around it starts: under the window's top bar. */
 export const TOP_BAR = 40
 /** A sheet that sits beside the page opens this wide. */
 export const SHEET_NARROW = 480
-/** One arrow key press on the sheet's edge. */
-export const SHEET_STEP = 32
 
 /** The width a sheet opens at before the person drags it: half the window for a sheet one reads, else SHEET_NARROW. */
 export function defaultSheetWidth(win: number, wide: boolean): number {
   return wide ? win / 2 : SHEET_NARROW
 }
 
+/** What a sheet leaves beside it when the page it is over starts `left` px from the window's left: a sidebar dragged
+ * wide is never under the sheet, and some of the page always shows. */
+export function besideSheet(left: number): number {
+  return Math.max(PAGE_MIN, Math.round(left) + PAGE_STRIP)
+}
+
 /**
- * A sheet `want` px wide in a window `win` px wide, as it can be: at least SHEET_MIN, leaving PAGE_MIN of the window
- * beside it. In a window too narrow for both, the sheet keeps SHEET_MIN and the page gets what is left; never wider
- * than the window.
+ * A sheet `want` px wide in a window `win` px wide, as it can be: at least SHEET_MIN, leaving `beside` (PAGE_MIN) of the
+ * window beside it. In a window too narrow for both, the sheet keeps SHEET_MIN and the page gets what is left; never
+ * wider than the window.
  */
-export function sheetWidth(want: number, win: number): number {
-  const max = Math.max(SHEET_MIN, win - PAGE_MIN)
+export function sheetWidth(want: number, win: number, beside = PAGE_MIN): number {
+  const max = Math.max(SHEET_MIN, win - beside)
   const w = Number.isFinite(want) ? want : SHEET_NARROW
   return Math.round(Math.min(win, Math.max(SHEET_MIN, Math.min(w, max))))
 }

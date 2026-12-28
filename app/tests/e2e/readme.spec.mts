@@ -127,7 +127,6 @@ test('changing direction: a line of the page, shown back as it would be, before 
 })
 
 test('a replay: the steps beside the page, one click from taking over', async () => {
-  // Wide enough for the page and the browser side by side, so the pane can fill the window.
   await size(1200, 700)
   await page.getByTestId('tab-behaviour').click()
   await openItem(page, 'scenario:T1')

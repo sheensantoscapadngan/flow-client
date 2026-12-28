@@ -459,7 +459,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Set up how it runs, in the pane beside the card.
   const setUp = () => {
     openStackSetup(name)
-    if (pane.layout === 'closed') pane.cycle()
+    pane.open()
   }
   const go = (p: Primary) => {
     if (p.kind === 'action') void act(p.action)
@@ -468,7 +468,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     else if (p.kind === 'link') void (isGithubUrl(p.url) ? flow().openGithub(p.url) : flow().openExternal(p.url))
     else if (p.kind === 'tab' && p.tab === 'preview') {
       // Trying the change happens in the browser pane, beside the card.
-      if (pane.layout === 'closed') pane.cycle()
+      pane.open()
     } else if (p.kind === 'tab') {
       pick(p.tab)
       // Go through them sends its message at once; other buttons only put theirs in the box.
@@ -738,8 +738,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   }
 
   return (
-    <BrowserSplit layout={pane.layout} ratio={pane.ratio} onLayout={pane.set}
-      pane={<BrowserPane task={name} layout={pane.layout} onLayout={(l) => pane.set({ layout: l })} kind="build" status={s} app={app}
+    <BrowserSplit at={pane}
+      pane={<BrowserPane task={name} kind="build" status={s} app={app}
         notice={s && !ended ? <RunTests s={s} retest={retest} place="pane" /> : null}
         held={held && { state: held, ...(held === 'being_built'
           ? { title: 'Still being built', line: 'The code is written, and Flow is still reviewing it, so it may change. You can start the app and try it as it is now.' }

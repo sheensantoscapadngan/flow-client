@@ -14,6 +14,7 @@ import { languageOf } from '../ai-elements/code-block'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
+import { Column } from '../ui/column'
 import { typingIn, useEscape } from '../ui/escape'
 import { Banner, EmptyState } from '../ui/feedback'
 
@@ -200,7 +201,7 @@ function Explorer({ files, own }: { files: DiffFile[]; own: string | null }) {
 
   return (
     <>
-      <aside className="flex w-[300px] flex-none flex-col border-r border-border bg-sidebar max-[760px]:w-[220px]" data-testid="changes-files">
+      <Column id="changes-files" label="Resize the list of files" className="flex flex-col border-r border-border bg-sidebar" data-testid="changes-files">
         <div className="flex-none p-2">
           <label className="flex h-8 items-center gap-2 rounded-md border border-border bg-surface px-2.5 focus-within:border-ring">
             <Search className="size-3.5 flex-none text-faint" aria-hidden />
@@ -252,7 +253,7 @@ function Explorer({ files, own }: { files: DiffFile[]; own: string | null }) {
             </div>
           ))}
         </div>
-      </aside>
+      </Column>
       <div ref={pane} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto" onScroll={onScroll} data-testid="changes-diffs">
         <div aria-hidden className="h-3" />
         {stacked.map((f) => (

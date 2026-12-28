@@ -310,7 +310,7 @@ test('Try it closes it, the pane\'s own button fills the window, and the card re
   await expect(page.getByTestId('browser-split')).toHaveAttribute('data-layout', 'split')
 })
 
-test('below 1200 px the pane is a sheet over the card; its handle and Esc close it', async () => {
+test('below 1200 px the pane is a sheet over the card; its Close and Esc close it', async () => {
   await page.setViewportSize({ width: 980, height: 760 })
   const split = page.getByTestId('browser-split')
   await expect(split).toHaveAttribute('data-layout', 'sheet')
@@ -321,7 +321,10 @@ test('below 1200 px the pane is a sheet over the card; its handle and Esc close 
   await expect(page.locator('.browser-left')).toBeVisible()
   await expect(pane().getByTestId('browser-view').first()).toBeVisible()
   await shot('browser-sheet')
+  // Its handle sizes it (pane-sizes.spec.mts); a click there leaves it as it is.
   await page.getByTestId('sheet-handle').click()
+  await expect(split).toHaveAttribute('data-layout', 'sheet')
+  await page.getByTestId('pane-close').click()
   await expect(split).toHaveCount(0)
   await page.keyboard.press('ControlOrMeta+b')
   await expect(split).toHaveAttribute('data-layout', 'sheet')
