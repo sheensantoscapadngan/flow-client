@@ -1752,7 +1752,11 @@ appeared once a page opened a new window.
   never in the files profile. Images open in the media viewer over the chat instead.
 - Opened from elsewhere with `openInPane(task, target)`: `{kind: 'page', id}`, `{kind: 'file', chat, path}` (always the
   pane of the chat that made it) or `{kind: 'url', url}`. The older `openInPane(task, path)` still opens the app at a
-  path. A path or a page starts the app first when it is not running; a file or an address opens at once.
+  path. A path or a page starts the app first when it is not running; a file or an address opens at once. A page asked
+  for before the stack has said its pages is kept, and shows once its tab is there (`shared/pane-model.ts` `pageAsked`);
+  one the running app doesn't list is said in the pane ("The app is running, but “reports” isn’t one of its pages."), as
+  is one still not listed after 10 seconds. The card's own app, asked for by the stack's name for it, is its first tab.
+  On software with no web UI (section 26) the page opens beside Try it's own pane, which is then the first tab.
 - ⋯ holds Copy link and Open in browser for a web page, and Developer tools; a file has no link to copy.
 
 **A repository chat's pane** (`components/ChatPane.tsx`, section 37). The same pane beside a chat that has no card:
