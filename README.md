@@ -10,9 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sheensantoscapadngan/flow-client/releases/latest">Download for macOS</a> &nbsp;·&nbsp;
-  <a href="https://github.com/sheensantoscapadngan/flow-client/releases/latest">Download for Linux</a> &nbsp;·&nbsp;
+  <a href="https://github.com/sheensantoscapadngan/flow-client/releases/latest/download/Flow-mac-apple-silicon.dmg">Download for Mac</a> &nbsp;·&nbsp;
+  <a href="https://github.com/sheensantoscapadngan/flow-client/releases/latest/download/Flow-linux-x86_64.AppImage">Download for Linux</a> &nbsp;·&nbsp;
   <a href="docs/how-it-works.md">How it works</a>
+</p>
+
+<p align="center">
+  <sub>On a Mac with an Intel processor, <a href="https://github.com/sheensantoscapadngan/flow-client/releases/latest/download/Flow-mac-intel.dmg">download this one</a>.
+  For Linux on ARM, or a .deb or .rpm, see <a href="#get-started">Get started</a>.</sub>
 </p>
 
 <p align="center">
@@ -145,15 +150,18 @@ Mac, and they keep going while your laptop sleeps.
 
 ## Get started
 
-1. [Download Flow](https://github.com/sheensantoscapadngan/flow-client/releases/latest) for your computer:
+1. Download Flow for your computer:
 
-   | Your computer | The file to download |
+   | Your computer | Download |
    |---|---|
-   | Mac with Apple silicon (M1 or later) | `Flow-…-arm64.dmg` |
-   | Mac with an Intel processor | `Flow-…-x64.dmg` |
-   | Debian or Ubuntu | `Flow-…-amd64.deb`, or `-arm64.deb` for ARM |
-   | Fedora or Red Hat | `Flow-…-x86_64.rpm`, or `-aarch64.rpm` for ARM |
-   | Any other Linux | `Flow-…-x86_64.AppImage`, or `-arm64.AppImage` for ARM |
+   | Mac with Apple silicon (M1 or later) | [Flow-mac-apple-silicon.dmg](https://github.com/sheensantoscapadngan/flow-client/releases/latest/download/Flow-mac-apple-silicon.dmg) |
+   | Mac with an Intel processor | [Flow-mac-intel.dmg](https://github.com/sheensantoscapadngan/flow-client/releases/latest/download/Flow-mac-intel.dmg) |
+   | Linux | [Flow-linux-x86_64.AppImage](https://github.com/sheensantoscapadngan/flow-client/releases/latest/download/Flow-linux-x86_64.AppImage), or [Flow-linux-arm64.AppImage](https://github.com/sheensantoscapadngan/flow-client/releases/latest/download/Flow-linux-arm64.AppImage) for ARM |
+   | Debian or Ubuntu, as a package | `Flow-…-amd64.deb`, or `-arm64.deb` for ARM, from [the latest release](https://github.com/sheensantoscapadngan/flow-client/releases/latest) |
+   | Fedora or Red Hat, as a package | `Flow-…-x86_64.rpm`, or `-aarch64.rpm` for ARM, from [the latest release](https://github.com/sheensantoscapadngan/flow-client/releases/latest) |
+
+   To see which Mac you have, open the Apple menu and choose **About This Mac**: it says **Chip** for Apple silicon
+   and **Processor** for Intel.
 
 2. Open it. The first screen installs what is missing and takes you through each sign-in.
 3. Press **New change**, pick one of your repositories and ask for something small.
