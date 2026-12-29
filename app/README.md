@@ -141,6 +141,20 @@ checks `latest-mac.yml` names this version and both zips, then runs `gh release 
 `latest-mac.yml`, both zips, their blockmaps, a disk image per arch and the two flow-link files for Linux servers,
 and publishes it once every file is uploaded, so no Flow sees a release without its `latest-mac.yml`.
 
+Each disk image is uploaded twice: under its own name, and under one that never changes, `Flow-mac-apple-silicon.dmg`
+and `Flow-mac-intel.dmg`. The README's download links name those, through
+`releases/latest/download/<name>`, so they start the download from whatever release is latest. The two AppImages
+get theirs, `Flow-linux-x86_64.AppImage` and `Flow-linux-arm64.AppImage`, once the Linux packages are on the
+release:
+
+```sh
+node scripts/download-links.mjs           # adds each copy that is missing, then checks all four
+node scripts/download-links.mjs --check   # only checks; exits 1 while any download link would fail
+```
+
+Until then "Download for Linux" finds nothing, so add the Linux packages and run it straight after the release.
+`--from <folder>` uses installers already on this machine and saves downloading them again.
+
 The two flow-link files are `flow-link-linux-x86_64` and `flow-link-linux-aarch64`. Their names carry no version,
 because the release does. A remote machine downloads its one from the release of the app version that set it up and
 checks it against the SHA-256 in that app's `assets.json`, so before anything is uploaded the script checks that:

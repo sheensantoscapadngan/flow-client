@@ -15,13 +15,18 @@
 // in the assets.json inside the app. So nothing is published unless both apps carry the same assets.json, it names
 // this release, and the two files uploaded are the ones it lists. Their names carry no version: the release does.
 //
+// Each disk image also goes up a second time under a name that never changes (scripts/download-links.mjs), which is
+// what a download link names: the README's "Download for Mac" starts the download from whatever release is latest.
+// The Linux installers get theirs when they are added to the release, by running that script.
+//
 // --dry-run builds and checks everything and prints what it would publish, and publishes nothing. --no-notarize is
 // for dry runs only: a release must be notarized.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ASSETS, release as linkRelease, sha256, versionIn } from './build-link.mjs'
+import { DOWNLOADS } from './download-links.mjs'
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
@@ -124,7 +129,14 @@ const printed = spawnSync(hostLink, ['--version'], { encoding: 'utf8', timeout: 
 if (printed.status !== 0 || versionIn(printed.stdout) !== manifest.version)
   fail(`flow-link in the app says "${(printed.stdout || printed.stderr || String(printed.error ?? '')).trim()}" for --version, not ${manifest.version}; nothing was published.`)
 
-const paths = [...files.map((f) => join(app, 'release', f)), ...linkAssets]
+// The disk images once more, under the names the download links use: a copy of what was just built and checked.
+const downloads = DOWNLOADS.filter((d) => d.os === 'mac').map((d) => {
+  const copy = join(app, 'release', d.name)
+  copyFileSync(join(app, 'release', d.installer(version)), copy)
+  return copy
+})
+
+const paths = [...files.map((f) => join(app, 'release', f)), ...linkAssets, ...downloads]
 const mb = (p) => `${(statSync(p).size / 1e6).toFixed(1)} MB`
 const create = ['release', 'create', tag, '--repo', repo, '--target', commit, '--title', `Flow ${version}`, '--generate-notes', '--draft', ...paths]
 const publishIt = ['release', 'edit', tag, '--repo', repo, '--draft=false', '--latest']
