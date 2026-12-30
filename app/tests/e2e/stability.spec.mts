@@ -73,7 +73,7 @@ function home(sock: Socket, method: string, path: string, auth: string | undefin
 
 test.beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'flow-app-stable-'))
-  for (const d of ['ssh', 'cm', 'engine/bin', 'user-data']) mkdirSync(join(dir, d), { recursive: true })
+  for (const d of ['ssh', 'cm', 'engine/bin', 'user-data', 'home']) mkdirSync(join(dir, d), { recursive: true })
   writeFileSync(join(dir, 'user-data', 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
 
   server = createServer((sock) => {
@@ -104,7 +104,7 @@ test.beforeAll(async () => {
     env: {
       ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: join(dir, 'user-data'), FLOW_APP_SPEED: '20',
       FLOW_APP_DEMO_INBOX: '1', FLOW_APP_MACHINES: HOST, FLOW_APP_ENGINE: join(dir, 'engine'), FLOW_APP_INHERIT_ENV: '1',
-      FLOW_APP_SSH_CONTROL: join(dir, 'cm', '%h'), PATH: `${fakeSsh}:${process.env.PATH}`, FAKE_SSH_DIR: join(dir, 'ssh'),
+      FLOW_APP_SSH_CONTROL: join(dir, 'cm', '%h'), HOME: join(dir, 'home'), PATH: `${fakeSsh}:${process.env.PATH}`, FAKE_SSH_DIR: join(dir, 'ssh'),
       FAKE_SSH_PORTMAP: `${REMOTE_PORT}=${port}`
     } as Record<string, string>
   })

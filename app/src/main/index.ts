@@ -21,7 +21,7 @@ import { MachineResolvers } from './preview-ssh'
 import { flowPublicKey, SshManager } from './ssh'
 import { linkDir } from './link'
 import { startLink } from './link-flows'
-import { helperScript, placeFile, registerTerminalIpc, resolveWhere, terminalEnv, Terminals } from './terminals'
+import { helperScript, noMachine, placeFile, registerTerminalIpc, resolveWhere, terminalEnv, Terminals } from './terminals'
 import { findPython, pythonProblem } from './python'
 import { spawn } from 'node:child_process'
 import { appCursorStore, Homes, machineSource, mergedSource } from './homes'
@@ -1276,8 +1276,17 @@ app.whenReady().then(() => {
   })
   // Terminals (design.md, "Terminals"): lib/flowpty.py per terminal, run by the Python flow runs on; a card's opens in
   // its folder, on its machine over that machine's connection. They outlive the window and end when the app quits.
+  // A terminal on a machine (the panel's "+▾", a machine's page): only one of Flow's own machines, however the window
+  // named it. The ones the boards already read are known at once; any other is looked for in the list (30 s old at
+  // most). The demo data's machines are not real hosts, so theirs is a throwaway folder here.
+  const termMachine = async (id: string): Promise<'ssh' | 'demo' | null> => {
+    if (homes.machines().includes(id)) return 'ssh'
+    const base = await ds()
+    if (!(await machinesOf(base).list(false)).some((m) => !m.this && m.id === id)) return null
+    return base.kind === 'service' ? 'ssh' : 'demo'
+  }
   const terminals = new Terminals({
-    resolve: (where) => resolveWhere(where, {
+    resolve: (where, again) => resolveWhere(where, {
       demo: demo(), home: home(),
       task: async (key) => (await ds()).task(key),
       repos: async () => { const r = await (await ds()).repos('', readSettings().repos ?? []); return [...r.recent, ...r.local] },
@@ -1287,13 +1296,19 @@ app.whenReady().then(() => {
         if (!source.replayTerminal) throw new Error('This copy of Flow is too old to replay this test. Update Flow, then try again.')
         return source.replayTerminal(card, scenario)
       },
-      sshCommand: (host, command) => ssh.ttyCommand(host, command)
-    }),
+      sshCommand: (host, command, now) => ssh.ttyCommand(host, command, now),
+      machine: termMachine
+    }, again),
     // A file pasted into a terminal goes where its shell runs: a card's to the card (on its machine), kept by its Flow
     // as a chat's upload is; the others' into the app's own folder here.
     place: (where, file) => placeFile(where, file, {
       dir: join(app.getPath('userData'), 'terminal-files'), here: thisMachine,
-      upload: async (card, f) => (await ds()).upload(card, f)
+      upload: async (card, f) => (await ds()).upload(card, f),
+      toMachine: async (machine, f) => {
+        const how = await termMachine(machine)
+        if (!how) throw new Error(noMachine(machine))
+        return how === 'demo' ? null : ((await homes.sourceOf(machine)) ?? machineSource(machine, ssh, getEngine()?.flow)).upload('', f)
+      }
     }),
     spawn: async (args) => {
       const env = terminalEnv(await loginEnv())

@@ -4,15 +4,16 @@
 // Every terminal is in a panel (TerminalPanel) at the foot of the page: a card's in its own, below the card and its
 // browser pane, shown by the terminal button beside Try it (CardTerminalButton) or Ctrl+` on the card; the others in one
 // panel on every other page, shown by the same button at the end of the top bar (TopTerminalButton) or Ctrl+` there,
-// opened in the open chat's repository, the home folder or a repository Flow knows (shared/terminal.ts TermHere).
+// opened in the open chat's repository, the home folder, a repository Flow knows, or on another of the person's
+// machines: the one whose page is open, or any of them from the panel's "+▾" (shared/terminal.ts TermHere).
 import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal as XTerm, type ITheme } from '@xterm/xterm'
-import { ChevronDown, FolderGit2, House, Loader2, Plus, RotateCw, SquareTerminal } from 'lucide-react'
+import { ChevronDown, FolderGit2, House, Loader2, Plus, RotateCw, Server, SquareTerminal } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  anotherLabel, cardLabel, cardOfPane, closeQuestion, endedLine, HOME_PANE, keepOpened, onCard, outsideLabel, termTheme, termTitle, termToShow, toTermInfos,
-  type TermHere, type TermInfo, type TermWhere
+  anotherLabel, cardLabel, cardOfPane, closeQuestion, endedLine, HOME_PANE, keepOpened, onCard, outsideLabel, tabName, termTheme, termTitle, termToShow, toTermInfos,
+  type TermHere, type TermInfo, type TermMachine, type TermWhere
 } from '../../../shared/terminal'
 import { encodeKey, isAnswer } from '../../../shared/termkeys'
 import { TERMINALS_HEIGHT } from '../../../shared/columns'
@@ -462,7 +463,7 @@ export function TerminalView({ id, visible, keyboard, replay }: {
 /** Tabs for terminals, as the pane's strip draws them. */
 export function termStrip(list: TermInfo[]): StripTab[] {
   return list.map((t) => ({
-    id: t.n, name: termTitle(t.n), icon: 'web', terminal: true, closable: true,
+    id: t.n, name: tabName(t), icon: 'web', terminal: true, closable: true,
     ...(t.state === 'starting' ? { state: { tone: 'running' as const, word: 'Starting', pulse: true } }
       : t.state === 'failed' ? { state: { tone: 'failed' as const, word: 'Didn’t start', pulse: false } }
         : t.state === 'ended' ? { state: { tone: 'neutral' as const, word: 'Ended', pulse: false } } : {})
@@ -472,13 +473,20 @@ export function termStrip(list: TermInfo[]): StripTab[] {
 /**
  * A pane's terminals in a panel at the foot of the page: a card's below its page and its browser pane, so a page and a
  * terminal show together; the others on every other page. Tabs, "+" for another here (outside a card, "+▾" for one
- * anywhere else Flow knows), where the shown one runs, and the height sized by its top edge as every column's width is
+ * anywhere else Flow knows: a folder on this computer, or another of the person's machines, `machines`), where the
+ * shown one runs, and the height sized by its top edge as every column's width is
  * (ui/column.tsx) and remembered. The terminal button, Ctrl+` and ⌘K show and hide it (togglePanel): it shows at once,
  * and a terminal opens after if it needs one (termToShow). Hiding it, or closing its last terminal, ends nothing else. It
  * takes the keyboard when the person shows it or picks in it; coming back with a page it is already on, it leaves the
  * keyboard where it is.
  */
-export function TerminalPanel({ pane, here, toast }: { pane: string; here: TermHere; toast?: (text: string, tone?: 'error' | 'info') => void }) {
+export function TerminalPanel({ pane, here, machines, toast }: {
+  pane: string
+  here: TermHere
+  /** The person's other machines, for the panel outside cards (shared/terminal.ts otherMachines). */
+  machines?: TermMachine[]
+  toast?: (text: string, tone?: 'error' | 'info') => void
+}) {
   const home = pane === HOME_PANE
   const { list, loaded } = useTerminals(pane)
   const want = asks.get(pane) ?? null
@@ -544,7 +552,7 @@ export function TerminalPanel({ pane, here, toast }: { pane: string; here: TermH
         <TabStrip tabs={termStrip(list)} active={shown?.n ?? null} onPick={(n) => up(byN(n)?.id ?? null)}
           onClose={(n) => { const t = byN(n); if (t) void close(t.id) }} onNew={() => void open(here.start)} newLabel={anotherLabel(here)} />
         <TerminalPlace info={shown} />
-        {home && <PlaceMenu here={here} onPick={(w) => void open(w)} />}
+        {home && <PlaceMenu here={here} machines={machines ?? []} onPick={(w) => void open(w)} />}
         <button type="button" onClick={hide} aria-label="Hide the terminals" title={`Hide the terminals (${TERMINALS_KEY})`}
           className="inline-flex size-6 flex-none items-center justify-center rounded-md text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5"
           data-testid="terminal-panel-hide">
@@ -586,9 +594,11 @@ export function TopTerminalButton({ here }: { here: TermHere }) {
   return <TerminalButton shown={shown} label={label} onClick={() => togglePanel(HOME_PANE, here)} testid="terminal-button" />
 }
 
-/** The panel's "in…" menu: a terminal in one of the open chat's repositories, in the home folder, or in another
- * repository Flow knows on this computer. */
-function PlaceMenu({ here, onPick }: { here: TermHere; onPick: (w: TermWhere) => void }) {
+/** The panel's "in…" menu: a terminal in one of the open chat's repositories, in the home folder, in another
+ * repository Flow knows on this computer, or on another of the person's machines (its home folder there). A machine
+ * that didn't answer when last asked is offered all the same and says so: the terminal tries it, and says why if it
+ * still can't be reached. */
+function PlaceMenu({ here, machines, onPick }: { here: TermHere; machines: TermMachine[]; onPick: (w: TermWhere) => void }) {
   // As tall as it may get, from the start: its repositories arrive after it opened, and it stays on its side.
   const { open, setOpen, toggle, menu, list } = useMenu({ want: 480, width: 256, from: 'end', prefer: 'up' })
   const { search, reading } = useRepos('', open)
@@ -632,6 +642,19 @@ function PlaceMenu({ here, onPick }: { here: TermHere; onPick: (w: TermWhere) =>
           {!others ? (
             <div className="flex h-8 flex-none items-center gap-2 px-2 text-xs text-muted"><Loader2 className="size-3.5 animate-spin" />Repositories…</div>
           ) : others.map((r) => repo(r.path!, r.name))}
+          {machines.length > 0 && (
+            <>
+              <div className={heading} data-testid="terminal-place-machines">Another machine</div>
+              {machines.map((m) => (
+                <button key={m.id} role="menuitem" type="button" className={item} title={m.reachable ? undefined : `${m.name} didn’t answer when Flow last asked`}
+                  data-testid="terminal-place-machine" data-machine={m.id}
+                  onClick={() => (setOpen(false), onPick({ kind: 'machine', machine: m.id }))}>
+                  <Server /><span className="min-w-0 flex-1 truncate">{m.name}</span>
+                  {!m.reachable && <span className="flex-none text-[11px] text-muted">not reachable</span>}
+                </button>
+              ))}
+            </>
+          )}
         </div>
       )}
     </div>

@@ -35,7 +35,7 @@ const events = readFileSync(join(root, 'fixtures', 'task', 'events.jsonl'), 'utf
 
 test.beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'flow-app-homes-'))
-  for (const d of ['ssh', 'cm', 'engine/bin', 'user-data']) mkdirSync(join(dir, d), { recursive: true })
+  for (const d of ['ssh', 'cm', 'engine/bin', 'user-data', 'home']) mkdirSync(join(dir, d), { recursive: true })
   writeFileSync(join(dir, 'user-data', 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
 
   // The machine's flow home.
@@ -69,13 +69,14 @@ test.beforeAll(async () => {
     `echo '{"host": "'$3'", "remote_port": ${REMOTE_PORT}, "token": "${TOKEN}", "version": "e2e"}'\n`)
   chmodSync(flow, 0o755)
 
+  // A home of its own: on a computer that has Flow's key, ssh would otherwise be given the keys in its ~/.ssh.
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
     env: {
       ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: join(dir, 'user-data'), FLOW_APP_SPEED: '20',
       FLOW_APP_MACHINES: HOST, FLOW_APP_ENGINE: join(dir, 'engine'), FLOW_APP_INHERIT_ENV: '1', FLOW_APP_SSH_CONTROL: join(dir, 'cm', '%h'),
-      PATH: `${fakeSsh}:${process.env.PATH}`, FAKE_SSH_DIR: join(dir, 'ssh'), FAKE_SSH_PORTMAP: `${REMOTE_PORT}=${port}`
+      HOME: join(dir, 'home'), PATH: `${fakeSsh}:${process.env.PATH}`, FAKE_SSH_DIR: join(dir, 'ssh'), FAKE_SSH_PORTMAP: `${REMOTE_PORT}=${port}`
     } as Record<string, string>
   })
   page = await app.firstWindow()

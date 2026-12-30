@@ -687,8 +687,10 @@ class Machine {
   }
 
   /** ssh's arguments for an interactive terminal on the machine (design.md, "Terminals"): a pseudo-terminal there
-   * (`-tt`), over this connection, running `command` in the person's own shell. */
-  async ttyArgs(command: string): Promise<string[]> {
+   * (`-tt`), over this connection, running `command` in the person's own shell. `now` is the person asking again: a
+   * connection waiting out its backoff is tried now, not answered with what failed before. */
+  async ttyArgs(command: string, now = false): Promise<string[]> {
+    if (now && this.retry && !this.closed) this.remake()
     await this.connected()
     return [...this.base(), '-o', 'ControlMaster=no', '-tt', this.host, command]
   }
@@ -877,9 +879,10 @@ export class SshManager extends EventEmitter {
   }
 
   /** The command line for an interactive terminal on `host`, running `command` there: ssh and its arguments. It
-   * connects first, so a machine that can't be reached says so (a MachineError) before anything starts. */
-  async ttyCommand(host: string, command: string): Promise<string[]> {
-    return [this.ssh, ...(await this.get(host).ttyArgs(command))]
+   * connects first, so a machine that can't be reached says so (a MachineError) before anything starts. `now` is the
+   * person asking again: a connection that is down and waiting to retry is tried at once. */
+  async ttyCommand(host: string, command: string, now = false): Promise<string[]> {
+    return [this.ssh, ...(await this.get(host).ttyArgs(command, now))]
   }
 
   /** The machine's flow home as this Mac reaches it. */

@@ -19,7 +19,7 @@ import { NewChat } from './components/NewChat'
 import { Chats, type BuildBody } from './views/Chats'
 import { Palette } from './components/Palette'
 import { TerminalPanel, togglePanel, TopTerminalButton, useOutsidePanel, usePanelShown } from './components/Terminal'
-import { cardLabel, HOME_PANE, onCard, outsideCards } from '../../shared/terminal'
+import { cardLabel, HOME_PANE, onCard, onMachine, otherMachines, outsideCards } from '../../shared/terminal'
 import { FindBar } from './components/FindBar'
 import { closeFind, findOnCard, openFind, useFind } from './find'
 import type { CardSearchHit } from '../../shared/search'
@@ -367,7 +367,10 @@ export function App() {
   const cardTask = cardHere ? (tasks ?? []).find((t) => t.name === cardHere) : undefined
   const termCard = cardHere && !(cardTask && !hasFolder(cardTask)) ? cardHere : null
   const termPane = termCard ?? HOME_PANE
-  const termHere = termCard ? onCard(termCard) : outsideCards(nav.view === 'chats' ? chatOpen(repoChats, nav.id) : null)
+  // Another machine's page: a terminal there is one on that machine (its home folder), as a chat's is in its repository.
+  const termMachines = useMemo(() => otherMachines(machines), [machines])
+  const machineHere = nav.view === 'machine' ? termMachines.find((m) => m.id === nav.id) : undefined
+  const termHere = termCard ? onCard(termCard) : machineHere ? onMachine(machineHere) : outsideCards(nav.view === 'chats' ? chatOpen(repoChats, nav.id) : null)
   const termShown = usePanelShown(termPane)
   const outside = useOutsidePanel(termHere)
   const toggleTerminals = useRef(() => {})
@@ -549,7 +552,7 @@ export function App() {
         </div>
         </TopBarSlot.Provider>
         {/* The page's terminals dock at its foot, below a card's page and its browser pane (Terminal.tsx). */}
-        {termShown && <TerminalPanel key={termPane} pane={termPane} here={termHere} toast={toast} />}
+        {termShown && <TerminalPanel key={termPane} pane={termPane} here={termHere} machines={termMachines} toast={toast} />}
         {/* The conversations minimized on any page, along the window's foot: the page above makes room (AskDock.tsx). */}
         <AskDock cards={tasks} machines={machines} onGo={goTo}
           here={nav.view === 'card' || nav.view === 'review' ? { view: nav.view, name: nav.name } : nav.view === 'machine' ? { view: 'machine', name: nav.id ?? null } : null} />

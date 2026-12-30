@@ -193,7 +193,7 @@ describe('no ssh call is built by hand', () => {
     ['a list made above from the base', "const args = [...this.base(), '-o', 'ControlMaster=no', this.host, command]\nreturn runProcess(this.mgr.ssh, args, env)"],
     ['a base taken above', "let base: string[]\ntry {\n  base = this.base()\n} catch {\n  return false\n}\nconst r = await runProcess(this.mgr.ssh, ['-O', 'check', ...base, this.host], env)"],
     ['the setup\'s own arguments', "return super.exec(['ssh', ...this.sshArgs(Boolean(o.tty)), command], onText)"],
-    ['a terminal\'s command line', 'return [this.ssh, ...(await this.get(host).ttyArgs(command))]'],
+    ['a terminal\'s command line', 'return [this.ssh, ...(await this.get(host).ttyArgs(command, now))]'],
     ['a comment about ssh', "// runs `ssh -tt <host> 'cd <folder>'` over the machine's connection\nconst kind = 'ssh' as const"],
     ['words about ssh', "throw new Error(`ssh exited with ${code}`)"]
   ])('it lets through %s', (_what, sample) => {
@@ -204,7 +204,7 @@ describe('no ssh call is built by hand', () => {
     const ssh = withoutComments(readFileSync(join(MAIN, 'ssh.ts'), 'utf8'))
     expect(ssh).toMatch(/export function hostArgs\(host: string, home = [^\n]+\): string\[\] \{\s*return \[\.\.\.identityArgs\(home\), \.\.\.linkArgs\(host\)\]\s*\}/)
     expect(ssh).toMatch(/private base\(\): string\[\] \{\s*return \[[^\]]*\.\.\.hostArgs\(this\.host\)\]\s*\}/)
-    expect(ssh).toMatch(/async ttyArgs\(command: string\): Promise<string\[\]> \{\s*await this\.connected\(\)\s*return \[\.\.\.this\.base\(\),/)
+    expect(ssh).toMatch(/async ttyArgs\(command: string, now = false\): Promise<string\[\]> \{\s*if \(now && this\.retry && !this\.closed\) this\.remake\(\)\s*await this\.connected\(\)\s*return \[\.\.\.this\.base\(\),/)
     const setup = withoutComments(readFileSync(join(MAIN, 'setup-remote.ts'), 'utf8'))
     expect(group(setup, setup.indexOf('{', setup.indexOf('private sshArgs(tty: boolean)')))).toContain('...hostArgs(this.host)')
     // Flow's key is offered only together with the pipe: nothing else asks for the key's arguments alone.
