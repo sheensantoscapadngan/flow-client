@@ -136,6 +136,10 @@ Flow reaches the machine over SSH. Debian, Ubuntu, Fedora, Red Hat and Amazon Li
 For a shell on one of your machines, press the terminal button on the machine's page, or pick the machine from the
 menu beside **+** in the terminals panel.
 
+A chat can run on one of your machines too. **New chat** says where the chat runs, under its repositories: open that
+line and pick the machine. The chat reads each repository as it is on GitHub, and **Build this** makes the change on
+that machine.
+
 Remote access lets Flow reach your machines from any network. It goes through a relay: one small server of your own
 with a public IP address, which only passes connections along and is not one of the machines you work on. Under
 **Machines**, press **Set up remote access**. Flow gives you one line to paste on the relay server, shows you the

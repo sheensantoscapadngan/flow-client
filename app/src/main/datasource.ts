@@ -390,14 +390,16 @@ export interface DataSource {
    * through transcript/turn/stopTurn as the session `repo`, the chat's id in the card's place.
    */
   repoChats?(): Promise<RepoChat[] | null>
-  repoChatNew?(repos: ChatRepoRequest[]): Promise<RepoChat>
+  /** `machine`: the machine the chat is on, when not this computer (main/homes.ts makes it there; a home's own
+   * source takes none). */
+  repoChatNew?(repos: ChatRepoRequest[], machine?: string | null): Promise<RepoChat>
   /** Adds repositories to a chat (one that began with none, flow#7); its next turn reads them. */
   repoChatAddRepos?(id: string, repos: ChatRepoRequest[]): Promise<RepoChat>
   /**
    * The branches a chat can read of a repository (GET /api/chats/branches; design.md section 38, "Reading a
    * branch"): null where flow cannot read a chosen branch yet, and the app then offers none.
    */
-  repoChatBranches?(repo: string, after?: number): Promise<ChatBranches | null>
+  repoChatBranches?(repo: string, after?: number, machine?: string | null): Promise<ChatBranches | null>
   /** Which branch or pull request the chat reads of one of its repositories from its next turn on (neither: its
    * checkout). */
   repoChatSetBranch?(id: string, repo: ChatRepoRequest): Promise<RepoChat>

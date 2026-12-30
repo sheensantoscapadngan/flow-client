@@ -163,8 +163,13 @@ test('a new chat with no repository: talk, Build this asks where, and the card o
 test('a repository is added to a chat later, from its header', async () => {
   await page.getByTestId('nav-chat').click()
   await page.getByTestId('repo-chat-new').click()
+  // With no other machine there is nothing to pick: New chat says nothing of where it runs, and no chat names a machine.
+  await expect(page.getByTestId('new-chat')).toBeVisible()
+  await expect(page.getByTestId('chat-on')).toHaveCount(0)
+  await expect(page.getByTestId('repo-chat-row-machine')).toHaveCount(0)
   await page.getByTestId('chat-start').click()
   await expect(page.getByTestId('repo-chat-heading')).toHaveText('New chat')
+  await expect(page.getByTestId('repo-chat-machine')).toHaveCount(0)
   await page.getByTestId('repo-chat-add-repo').click()
   await expect(page.getByTestId('chat-add-repo')).toBeVisible()
   await expect(page.getByTestId('chat-add-repo-pick-value')).toHaveText('acme/app')

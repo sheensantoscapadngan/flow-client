@@ -6,12 +6,14 @@
 import type { ChatTurn, Step } from './chat'
 import { IMAGE, OPENABLE } from './pane-tabs'
 
-/** Where a chat is: a card's (`card` is the card's key, with its machine for another machine's) or a repository's. */
+/** Where a chat is: a card's (`card` is the card's key, with its machine for another machine's) or a repository's
+ * (`id` is the chat's, with its machine for one on another machine). */
 export type ChatPlace = { kind: 'card'; card: string; id: string } | { kind: 'repo'; id: string }
 
 const CARD_CHAT = /^(.+)\/chat:(main|c[1-9][0-9]{0,5})$/
-// The engine names a repository chat rc-<8 hex digits>; the demo data's ids are shorter.
-const REPO_CHAT = /^repo-chat:(rc-[0-9a-z]{1,32})$/
+// The engine names a repository chat rc-<8 hex digits>; the demo data's ids are shorter. One on another machine is
+// named by its key, `<machine>:<id>`, the machine a host as ssh takes it (shared/link.ts validHost).
+const REPO_CHAT = /^repo-chat:((?:(?!-)[A-Za-z0-9_.@:[\]-]{1,200}:)?rc-[0-9a-z]{1,32})$/
 
 /** The key of the chat a session is on, or null for a conversation with no folder of files (a finding's thread,
  * setting up how a repo runs, Repair). The plan's and the discussion's conversations share the folder `main`. */
@@ -46,8 +48,9 @@ export function cleanPath(rel: string): string | null {
 /** The end of a chat folder's absolute path on whichever machine it is: `/<task>/chat-files/<id>/` for a card's chat
  * (the task folder is named after the card), `/.chats/<id>/files/` for a repository chat. */
 function marker(place: ChatPlace): string {
-  if (place.kind === 'repo') return `/.chats/${place.id}/files/`
-  const name = place.card.slice(place.card.lastIndexOf(':') + 1)
+  const there = (key: string) => key.slice(key.lastIndexOf(':') + 1)
+  if (place.kind === 'repo') return `/.chats/${there(place.id)}/files/`
+  const name = there(place.card)
   return `/${name}/chat-files/${place.id}/`
 }
 

@@ -6704,6 +6704,63 @@ light and dark, which runs nothing (micromark, raw HTML shown as text); a PDF op
   window keeps what it read (served `immutable`). A file no turn shown wrote or named (a recent file from "+", a
   page's link to another file of its folder) has no version and is read each time (`no-store`).
 
+**On another machine (0.7.6).** A chat used to be this computer's only: someone with other machines could build and
+review on them, but could only talk to the one in front of them. A chat now runs on the machine the person picks.
+
+- *New chat says where it runs.* Under the repositories, a quiet line: "Runs on this Mac". It opens a small menu of
+  this computer and the person's other machines by the names the Machines page gives them, as New change's "Runs on"
+  does. This computer is what it says until the person picks another: there is no Auto for a chat, since which
+  machine's copy of the code is read is the person's to decide. A machine that did not answer when Flow last asked
+  is still offered, with "not reachable" beside its name; the click is taken and starting says what happened. With no
+  other machine the line is not there and New chat is as it was.
+- *A chat stays where it started.* Its messages, its answers, the files its agent makes, the branch it reads, its
+  attachments and Build this all go to that machine's Flow; nothing of it is kept on this computer. Build this makes
+  the change on that machine, and the card opens in Build as any card there does. A chat is never moved.
+- *Repositories go by their GitHub name.* The picker is the one New chat always had (this computer's list, the one
+  used last first). A machine does not know this computer's folders, so it is sent `owner/name` alone and uses its
+  own checkout of it, or clones it, as its Flow does for any repository named that way. Under the line, once a
+  machine is picked: "mini reads each repository as it is on GitHub, not this Mac’s copy.", because work not pushed
+  from here is not there. A repository that is only a folder on this computer cannot be read there, and Start chat
+  says so in place ("notes is only on this Mac, so mini can’t read it. Put it on GitHub first, or chat on this
+  Mac."); nothing is sent. Adding a repository to such a chat, and Build this in a chat with none, follow the same
+  rule. Nothing is said about what will be cloned: that is the machine's to know.
+- *Branches are the machine's to list.* The branch picker of a chat on a machine asks that machine (its checkout's
+  branches, and GitHub as it is signed in there), so a branch only that machine has is offered and one only this
+  computer has is not. A pull request's link is still looked up from this computer: it is GitHub's answer either way.
+- *One list.* Chat lists every machine's chats together, newest first; one on another machine has the machine's name
+  on its row, as a card's tile does, and in its header, where it opens the machine's page. Existing chats are this
+  computer's and show as they always did; with no other machine, or none with a chat, the list is this computer's
+  exactly as its Flow gave it.
+- *A machine that can't be reached* keeps its chats in the list as they last were, with "not reachable" on each row
+  and "Can’t reach mini right now. This is the chat as it last was." under the open chat's header; nothing is shown
+  running. A message sent then comes back into the box with why under the conversation (below, "A message Flow
+  never took"). The list waits for a slow
+  machine once (as long as the boards do); after that it is asked without waiting, so this computer's chats never
+  lag behind a machine that is asleep, and its chats are back on the listing after it answers.
+- *The terminal button* in a chat on a machine is a terminal on that machine ("Terminal on mini"), by the rule of
+  section 39: the chat's repositories are folders there.
+- *A machine with an older Flow* that keeps no chats has none in the list, and starting one there says "mini's Flow
+  can't keep chats yet. Update Flow there."
+
+*A message Flow never took.* In any chat, a message whose Flow could not be reached, or that was refused before a
+turn began, used to stay in the conversation as sent, with the box offering Stop and "Queue a message" while nothing
+ran. It is now taken back out and put in the box (its files too) to send again, with why under the conversation;
+an answer to a plan question stays on its own row, which offers Try again (`Chat.tsx` `runTurn`: no line heard).
+
+How it works: a chat on a machine is named by its key, `<machine>:<id>`, exactly as a card there is
+(`homes.ts` `cardKey`, `keyedChat`: the id, and the cards it started). Its turns, transcript, stop and files were
+already routed by key (`PER_CARD`); the calls that are only a chat's (`repoChatNew` with the machine,
+`repoChatAddRepos`, `repoChatSetBranch`, `repoChatSet`, `repoChatBrief`, `repoChatBuild`, `repoChatUpload`,
+`repoChatNewer`, `repoChatBranches` with the machine, `warmTurn`) are in `mergedSource`'s `chats`, and the list is
+`Homes.chatsElsewhere` beside this computer's. A key whose machine is not known yet (a chat open from the last time
+the app ran) has the machines read first (`known`). The window names a machine only as one of the list's, and the
+main process passes on only a name ssh could take as a host (`chatMachine`), to a machine Flow has. The folder of
+files has the chat's key too (`repo-chat:<machine>:<id>`, `shared/chat-files.ts`), so a picture or page made there
+is read from there. The demo data stands in for its demo machines (`DemoChats.repoNew`). Code: `shared/chats.ts`
+(`chatRepoRequest`'s `elsewhere`, `onlyHere`, `onlyHereLine`, `branchListKey`), `components/NewChat.tsx` (`ChatOn`),
+`views/Chats.tsx`, `shared/terminal.ts` (`outsideCards`). Tests: `app/tests/unit/chats-machines.test.ts`,
+`app/tests/e2e/chat-machines.spec.mts`. Shots: `docs/ux/chat-machines-*.png`.
+
 **Older engines.** Every chat route that answers 404 "no such endpoint" gives the app null: no Chat in the sidebar or
 ⌘K, no row on a card. Nothing errors.
 
@@ -6712,7 +6769,7 @@ Code: `shared/chats.ts` (reading the engine's chats, the row's order, the empty 
 and Build this), `components/Chat.tsx` (a repository chat's files are its own: session `repo`),
 `components/NewCard.tsx` (NewCardProgress `run`), `views/Card.tsx` (the Chat tab's chats, the draft box, What Flow
 did), `components/Next.tsx` (its What Flow did line), `shared/timeline.ts` (the Plan chat's dividers), main `service.ts` (the routes; `chat:<id>` and `repo` in
-`sessionPath`), `homes.ts` (a card's chats go to the card's machine; a repository chat is this Mac's), `index.ts` and
+`sessionPath`), `homes.ts` (a card's chats go to the card's machine; a repository chat to the machine it runs on), `index.ts` and
 the preload (`chats`, `repoChats`), demo `main/fixtures-chats.ts`. Tests: `app/tests/unit/chats.test.ts`,
 `chats-service.test.ts`, `app/tests/e2e/chats.spec.mts`. Shots, light and dark: `docs/ux/chats-page-*.png` (the page),
 `chats-new-*.png` (New chat), `chats-ready-*.png` (the proposal), `chats-build-*.png` (Build this),
@@ -6981,8 +7038,9 @@ were only behind Ctrl+` and ⌘K, and nobody found them.
 - *Its words are what a click does now*, by that same rule: "Terminal in acme/app's folder", "Terminal in your home
   folder", "Show the terminals", "Hide the terminals", each with ⌃`. ⌘K has one row for terminals on every page, the
   page's button in its words (on a card, the card's); the list of keys does not repeat it.
-- *A repository that isn't here* is an ordinary case, not an error. Chats are always this computer's, so there is no
-  other machine to open it on: a folder moved or deleted since, or a repository no longer known, opens in the home
+- *A repository that isn't here* is an ordinary case, not an error. In one of this computer's chats there is no
+  other machine to open it on (a chat on another machine opens its terminal there, section 37, "On another
+  machine"): a folder moved or deleted since, or a repository no longer known, opens in the home
   folder, and the panel's strip says why ("acme/app isn't on this computer"). The main process still opens only
   folders Flow knows (a chat's repositories, asked first, or New card's list), never a path because the window named it.
 - *The keyboard* goes to the shell when the person shows a panel, opens a terminal or picks a tab, on a card too.
