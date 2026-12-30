@@ -72,7 +72,8 @@ export function ChatBranchPicker({ list, reading, value, onChange, onPull, testi
 /** A header chip's dialog: which branch or pull request the chat reads of `repo` from its next answer on. */
 export function ChatBranchSheet({ chat, repo, onClose, onSaved }: { chat: RepoChat; repo: ChatRepo; onClose: () => void; onSaved: (chat: RepoChat) => void }) {
   const ref = repo.github ?? repo.repo
-  const { list, reading } = useChatBranchList(repo.repo ?? repo.github)
+  // A chat on another machine: that machine lists them, of its own checkout.
+  const { list, reading } = useChatBranchList(repo.repo ?? repo.github, chat.machine)
   const [branch, setBranch] = useState<string | null>(repo.branch)
   const pullOf = (number: number): PullRef => ({ repo: repo.github ?? '', number, url: `https://github.com/${repo.github}/pull/${number}` })
   const [pull, setPull] = useState<PullRef | null>(repo.pr && { repo: repo.github ?? repo.name, number: repo.pr.number, url: repo.pr.url })

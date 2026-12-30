@@ -204,13 +204,21 @@ async function runTurn(s: Session, q: Queued) {
   }
   // A card's chat may drive Flow's browser: the pane's page goes with the turn, and its browser steps open the pane's
   // live tab (chat-browser.ts).
+  let heard = false
   const r = await stream(s, (onLine) => {
-    const turn = watchTurn(s.task, s.session, onLine)
+    const turn = watchTurn(s.task, s.session, (l) => ((heard = true), onLine(l)))
     const at = drivesBrowser(s.session) ? paneAddress(s.task) : undefined
     return flow().turn(s.task, s.session, q.text, q.files.map((f) => f.id), turn.onLine, at, askDock.askedAt(s.task, s.session)).finally(turn.end)
   })
   s.current = null
   if (!r.ok && !s.stopped && q.answers) s.failed = [...s.failed, q.answers]
+  // Flow never took the message (its Flow could not be reached, or refused it before a turn began): it is not left
+  // showing as sent with an answer on its way. It is back in the box to send again, under why (stream's error); an
+  // answer to a plan question stays on its own row, which offers Try again.
+  if (!r.ok && !heard && !s.stopped && s.lines[s.lines.length - 1]?.type === 'user_message') {
+    s.lines = s.lines.slice(0, -1)
+    if (!q.answers) s.returned = [...s.returned, q]
+  }
   emit(s)
   if (s.stopped) {
     // Stopped on purpose: what was queued goes back to the box, to send again or change. An answer to a plan question

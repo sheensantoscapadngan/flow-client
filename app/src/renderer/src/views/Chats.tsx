@@ -5,6 +5,7 @@
 // build: …", Build this or Not yet), and Build this is always in the chat's header; Start building makes the card as
 // New change does and opens it in Build. The chat stays, saying what it is building, for more talk.
 import { ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, GitBranch, GitCommitVertical, Hammer, List, Plus } from 'lucide-react'
+import { goToMachine, MachineChip } from '../components/Machines'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { chatLinks, chatOpen, chatRepoRequest, linkKey, MAX_CHAT_REPOS, PR_QUESTIONS, prChatEmpty, prLine, READ_NEWER, REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatLink, type ChatPr, type ChatRepo, type NewerCommits, type RepoChat } from '../../../shared/chats'
 import { ChatBranchSheet } from '../components/ChatBranch'
@@ -124,8 +125,11 @@ function Row({ c, active, onOpen }: { c: RepoChat; active: boolean; onOpen: () =
         <span className={cn('min-w-0 flex-1 truncate text-[13px] text-text', active && 'font-medium')} data-testid="repo-chat-title">{c.title}</span>
       </span>
       <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
-        {c.repos.length > 0 && <span className="min-w-0 truncate">{c.repos.map(repoChipLabel).join(', ')}</span>}
-        <span className={cn('flex-none', c.repos.length > 0 && '-ml-1')} title={c.updated ?? c.created ?? undefined}>{c.repos.length > 0 && '· '}{timeAgo(c.updated ?? c.created) || 'new'}</span>
+        {/* A chat on another machine says which, as a card's tile does; one whose machine didn't answer says that. */}
+        {c.machine && <MachineChip machine={c.machine} testid="repo-chat-row-machine" />}
+        {c.machine && c.offline && <span className="flex-none" data-testid="repo-chat-row-offline">not reachable</span>}
+        {c.repos.length > 0 && <span className={cn('min-w-0 truncate', c.machine && '-ml-1')}>{c.machine && '· '}{c.repos.map(repoChipLabel).join(', ')}</span>}
+        <span className={cn('flex-none', (c.repos.length > 0 || c.machine) && '-ml-1')} title={c.updated ?? c.created ?? undefined}>{(c.repos.length > 0 || c.machine) && '· '}{timeAgo(c.updated ?? c.created) || 'new'}</span>
       </span>
       {building && (
         <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted" data-testid="repo-chat-row-building">
@@ -310,6 +314,7 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
               title={`${chat.title} · double-click to rename`} data-testid="repo-chat-heading">{chat.title}</h2>
           )}
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {chat.machine && <MachineChip machine={chat.machine} onOpen={() => goToMachine(chat.machine!)} testid="repo-chat-machine" />}
             {chat.repos.map((r) => r.pr ? (
               <PullChip key={repoLabel(r)} r={r} pr={r.pr} onOpen={chat.closed ? undefined : () => setBranchOf(r)} />
             ) : chat.branches && !chat.closed ? (
@@ -340,6 +345,8 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
               </button>
             ))}
           </div>
+          {/* Its machine didn't answer: what is shown is what the app last read of it, and it says so. */}
+          {chat.machine && chat.offline && <p className="m-0 text-[12px] text-muted" data-testid="repo-chat-offline">Can’t reach {chat.machine} right now. This is the chat as it last was.</p>}
         </div>
         {opened && <BrowserToggle layout={pane.layout} onClick={pane.toggle} dot={null} />}
         {chat.closed ? (

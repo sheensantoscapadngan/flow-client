@@ -111,7 +111,9 @@ export function onCard(card: string): TermHere {
 
 /** Everywhere else. In an open chat a terminal opens in the chat's first repository that is on this computer; in a
  * chat with none of them here, and on every page about nothing in particular, in the home folder. */
-export function outsideCards(chat?: Pick<RepoChat, 'id' | 'repos'> | null): TermHere {
+export function outsideCards(chat?: Pick<RepoChat, 'id' | 'repos' | 'machine'> | null): TermHere {
+  // A chat on another machine: its repositories are folders there, so a terminal here is one on that machine.
+  if (chat?.machine) return { ...onMachine({ id: chat.machine, name: chat.machine }), page: `chat:${chat.id}` }
   const repos = (chat?.repos ?? []).flatMap((r) => (r.repo ? [{ path: r.repo, name: repoLabel(r) }] : []))
   return {
     page: chat ? `chat:${chat.id}` : '',

@@ -2117,8 +2117,8 @@ export class FixtureSource implements DataSource {
   async repoChats() {
     return this.chatsDemo.repoList()
   }
-  async repoChatNew(repos: ChatRepoRequest[]) {
-    return this.chatsDemo.repoNew(repos.map(demoChatRepo))
+  async repoChatNew(repos: ChatRepoRequest[], machine?: string | null) {
+    return this.chatsDemo.repoNew(repos.map(demoChatRepo), machine)
   }
   async repoChatAddRepos(id: string, repos: ChatRepoRequest[]) {
     return this.chatsDemo.repoAdd(id, repos.map(demoChatRepo))

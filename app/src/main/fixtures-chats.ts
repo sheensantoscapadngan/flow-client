@@ -339,10 +339,13 @@ export class DemoChats {
     return c
   }
 
-  repoNew(repos: ChatRepo[]): RepoChat {
-    const id = `rc-${(Date.now() % 0xffffff).toString(16).padStart(6, '0')}${this.next++}`
+  /** `machine`: one of the demo's machines, which this data stands in for: the chat is named as one there is
+   * (`<machine>:<id>`, main/homes.ts), and says where it is. */
+  repoNew(repos: ChatRepo[], machine?: string | null): RepoChat {
+    const own = `rc-${(Date.now() % 0xffffff).toString(16).padStart(6, '0')}${this.next++}`
+    const id = machine ? `${machine}:${own}` : own
     const c: RepoChatRec = { id, title: NEW_CHAT_TITLE, repos, created: now(), updated: null, turns: 0, running: false, closed: false, cards: [],
-      proposal: null, lines: [], dismissed: 0 }
+      proposal: null, lines: [], dismissed: 0, ...(machine ? { machine } : {}) }
     this.repos.set(id, c)
     this.getReady(c, repos)
     return publicChat(c)

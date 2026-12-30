@@ -3,7 +3,7 @@
 // places. Each list shows what was last known at once, also right after the app starts, and is read again when a view
 // opens it or picks something. The rules are shared/picks.ts; the keeping and reading are shared/resource.ts.
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { toChatBranches, type ChatBranches } from '../../shared/chats'
+import { branchListKey, parseBranchListKey, toChatBranches, type ChatBranches } from '../../shared/chats'
 import type { RepoEntry } from '../../shared/multi'
 import { baseOf, firstRepo, following, keptIn, refOf, rememberBases, reposOf, searched, settleBranches, settleRepos, toPickedLast, type Base, type PickedLast } from '../../shared/picks'
 import type { Branches, Repo, RepoSearch } from '../../shared/repos'
@@ -45,7 +45,9 @@ type ForChat = ChatBranches & { none?: boolean }
 const NONE: ForChat = { ...toChatBranches(null), none: true }
 export const chatBranchLists: Resource<ForChat> = createResource<ForChat>({
   load: following<ForChat>(async (ref, after) => {
-    const r = await flow().repoChats.branches(ref, after)
+    // The list's key names the repository and, for a chat on another machine, that machine (branchListKey).
+    const of = parseBranchListKey(ref)
+    const r = await flow().repoChats.branches(of.ref, after, of.machine)
     if (!r.ok) throw new Error(r.error ?? "Flow couldn't list the branches")
     return r.value ?? NONE
   }, (ref) => void chatBranchLists.refresh(ref)),
@@ -155,7 +157,8 @@ export function useBases(rows: RepoEntry[]): Base[] {
 
 /** The branches a chat can read of `ref`: undefined while nothing is known, null where this Flow cannot read a chosen
  * one. A list that could not be read is an empty one with its reason, so a name can still be typed. */
-export function useChatBranchList(ref: string | null): { list: ChatBranches | null | undefined; reading: boolean } {
+export function useChatBranchList(repo: string | null, machine?: string | null): { list: ChatBranches | null | undefined; reading: boolean } {
+  const ref = repo ? branchListKey(repo, machine) : null
   const s = useResource(chatBranchLists, ref ?? '', { ...idle, on: Boolean(ref) })
   const value = ref ? s.value : undefined
   const list = useMemo<ChatBranches | null | undefined>(() => {

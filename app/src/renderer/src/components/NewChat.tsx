@@ -1,10 +1,12 @@
 // The Chat page's two small dialogs (design.md section 37). New chat: the repositories to talk about, one to three,
 // each at a branch or a pull request (its link pasted anywhere in the dialog), with the same picker New change uses
-// (the one used last comes first). Build this: what the chat settled as a
+// (the one used last comes first), and, for someone with other machines, which one the chat runs on (this computer
+// unless they pick another). Build this: what the chat settled as a
 // change's title and notes, editable, and the base branch; Start building makes the card the way New change does.
-import { GitBranch, GitPullRequest, Hammer, Plus, X } from 'lucide-react'
+import { Check, ChevronDown, GitBranch, GitPullRequest, Hammer, Plus, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { chatBranchPick, chatLink, chatRepoRequest, linkedBranch, MAX_CHAT_REPOS, prBuildNote, repoChipLabel, repoLabel, unpickedBranch, type ChatBrief, type ChatLink, type RepoChat } from '../../../shared/chats'
+import { chatBranchPick, chatLink, chatRepoRequest, linkedBranch, MAX_CHAT_REPOS, onlyHere, onlyHereLine, prBuildNote, repoChipLabel, repoLabel, unpickedBranch, type ChatBrief, type ChatLink, type RepoChat } from '../../../shared/chats'
+import { otherMachines, type TermMachine } from '../../../shared/terminal'
 import { couldnt } from '../../../shared/errors'
 import { firstRepo, refOf, reposOf } from '../../../shared/picks'
 import type { Repo } from '../../../shared/repos'
@@ -17,7 +19,10 @@ import { Picker, type PickerSection } from './Picker'
 import { branchSections, repoSections, RepoValue } from './RepoList'
 import { ChatBranchPicker } from './ChatBranch'
 import { PullField, pullRef, usePastedLink, usePull, type PullRef } from './ChatPull'
-import { mod } from '../os'
+import { mod, THIS_MACHINE } from '../os'
+import { cn } from '../ui/cn'
+import { useMenu } from '../ui/menu'
+import { useMachines } from './Machines'
 
 /** ⌘↵ anywhere in a dialog runs its action. */
 function useCmdEnter(run: () => void) {
@@ -90,9 +95,15 @@ let targetKeys = 0
 const noTarget = (): Target => ({ key: targetKeys++, repo: null, branch: null, pull: null })
 const targetRepo = (t: Target) => (t.pull?.repo ?? t.repo?.github ?? t.repo?.key ?? '').toLowerCase()
 
-/** What the engine is asked to read. */
-const targetsRequest = (list: Target[]) =>
-  chatRepoRequest(list.filter((t) => t.repo || t.pull).map((t) => ({ path: t.repo?.path ?? null, github: t.pull?.repo ?? t.repo?.github ?? null, branch: t.branch, pr: t.pull?.number })))
+/** What the engine is asked to read; `elsewhere` for a chat on another machine, which knows a repository by its
+ * GitHub name and not by this computer's folder. */
+const asked = (list: Target[]) => list.filter((t) => t.repo || t.pull).map((t) => ({ name: t.repo?.name ?? t.pull?.repo ?? '', path: t.repo?.path ?? null, github: t.pull?.repo ?? t.repo?.github ?? null, branch: t.branch, pr: t.pull?.number }))
+const targetsRequest = (list: Target[], elsewhere = false) => chatRepoRequest(asked(list), elsewhere)
+/** Why these can't go to a chat on `machine`, or null: one that is only a folder here is not on GitHub for it to read. */
+const cantGo = (list: Target[], machine: string | null | undefined) => {
+  const names = machine ? onlyHere(asked(list)) : []
+  return names.length ? onlyHereLine(names, machine!, THIS_MACHINE) : null
+}
 
 /** A chat's rows, one per repository, and the links pasted into the dialog: each takes the row it was pasted in, the
  * row that has its repository, the first empty one, the only one there can be, or a new one while there is room. */
@@ -120,7 +131,9 @@ function useTargets(max: number, onFull: () => void) {
 }
 
 /** One row: the repository and, beside it, the branch to read; or the pull request a link names, in their place. */
-function TargetRow({ t, onChange, onLink, onRemove, taken, testid, branchTestid, n, preselect = false, disabled }: {
+function TargetRow({ t, onChange, onLink, onRemove, taken, testid, branchTestid, n, preselect = false, disabled, machine }: {
+  /** The machine the chat is on, when not this computer: its branches are that machine's to list. */
+  machine?: string | null
   t: Target
   onChange: (t: Target) => void
   onLink: (l: ChatLink) => void
@@ -143,7 +156,7 @@ function TargetRow({ t, onChange, onLink, onRemove, taken, testid, branchTestid,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.repo])
   useCurrent(t.repo, s.search, (repo) => change.current({ ...t, repo }))
-  const { list, reading } = useChatBranchList(t.pull ? null : t.repo?.path ?? t.repo?.github ?? null)
+  const { list, reading } = useChatBranchList(t.pull ? null : machine ? t.repo?.github ?? null : t.repo?.path ?? t.repo?.github ?? null, machine)
   // A pasted branch link may go on into a folder: once the branches are known, the one it means.
   useEffect(() => {
     if (!list?.branches.length || !t.branch) return
@@ -160,7 +173,7 @@ function TargetRow({ t, onChange, onLink, onRemove, taken, testid, branchTestid,
         onPick={(repo) => repo.key !== t.repo?.key && onChange({ ...t, repo, branch: null })} />
       {/* Beside the repository from the start, so it is seen that a branch can be picked; not where this Flow has none. */}
       {!(t.repo && list === null) && (
-        <ChatBranchPicker list={list} reading={reading} value={t.branch} onChange={(branch) => onChange({ ...t, branch })} testid={branchTestid} disabled={disabled || !t.repo} className="w-[176px] flex-none"
+        <ChatBranchPicker list={list} reading={reading} value={t.branch} onChange={(branch) => onChange({ ...t, branch })} testid={branchTestid} disabled={disabled || !t.repo || Boolean(machine && !github)} className="w-[176px] flex-none"
           onPull={github ? (number) => onLink({ repo: github, pr: number, url: `https://github.com/${github}/pull/${number}` }) : undefined} />
       )}
       {onRemove && (n > 1 || t.repo) && (
@@ -183,13 +196,56 @@ function Clones({ of, testid }: { of: string[]; testid: string }) {
 
 const TOO_MANY = `A chat is about up to ${MAX_CHAT_REPOS} repositories. Remove one first, or start another chat.`
 
+/**
+ * Which machine a new chat runs on (design.md section 37, "On another machine"): this computer unless the person
+ * picks another, in the quiet line New change has. Nothing shows for someone with no other machine. A machine that
+ * didn't answer when last asked is offered all the same: starting the chat tries it, and says why if it can't.
+ */
+function ChatOn({ machines, value, onChange, disabled }: { machines: TermMachine[]; value: string | null; onChange: (m: string | null) => void; disabled?: boolean }) {
+  const { open, setOpen, toggle, menu, list } = useMenu({ width: 320 })
+  if (!machines.length) return null
+  const here = THIS_MACHINE.replace(/^This/, 'this')
+  const picked = machines.find((m) => m.id === value)
+  const item = (id: string | null, title: string, line: string) => (
+    <button key={id ?? ''} type="button" role="menuitemradio" aria-checked={value === id} onClick={() => (onChange(id), setOpen(false))}
+      data-testid="chat-on-machine" data-machine={id ?? 'local'} title={line || undefined}
+      className="flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left outline-none hover:bg-hover focus-visible:bg-hover">
+      <Check className={cn('size-3.5 flex-none', value === id ? 'text-text' : 'invisible')} aria-hidden />
+      <span className="flex-none text-[13px] text-text">{title}</span>
+      {line && <span className="min-w-0 flex-1 truncate text-right text-xs text-muted">{line}</span>}
+    </button>
+  )
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1.5 text-[12px] text-muted" data-testid="chat-on">
+      <div {...menu} className="-ml-1 flex min-w-0 max-w-full">
+        {open && (
+          <div {...list} role="menu" className="rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]" data-testid="chat-on-menu">
+            {item(null, THIS_MACHINE, '')}
+            {machines.map((m) => item(m.id, m.name, m.reachable ? '' : 'not reachable'))}
+          </div>
+        )}
+        <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={toggle} disabled={disabled} data-testid="chat-on-button"
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
+          <span className="truncate" data-testid="chat-on-value">Runs on {picked ? picked.name : here}</span>
+          <ChevronDown className="size-3 flex-none" aria-hidden />
+        </button>
+      </div>
+      {picked && <span className="px-0" data-testid="chat-on-note">{picked.name} reads each repository as it is on GitHub, not {here}’s copy.</span>}
+    </div>
+  )
+}
+
 export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted: (chat: RepoChat) => void }) {
   // No repository is picked for the person: a chat may start before they know which one it is about (flow#7).
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const { targets, set, take, add } = useTargets(MAX_CHAT_REPOS, () => setError(TOO_MANY))
+  // Where it runs: this computer, unless the person picks one of their other machines.
+  const [known] = useMachines()
+  const machines = useMemo(() => otherMachines(known), [known])
+  const [machine, setMachine] = useState<string | null>(null)
   useEscape(onClose)
-  useEffect(() => setError(null), [targets])
+  useEffect(() => setError(null), [targets, machine])
 
   const chosen = targets.filter((t) => t.repo || t.pull)
   const clones = cloned(targets)
@@ -197,9 +253,11 @@ export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted
 
   const start = async () => {
     if (busy) return
+    const cant = cantGo(chosen, machine)
+    if (cant) return setError(cant)
     setBusy(true)
     setError(null)
-    const r = await flow().repoChats.create(targetsRequest(chosen))
+    const r = await flow().repoChats.create(targetsRequest(chosen, Boolean(machine)), machine)
     setBusy(false)
     if (!r.ok || !r.value) return setError(couldnt('start the chat', r.error))
     onStarted(r.value)
@@ -217,7 +275,7 @@ export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted
         <div className="flex min-w-0 flex-col gap-2">
           <div className="text-[12px] font-medium text-text">{targets.length > 1 ? 'Repositories' : 'Repository'} <span className="font-normal text-muted">optional</span></div>
           {targets.map((t, i) => (
-            <TargetRow key={t.key} t={t} n={i + 1} onChange={(x) => set(t.key, x)} onLink={(l) => take(l, t.key)} onRemove={() => set(t.key, null)} taken={takenBy(t)} disabled={busy}
+            <TargetRow key={t.key} t={t} n={i + 1} onChange={(x) => set(t.key, x)} onLink={(l) => take(l, t.key)} onRemove={() => set(t.key, null)} taken={takenBy(t)} disabled={busy} machine={machine}
               testid={i ? 'extra-repo' : 'chat-repo'} branchTestid={i ? `chat-branch-${i + 1}` : 'chat-branch'} />
           ))}
           {chosen.length > 0 && targets.length < MAX_CHAT_REPOS && (
@@ -228,9 +286,11 @@ export function NewChat({ onClose, onStarted }: { onClose: () => void; onStarted
             </div>
           )}
         </div>
+        <ChatOn machines={machines} value={machine} onChange={setMachine} disabled={busy} />
         {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
         <div className="flex items-center gap-2">
-          <Clones of={clones} testid="chat-clones" />
+          {/* Whether another machine has a repository already is that machine's to know: nothing is said of clones. */}
+          <Clones of={machine ? [] : clones} testid="chat-clones" />
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant="default" disabled={busy} loading={busy} onClick={() => void start()} kbd="⌘↵" data-testid="chat-start">Start chat</Button>
         </div>
@@ -248,9 +308,11 @@ export function AddChatRepo({ chat, onClose, onAdded }: { chat: RepoChat; onClos
   const taken = useMemo(() => new Set(chat.repos.map((r) => (r.github ?? r.repo ?? '').toLowerCase())), [chat.repos])
   const add = async () => {
     if (!(t.repo || t.pull) || busy) return
+    const cant = cantGo([t], chat.machine)
+    if (cant) return setError(cant)
     setBusy(true)
     setError(null)
-    const r = await flow().repoChats.addRepos(chat.id, targetsRequest([t]))
+    const r = await flow().repoChats.addRepos(chat.id, targetsRequest([t], Boolean(chat.machine)))
     setBusy(false)
     if (!r.ok || !r.value) return setError(couldnt('add the repository', r.error))
     onAdded(r.value)
@@ -264,11 +326,11 @@ export function AddChatRepo({ chat, onClose, onAdded }: { chat: RepoChat; onClos
           <h1 className="m-0 text-[15px] font-semibold">Add a repository</h1>
           <p className="m-0 text-[12px] text-muted">Pick a repository and the branch to read, or paste a pull request’s link. Flow reads it from its next answer on, and changes nothing.</p>
         </div>
-        <TargetRow key={t.key} t={t} n={1} onChange={(x) => set(t.key, x)} onLink={(l) => take(l, t.key)} onRemove={t.pull ? () => set(t.key, null) : undefined} taken={taken} disabled={busy}
+        <TargetRow key={t.key} t={t} n={1} onChange={(x) => set(t.key, x)} onLink={(l) => take(l, t.key)} onRemove={t.pull ? () => set(t.key, null) : undefined} taken={taken} disabled={busy} machine={chat.machine}
           preselect={!chat.repos.length} testid="chat-add-repo-pick" branchTestid="chat-add-branch" />
         {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
         <div className="flex items-center gap-2">
-          <Clones of={cloned([t])} testid="chat-add-clones" />
+          <Clones of={chat.machine ? [] : cloned([t])} testid="chat-add-clones" />
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button variant="default" disabled={!(t.repo || t.pull) || busy} loading={busy} onClick={() => void add()} kbd="⌘↵" data-testid="chat-add-repo-save">Add</Button>
         </div>
@@ -341,8 +403,10 @@ export function BuildSheet({ chat, brief, onClose, onStart }: {
   const start = async () => {
     if (!ready) return
     if (needsRepo && pick.repo) {
+      const names = chat.machine ? onlyHere([pick.repo]) : []
+      if (names.length) return setError(onlyHereLine(names, chat.machine!, THIS_MACHINE))
       setAdding(true)
-      const r = await flow().repoChats.addRepos(chat.id, chatRepoRequest([pick.repo]))
+      const r = await flow().repoChats.addRepos(chat.id, chatRepoRequest([pick.repo], Boolean(chat.machine)))
       setAdding(false)
       if (!r.ok) return setError(couldnt('add the repository', r.error))
     }

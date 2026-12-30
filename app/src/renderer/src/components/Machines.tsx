@@ -620,6 +620,11 @@ export function setMachineOpener(open: ((id: string) => void) | null) {
   openMachine = open
 }
 
+/** Opens a machine's page, from anything that names one (a chat on it). */
+export function goToMachine(id: string) {
+  openMachine?.(id)
+}
+
 /**
  * Whether cards say where they run: always, once the board has its cards, "This Mac" included, so a glance at a tile
  * says where it is working (2026-12-15; it used to wait for a second machine). The boards' filter still waits for one.

@@ -6,6 +6,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { EngineSlot } from '../shared/browser'
+import type { RepoChat } from '../shared/chats'
 import type { QueuedCard } from '../shared/machines'
 import type { BrowserInfo, FlowEvent, TaskStatus, TaskSummary } from '../shared/types'
 import { withNothingRunning } from '../shared/running'
@@ -40,6 +41,15 @@ export function parseKey(key: string): { machine: string | null; name: string } 
   const i = key.lastIndexOf(':')
   return i < 0 ? { machine: null, name: key } : { machine: key.slice(0, i), name: key.slice(i + 1) }
 }
+
+/** A chat on a machine as the Chat page names it (design.md section 37, "On another machine"): by its key, as a card
+ * there is, with the cards it started by theirs, and where it is. */
+export function keyedChat(chat: RepoChat, machine: string): RepoChat {
+  return { ...chat, id: cardKey(machine, chat.id), machine, cards: chat.cards.map((c) => ({ ...c, task: cardKey(machine, c.task) })) }
+}
+
+/** What Flow says when something is asked of a machine it no longer has (forgotten since, most often). */
+export const noSuchMachine = (machine: string) => `Flow has no machine called ${machine} any more.`
 
 /** A machine's flow home as a DataSource: the ServiceSource API over the SSH forward of its flow home, its times in
  * the machine's own zone (machinetime.ts), so they show in this Mac's. */
@@ -90,6 +100,11 @@ export class Homes {
   /** Per machine ('' for this Mac): each card's last event seq. */
   private cursors = new Map<string, Map<string, number>>()
   private known = new Map<string, MachineTask>()
+  /** Each machine's chats as it last listed them, by their keys. */
+  private chats = new Map<string, RepoChat[]>()
+  /** The listing each machine is being asked for now, and the machines whose last one took too long (chatsElsewhere). */
+  private chatAsks = new Map<string, Promise<boolean>>()
+  private chatsLate = new Set<string>()
   private saveTimer: ReturnType<typeof setTimeout> | null = null
   /** Who wants to know when the machines change (onMachines). */
   private changed = new Set<() => void>()
@@ -126,6 +141,9 @@ export class Homes {
   remove(machine: string) {
     this.remotes.delete(machine)
     this.cursors.delete(machine)
+    this.chats.delete(machine)
+    this.chatAsks.delete(machine)
+    this.chatsLate.delete(machine)
     for (const k of this.known.keys()) if (parseKey(k).machine === machine) this.known.delete(k)
     for (const cb of this.changed) cb()
   }
@@ -196,6 +214,38 @@ export class Homes {
     // Cards of a machine that did not answer stay known, so their cursors carry on when it is back.
     for (const t of tasks) if (!t.offline) this.known.set(t.key, t)
     return { tasks, unreachable }
+  }
+
+  /**
+   * Every other machine's chats, named by their keys and saying where they are. A machine that does not answer keeps
+   * the chats it last listed, marked offline with nothing shown running, as its cards are kept; one whose Flow keeps
+   * no chats has none. This computer's chats never wait on a machine twice: one that took longer than `answerWithin`
+   * (asleep, off the network) is asked without waiting from then on, and its chats show as they were until it has
+   * answered, which the next listing shows.
+   */
+  async chatsElsewhere(answerWithin: number): Promise<RepoChat[]> {
+    const lists = await Promise.all([...this.remotes].map(async ([machine, source]) => {
+      const asIs = () => this.chats.get(machine) ?? []
+      const last = () => asIs().map((c) => ({ ...c, running: false, offline: true }))
+      let ask = this.chatAsks.get(machine)
+      if (!ask) {
+        ask = Promise.resolve().then(() => (source.repoChats ? source.repoChats() : null)).then((list) => {
+          // Asked of a machine forgotten meanwhile: nothing of it is kept.
+          if (this.remotes.get(machine) !== source) return false
+          this.chats.set(machine, (list ?? []).map((c) => keyedChat(c, machine)))
+          this.chatsLate.delete(machine)
+          return true
+        }, () => false).finally(() => this.chatAsks.delete(machine))
+        this.chatAsks.set(machine, ask)
+      }
+      if (this.chatsLate.has(machine)) return last()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const answer = await Promise.race([ask, new Promise<'late'>((done) => (timer = setTimeout(() => done('late'), answerWithin)))])
+      clearTimeout(timer)
+      if (answer === 'late') this.chatsLate.add(machine)
+      return answer === true ? asIs() : last()
+    }))
+    return lists.flat()
   }
 
   private cursorMap(machine: string | null) {
@@ -279,8 +329,9 @@ const PER_CARD = new Set<keyof DataSource>([
   'address', 'addressDecide', 'addressRedraft', 'addressPushBack', 'addressUndo', 'logins', 'saveLogins', 'addressPost', 'tryRun', 'tryStop', 'prAdd', 'prDrop', 'postReplies', 'postComments', 'raiseFinding',
   // Replaying a test (design.md section 41) runs on the card's machine, with its own browser and stack.
   'replay', 'replayStart', 'replayTerminal', 'replayStop', 'replayStandIn',
-  // A card's extra chats (design.md section 37) live with the card. A repository chat is this Mac's: its id has no
-  // machine in it, so its transcript and turns reach this Mac's home by the same routing.
+  // A card's extra chats (design.md section 37) live with the card. A repository chat is named the way a card is
+  // (this Mac's by its id, another machine's by its key), so its transcript, turns and files reach its own home by the
+  // same routing; the calls that are only a chat's are below (mergedSource, `chats`).
   'chats', 'chatNew', 'chatSet'
 ])
 
@@ -391,7 +442,14 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
   const fresh = async () => {
     if (!asked || Date.now() - asked >= (opts.hostsEvery ?? 30_000)) await sync()
   }
+  // Something on another machine asked for before the machines were first read (a card or a chat open from the last
+  // time the app ran): they are read first, so it reaches its machine instead of being refused.
+  const known = async (key: string) => {
+    const on = parseKey(key).machine
+    if (on && !homes.machines().includes(on)) await fresh()
+  }
   const routed = (k: keyof DataSource) => async (key: string, ...rest: unknown[]) => {
+    await known(key)
     const { source, machine, name } = await homes.source(key)
     const fn = source[k] as ((...a: unknown[]) => Promise<unknown>) | undefined
     if (typeof fn !== 'function') throw new Error(`${machine ?? 'This Mac'}'s Flow cannot do that yet. Update Flow there.`)
@@ -404,6 +462,95 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
     return out
   }
   // Not a spread: a source's MachinesApi may be a class, its calls on the prototype.
+  // A chat (design.md section 37, "On another machine") is on one machine from start to end: named by its key, as a
+  // card there is, so what is asked of it goes to that machine's Flow, and what comes back is named the same way.
+  const chatAt = async (id: string) => {
+    await known(id)
+    const { source, machine, name } = await homes.source(id)
+    const need = <K extends keyof DataSource>(k: K): NonNullable<DataSource[K]> => {
+      const fn = source[k]
+      if (typeof fn !== 'function') throw new Error(`${machine ?? 'This Mac'}'s Flow can't keep chats yet. Update Flow there.`)
+      return (fn as (...a: unknown[]) => unknown).bind(source) as NonNullable<DataSource[K]>
+    }
+    return { machine, name, need, keyed: <T extends RepoChat | null>(c: T): T => (c && machine ? (keyedChat(c, machine) as T) : c) }
+  }
+  const newest = (c: RepoChat) => Date.parse(c.updated ?? c.created ?? '') || 0
+  const chats: Partial<DataSource> = !local.repoChats ? {} : {
+    // One list: this Mac's as its Flow orders them, and with any from other machines, all newest first.
+    repoChats: async () => {
+      await fresh()
+      const mine = await local.repoChats!()
+      if (mine === null || !homes.machines().length) return mine
+      const theirs = await homes.chatsElsewhere(wait)
+      return theirs.length ? [...mine, ...theirs].sort((a, b) => newest(b) - newest(a)) : mine
+    },
+    repoChatNew: async (repos, machine) => {
+      if (!machine || machine === 'local') return local.repoChatNew!(repos)
+      await fresh()
+      // A machine added since the registry was last read.
+      if (!homes.machines().includes(machine) && local.kind !== 'fixtures') await sync()
+      // The demo data stands in for its demo machines.
+      if (!homes.machines().includes(machine)) {
+        if (local.kind === 'fixtures') return local.repoChatNew!(repos, machine)
+        throw new Error(noSuchMachine(machine))
+      }
+      const there = homes.home(machine)
+      if (!there.repoChatNew) throw new Error(`${machine}'s Flow can't keep chats yet. Update Flow there.`)
+      return keyedChat(await there.repoChatNew(repos), machine)
+    },
+    repoChatAddRepos: async (id, repos) => {
+      const c = await chatAt(id)
+      return c.keyed(await c.need('repoChatAddRepos')(c.name, repos))
+    },
+    repoChatSetBranch: async (id, repo) => {
+      const c = await chatAt(id)
+      return c.keyed(await c.need('repoChatSetBranch')(c.name, repo))
+    },
+    repoChatDismiss: async (id) => {
+      const c = await chatAt(id)
+      return c.keyed(await c.need('repoChatDismiss')(c.name))
+    },
+    repoChatSet: async (id, op, title) => {
+      const c = await chatAt(id)
+      return c.keyed(await c.need('repoChatSet')(c.name, op, title))
+    },
+    repoChatNewer: async (id) => {
+      await known(id)
+      const { source, name } = await homes.source(id)
+      return source.repoChatNewer ? source.repoChatNewer(name) : []
+    },
+    repoChatUpload: async (id, file) => {
+      const c = await chatAt(id)
+      return c.need('repoChatUpload')(c.name, file)
+    },
+    repoChatBrief: async (id) => {
+      const c = await chatAt(id)
+      return c.need('repoChatBrief')(c.name)
+    },
+    // Build this happens where the chat is: the card is that machine's, named by its key, its lines too.
+    repoChatBuild: async (id, body, onLine) => {
+      const c = await chatAt(id)
+      const { machine } = c
+      const task = await c.need('repoChatBuild')(c.name, body, (l) =>
+        onLine(machine && l.type === 'flow' && typeof l.task === 'string' ? { ...l, task: cardKey(machine, l.task) } : l))
+      return task && machine ? cardKey(machine, task) : task
+    },
+    // The branches a chat there can read are that machine's to say: its own checkout, and GitHub as it signs in.
+    repoChatBranches: async (repo, after, machine) => {
+      if (!machine || machine === 'local' || !homes.machines().includes(machine)) return local.repoChatBranches ? local.repoChatBranches(repo, after) : null
+      const there = homes.home(machine)
+      return there.repoChatBranches ? there.repoChatBranches(repo, after) : null
+    }
+  }
+  // Getting an answer ready ahead of a message happens where the conversation is, whether or not this computer's
+  // Flow can do it too.
+  const warm: Partial<DataSource> = {
+    warmTurn: async (key, session) => {
+      await known(key)
+      const { source, machine, name } = await homes.source(key)
+      return source.warmTurn?.(name, (machine ? threadThere(session, key, name) : session) as typeof session)
+    }
+  }
   const queue = (base: MachinesApi): MachinesApi => ({
     list: (fresh) => base.list(fresh),
     add: (host, onLine) => base.add(host, onLine),
@@ -427,6 +574,8 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
     }
   })
   const own: Partial<DataSource> = {
+    ...chats,
+    ...warm,
     tasks: async () => {
       await fresh()
       if (!homes.machines().length) return local.tasks()

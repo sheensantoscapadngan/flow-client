@@ -113,12 +113,13 @@ const api = {
   repoChats: {
     list: (): Promise<RepoChat[] | null> => polled('repo-chats'),
     /** None is fine: a chat may start before the person knows which repository it is about. */
-    create: (repos: ChatRepoRequest[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-new', repos),
+    /** `machine`: another of the person's machines to have the chat on; none is this computer. */
+    create: (repos: ChatRepoRequest[], machine?: string | null): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-new', repos, machine ?? null),
     /** Adds repositories to the chat; its next turn reads them. */
     addRepos: (id: string, repos: ChatRepoRequest[]): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-repos', id, repos),
     /** The branches a chat can read of a repository (its GitHub owner/name or checkout path); value null where this
      * Flow cannot read a chosen branch, and the picker is not shown. */
-    branches: (repo: string, after?: number): Promise<Result & { value?: ChatBranches | null }> => ipcRenderer.invoke('repo-chat-branches', repo, after),
+    branches: (repo: string, after?: number, machine?: string | null): Promise<Result & { value?: ChatBranches | null }> => ipcRenderer.invoke('repo-chat-branches', repo, after, machine ?? null),
     /** Which branch the chat reads of one of its repositories from its next turn on; no `branch`: its checkout. */
     setBranch: (id: string, repo: ChatRepoRequest): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-branch', id, repo),
     /** What GitHub says of a pull request (its link, or owner/name#42); value null where this Flow cannot read one. */

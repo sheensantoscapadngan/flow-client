@@ -83,6 +83,11 @@ export interface RepoChat {
   branches: boolean
   /** Its engine reads a pull request (its repositories carry `pr`). */
   prs: boolean
+  /** The machine it is on, as ssh knows it; null or absent on this computer. The main process says it (homes.ts): a
+   * chat elsewhere is named `<machine>:<id>`, as a card there is, so everything asked of it goes to that machine. */
+  machine?: string | null
+  /** Its machine did not answer this time: the chat as it last was, with nothing shown running. */
+  offline?: boolean
 }
 
 /** The strip's entries that are not a chat of the card's own (named by their ids, c1, c2, …): the plan's conversation
@@ -219,11 +224,36 @@ export function chatOpen(chats: RepoChat[] | null | undefined, picked: string | 
  * the chat reads a chosen branch of it (sent only to an engine that lists chat branches), `pr` (a number) when it
  * reads a pull request. */
 export type ChatRepoRequest = ({ repo: string } | { github: string }) & { branch?: string; pr?: number }
-export function chatRepoRequest(repos: { path: string | null; github: string | null; branch?: string | null; pr?: number | null }[]): ChatRepoRequest[] {
+/** `elsewhere`: the chat is on another machine, where a folder of this computer means nothing: each repository goes
+ * by its GitHub name, and that machine's Flow finds its own checkout of it or clones it (onlyHere says which can't). */
+export function chatRepoRequest(repos: { path: string | null; github: string | null; branch?: string | null; pr?: number | null }[], elsewhere = false): ChatRepoRequest[] {
   return repos.flatMap((r): ChatRepoRequest[] => {
-    const one: ChatRepoRequest[] = r.path ? [{ repo: r.path }] : r.github ? [{ github: r.github }] : []
+    const one: ChatRepoRequest[] = r.path && !elsewhere ? [{ repo: r.path }] : r.github ? [{ github: r.github }] : []
     return r.pr ? one.map((x) => ({ ...x, pr: r.pr! })) : r.branch ? one.map((x) => ({ ...x, branch: r.branch! })) : one
   }).slice(0, MAX_CHAT_REPOS)
+}
+
+/** The repositories a chat on another machine can't be about: the ones that are only a folder on this computer. */
+export function onlyHere(repos: { name: string; path: string | null; github: string | null }[]): string[] {
+  return repos.filter((r) => r.path && !r.github).map((r) => r.name)
+}
+
+/** Why a chat on `machine` can't be about them, in words. */
+export function onlyHereLine(names: string[], machine: string, here: string): string {
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
+  const [is, it] = names.length > 1 ? ['are', 'them'] : ['is', 'it']
+  const mine = here.replace(/^This/, 'this')
+  return `${list} ${is} only on ${mine}, so ${machine} can’t read ${it}. Put ${it} on GitHub first, or chat on ${mine}.`
+}
+
+/** Whose branches a chat's picker lists: a repository (its checkout's path or GitHub name), and for a chat on another
+ * machine, that machine, which is asked instead of this computer. One string, so it keys the window's cache. */
+export function branchListKey(ref: string, machine?: string | null): string {
+  return machine ? `${machine}\n${ref}` : ref
+}
+export function parseBranchListKey(key: string): { ref: string; machine: string | null } {
+  const i = key.indexOf('\n')
+  return i < 0 ? { ref: key, machine: null } : { ref: key.slice(i + 1), machine: key.slice(0, i) }
 }
 
 /** How a chat's repository reads in the list: GitHub's `owner/name`, else its folder's name. */

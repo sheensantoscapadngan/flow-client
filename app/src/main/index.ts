@@ -14,6 +14,7 @@ import type { TestingSettings } from '../shared/unblock'
 import type { SavedLogin } from '../shared/test-logins'
 import type { ModelsPatch, ToolId } from '../shared/models'
 import type { ChatRepoRequest } from '../shared/chats'
+import { validHost } from '../shared/link'
 import { installWebviewRules, LocalResolver, paneFavicon, Previews, registerPreviewIpc } from './preview'
 import { chatFileRequest, chatFileResponse, lockDownFiles } from './chat-files'
 import { FILES_PARTITION } from '../shared/pane-tabs'
@@ -653,9 +654,12 @@ app.whenReady().then(() => {
     if (paths.length) writeSettings({ ...s, repos: [...paths, ...(s.repos ?? []).filter((r) => !paths.includes(r))].slice(0, 12) })
   }
   // A chat may start with no repository (flow#7); it takes them later with repo-chat-repos.
-  ipcMain.handle('repo-chat-new', (_e, repos: unknown) => result(async () => {
+  // On another machine when the window names one (design.md section 37, "On another machine"): only a name ssh
+  // could take as a host gets as far as the source, which makes the chat only on a machine Flow has.
+  const chatMachine = (machine: unknown) => (typeof machine === 'string' && machine !== 'local' && validHost(machine) ? machine : null)
+  ipcMain.handle('repo-chat-new', (_e, repos: unknown, machine: unknown) => result(async () => {
     const list = chatRepoList(repos)
-    const chat = await (await repoChats()).repoChatNew(list)
+    const chat = await (await repoChats()).repoChatNew(list, chatMachine(machine))
     rememberRepos(list)
     return chat
   }))
@@ -667,9 +671,9 @@ app.whenReady().then(() => {
     return chat
   }))
   // The branches a chat can read of a repository; null where this Flow cannot read a chosen branch (no picker then).
-  ipcMain.handle('repo-chat-branches', (_e, repo: unknown, after: unknown) => result(async () => {
+  ipcMain.handle('repo-chat-branches', (_e, repo: unknown, after: unknown, machine: unknown) => result(async () => {
     const d = await ds()
-    return d.repoChatBranches && typeof repo === 'string' && repo ? d.repoChatBranches(repo, revOf(after)) : null
+    return d.repoChatBranches && typeof repo === 'string' && repo ? d.repoChatBranches(repo, revOf(after), chatMachine(machine)) : null
   }))
   ipcMain.handle('repo-chat-branch', (_e, id: string, repo: unknown) => result(async () => {
     const d = await ds()
@@ -1290,7 +1294,9 @@ app.whenReady().then(() => {
       demo: demo(), home: home(),
       task: async (key) => (await ds()).task(key),
       repos: async () => { const r = await (await ds()).repos('', readSettings().repos ?? []); return [...r.recent, ...r.local] },
-      chatRepos: async () => chatCheckouts(await (await ds()).repoChats?.()),
+      // This computer's chats only: a chat on another machine names folders there, and its machine is not asked
+      // (or waited for) to open a folder here.
+      chatRepos: async () => chatCheckouts((await (await own()).repoChats?.())?.filter((c) => !c.machine)),
       replay: async (card, scenario) => {
         const source = await ds()
         if (!source.replayTerminal) throw new Error('This copy of Flow is too old to replay this test. Update Flow, then try again.')
