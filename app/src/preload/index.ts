@@ -450,7 +450,7 @@ const api = {
     mockLineShot: (line: { mock: string; title: string; detail?: string | null; code?: 'title' | 'detail' }): Promise<Result & { value?: Uint8Array }> =>
       ipcRenderer.invoke('mock-line-shot', line)
   },
-  /** Terminals (main/terminals.ts): opened for a card, the home folder or a known repository, never a command line.
+  /** Terminals (main/terminals.ts): opened for a card, the home folder, a known repository or one of the person's machines, never a command line.
    * They live in the main process; a window attaches to one for its recent output and what follows. */
   terminal: {
     list: (pane?: string): Promise<TermInfo[]> => ipcRenderer.invoke('term-list', pane),

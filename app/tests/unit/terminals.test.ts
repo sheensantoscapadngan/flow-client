@@ -1,23 +1,24 @@
 // Terminals (design.md, "Terminals"): the frames between the main process and lib/flowpty.py, the output kept for a
 // window that comes back, where a terminal opens (a card's folder, on its machine over ssh; the home folder; a known
-// repository; a throwaway folder with demo data), and the manager's life cycle against a stand-in helper. Then the
-// real thing: the Python helper started by the manager, and a card on another machine through the stand-in ssh
-// (tests/helpers/fake-ssh), so typing, output, a resize and the end all go through real processes.
+// repository; another machine Flow has, in its home folder there; a throwaway folder with demo data), and the
+// manager's life cycle against a stand-in helper. Then the real thing: the Python helper started by the manager, and a
+// card on another machine, and a terminal opened on a machine, through the stand-in ssh (tests/helpers/fake-ssh), so
+// typing, output, a resize and the end all go through real processes.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
-  demoName, encodeFrame, FrameReader, helperScript, remoteCommand, resolveWhere, Scrollback, terminalEnv, Terminals, type Launch,
+  demoName, encodeFrame, FrameReader, helperScript, noMachine, placeFile, REMOTE_HOME, remoteCommand, resolveWhere, Scrollback, terminalEnv, Terminals, type Launch,
   type ResolveContext
 } from '../../src/main/terminals'
 import { MachineError, SshManager } from '../../src/main/ssh'
 import {
-  anotherLabel, cardLabel, cardOfPane, chatCheckouts, closeQuestion, endedLine, HOME_PANE, keepOpened, nextNumber, onCard, outsideCards, outsideLabel, paneOfWhere,
-  replayPane, termTheme, termTitle, termToShow, tildePath, toTermInfos, toWhere, type TermInfo, type TermWhere
+  anotherLabel, cardLabel, cardOfPane, chatCheckouts, closeQuestion, endedLine, HOME_PANE, keepOpened, nextNumber, onCard, onMachine, otherMachines, outsideCards,
+  outsideLabel, paneOfWhere, replayPane, tabName, termTheme, termTitle, termToShow, tildePath, toTermInfos, toWhere, type TermInfo, type TermWhere
 } from '../../src/shared/terminal'
 import { chatOpen, toRepoChats } from '../../src/shared/chats'
 import type { TaskStatus } from '../../src/shared/types'
@@ -79,6 +80,16 @@ describe('what the window may ask for', () => {
     expect(toWhere('home')).toBeNull()
     expect(paneOfWhere({ kind: 'card', card: 'build-box:acme-1' })).toBe('build-box:acme-1')
     expect(paneOfWhere({ kind: 'repo', repo: '/src/acme' })).toBe(HOME_PANE)
+  })
+
+  it('a machine, by the name ssh knows it by: never an option, a command, or this computer', () => {
+    expect(toWhere({ kind: 'machine', machine: 'build-box' })).toEqual({ kind: 'machine', machine: 'build-box' })
+    expect(toWhere({ kind: 'machine', machine: 'tester@10.0.0.5', command: 'rm -rf ~' })).toEqual({ kind: 'machine', machine: 'tester@10.0.0.5' })
+    for (const bad of ['-oProxyCommand=sh', 'build-box; rm -rf ~', 'build box', '', 'local', 'x'.repeat(201), 7, null])
+      expect(toWhere({ kind: 'machine', machine: bad })).toBeNull()
+    expect(toWhere({ kind: 'machine' })).toBeNull()
+    // With the terminals outside cards: it belongs to no card.
+    expect(paneOfWhere({ kind: 'machine', machine: 'build-box' })).toBe(HOME_PANE)
   })
 
   it('names, numbers and plain lines', () => {
@@ -190,6 +201,54 @@ describe('where a terminal opens', () => {
     expect((await resolveWhere({ kind: 'repo', repo: 'acme/shop' }, { ...at, chatRepos: async () => { throw new Error('down') } })).cwd).toBe('/home/tester/src/shop')
   })
 
+  it('a machine Flow has opens its home folder there, in the person’s own login shell; one it doesn’t have is never dialled', async () => {
+    const calls = ssh.length
+    const has = { ...ctx, machine: async (id: string) => (id === 'build-box' ? 'ssh' as const : id === 'inference-2' ? 'demo' as const : null) }
+    expect(await resolveWhere({ kind: 'machine', machine: 'build-box' }, has))
+      .toEqual({ cwd: '/home/tester', folder: '~', machine: 'build-box', argv: ['ssh', '-tt', 'build-box', REMOTE_HOME] })
+    expect(ssh.at(-1)).toEqual(['build-box', 'exec "$SHELL" -l'])
+    // A host only the window named: said plainly, and ssh is never run for it.
+    await expect(resolveWhere({ kind: 'machine', machine: 'elsewhere.example.com' }, has)).rejects.toThrow(noMachine('elsewhere.example.com'))
+    await expect(resolveWhere({ kind: 'machine', machine: 'build-box' }, ctx)).rejects.toThrow('Flow has no machine called build-box any more.')
+    expect(ssh.length).toBe(calls + 1)
+    // One of the demo data's machines is no real host: a throwaway folder here, named as the machine.
+    expect(await resolveWhere({ kind: 'machine', machine: 'inference-2' }, has)).toEqual({ cwd: '/tmp/flow-demo-terminals/inference-2', folder: '~', machine: 'inference-2' })
+    expect(ssh.length).toBe(calls + 1)
+  })
+
+  it('a machine that cannot be reached says so, for a terminal opened on it too', async () => {
+    const down = { ...ctx, machine: async () => 'ssh' as const,
+      sshCommand: async () => { throw new MachineError("Can't reach build-box. Is it on and on this network?", 'ssh: connect to host build-box port 22: Connection refused') } }
+    await expect(resolveWhere({ kind: 'machine', machine: 'build-box' }, down)).rejects.toThrow("Can't reach build-box")
+  })
+
+  it('a file pasted into a terminal goes where its shell runs: the card, the machine, or the app’s own folder here', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'flow-term-files-'))
+    const sent: string[] = []
+    const file = { name: 'shot.png', type: 'image/png', bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]) }
+    const at = {
+      dir, here: 'This Mac',
+      upload: async (card: string, f: { anyKind?: boolean }) => (sent.push(`card ${card} ${f.anyKind}`), { path: '/srv/work/acme-1/attachments/shot.png' }),
+      toMachine: async (machine: string, f: { anyKind?: boolean }) => {
+        sent.push(`machine ${machine} ${f.anyKind}`)
+        return machine === 'inference-2' ? null : machine === 'old-box' ? {} : { path: '/home/tester/work/.app-uploads/attachments/shot.png' }
+      }
+    }
+    try {
+      expect(await placeFile({ kind: 'card', card: 'build-box:acme-1' }, file, at)).toBe('/srv/work/acme-1/attachments/shot.png')
+      // On a machine: that machine's Flow keeps it, whatever its kind, and says where.
+      expect(await placeFile({ kind: 'machine', machine: 'build-box' }, file, at)).toBe('/home/tester/work/.app-uploads/attachments/shot.png')
+      // Its Flow is older than that: said plainly, nothing typed.
+      await expect(placeFile({ kind: 'machine', machine: 'old-box' }, file, at)).rejects.toThrow('Flow on old-box needs an update to take files pasted into its terminal.')
+      // A demo machine's shell is here, so the file is kept here, as the home folder's is.
+      expect(await placeFile({ kind: 'machine', machine: 'inference-2' }, file, at)).toMatch(new RegExp(`^${dir}/.*shot\\.png$`))
+      expect(await placeFile({ kind: 'home' }, file, at)).toMatch(new RegExp(`^${dir}/.*shot\\.png$`))
+      expect(sent).toEqual(['card build-box:acme-1 true', 'machine build-box true', 'machine old-box true', 'machine inference-2 true'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('with demo data, a throwaway folder, never a real repository', async () => {
     const demo = { ...ctx, demo: true }
     expect((await resolveWhere({ kind: 'card', card: 'acme-1' }, demo)).cwd).toBe('/tmp/flow-demo-terminals/acme-1')
@@ -250,7 +309,49 @@ describe('which folder the terminal button opens, page by page', () => {
     expect(termToShow(home, outsideCards(far), left)).toEqual({ show: '1' })
   })
 
+  it('another machine’s page: a terminal there is one on that machine, the latest already there or a new one', () => {
+    const box = onMachine({ id: 'build-box', name: 'build-box' })
+    const on = (id: string, machine: string | null) => ({ id, repo: null, machine })
+    expect(box).toMatchObject({ page: 'machine:build-box', start: { kind: 'machine', machine: 'build-box' }, repos: [], away: [] })
+    expect(termToShow([], box, fresh)).toEqual({ open: { kind: 'machine', machine: 'build-box' } })
+    // Left on another page with a shell on this computer up: that one is not what the button offered.
+    const left = { up: '1', page: '' }
+    expect(termToShow([on('1', null)], box, left)).toEqual({ open: { kind: 'machine', machine: 'build-box' } })
+    expect(termToShow([on('1', null), on('2', 'inference-2')], box, { up: '2', page: 'machine:inference-2' })).toEqual({ open: { kind: 'machine', machine: 'build-box' } })
+    // One is there already: that one, the latest of them, not another.
+    expect(termToShow([on('1', null), on('2', 'build-box'), on('3', 'build-box'), on('4', 'inference-2')], box, left)).toEqual({ show: '3' })
+    // Hidden on this very page with another up: as it was left.
+    expect(termToShow([on('1', null), on('2', 'build-box')], box, { up: '1', page: 'machine:build-box' })).toEqual({ show: '1' })
+    // And back on a page about nothing in particular, the machine's comes back as it was left.
+    expect(termToShow([on('1', null), on('2', 'build-box')], outsideCards(null), { up: '2', page: 'machine:build-box' })).toEqual({ show: '2' })
+    // A chat about a repository still goes by its repository, whatever machine a terminal is on.
+    expect(termToShow([on('2', 'build-box')], outsideCards(one), { up: '2', page: 'machine:build-box' })).toEqual({ open: { kind: 'repo', repo: '/src/shop' } })
+  })
+
+  it('the machines a terminal can be opened on: every one but this computer, reachable or not', () => {
+    const list = [
+      { id: 'local', host: null, name: 'tess-mbp', this: true, reachable: true },
+      { id: 'build-box', host: 'build-box', name: 'build-box', this: false, reachable: true },
+      { id: 'tester@10.0.0.5', host: 'tester@10.0.0.5', name: '', this: false, reachable: false },
+      { id: 'not a host', host: null, name: 'odd', this: false, reachable: true }
+    ]
+    expect(otherMachines(list)).toEqual([{ id: 'build-box', name: 'build-box', reachable: true }, { id: 'tester@10.0.0.5', name: 'tester@10.0.0.5', reachable: false }])
+    expect([otherMachines(undefined), otherMachines(null), otherMachines([list[0]])]).toEqual([[], [], []])
+  })
+
+  it('a tab outside cards names the machine of a terminal that is not on this computer; a card’s never does', () => {
+    expect(tabName({ n: 1, pane: HOME_PANE, machine: null })).toBe('Terminal')
+    expect(tabName({ n: 2, pane: HOME_PANE, machine: 'build-box' })).toBe('Terminal 2 · build-box')
+    expect(tabName({ n: 2, pane: 'build-box:acme-1', machine: 'build-box' })).toBe('Terminal 2')
+    expect(tabName({ n: 1, pane: replayPane('build-box:acme-1'), machine: 'build-box' })).toBe('Terminal')
+  })
+
   it('says what a click does', () => {
+    const box = onMachine({ id: 'tester@10.0.0.5', name: 'build-box' })
+    expect(outsideLabel(false, termToShow([], box, fresh), box)).toBe('Terminal on build-box')
+    expect(outsideLabel(false, termToShow([{ id: '1', repo: null, machine: null }], box, { up: '1', page: '' }), box)).toBe('Terminal on build-box')
+    expect(outsideLabel(false, termToShow([{ id: '1', repo: null, machine: 'tester@10.0.0.5' }], box, fresh), box)).toBe('Show the terminals')
+    expect(anotherLabel(box)).toBe('New terminal on build-box')
     const says = (list: { id: string; repo: string | null }[], here: ReturnType<typeof outsideCards>, shown = false) => outsideLabel(shown, termToShow(list, here, fresh), here)
     expect(says([], outsideCards(null))).toBe('Terminal in your home folder')
     expect(says([], outsideCards(one))).toBe('Terminal in acme/shop’s folder')
@@ -290,7 +391,7 @@ class FakeHelper extends EventEmitter {
 
 const tick = () => new Promise((r) => setTimeout(r, 10))
 
-function manager(resolve: (w: TermWhere) => Promise<Launch> = async () => ({ cwd: '/w', folder: '~/w', machine: null })) {
+function manager(resolve: (w: TermWhere, again?: boolean) => Promise<Launch> = async () => ({ cwd: '/w', folder: '~/w', machine: null })) {
   const helpers: FakeHelper[] = []
   const args: string[][] = []
   const events: { channel: string; payload: any }[] = []
@@ -466,6 +567,31 @@ describe('the terminals in the main process', () => {
     expect(m.terms.list()[0]).toMatchObject({ state: 'failed', error: 'This terminal stopped unexpectedly.', details: 'OSError: out of ptys' })
   })
 
+  it('Try again is the person asking: the machine is tried now, for a card’s terminal and one opened on a machine', async () => {
+    const asked: [string, boolean][] = []
+    const ctx: ResolveContext = {
+      demo: false, home: '/home/tester', repos: async () => [], replay: async () => { throw new Error('no') },
+      task: async () => ({ task: { worktree: '/srv/work/acme-1' } }) as TaskStatus,
+      machine: async () => 'ssh',
+      sshCommand: async (host, _command, again) => {
+        asked.push([host, Boolean(again)])
+        if (!again) throw new MachineError('build-box dropped the connection. Try again in a moment.', 'Connection to build-box closed by remote host.')
+        return ['ssh', '-tt', host, 'sh']
+      }
+    }
+    const { terms, helpers } = manager((w, again) => resolveWhere(w, ctx, again))
+    const onMachine = terms.open({ kind: 'machine', machine: 'build-box' })
+    const onCard = terms.open({ kind: 'card', card: 'build-box:acme-1' })
+    await tick()
+    expect(terms.list().map((t) => t.state)).toEqual(['failed', 'failed'])
+    expect(helpers).toHaveLength(0)
+    terms.restart(onMachine.id)
+    terms.restart(onCard.id)
+    await tick()
+    expect(asked).toEqual([['build-box', false], ['build-box', false], ['build-box', true], ['build-box', true]])
+    expect(helpers).toHaveLength(2)
+  })
+
   it('the window keeps a newer state that came before the open call answered', () => {
     const known = new Map<string, TermInfo>()
     const opened = { id: 'term-1', pane: 'acme-1', n: 1, folder: '', machine: null, state: 'starting', code: null, error: null, details: null } as TermInfo
@@ -540,6 +666,8 @@ describe('with the real helper', () => {
     mkdirSync(work)
     mkdirSync(state)
     mkdirSync(join(dir, 'cm'))
+    // Only a login shell reads this: a terminal opened on a machine is one.
+    writeFileSync(join(dir, '.profile'), 'FLOW_TEST_LOGIN=yes\n')
   })
   afterAll(() => {
     for (const t of started) t.dispose()
@@ -613,6 +741,31 @@ describe('with the real helper', () => {
       }))
       const r = replayed.terms.open({ kind: 'replay', card: 'build-box:acme-1', scenario: 'T1' })
       await until(() => (replayed.out.get(r.id) ?? '').includes(`it's $HOME in ${work} on /dev/`), 'the replay there')
+
+      // A terminal opened on the machine itself: the person's login shell in their home folder there, over the same
+      // connection, and only for a machine Flow has.
+      const onIt = real((w) => resolveWhere(w as TermWhere, {
+        demo: false, home: dir, repos: async () => [], task: async () => ({ task: null }), replay: async () => { throw new Error('none') },
+        sshCommand: (h, c) => ssh.ttyCommand(h, c), machine: async (id) => (id === 'build-box' ? 'ssh' : null)
+      }))
+      const m = onIt.terms.open({ kind: 'machine', machine: 'build-box' }, { cols: 90, rows: 20 })
+      const mInfo = () => onIt.terms.list().find((i) => i.id === m.id) as TermInfo
+      expect(mInfo()).toMatchObject({ pane: HOME_PANE, machine: 'build-box', state: 'starting' })
+      await until(() => mInfo().state === 'running', 'the shell on the machine')
+      expect(mInfo()).toMatchObject({ machine: 'build-box', folder: '~' })
+      onIt.terms.input(m.id, 'echo "at $PWD, login $FLOW_TEST_LOGIN"\r')
+      await until(() => (onIt.out.get(m.id) ?? '').includes(`at ${dir}, login yes`), 'the login shell in the home folder there')
+      onIt.terms.resize(m.id, 66, 19)
+      onIt.terms.input(m.id, 'stty size\r')
+      await until(() => (onIt.out.get(m.id) ?? '').includes('19 66'), 'the resize there')
+      onIt.terms.input(m.id, 'exit 3\r')
+      await until(() => mInfo().state === 'ended', 'its end')
+      expect(mInfo().code).toBe(3)
+      // A host Flow doesn't have: it fails in words, and ssh was never run for it.
+      const other = onIt.terms.open({ kind: 'machine', machine: 'elsewhere.example.com' })
+      await until(() => onIt.terms.list().find((i) => i.id === other.id)?.state === 'failed', 'the refusal')
+      expect(onIt.terms.list().find((i) => i.id === other.id)?.error).toBe('Flow has no machine called elsewhere.example.com any more.')
+      expect(readFileSync(join(state, 'calls.log'), 'utf8')).not.toContain('elsewhere.example.com')
 
       writeFileSync(join(state, 'down-away-box'), '')
       const down = real(async () => where('away-box'))

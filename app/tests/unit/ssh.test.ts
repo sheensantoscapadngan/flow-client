@@ -195,6 +195,31 @@ describe('the SSH connection', () => {
     expect(waiting).toHaveLength(0)
   })
 
+  it('a terminal the person asks for again is tried now, not answered with what failed while the backoff waits', async () => {
+    const waiting: (() => void)[] = []
+    const timer = { set: (fn: () => void) => (waiting.push(fn), fn), clear: (t: unknown) => void waiting.splice(waiting.indexOf(t as () => void) >>> 0, 1) }
+    const m = manager({ timer })
+    await m.connect('box')
+    writeFileSync(join(state, 'down-box'), '')
+    await until(() => m.status('box')?.state === 'down')
+    unlinkSync(join(state, 'down-box'))
+    // Asked as anything else asks: what failed, at once, and the machine is not dialled.
+    const before = readFileSync(join(state, 'calls.log'), 'utf8')
+    await expect(m.ttyCommand('box', 'exec sh')).rejects.toThrow('box dropped the connection. Try again in a moment.')
+    expect(readFileSync(join(state, 'calls.log'), 'utf8')).toBe(before)
+    expect(waiting).toHaveLength(1)
+    // Asked again by the person: connected now, and nothing is left waiting to retry.
+    const argv = await m.ttyCommand('box', 'exec sh', true)
+    expect(argv.slice(-3)).toEqual(['-tt', 'box', 'exec sh'])
+    expect(m.status('box')).toMatchObject({ state: 'up', attempt: 0, error: null })
+    expect(waiting).toHaveLength(0)
+    // Up already: asking again makes no second connection.
+    const made = () => readFileSync(join(state, 'calls.log'), 'utf8').split('\n').filter((l) => l.startsWith('-N ') && l.includes(' box')).length
+    const n = made()
+    await m.ttyCommand('box', 'exec sh', true)
+    expect(made()).toBe(n)
+  })
+
   it('after a sleep, wake() ends a connection that no longer answers and makes it again now', async () => {
     const { m, cards, remote, local } = await flowHomeOn('box')
     // A master frozen as if the laptop slept: it still exists and holds its forward's port, but answers nothing, not

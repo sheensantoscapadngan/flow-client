@@ -256,5 +256,7 @@ test('at the window’s smallest, with a conversation minimized on the dock, not
   expect(menu.y).toBeGreaterThanOrEqual(40)
   expect(menu.y + menu.height).toBeLessThanOrEqual(640)
   await expect(page.getByTestId('terminal-place-menu').getByRole('menuitem')).toHaveText(['acme/app', 'Home folder', 'docs'])
+  // With no other machine, nothing about machines is offered.
+  await expect(page.getByTestId('terminal-place-machines')).toHaveCount(0)
   await page.keyboard.press('Escape')
 })

@@ -6,9 +6,11 @@
 //
 // The window asks for a terminal by where it opens (shared/terminal.ts TermWhere): a card, which is resolved here to
 // its folder and, for a card on another machine, to `ssh -tt <host> 'cd <folder> && exec "$SHELL" -l'` over the
-// machine's own connection (ssh.ts); the home folder; a repository the app knows; or a test of a card to replay
+// machine's own connection (ssh.ts); the home folder; a repository the app knows; another machine Flow has, which is
+// its home folder there over the same connection (`ssh -tt <host> 'exec "$SHELL" -l'`); or a test of a card to replay
 // (design.md section 41), whose command line is the card's own Flow's, never the window's. Never a folder or a command
-// line of its own. What it sends after that is only the person's typing.
+// line of its own, and never a host that is not one of Flow's machines. What it sends after that is only the person's
+// typing.
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -123,6 +125,10 @@ export function remoteCommand(folder: string): string {
   return `cd ${shellQuote(folder)} && exec "$SHELL" -l`
 }
 
+/** The shell a terminal opened on a machine runs there: the person's own login shell, in their home folder (where a
+ * connection starts). */
+export const REMOTE_HOME = 'exec "$SHELL" -l'
+
 /** How a card's Flow replays a test in a terminal: what to run on the card's machine, and the folder to start in. */
 export interface ReplayCommand {
   argv: string[]
@@ -153,8 +159,12 @@ export interface ResolveContext {
   chatRepos?: () => Promise<Checkout[]>
   /** What replays test `scenario` of a card, from the card's own Flow; throws a plain line when it can't be replayed. */
   replay: (card: string, scenario: string) => Promise<ReplayCommand>
-  /** ssh and its arguments for a terminal on `host` running `command` there; throws (a MachineError) when it can't be reached. */
-  sshCommand: (host: string, command: string) => Promise<string[]>
+  /** ssh and its arguments for a terminal on `host` running `command` there; throws (a MachineError) when it can't be
+   * reached. `again` is the person's Try again: the machine is tried now, even while its connection waits to retry. */
+  sshCommand: (host: string, command: string, again?: boolean) => Promise<string[]>
+  /** How a machine the window named is reached: `ssh`, over its connection; `demo`, one of the demo data's, which is a
+   * throwaway folder here; null when Flow has no such machine (nothing is ever opened on a host only the window named). */
+  machine?: (id: string) => Promise<'ssh' | 'demo' | null>
   /** The demo's folder for a pane (made when missing). */
   demoFolder?: (name: string) => string
   /** Whether a folder is there. */
@@ -170,14 +180,23 @@ export function demoFolder(name: string): string {
   return dir
 }
 
-/** Where a terminal opens, resolved here from what the window named. */
-export async function resolveWhere(where: TermWhere, ctx: ResolveContext): Promise<Launch> {
+/** What a terminal says when the machine it was asked for is not one of Flow's (forgotten since, most often). */
+export const noMachine = (machine: string) => `Flow has no machine called ${machine} any more.`
+
+/** Where a terminal opens, resolved here from what the window named. `again`: the person asked to try again. */
+export async function resolveWhere(where: TermWhere, ctx: ResolveContext, again = false): Promise<Launch> {
   const demoDir = ctx.demoFolder ?? demoFolder
   const atHome = (): Launch => {
     const cwd = ctx.demo ? demoDir('home') : ctx.home
     return { cwd, folder: tildePath(cwd, ctx.home), machine: null }
   }
   if (where.kind === 'home') return atHome()
+  if (where.kind === 'machine') {
+    const how = (await ctx.machine?.(where.machine)) ?? null
+    if (!how) throw new Error(noMachine(where.machine))
+    if (how === 'demo') return { cwd: demoDir(where.machine), folder: '~', machine: where.machine }
+    return { cwd: ctx.home, folder: '~', machine: where.machine, argv: await ctx.sshCommand(where.machine, REMOTE_HOME, again) }
+  }
   if (where.kind === 'repo') {
     const asked = (r: Checkout) => Boolean(r.path) && (r.key === where.repo || r.path === where.repo)
     const repo = (await ctx.chatRepos?.().catch(() => []) ?? []).find(asked) ?? (await ctx.repos()).find(asked)
@@ -191,14 +210,14 @@ export async function resolveWhere(where: TermWhere, ctx: ResolveContext): Promi
   const { machine } = parseKey(where.card)
   if (where.kind === 'replay') {
     const how = await ctx.replay(where.card, where.scenario)
-    return machine ? { cwd: ctx.home, folder: how.cwd, machine, argv: await ctx.sshCommand(machine, remoteReplay(how)) }
+    return machine ? { cwd: ctx.home, folder: how.cwd, machine, argv: await ctx.sshCommand(machine, remoteReplay(how), again) }
       : { cwd: how.cwd, folder: tildePath(how.cwd, ctx.home), machine: null, argv: how.argv }
   }
   const status = await ctx.task(where.card)
   const worktree = status.task?.worktree || status.worktree || ''
   if (!worktree) throw new Error('This change has no folder yet.')
   if (machine) {
-    const argv = await ctx.sshCommand(machine, remoteCommand(worktree))
+    const argv = await ctx.sshCommand(machine, remoteCommand(worktree), again)
     const cwd = ctx.demo ? demoDir(where.card) : ctx.home
     return { cwd, folder: worktree, machine, argv }
   }
@@ -209,7 +228,8 @@ export async function resolveWhere(where: TermWhere, ctx: ResolveContext): Promi
 // ------------------------------------------------------------------------------------------------ the terminals
 
 export interface TerminalsOptions {
-  resolve: (where: TermWhere) => Promise<Launch>
+  /** Where a terminal opens. `again` is true when the person asked to start it again. */
+  resolve: (where: TermWhere, again?: boolean) => Promise<Launch>
   /** Keeps a file pasted or dropped onto a terminal where its shell runs, and gives its absolute path there: a card's
    * through the card's upload (on its machine), the others' on this computer (`keepHere`). Throws with a plain line. */
   place?: (where: TermWhere, file: Upload) => Promise<string>
@@ -265,7 +285,7 @@ export class Terminals {
     const n = nextNumber(this.list(pane).map((i) => i.n))
     const id = `term-${++this.ids}-${Date.now().toString(36)}`
     const t: Term = {
-      info: { id, pane, n, folder: '', machine: where.kind === 'card' || where.kind === 'replay' ? parseKey(where.card).machine : null,
+      info: { id, pane, n, folder: '', machine: where.kind === 'machine' ? where.machine : where.kind === 'card' || where.kind === 'replay' ? parseKey(where.card).machine : null,
         repo: where.kind === 'repo' ? where.repo : null, missing: null, state: 'starting', code: null, error: null, details: null, keys: 0 },
       where, size: { cols: clamp(size?.cols, 2, 1000, 80), rows: clamp(size?.rows, 1, 1000, 24) },
       proc: null, back: new Scrollback(this.opts.scrollback), asks: [], stderr: '', early: [], keys: new KeyModes(), run: 0
@@ -280,14 +300,14 @@ export class Terminals {
     if (this.terms.get(t.info.id) === t) this.opts.emit('term-state', { ...t.info })
   }
 
-  private async start(t: Term) {
+  private async start(t: Term, again = false) {
     const run = ++t.run
     t.early = []
     const live = () => this.terms.get(t.info.id) === t && t.run === run
     let launch: Launch
     let proc: ChildProcess
     try {
-      launch = await this.opts.resolve(t.where)
+      launch = await this.opts.resolve(t.where, again)
       if (!live()) return
       this.set(t, { folder: launch.folder, machine: launch.machine, missing: launch.missing ?? null })
       proc = await this.opts.spawn(['--cwd', launch.cwd, '--cols', String(t.size.cols), '--rows', String(t.size.rows),
@@ -414,7 +434,7 @@ export class Terminals {
     this.stop(t)
     t.keys.reset()
     this.set(t, { state: 'starting', code: null, error: null, details: null, keys: 0 })
-    void this.start(t)
+    void this.start(t, true)
     return { ...t.info }
   }
 
@@ -479,7 +499,7 @@ export function registerTerminalIpc(ipc: Pick<IpcMain, 'handle' | 'on'>, terms: 
   ipc.handle('term-list', (_e, pane: unknown) => terms.list(typeof pane === 'string' ? pane : undefined))
   ipc.handle('term-open', (_e, where: unknown, size: { cols?: unknown; rows?: unknown } | undefined) => {
     const w = toWhere(where)
-    if (!w) return { ok: false, error: 'A terminal opens for a change, the home folder or a repository.' }
+    if (!w) return { ok: false, error: 'A terminal opens for a change, the home folder, a repository or one of your machines.' }
     return { ok: true, value: terms.open(w, size) }
   })
   ipc.handle('term-attach', (_e, id: unknown) => (typeof id === 'string' ? terms.attach(id) : null))
@@ -524,11 +544,24 @@ export function keepHere(dir: string, file: Pick<Upload, 'name' | 'bytes'>, now 
 
 /**
  * Where a file pasted into a terminal is kept, and its path there: a card's terminal sends it to the card, whose Flow
- * keeps it as a chat's upload is kept (on the card's machine for a card elsewhere) and says where; the others' (home,
- * a repository: always this computer) are kept in `dir`, the app's own folder. A card's Flow older than API level 29
- * says nowhere: it then says plainly that Flow there needs an update, and nothing is typed.
+ * keeps it as a chat's upload is kept (on the card's machine for a card elsewhere) and says where; one opened on a
+ * machine sends it to that machine's Flow, which keeps it with the files waiting for a new card (`toMachine`; null
+ * for a demo machine, whose shell is here); the others' (home, a repository: always this computer) are kept in `dir`,
+ * the app's own folder. A Flow older than API level 29 says nowhere: it then says plainly that Flow there needs an
+ * update, and nothing is typed.
  */
-export async function placeFile(where: TermWhere, file: Upload, at: { dir: string; upload: (card: string, file: Upload) => Promise<{ path?: string }>; here: string }): Promise<string> {
+export async function placeFile(where: TermWhere, file: Upload, at: {
+  dir: string
+  upload: (card: string, file: Upload) => Promise<{ path?: string }>
+  toMachine?: (machine: string, file: Upload) => Promise<{ path?: string } | null>
+  here: string
+}): Promise<string> {
+  if (where.kind === 'machine') {
+    const kept = at.toMachine ? await at.toMachine(where.machine, { ...file, anyKind: true }) : null
+    if (kept === null) return keepHere(at.dir, file)
+    if (!kept.path) throw new Error(needsUpdate(where.machine))
+    return kept.path
+  }
   if (where.kind !== 'card' && where.kind !== 'replay') return keepHere(at.dir, file)
   const kept = await at.upload(where.card, { ...file, anyKind: true })
   if (!kept.path) throw new Error(needsUpdate(parseKey(where.card).machine ?? at.here))

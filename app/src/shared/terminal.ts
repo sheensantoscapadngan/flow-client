@@ -4,13 +4,15 @@
 
 import { linkTarget } from './browser'
 import { repoLabel, type RepoChat } from './chats'
+import { validHost } from './link'
 import { toCardRepos } from './multi'
 import type { Repo } from './repos'
 
 /** Where a terminal opens. The window names a card (the main process finds its folder and machine), the home folder,
- * one of the repositories the app knows, or a test of a card to replay (the card's Flow says what that runs, and
- * where); never a folder or a command line of its own. */
-export type TermWhere = { kind: 'card'; card: string } | { kind: 'home' } | { kind: 'repo'; repo: string } | { kind: 'replay'; card: string; scenario: string }
+ * one of the repositories the app knows, another machine Flow has (its home folder there), or a test of a card to
+ * replay (the card's Flow says what that runs, and where); never a folder or a command line of its own. */
+export type TermWhere = { kind: 'card'; card: string } | { kind: 'home' } | { kind: 'repo'; repo: string } | { kind: 'machine'; machine: string }
+  | { kind: 'replay'; card: string; scenario: string }
 
 export type TermState = 'starting' | 'running' | 'ended' | 'failed'
 
@@ -24,7 +26,7 @@ export interface TermInfo {
   n: number
   /** Where it runs, for its tooltip and an ended line: the folder (with ~ for the home folder). */
   folder: string
-  /** The machine it runs on, for a card on another machine; null on this computer. */
+  /** The machine it runs on, for a card on another machine and for one opened on a machine; null on this computer. */
   machine: string | null
   /** The repository it was opened for, as the window named it (its checkout); null for a card's and the home folder's. */
   repo: string | null
@@ -64,6 +66,9 @@ export function nextNumber(taken: number[]): number {
   return taken.length ? Math.max(...taken) + 1 : 1
 }
 
+/** What the list of machines calls this computer (shared/machines.ts MachineEntry.id): never another machine. */
+const THIS_ID = 'local'
+
 /** A request from the window, read strictly: anything else is refused. */
 export function toWhere(v: unknown): TermWhere | null {
   if (!v || typeof v !== 'object') return null
@@ -71,6 +76,8 @@ export function toWhere(v: unknown): TermWhere | null {
   if (r.kind === 'home') return { kind: 'home' }
   if (r.kind === 'card' && typeof r.card === 'string' && r.card.trim() && r.card.length <= 300) return { kind: 'card', card: r.card }
   if (r.kind === 'repo' && typeof r.repo === 'string' && r.repo.trim() && r.repo.length <= 1000) return { kind: 'repo', repo: r.repo }
+  // A machine by the name ssh knows it by; the main process opens it only when it is one of Flow's machines.
+  if (r.kind === 'machine' && validHost(r.machine) && r.machine !== THIS_ID) return { kind: 'machine', machine: r.machine }
   if (r.kind === 'replay' && typeof r.card === 'string' && r.card.trim() && r.card.length <= 300 && typeof r.scenario === 'string' && /^[THX]\d+$/.test(r.scenario))
     return { kind: 'replay', card: r.card, scenario: r.scenario }
   return null
@@ -93,6 +100,8 @@ export interface TermHere {
   /** The names of the open chat's repositories that are not on this computer (Flow gets one with the chat's first
    * message). */
   away: string[]
+  /** The machine whose page this is, when it is not this computer: a terminal here is one on it. */
+  machine?: { id: string; name: string } | null
 }
 
 /** A card: its own folder, on its own machine. */
@@ -112,18 +121,26 @@ export function outsideCards(chat?: Pick<RepoChat, 'id' | 'repos'> | null): Term
   }
 }
 
+/** Another machine's page (Machines): a terminal there is one on that machine, in its home folder. */
+export function onMachine(m: { id: string; name: string }): TermHere {
+  return { page: `machine:${m.id}`, start: { kind: 'machine', machine: m.id }, repos: [], away: [], machine: { id: m.id, name: m.name } }
+}
+
 /**
  * What showing a panel shows: one of its terminals, or a new one. With none it opens one here. With some, it comes
- * back as the person left it (`was`: the one that was up, and the page it was hidden on). The one exception is a chat
- * about a repository, asked from elsewhere: the terminal is then in that repository, the latest one already there or
- * a new one beside the others, since a shell somewhere else is not what the button offered.
+ * back as the person left it (`was`: the one that was up, and the page it was hidden on). The one exception is a page
+ * about one place, asked from elsewhere: a chat about a repository, or another machine's page. The terminal is then in
+ * that repository, or on that machine: the latest one already there or a new one beside the others, since a shell
+ * somewhere else is not what the button offered.
  */
-export function termToShow(list: Pick<TermInfo, 'id' | 'repo'>[], here: TermHere, was: { up: string | null; page: string | null }): { show: string } | { open: TermWhere } {
+export function termToShow(list: (Pick<TermInfo, 'id' | 'repo'> & { machine?: string | null })[], here: TermHere,
+  was: { up: string | null; page: string | null }): { show: string } | { open: TermWhere } {
   if (!list.length) return { open: here.start }
   const up = list.find((t) => t.id === was.up) ?? list[list.length - 1]
-  const inChat = (t: Pick<TermInfo, 'repo'>) => here.repos.some((r) => r.path === t.repo)
-  if (!here.repos.length || was.page === here.page || inChat(up)) return { show: up.id }
-  const there = [...list].reverse().find(inChat)
+  const at = here.machine?.id ?? null
+  const inPlace = (t: (typeof list)[number]) => (at ? t.machine === at : here.repos.some((r) => r.path === t.repo))
+  if ((!here.repos.length && !at) || was.page === here.page || inPlace(up)) return { show: up.id }
+  const there = [...list].reverse().find(inPlace)
   return there ? { show: there.id } : { open: here.start }
 }
 
@@ -136,15 +153,34 @@ export function cardLabel(shown: boolean, kind: 'build' | 'review'): string {
 /** What they say everywhere else: what a click does now (`next`, termToShow's answer). */
 export function outsideLabel(shown: boolean, next: ReturnType<typeof termToShow>, here: TermHere): string {
   if (shown) return 'Hide the terminals'
-  return 'show' in next ? 'Show the terminals' : `Terminal in ${folderWords(here)}`
+  return 'show' in next ? 'Show the terminals' : `Terminal ${placeWords(here)}`
 }
 
 /** What a panel's "+" says it opens. */
 export function anotherLabel(here: TermHere): string {
-  return here.start.kind === 'card' ? 'New terminal' : `New terminal in ${folderWords(here)}`
+  return here.start.kind === 'card' ? 'New terminal' : `New terminal ${placeWords(here)}`
 }
 
-const folderWords = (here: TermHere) => (here.repos.length ? `${here.repos[0].name}’s folder` : 'your home folder')
+const placeWords = (here: TermHere) =>
+  here.machine ? `on ${here.machine.name}` : here.repos.length ? `in ${here.repos[0].name}’s folder` : 'in your home folder'
+
+/** A terminal's tab: "Terminal 2", and in the panel outside cards, where shells on several computers sit side by
+ * side, the machine of one that is not on this computer ("Terminal 2 · build-box"). A card's are all on its machine. */
+export function tabName(t: Pick<TermInfo, 'n' | 'pane' | 'machine'>): string {
+  return t.pane === HOME_PANE && t.machine ? `${termTitle(t.n)} · ${t.machine}` : termTitle(t.n)
+}
+
+/** A machine Flow has, as the panel's "+▾" offers it: its name, and whether it answered when last asked. */
+export interface TermMachine {
+  id: string
+  name: string
+  reachable: boolean
+}
+
+/** The machines a terminal can be opened on besides this computer, in the list's order. */
+export function otherMachines(list: { id: string; name: string; host?: string | null; this: boolean; reachable: boolean }[] | null | undefined): TermMachine[] {
+  return (list ?? []).filter((m) => !m.this && validHost(m.id) && m.id !== THIS_ID).map((m) => ({ id: m.id, name: m.name || m.host || m.id, reachable: m.reachable }))
+}
 
 /** The checkouts the chats are about: Flow knows them whether or not New card's list has them. */
 export function chatCheckouts(chats: Pick<RepoChat, 'repos'>[] | null | undefined): Pick<Repo, 'key' | 'name' | 'path'>[] {

@@ -6990,6 +6990,31 @@ were only behind Ctrl+` and ⌘K, and nobody found them.
 - *Room.* The panel is part of the page's column: the page above, then the panel, then the dock of minimized
   conversations, none over another. "+▾" opens toward the side with more room and scrolls if that isn't enough.
 
+**On another machine, without a card (0.7.5).** Until now a terminal on another machine opened only from a card that
+runs there; everything outside a card was this computer's. Someone with machines wants a shell on one of them without
+a card to open it from.
+
+- *From the panel.* "+▾" lists the person's other machines after this computer's folders, under "Another machine",
+  by the names the Machines page gives them. This computer stays what the button and "+" open: a machine is a choice
+  made each time, never a default that changes under the person. With no other machine the menu is as it was. A
+  machine that did not answer when Flow last asked is still offered, with "not reachable" beside its name: the list
+  can be up to half a minute old, so the click is taken and the terminal says what happened (below).
+- *From the machine's page.* On another machine's page the top bar's button means that machine, by the rule a chat's
+  button means its repository (`onMachine`, `termToShow`): "Terminal on build-box" opens one there; with terminals
+  already, it brings up the latest one on that machine, or opens one there beside the others; "+" is "New terminal on
+  build-box". This computer's page, and the list of machines, are like any other page.
+- *What opens.* The person's own login shell in their home folder there: `ssh -tt <host> 'exec "$SHELL" -l'` over the
+  machine's connection, as a card's. The tab shows at once, with "Connecting to build-box…".
+- *Which is which.* In the panel outside cards, a tab on another machine carries its name ("Terminal 2 · build-box");
+  this computer's stay "Terminal", and a card's tabs never name a machine (they are all where the card is). The strip
+  says the machine and the folder, as for a card on a machine.
+- *Only Flow's machines.* The window names a machine; the main process opens it only when it is one Flow has now (its
+  list of machines), never a host because the window named it, and a name is refused before that unless it is one ssh
+  could take as a host (`validHost`: no option, no command, no spaces). A machine forgotten since says "Flow has no
+  machine called build-box any more." and nothing is dialled.
+- *With demo data* a machine's terminal is a throwaway folder here, `<temp>/flow-demo-terminals/<machine>`, as every
+  demo terminal is: the demo's machines are not real hosts.
+
 **They outlive what shows them.** The shells run in the main process. Switching cards or tabs, hiding the panel,
 leaving the card or reloading the window ends none of them: a view that comes back gets each terminal's last 512 KB of
 output (cut at a line break), then what follows. Quitting the app ends every shell; so does the app dying (the helper's
@@ -7006,8 +7031,11 @@ place, the earlier output kept above.
 **Another machine.** `ssh -tt <host> 'cd <folder> && exec "$SHELL" -l'` over the machine's own connection (ssh.ts:
 its control socket, keys and options), run under the same helper here, so a resize reaches the shell there as
 SIGWINCH through ssh. The connection is made first: a machine that can't be reached shows the Machines page's line for
-it ("Can't reach build-box. Is it on and on this network?", ssh's words beside it) with **Try again**. Whether a
-program is running there is not known, so closing a remote terminal never asks.
+it ("Can't reach build-box. Is it on and on this network?", ssh's words beside it) with **Try again**. Try again is
+the person asking, so the machine is tried at that moment (0.7.5): a connection that dropped waits a little longer
+before each of its own retries (ssh.ts, up to 30 s), and until then anything that asks is told what failed last
+without the machine being tried; Try again used to get that same answer, a click that did nothing (`ttyCommand`'s
+`now`, `Terminals.restart`). Whether a program is running there is not known, so closing a remote terminal never asks.
 
 **The keyboard.** While a terminal has focus the keys are its own: the app's letter shortcuts (J, K, A), Esc and, on
 Linux, Ctrl with a letter (Ctrl+K, Ctrl+N, Ctrl+T, Ctrl+B are the shell's) never reach the page. Ctrl+` stays the
@@ -7046,9 +7074,12 @@ terminal carries only text (2026-12-23). One way for every terminal (components/
   (X-Flow-Any-Kind) is kept whatever its kind, where a chat's takes only what the agent can be given. A machine whose
   Flow is older gives no path: the paste then says "Flow on build-box needs an update to take files pasted into its
   terminal." and types nothing;
-- a terminal outside any card (home, a repository) is always on this computer: the file is kept in the app's own
-  folder (`terminal-files` in the app's data, never a repository), named the same way, and a file kept there over two
-  weeks goes as a new one comes;
+- a terminal outside any card on this computer (home, a repository): the file is kept in the app's own folder
+  (`terminal-files` in the app's data, never a repository), named the same way, and a file kept there over two weeks
+  goes as a new one comes;
+- a terminal opened on another machine (0.7.5) sends the file to that machine's Flow by the same upload, with no card:
+  kept in its work folder (`.app-uploads/attachments`), its path there typed. An older Flow there says the same "needs
+  an update" line; with demo data the file is kept here, where the demo's shell runs;
 - a file that is already on this computer (dropped or copied from Finder or a file manager), on a terminal whose shell
   runs here, is typed as its own path: nothing is copied, whatever its size, as any terminal types a dropped file.
 
@@ -7101,8 +7132,8 @@ with the Python flow runs on (python.ts) from the engine's `lib/` (the bundled c
 engine bundle-engine.mjs copies to Contents/Resources/flow; FLOW_APP_ENGINE's checkout in development; the checkout
 above the app folder when run from source without one, as the e2e tests do), in the person's login environment
 without the app's own variables. The window can ask for a terminal only for a card it names (the main process finds
-the folder and the machine from the card's status), the home folder, or a repository the app knows (its own list, or
-one of the chats'); never a folder or a command line of its own. After that it sends only typing and sizes. With demo
+the folder and the machine from the card's status), the home folder, a repository the app knows (its own list, or
+one of the chats'), or one of Flow's machines; never a folder or a command line of its own. After that it sends only typing and sizes. With demo
 data every terminal opens in a throwaway folder, `<temp>/flow-demo-terminals/<card>`, never a real repository.
 
 IPC: `term-list`, `term-open {where, size}`, `term-attach` (the kept output and its end offset), `term-busy`,
@@ -7117,6 +7148,8 @@ links), App.tsx (the top bar's button, where the panel docks, Ctrl+`, ⌘K), `ss
 `tests/pty_test.py`, `app/tests/unit/terminals.test.ts` (with the real helper, and a card on another machine through
 the stand-in ssh), `app/tests/e2e/terminal.spec.mts` (docs/ux/terminal-*.png, and card-terminal-*.png: the browser pane and a terminal
 together), `app/tests/e2e/terminal-top.spec.mts` (outside a card: docs/ux/terminal-chat-*.png),
+`app/tests/e2e/terminal-machines.spec.mts` (on another machine without a card, through the stand-in ssh:
+docs/ux/terminal-machines-menu.png), `app/tests/unit/ssh.test.ts` (Try again while a connection waits to retry),
 `app/tests/unit/term-links.test.ts` and `app/tests/e2e/terminal-links.spec.mts` (links, clicked in a real
 shell's output).
 

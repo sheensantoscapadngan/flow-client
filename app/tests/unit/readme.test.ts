@@ -44,6 +44,9 @@ const app = ['src/renderer/src', 'src/shared'].flatMap((dir) =>
     .map((f) => readFileSync(join(root, 'app', dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, ''))).join('\n')
 const inApp = (label: string) => new RegExp(`['"\`>}]\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*['"\`<{]`).test(app)
 
+/** Labels of macOS itself, named where the README says how to tell which Mac you have: not the app's. */
+const MACOS = ['About This Mac', 'Chip', 'Processor']
+
 describe('the README and the docs beside it', () => {
   it.each(docs)('%s: every link inside the repository resolves', (file) => {
     expect(broken(file)).toEqual([])
@@ -52,7 +55,7 @@ describe('the README and the docs beside it', () => {
   it('every label they name is in the app', () => {
     const labels = [...new Set([...prose(people.map(read).join('\n')).matchAll(/\*\*([^*[\]]+)\*\*/g)].map((m) => m[1].replace(/\s+/g, ' ')))]
     expect(labels.length).toBeGreaterThan(15)
-    expect(labels.filter((l) => !inApp(l))).toEqual([])
+    expect(labels.filter((l) => !inApp(l) && !MACOS.includes(l))).toEqual([])
   })
 
   it('neither tells people to run a command', () => {
