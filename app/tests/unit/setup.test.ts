@@ -235,9 +235,9 @@ describe('which AI tools a person uses (design.md section 33)', () => {
     expect(why({ claude: [...all, 'second_look'], codex: checks, gemini: [] }).gemini)
       .toBe('Nothing runs on Gemini CLI until you pick it in Settings, under Models. It signs in with your Gemini API key.')
   })
-  it('the question itself says what a second tool adds, true whichever are chosen', () => {
+  it('the question asks which tools, and makes no point of how many', () => {
     const s = setupState(probe({ doctor: [chosen('fail', ['claude']), ...bare] }))
-    expect(s.steps.find((x) => x.id === 'agents')!.why).toMatch(/With two or more, one checks what another built/)
+    expect(s.steps.find((x) => x.id === 'agents')!.why).toBe('Which AI tools do you use? Flow sets up only those, and runs everything on them.')
   })
 })
 
