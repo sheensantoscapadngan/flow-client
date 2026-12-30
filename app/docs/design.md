@@ -6155,8 +6155,9 @@ installed and signed in there (none: Claude Code and Codex). Doctor's `agents.ch
 and the answer (`used`); it is answered once `agent_tools` is set, and a machine that already has Claude Code and Codex
 counts as answered, so nobody already set up is sent back. **Gemini CLI is offered only where it is installed or already
 used** (`offered`, app/src/shared/models.ts), here and in Settings and its lists of models: Google's accounts work in
-Antigravity now, so nobody new is sent to Gemini CLI, and nobody who uses it loses it. The question says what a second tool adds in words true
-whatever is chosen ("With two or more, one checks what another built"), and each
+Antigravity now, so nobody new is sent to Gemini CLI, and nobody who uses it loses it. The question makes no point of how many tools
+(0.7.6: "With two or more, one checks what another built" read as something Flow needs, and it is not: one tool or
+three, Flow works the same), and each
 sign-in says what that tool does, from the item's `roles` (lib/flowrunners.py roles_by_tool: the groups and steps each
 used tool runs once set up, by the rule above; app/src/shared/models.ts toolPart): "Codex checks every plan and change"
 and "Claude Code plans, builds and gives every change a second look at bugs" with both and nothing set, "Codex plans,
@@ -6188,8 +6189,8 @@ is, run with a home folder of its own because it writes to every shell profile i
 are. A tool installed while the app is open is found at once, with no restart.
 
 **AI tools in Settings** (`components/AiTools.tsx`). One row for each tool Flow offers, there or not, and what
-is going on underneath in words: "Flow runs these on this Mac, with your own accounts. One is enough. With two or
-more, one checks what another built." A row says what the tool does now, in the Models section's names ("Does the
+is going on underneath in words: "Flow runs these on this Mac, with your own accounts." (0.7.6: nothing about how
+many tools; each row already says what its tool does.) A row says what the tool does now, in the Models section's names ("Does the
 work · Small jobs"), or what it needs, with one button that gets it ready right there: installed, signed in to, then
 used (`ai-setup.ts`). Ticking one that isn't ready does the same. It goes on while another page shows, and Cancel stops it.
 What Flow uses stays as it is until the tool is ready, so no step lands on a tool that can't run it yet; then it joins

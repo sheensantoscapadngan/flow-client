@@ -552,6 +552,6 @@ export function toolPart(id: ToolId, roles: Partial<Record<ToolId, string[]>> | 
     : `Nothing runs on ${t.title} until you pick it in Settings, under Models. It signs in with your ${t.account}.`
 }
 
-/** Setup's AI tools question, in words true whichever tools are chosen (lib/flowrunners.py's rule). */
-export const AI_TOOLS_WHY = 'Which AI tools do you use? Flow sets up only those, and runs everything on them. ' +
-  'With two or more, one checks what another built.'
+/** Setup's AI tools question, in words true whichever tools are chosen (lib/flowrunners.py's rule). It says nothing
+ * about how many: one tool or three, Flow works the same, and each sign-in says what that tool does (toolPart). */
+export const AI_TOOLS_WHY = 'Which AI tools do you use? Flow sets up only those, and runs everything on them.'

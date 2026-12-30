@@ -45,7 +45,7 @@ export function AiToolsSection({ view, onUse, error }: {
         ))}
       </ul>
       <p className="mt-2 mb-0 px-1 text-[12px] text-muted" data-testid="ai-tools-how">
-        Flow runs these on {THIS_MACHINE.replace('This', 'this')}, with your own accounts. One is enough. With two or more, one checks what another built.
+        Flow runs these on {THIS_MACHINE.replace('This', 'this')}, with your own accounts.
       </p>
     </Section>
   )
