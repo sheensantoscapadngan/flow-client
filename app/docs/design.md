@@ -6593,7 +6593,59 @@ sheet with the title and notes, editable, and the base branch (the default first
 shows New change's own progress page (the clone, the branch, the first planning turn) and opens the card in Build on
 its chat. Back in Chat, the chat says "Building: <title>", which opens the card; it stays open for more talk and can
 start more than one card. A proposal already in the transcript when the chat opens is the chat's to say (answered
-since, or built), so a built idea is not offered again.
+since, or built), so a built idea is not offered again. That is the whole of it on a Flow that keeps one proposal;
+one that keeps a list of changes is the next paragraph, and a chat with one change looks the same on both.
+
+**Several changes from one chat.** A conversation often settles more than one thing to build. Flow keeps them on the
+chat as a list of changes (`changes`; section 38 has the engine's side), and the app shows what the list says. Every
+shape the engine sends or takes for it is read in one module, `shared/chatchanges.ts`; a guard test keeps the
+stream's line names out of every other file.
+
+- *One change is the prompt it always was*: "Ready to build: <title>", Not yet, Build this, and the same sheet. Its
+  start replaces the prompt with "Starting: <title>", then "Building: <title>", a link to the card, which is there
+  as soon as the card exists, while planning still runs.
+- *Several are rows above the message box*, in the chat's order: the title, one line on what it does, what it waits
+  for when it waits ("After the export"), and its own **Build this** and **Not yet**. A waiting change can be
+  started like any other; the order is shown, never enforced. The list's first line counts what is still to build
+  ("3 changes to build") and has **Build all that can start now**, which takes the ready ones to the sheet and leaves
+  out the ones that wait. A long list scrolls in place (a third of the window's height at most), so the last answer
+  and the box stay in view, and it folds to that one line; folded or not is the person's and is kept per chat
+  (`flow.chat.changes.folded.<id>`). With only started rows left the line names the newest and how many more.
+- *The sheet takes one change or several.* Each has its title and notes, editable, and can be left out (it stays in
+  the chat). In a chat about more than one repository each change shows the repositories it covers, which the person
+  can correct, and the sheet has one base branch picker for each repository its changes cover, filled with the branch
+  the chat read there; a pick holds for every change that covers that repository. A chat with no repository asks
+  where once, for all of them. Start is off only while a title is empty. **Start N changes** sends one request with
+  every picked change (POST …/build `{changes, bases}`), so the starts go on in Flow whatever the window does.
+- *Starting one change opens its card* in Build, as before. *Starting several leaves the person in the chat*: each
+  row says Starting in the same frame as the click, then becomes "Building: <title>", which opens the card. A change
+  that got no card is offered again with why on its own row ("acme/api is no longer on this machine.") and **Try
+  again** beside Build this, while the others go on. The row's Starting, its link and its reason are the chat's to
+  say, so they are the same after leaving, coming back and a reload; the window only shows its own clicks ahead of
+  the chat's word until the chat says the same (`renderer/src/chatChanges.ts`: Starting, Not yet, started rows put
+  away on send). A request that never reached Flow (the machine could not be reached, or Flow refused it whole) is
+  kept nowhere, so its rows go back to Build this with the reason from the request.
+- *"Start 1 and 2"* in a message opens the sheet with those changes filled in, and nothing starts until the click.
+  It opens only from the answer's own line as it arrives (`changes` with `asked`), while that chat is on screen with
+  no other dialog open: never on another page, on coming back, or after a reload.
+- ***Build this* at the top** offers the ready changes; with none ready the waiting ones; with none waiting the ones
+  set aside; with none of those Flow writes a draft from the conversation (POST …/brief `{changes: true}`), which it
+  keeps and rewrites as the talk goes on. When everything the chat settled has started and nothing was said since,
+  the sheet says so and links to the cards, and starts nothing.
+- *Started rows stay* while another change is offered or starting, then go at the person's next message (the app
+  hides them as the message is sent; the engine's `row` says the same on the next read). The links at the top of the
+  chat stay. The list of chats says "Building: <newest title>", and "and 2 more" for three.
+- *Not yet* sets one change aside at once; the others stay. It comes back when the talk asks for it.
+- *An older Flow* is told by its answer: a chat with no `changes`. Its one `proposal` is shown as a list of one and
+  started with the old request (`{title, notes, base?}`), set aside with the old route.
+- *On another machine* the cards a chat's changes name are keyed as that machine's (`homes.ts`), on the chat, in what
+  Build this at the top answers and in the start's stream, so a row's link opens the card there.
+
+The demo plays all of it with FLOW_APP_DEMO_CHANGES=1 (`main/fixtures-chats.ts`: chats with three, seven and twelve
+changes, two across two repositories, two that wait, two with no repository, one whose start Flow stopped), and a
+spec can hold a start back or break it (`chatDemo`). Tests: `app/tests/unit/chatchanges.test.ts`,
+`chats-service.test.ts`, `chats-machines.test.ts`, `app/tests/e2e/chat-changes.spec.mts`. Shots, light and dark:
+`docs/ux/chat-changes-*.png`.
 
 **Another branch.** Beside each repository in New chat (and in Add a repository) is a branch picker, there from the
 start (quiet until a repository is picked). It shows what Flow last knew at once and holds still while GitHub answers
@@ -6765,8 +6817,9 @@ is read from there. The demo data stands in for its demo machines (`DemoChats.re
 ⌘K, no row on a card. Nothing errors.
 
 Code: `shared/chats.ts` (reading the engine's chats, the row's order, the empty states, the latest proposal),
-`components/CardChats.tsx` (the row and its hook), `views/Chats.tsx` (the page), `components/NewChat.tsx` (New chat
-and Build this), `components/Chat.tsx` (a repository chat's files are its own: session `repo`),
+`shared/chatchanges.ts` (a chat's changes), `components/CardChats.tsx` (the row and its hook), `views/Chats.tsx` (the
+page), `components/ChatChanges.tsx` (the rows above the box), `components/NewChat.tsx` (New chat and Build this),
+`components/Chat.tsx` (a repository chat's files are its own: session `repo`),
 `components/NewCard.tsx` (NewCardProgress `run`), `views/Card.tsx` (the Chat tab's chats, the draft box, What Flow
 did), `components/Next.tsx` (its What Flow did line), `shared/timeline.ts` (the Plan chat's dividers), main `service.ts` (the routes; `chat:<id>` and `repo` in
 `sessionPath`), `homes.ts` (a card's chats go to the card's machine; a repository chat to the machine it runs on), `index.ts` and
