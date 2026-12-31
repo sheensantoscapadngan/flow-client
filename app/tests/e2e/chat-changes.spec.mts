@@ -1002,6 +1002,16 @@ for (const size of [{ width: 1134, height: 720 }, { width: 980, height: 640 }]) 
   })
 }
 
+test('three changes show whole in a 1134x720 window, with nothing to scroll', async () => {
+  await launch({}, { width: 1134, height: 720 })
+  await openChat(THREE)
+  await expect(rows()).toHaveCount(3)
+  expect(await page.getByTestId('chat-change-list').evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true)
+  for (const row of await rows().all()) await expect(row).toBeInViewport({ ratio: 1 })
+  const [head, list] = [(await page.getByTestId('repo-chat-head').boundingBox())!, (await page.getByTestId('chat-changes').boundingBox())!]
+  expect(list.y - (head.y + head.height)).toBeGreaterThanOrEqual(720 * 0.38)
+})
+
 test('the sheet’s Start and Cancel stay in view with many changes, and the list scrolls inside it', async () => {
   await launch({}, { width: 1134, height: 720 })
   await openChat(SEVEN)

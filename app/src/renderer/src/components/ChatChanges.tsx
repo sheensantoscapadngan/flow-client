@@ -157,8 +157,8 @@ export function ChangeRows({ chat, rows, running, acts }: { chat: string; rows: 
       </div>
       {!folded && (
         // As tall as its rows up to a bound that leaves the conversation about two fifths of the window, whatever
-        // the window's height; a longer list scrolls in place.
-        <ul className="m-0 flex max-h-[clamp(96px,calc(60vh-285px),264px)] list-none flex-col divide-y divide-border overflow-y-auto p-0" data-testid="chat-change-list">
+        // the window's height; a longer list scrolls in place. Three rows show whole in a window 720 px high.
+        <ul className="m-0 flex max-h-[clamp(96px,calc(60vh-258px),264px)] list-none flex-col divide-y divide-border overflow-y-auto p-0" data-testid="chat-change-list">
           {rows.map((c) => <Row key={c.id} c={c} acts={acts} fresh={fresh(c)} />)}
         </ul>
       )}
