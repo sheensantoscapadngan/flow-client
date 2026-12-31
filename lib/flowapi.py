@@ -1558,46 +1558,57 @@ class Api:
                 raise ApiError(400, "%r is not a base name flow accepts" % (base,), "bad_branch")
         if not entries:
             raise ApiError(409, "pick the repository to build in first", "no_repo")
-        taken = {}
+        taken, said = {}, []
 
         def take(c):
             if legacy:
-                # The one change an older app was shown (what Build this offers first), else the words given.
-                target = (flowchats.offer(c) or [flowchats.draft_of(c)])[0]
+                # An older app names no change. The same words a change is starting or has started with are that
+                # change again (a second click, a second window): it is refused below, never made a second card,
+                # and never taken for the next change on offer. Otherwise the one change an older app was shown
+                # (what Build this offers first), else the words given.
+                target = next((x for x in flowchats.changes(c)
+                               if x.get("state") in (flowchats.STARTING, flowchats.STARTED)
+                               and x.get("title") == picks[0]["title"]
+                               and str(x.get("notes") or "").strip() == picks[0]["notes"]), None)
+                if target is None:
+                    target = (flowchats.offer(c) or [flowchats.draft_of(c)])[0]
                 if target is None:
                     target = flowchats.change_new(c, title=picks[0]["title"], notes=picks[0]["notes"])
                     flowchats.changes(c).append(target)
                 picks[0]["id"] = target["id"]
             taken.update(flowchats.start_take(c, picks, os.getpid(), None if again else bases))
+            # The conversation as it is at this moment, read under the chat's lock: deleting the chat (which takes the
+            # lock) right after loses nothing of it.
+            said.append(flowchats.transcript_markdown(flowchats.repo_public(self.work, c)["title"], d,
+                                                      c.get("session_id")))
         try:
             chat = flowchats.repo_update(self.work, cid, take)
         except flowchats.ChatError as e:
             raise ApiError(e.code, str(e), e.reason)
         if legacy and "token" not in taken[picks[0]["id"]]:
             raise ApiError(409, taken[picks[0]["id"]]["message"], taken[picks[0]["id"]]["reason"])
-        # Each start's own copy of the conversation, and its part of it, written now: before any branch is made, and
-        # outside the chat's folder.
-        folder = flowchats.repo_root(self.work) / flowchats.STARTS
-        folder.mkdir(parents=True, exist_ok=True)
-        text = flowchats.transcript_markdown(flowchats.repo_public(self.work, chat)["title"], d, chat.get("session_id"))
-        for pick in picks:
-            token = taken[pick["id"]].get("token")
-            if not token:
-                continue
-            stem = "%s-%s-%s" % (cid, pick["id"], token[:12])
+        # From here on the picks are marked as starting: everything else is chat_starts' work, which frees a change
+        # however its start ends.
+        return self.background(lambda put: self.chat_starts(cid, chat, picks, taken, said[0], put))
+
+    def chat_starts(self, cid, chat, picks, taken, said, put):
+        """The work of repo_chat_build, after it answered: a card for each pick, their branches made one after another,
+        their planning side by side; then the stream's exit line. Each start first writes its own copy of the
+        conversation (`said`, as it was when the picks were taken) and its part of it, outside the chat's folder and
+        before its branch is made."""
+        import flowchats
+        failed, threads = [], []
+
+        def copies(pick):
+            folder = flowchats.repo_root(self.work) / flowchats.STARTS
+            folder.mkdir(parents=True, exist_ok=True)
+            stem = "%s-%s-%s" % (cid, pick["id"], taken[pick["id"]]["token"][:12])
             pick["copy"], pick["part"] = folder / ("%s.md" % stem), folder / ("%s.json" % stem)
-            pick["copy"].write_text(text)
+            pick["copy"].write_text(said)
             pick["part"].write_text(json.dumps({
                 "chat": cid, "change": pick["id"], "part": {"title": pick["title"], "notes": pick["notes"]},
                 "others": [{"title": x.get("title"), "line": x.get("line") or ""} for x in flowchats.changes(chat)
                            if x["id"] != pick["id"] and not x.get("draft")]}) + "\n")
-        return self.background(lambda put: self.chat_starts(cid, chat, picks, taken, put))
-
-    def chat_starts(self, cid, chat, picks, taken, put):
-        """The work of repo_chat_build, after it answered: a card for each pick, their branches made one after another,
-        their planning side by side; then the stream's exit line."""
-        import flowchats
-        failed, threads = [], []
 
         def snapshot():
             try:
@@ -1678,11 +1689,23 @@ class Api:
             for pick in picks:
                 if "token" in taken[pick["id"]]:
                     say("change_starting", pick["id"])
+            going = []
             for pick in picks:
                 got = taken[pick["id"]]
                 if "token" not in got:
                     fail(pick, got["message"], got["reason"], got.get("card"), keep=False)
                     continue
+                # Every start's copy of the conversation first, before any branch is made.
+                try:
+                    copies(pick)
+                except OSError as e:
+                    fail(pick, "Flow could not keep the conversation for this card: %s" % (e.strerror or e), None)
+                    for path in (pick.get("copy"), pick.get("part")):
+                        with contextlib.suppress(OSError, TypeError):
+                            os.unlink(str(path))
+                    continue
+                going.append(pick)
+            for pick in going:
                 state = {}
                 with self._chat_starting:
                     try:

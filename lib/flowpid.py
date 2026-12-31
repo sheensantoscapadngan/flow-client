@@ -31,6 +31,21 @@ def alive(pid):
     return not zombie(pid)
 
 
+def born(pid):
+    """When the process `pid` started, in seconds since the epoch, to the second (as `ps` tells its age), or None when
+    it cannot tell. A pid is used again once its process is gone, so whoever keeps a pid to know that a process still
+    runs can keep when it noted it too, and compare (lib/flowchats.py mark_held). Asks `ps`: for a look at a mark
+    someone holds, never for every status read."""
+    import subprocess
+    import time
+    try:
+        r = subprocess.run(["ps", "-o", "etime=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5)
+    except (OSError, TypeError, ValueError, OverflowError, subprocess.SubprocessError):
+        return None
+    ran = ran_s(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+    return None if ran is None else time.time() - ran
+
+
 def children(pid):
     """The processes `pid` started that still run (their pids; zombies left out), or None when it cannot tell. Asks
     `ps`, so this is for a look every few seconds, never for every status read."""

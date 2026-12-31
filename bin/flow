@@ -35745,15 +35745,24 @@ def repo_chat_draft(r, mode):
     return out, began
 
 
+# The small words two titles may differ by and still name one change. lib/flowcarry.py leaves more words out of a
+# wording's meaning (before, after, from, into, all, one, more, here, there ...), and those tell two changes apart:
+# "Email customers before the order ships" is not "Email customers after the order ships".
+REPEAT_SMALL = frozenset("a an the of to for in on at by as and or is are be it its this that these those".split())
+
+
 def repo_chat_repeat(new, started):
     """Whether a change the pass offers as new only repeats one that has already started, said in other words: the
-    titles share all their words, small words aside (lib/flowcarry.py words), with no number and no "not" that
-    differs (says_other), or the notes are the same text. Strict on purpose: a looser check hides changes that are
-    really different ("Export orders as PDF" after "Export orders as CSV"). A new change is compared with started
-    ones only, never with its siblings, so two similar changes are not folded into one."""
+    titles share all their words, small words aside (lib/flowcarry.py words; of the words that leaves out, only
+    REPEAT_SMALL may differ), with no number and no "not" that differs (says_other), or the notes are the same text.
+    Strict on purpose: a looser check hides changes that are really different ("Export orders as PDF" after "Export
+    orders as CSV"). A new change is compared with started ones only (and with the chat's kept draft, which it then
+    is: lib/flowchats.py merge), never with its siblings, so two similar changes are not folded into one."""
     fcarry = carry_lib()
     a, b = new.get("title"), started.get("title")
-    title = fcarry.words(a) and set(fcarry.words(a)) == set(fcarry.words(b)) and not fcarry.says_other(a, b)
+    left_out = (set(fcarry.same_words(a).split()) ^ set(fcarry.same_words(b).split())) & fcarry.STOP
+    title = fcarry.words(a) and set(fcarry.words(a)) == set(fcarry.words(b)) and not fcarry.says_other(a, b) \
+        and not left_out - REPEAT_SMALL
     notes = fcarry.same_words(new.get("notes")) and \
         fcarry.same_words(new.get("notes")) == fcarry.same_words(started.get("notes"))
     return bool(title or notes)
@@ -35843,7 +35852,7 @@ def repo_chat_brief(r):
             elif fc.mark_held(c.get("drafting")):
                 how.append("wait")
             else:
-                c["drafting"] = {"pid": os.getpid(), "token": token, "at": now()}
+                c["drafting"] = fc.mark_new(os.getpid(), token)
                 how.append("mine")
         chat = r.update(take)
         if how[-1] == "kept":
@@ -35866,12 +35875,18 @@ def repo_chat_brief(r):
             if (c.get("drafting") or {}).get("token") == token:
                 c["drafting"] = None
             words, draft = out.get("draft"), fc.draft_of(c)
+            # The second check in code, as for a pass after an answer: a draft that only says a started change again
+            # is nothing new to build, so the chat says that everything settled has started.
+            if words and any(repo_chat_repeat(words, x) for x in fc.changes(c)
+                             if x.get("state") in (fc.STARTING, fc.STARTED)):
+                words = None
             # A start may have taken the draft while the pass ran: it is a change like any other now, and the pass's
             # rewrite of it is dropped, never kept as a second draft.
             taken = any(began.get(x["id"]) == "draft" and x is not draft for x in fc.changes(c))
             if words and draft is not None:
                 draft.update(words, turn=stamp[1])
-            elif words and not taken:
+            elif words and not taken and not fc.offer(c):
+                # (A change that came on offer while the pass ran is what the button offers: no draft beside it.)
                 fc.changes(c).append(fc.change_new(c, draft=True, turn=stamp[1], **words))
             elif not words and draft is not None:
                 fc.changes(c).remove(draft)
@@ -36082,7 +36097,7 @@ def cmd_repo_chat(argv):
                 except flowapi.ApiError as e:
                     raise FlowError("%s, so the chat was not deleted" % e)
             repo_chat_drop_reads(r)
-            shutil.rmtree(str(r.dir))
+            fc.repo_remove(WORK, r.id)
             print(json.dumps({"deleted": r.id}) if args.json else "Deleted chat %s." % r.id)
             return 0
         change = None

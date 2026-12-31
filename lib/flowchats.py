@@ -28,6 +28,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -176,7 +177,7 @@ def turns(folder, session_id, limit=None, reply=REPLY, whole=0):
             if text.strip():
                 out[-1]["flow"] = (out[-1]["flow"] + "\n\n" + text.strip()).strip()
     if reply:
-        for t in out[:len(out) - whole] if whole else out:
+        for t in out[:max(0, len(out) - whole)]:
             if len(t["flow"]) > reply:
                 t["flow"] = t["flow"][:reply] + "..."
     return out[-limit:] if limit else out
@@ -574,7 +575,8 @@ def merge(chat, began, out, turn, repeats, title_max):
     it may bring back, when the talk asks: a change that was aside all along, and the kept draft (never once it is
     starting), which then becomes a row under its id. A change leaves only when the pass says the talk dropped it;
     one it does not mention stays as it is. New changes are added while the chat has room (CHANGE_MAX rows not
-    started), unless one repeats a started change. Returns the ids the pass touched or added."""
+    started), unless one repeats a started change; one that repeats the kept draft is that draft, settled. An id the
+    pass was not given is its own label for a new change. Returns the ids the pass touched or added."""
     have = changes(chat)
     by = {c["id"]: c for c in have}
 
@@ -591,9 +593,13 @@ def merge(chat, began, out, turn, repeats, title_max):
         words = change_words(chat, raw, title_max)
         if not words:
             continue
-        c = by.get(raw.get("id"))
+        # An id the pass was not given is a label of its own for a new change, also when a change made meanwhile
+        # (a draft by Build this) happens to have it.
+        c = by.get(raw.get("id")) if raw.get("id") in began else None
         if c is None:
             fresh.append((raw.get("id"), words, bool(raw.get("start"))))
+        elif may(c) and not is_row(c) and len(to_build(chat)) >= CHANGE_MAX:
+            continue  # set aside or only drafted, and the rows are full: it stays as it is
         elif may(c):
             c.update(words, state=OFFERED, turn=turn)
             c.pop("draft", None)
@@ -616,9 +622,19 @@ def merge(chat, began, out, turn, repeats, title_max):
     for label, words, start in fresh:
         if any(repeats(words, s) for s in started) or len(to_build(chat)) >= CHANGE_MAX:
             continue
-        c = change_new(chat, turn=turn, **words)
-        have.append(c)
-        by[c["id"]] = c
+        draft = draft_of(chat)
+        if draft is not None and not draft.get("mark") and repeats(words, draft):
+            # The talk settled what the kept draft says, and the pass wrote it as a new change: it is the draft, which
+            # becomes the row under its id, also when Build this drafted it while this pass ran. A second change
+            # beside it could be started as well (a sheet still open on the draft), and the change would get two
+            # cards.
+            c = draft
+            c.update(words, state=OFFERED, turn=turn)
+            c.pop("draft", None)
+        else:
+            c = change_new(chat, turn=turn, **words)
+            have.append(c)
+            by[c["id"]] = c
         added.append(c["id"])
         if isinstance(label, str):
             labels[label] = c["id"]
@@ -635,10 +651,28 @@ def merge(chat, began, out, turn, repeats, title_max):
     return touched + added
 
 
+# How much later than its mark a process may seem to have started and still be the one that made it: `ps` tells a
+# process's age to the second.
+MARK_SLACK_S = 5
+
+
+def mark_new(pid, token):
+    """A mark a process takes (a start's on a change, a draft's on the chat): who holds it and since when."""
+    return {"pid": pid, "token": token, "at": now(), "t": time.time()}
+
+
 def mark_held(mark):
-    """Whether the process that took a mark (a start's on a change, a draft's on the chat) still runs."""
+    """Whether the process that took a mark (a start's on a change, a draft's on the chat) still runs. A pid is used
+    again once its process is gone (after the machine restarts, say), so a process that started after the mark was
+    made is not the one that made it: the mark then holds nothing, and never keeps a change starting for good."""
     import flowpid
-    return isinstance(mark, dict) and flowpid.alive(mark.get("pid"))
+    if not isinstance(mark, dict) or not flowpid.alive(mark.get("pid")):
+        return False
+    made = mark.get("t")
+    if not isinstance(made, (int, float)) or isinstance(made, bool):
+        return True
+    born = flowpid.born(mark.get("pid"))
+    return born is None or born <= made + MARK_SLACK_S
 
 
 def start_take(chat, picks, pid, bases=None):
@@ -664,7 +698,7 @@ def start_take(chat, picks, pid, bases=None):
         else:
             token = uuid.uuid4().hex
             c.update(title=pick["title"], notes=pick["notes"], state=STARTING, row=True,
-                     mark={"pid": pid, "token": token, "at": now()})
+                     mark=mark_new(pid, token))
             if pick.get("repos"):
                 c["repos"] = list(pick["repos"])
             if bases is not None:
@@ -808,16 +842,46 @@ def repo_list(work):
     return out
 
 
+REPO_LOCK = ".chat.lock"
+
+
+@contextlib.contextmanager
+def repo_locked(work, cid):
+    """The chat's lock. A chat removed meanwhile (repo_remove) is no chat, never an error of the file system."""
+    folder = repo_folder(work, cid)
+    try:
+        lock = locked(folder, REPO_LOCK)
+        lock.__enter__()
+    except FileNotFoundError:
+        raise ChatError("no chat %s" % cid, 404, "no_chat")
+    try:
+        yield folder
+    finally:
+        lock.__exit__(None, None, None)
+
+
 def repo_update(work, cid, change):
     """Changes a repository chat under its lock: change(chat) edits it in place. Returns the chat as kept."""
     folder = repo_folder(work, cid)
     if not folder.is_dir():
         raise ChatError("no chat %s" % cid, 404, "no_chat")
-    with locked(folder, ".chat.lock"):
+    with repo_locked(work, cid):
         chat = repo_load(work, cid)
         change(chat)
         write_json(folder / REPO_FILE, chat)
     return chat
+
+
+def repo_remove(work, cid):
+    """Removes a repository chat's folder, under its lock: whoever changes the chat at that moment (a card being
+    saved from one of its changes, a pass's answer landing) finishes first, and whoever comes after finds no chat. The
+    folder leaves its place in one step, so nothing is ever written into a chat half removed and the chat never comes
+    back."""
+    folder = repo_folder(work, cid)
+    gone = repo_root(work) / (".gone-%s-%s" % (cid, uuid.uuid4().hex[:8]))
+    with repo_locked(work, cid):
+        os.rename(str(folder), str(gone))
+    shutil.rmtree(str(gone), ignore_errors=True)
 
 
 def repo_new(work, repos, title=None):
