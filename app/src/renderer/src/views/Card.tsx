@@ -82,6 +82,7 @@ import { MoreMenu } from '../ui/menu'
 import { TabView } from '../ui/tab-view'
 import { CardSkeleton, HeadLink, RepoBranch, TabRow } from '../ui/card-parts'
 import { Page, PageHeader } from '../ui/page'
+import { AboveConversation } from '../ui/room'
 import { CardEnd, cardEnded, cardHasFolder, FinishDialog, useMarkDone, useReadiness } from '../components/Done'
 import { useDeleteCard } from '../components/DeleteCard'
 import { EditableHeading } from '../ui/editable-title'
@@ -778,7 +779,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       {stale && <Banner className="mb-3" testid="card-offline">{offlineLine(error, 'change')}</Banner>}
       {markDone.dialog}
       {deleting.dialog}
-      <div className={chat ? 'mx-auto w-full max-w-[880px] shrink-0 px-6' : undefined}>
+      {/* What sits above the chat gives way to it (ui/room.tsx): the Next panel folds what does not fit. */}
+      <AboveConversation on={chat}>
       <header className="card-head mb-3 flex min-w-0 flex-col gap-2 pt-1">
         {ended ? <h1 className="m-0 text-[20px] leading-[1.3] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]" data-testid="change-title">{title}</h1> : (
           // Renames the change in place (the `card.title` request), shown at once; the branch and folder keep their
@@ -869,7 +871,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
         className={chat ? 'mb-0' : undefined}
       />
       {chat && <ChatStrip chats={chats} ended={ended} />}
-      </div>
+      </AboveConversation>
 
       {chat && cardChat()}
       {/* ⌘K's Change the plan from any tab: the chat is where the plan changes. */}

@@ -1,6 +1,6 @@
 // Adapted from AI Elements (https://github.com/vercel/ai-elements, packages/elements/src/conversation.tsx),
 // Copyright 2023 Vercel, Inc., Apache-2.0 (see LICENSE in this folder). Changed: Flow's tokens; the scroll button is
-// a "Jump to latest" pill; the download button and the AI SDK message types are left out.
+// a "Jump to latest" pill; the download button and the AI SDK message types are left out; the footer is marked.
 import { ArrowDown } from 'lucide-react'
 import { useEffect, useRef, type ComponentProps } from 'react'
 import { StickToBottom, useStickToBottomContext } from 'use-stick-to-bottom'
@@ -48,7 +48,8 @@ export const ConversationFooter = ({ className, ...props }: ComponentProps<'div'
     return () => ro.disconnect()
   }, [scrollRef])
   return (
-    <div ref={el} className={cn('relative shrink-0 bg-[var(--chat-bg,var(--surface))] before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-5 before:bg-gradient-to-t before:from-[var(--chat-bg,var(--surface))] before:to-transparent', className)} {...props} />
+    // Marked, so what sits above a conversation knows how much of it shows (ui/room.tsx conversationRoom).
+    <div ref={el} data-conversation-footer="" className={cn('relative shrink-0 bg-[var(--chat-bg,var(--surface))] before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-5 before:bg-gradient-to-t before:from-[var(--chat-bg,var(--surface))] before:to-transparent', className)} {...props} />
   )
 }
 

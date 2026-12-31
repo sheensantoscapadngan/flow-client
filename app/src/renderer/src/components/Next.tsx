@@ -14,6 +14,7 @@ import { cancelRequest, stopWork } from '../intent'
 import type { Toast } from '../intent'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
+import { roomRow, useRoom } from '../ui/room'
 import { ProgressLine, StartingLine, useNow } from './Progress'
 
 /** Every step named at all times: done ones ticked, the current one highlighted, amber when it needs the person. */
@@ -78,8 +79,9 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
   /** While it runs and seems stuck, the line's own Stop: the panel's Stop, never a second one. */
   onStop?: () => void
   onRetry?: () => void
-  /** Over the chat: less spacing, so the chat keeps the room (2026-12-14). Spacing only: the panel says the same
-   * lines on every tab (tests/unit/next-compact.test.ts). */
+  /** Over the chat, the chat keeps the room (shared/room.ts): less spacing, and the lines under the sentence fold
+   * behind "Show N more" when the block above the chat would take more than its share. The panel says the same lines
+   * on every tab, each one click away at most (tests/unit/next-compact.test.ts). */
   compact?: boolean
   /** Fix it with Flow (components/Repair.tsx), first of the buttons on a stop whose cause is Flow's own running. */
   fix?: React.ReactNode
@@ -106,6 +108,42 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
   // The click's starting line, until its work shows its own progress. While it shows its Cancel, the request's row
   // under the panel steps aside; otherwise that row carries the Cancel (shared/intent.ts workRows).
   const line = start && !(start.action !== 'stop' && active(view.working)) ? start : null
+  const room = useRoom(Boolean(compact), card)
+  const working = line ? <StartingLine start={line} onRetry={onRetryStart} onDismiss={onDismissStart} />
+    : view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />
+  // One line of the panel under its sentence: over the chat it shows whole or folds (ui/room.tsx roomRow).
+  const row = (node: React.ReactNode) => (compact && node ? <div className="min-w-0" {...roomRow()}>{node}</div> : node)
+  // Every line on every tab. Over the chat they sit under the sentence's row, with the panel's other lines, so they
+  // fold together.
+  const notes = view.notes.length > 0 && (
+    <ul className={cn('m-0 flex list-none flex-col p-0', compact ? 'gap-0.5 pl-[18px]' : 'mt-1.5 gap-1')} data-testid="next-notes">
+      {view.notes.map((n, i) => (
+        <li key={i} className="flex min-w-0 items-center gap-1.5 text-[12px]" {...roomRow(n.needs)}>
+          {n.needs && <span aria-hidden className="size-1.5 flex-none rounded-full bg-needs" />}
+          {n.tab || n.act ? (
+            <button type="button" onClick={() => onNote(n)} data-testid="next-note" data-palette={n.act?.label}
+              // A note that starts something spins from the press while it is the one starting; nothing holds
+              // it while other work runs.
+              data-intent={n.act && (n.act as Act).kind === 'action' ? startKind((n.act as Act & { action: string }).action) : n.act?.kind === 'tests' ? 'test.again' : undefined}
+              aria-busy={n.act && busy === actKey(n.act as A) ? true : undefined}
+              className={cn('inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-left outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2 disabled:cursor-default disabled:no-underline',
+                n.needs ? 'text-text' : 'text-muted')}>
+              <span className="min-w-0">{n.text}</span>
+              {n.act ? <span className="ml-1 flex flex-none items-center gap-1 text-muted"> · {busy === actKey(n.act as A) && <LoaderCircle className="size-3 animate-spin" aria-hidden data-testid="next-note-busy" />}{n.act.label}</span>
+                : <ChevronRight className="size-3 flex-none text-faint" aria-hidden />}
+            </button>
+          ) : <span className="text-muted" data-testid="next-note">{n.text}</span>}
+          {/* A second way to settle it (Undo my edit beside Make the code match), as quiet as the first. */}
+          {n.second && (
+            <button type="button" onClick={() => onNote({ ...n, act: n.second })} data-testid="next-note-second" data-palette={n.second.label}
+              className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2">
+              · {n.second.label}
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  )
   const button = (a: A | null, primary: boolean, own?: { title: string; testid: string }) =>
     a && (
       <Button key={a.label} variant={primary ? 'default' : 'outline'} size="sm" loading={busy === actKey(a)} disabled={disabled}
@@ -118,44 +156,16 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
       </Button>
     )
   return (
-    <section className={cn('next flex min-w-0 scroll-mt-4 flex-col gap-2.5 rounded-[10px] border bg-surface px-4 transition-shadow duration-300 data-[focused=true]:ring-4 data-[focused=true]:ring-ring/40', compact ? 'mb-2 py-2' : 'mb-4 py-3', TONE[view.state])}
+    <section ref={room.box} onClickCapture={room.onClick}
+      className={cn('next flex min-w-0 scroll-mt-4 flex-col rounded-[10px] border bg-surface px-4 transition-shadow duration-300 data-[focused=true]:ring-4 data-[focused=true]:ring-ring/40', compact ? 'mb-2 gap-1.5 py-2' : 'mb-4 gap-2.5 py-3', TONE[view.state])}
       data-testid="next" data-state={view.state} data-compact={compact ? '' : undefined} aria-label="What happens next" data-intent-region="">
       <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2.5">
         <div className="flex min-w-0 flex-1 basis-[280px] items-start gap-2.5">
           <span aria-hidden className={cn('mt-[7px] size-2 flex-none rounded-full',
             view.state === 'running' ? 'animate-pulse bg-running' : view.state === 'needs_you' ? 'bg-needs' : view.state === 'stopped' ? 'bg-failed' : 'bg-ready')} />
           <div className="min-w-0 flex-1">
-            <p className="m-0 text-[14px] leading-snug text-text" data-testid="next-says">{view.says}</p>
-            {/* Every line on every tab: compact (the Chat tab) tightens the spacing only, never what the panel says. */}
-            {view.notes.length > 0 && (
-              <ul className={cn('m-0 flex list-none flex-col p-0', compact ? 'mt-1 gap-0.5' : 'mt-1.5 gap-1')} data-testid="next-notes">
-                {view.notes.map((n, i) => (
-                  <li key={i} className="flex min-w-0 items-center gap-1.5 text-[12px]">
-                    {n.needs && <span aria-hidden className="size-1.5 flex-none rounded-full bg-needs" />}
-                    {n.tab || n.act ? (
-                      <button type="button" onClick={() => onNote(n)} data-testid="next-note" data-palette={n.act?.label}
-                        // A note that starts something spins from the press while it is the one starting; nothing holds
-                        // it while other work runs.
-                        data-intent={n.act && (n.act as Act).kind === 'action' ? startKind((n.act as Act & { action: string }).action) : n.act?.kind === 'tests' ? 'test.again' : undefined}
-                        aria-busy={n.act && busy === actKey(n.act as A) ? true : undefined}
-                        className={cn('inline-flex min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-left outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2 disabled:cursor-default disabled:no-underline',
-                          n.needs ? 'text-text' : 'text-muted')}>
-                        <span className="min-w-0">{n.text}</span>
-                        {n.act ? <span className="ml-1 flex flex-none items-center gap-1 text-muted"> · {busy === actKey(n.act as A) && <LoaderCircle className="size-3 animate-spin" aria-hidden data-testid="next-note-busy" />}{n.act.label}</span>
-                          : <ChevronRight className="size-3 flex-none text-faint" aria-hidden />}
-                      </button>
-                    ) : <span className="text-muted" data-testid="next-note">{n.text}</span>}
-                    {/* A second way to settle it (Undo my edit beside Make the code match), as quiet as the first. */}
-                    {n.second && (
-                      <button type="button" onClick={() => onNote({ ...n, act: n.second })} data-testid="next-note-second" data-palette={n.second.label}
-                        className="flex-none cursor-pointer rounded-sm text-muted outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 underline-offset-2">
-                        · {n.second.label}
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
+            <p ref={room.says.ref} className={cn('m-0 text-[14px] leading-snug text-text [overflow-wrap:anywhere]', room.says.className)} style={room.says.style} data-testid="next-says">{view.says}</p>
+            {!compact && notes}
           </div>
         </div>
         {(view.primary || view.secondary || fix || also) && (
@@ -167,19 +177,23 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
           </div>
         )}
       </div>
-      {line ? <StartingLine start={line} onRetry={onRetryStart} onDismiss={onDismissStart} />
-        : view.working && <ProgressLine w={view.working} onStop={onStop} onRetry={onRetry} named={false} />}
-      {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running' && (view.leads ?? true)} compact={compact}
-        starting={line && startingCancels({ ...line, late: gaveUp }) ? line.id : undefined} />}
-      {flowLine && !view.working && (
-        <button type="button" onClick={flowLine.onOpen} data-testid="flow-log-line" data-palette="What Flow did"
-          className="inline-flex w-fit min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted outline-none underline-offset-2 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 active:text-text">
-          <span className="min-w-0 truncate">{flowLine.text}</span>
-          <span className="flex-none"> · What Flow did</span>
-          <ChevronRight className="size-3 flex-none text-faint" aria-hidden />
-        </button>
-      )}
-      {extra}
+      {/* Over the chat the run's own line leads, so a fold never hides how far along it is. */}
+      {room.rest(<>
+        {compact && row(working)}
+        {compact && notes}
+        {!compact && working}
+        {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running' && (view.leads ?? true)} compact={compact}
+          starting={line && startingCancels({ ...line, late: gaveUp }) ? line.id : undefined} />}
+        {row(flowLine && !view.working && (
+          <button type="button" onClick={flowLine.onOpen} data-testid="flow-log-line" data-palette="What Flow did"
+            className="inline-flex w-fit min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left text-[12px] text-muted outline-none underline-offset-2 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 active:text-text">
+            <span className="min-w-0 truncate">{flowLine.text}</span>
+            <span className="flex-none"> · What Flow did</span>
+            <ChevronRight className="size-3 flex-none text-faint" aria-hidden />
+          </button>
+        ))}
+        {row(extra)}
+      </>)}
     </section>
   )
 }
@@ -213,7 +227,7 @@ function EntryRow({ card, e, toast, also }: { card: string; e: RegistryEntry; to
   const where = e.where?.kind === 'terminal' ? (e.where.name ? `in ${e.where.name}` : 'in a terminal') : ''
   const words = [also ? `Also running: ${lower(line)}` : line, where, w && batchWords(w), when].filter(Boolean).join(' · ')
   return (
-    <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-entry" data-pending={e.pending ? '' : undefined}>
+    <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-entry" data-pending={e.pending ? '' : undefined} {...roomRow()}>
       {e.pending || e.stopping ? <LoaderCircle className="size-3 flex-none animate-spin text-faint" aria-hidden />
         : <span aria-hidden className="size-1.5 flex-none animate-pulse rounded-full bg-running" />}
       <span className="min-w-0 truncate">{e.stopping ? `Stopping: ${lower(line)}` : words}</span>
@@ -244,7 +258,7 @@ const lower = (s: string) => s.replace(/^./, (c) => c.toLowerCase())
 function WaitingRow({ card, e, toast, named }: { card: string; e: RegistryEntry; toast: Toast | null; named: boolean }) {
   const words = [named ? '' : workLine(e), waitingLine(waitOf(e))].filter(Boolean).join(' · ')
   return (
-    <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-waiting">
+    <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-waiting" {...roomRow()}>
       {e.stopping ? <LoaderCircle className="size-3 flex-none animate-spin text-faint" aria-hidden />
         : <span aria-hidden className="size-1.5 flex-none rounded-full border border-border-strong" />}
       <span className="min-w-0 truncate">{e.stopping ? `Cancelling: ${lower(workLine(e))}` : words}</span>
@@ -261,7 +275,7 @@ function WaitingRow({ card, e, toast, named }: { card: string; e: RegistryEntry;
 
 function SavedRow({ card, i }: { card: string; i: CardIntent }) {
   return (
-    <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-saved" data-kind={i.kind}>
+    <li className="flex min-w-0 items-center gap-1.5 text-muted" data-testid="work-saved" data-kind={i.kind} {...roomRow()}>
       <span aria-hidden className="size-1.5 flex-none rounded-full border border-border-strong" />
       <span className="min-w-0 truncate">{savedLine(i.kind, i.waits)}</span>
       <button type="button" data-testid="work-cancel" data-intent="intent.cancel"

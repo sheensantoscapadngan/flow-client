@@ -72,6 +72,7 @@ import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
 import { owesDemo } from './fixtures-owes'
 import { DemoFailed } from './fixtures-failed'
+import { longPanelDemo } from './fixtures-long'
 import { DemoPlanReview } from './fixtures-planreview'
 import { DemoStopped } from './fixtures-stopped'
 import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
@@ -605,7 +606,8 @@ export class FixtureSource implements DataSource {
   }
 
   private statusEnded(c: Card): TaskStatus {
-    return this.ending.over(c.name, c.kind === 'build' ? this.reachedOf(c, this.repairDemo.over(c.name, forwardDemo(c.name, this.statusOf(c)))) : this.statusOf(c))
+    // A panel with much to say (FLOW_APP_DEMO_LONG_PANEL, fixtures-long.ts): a long stop, or lines beyond its own.
+    return this.ending.over(c.name, c.kind === 'build' ? longPanelDemo(c.name, this.reachedOf(c, this.repairDemo.over(c.name, forwardDemo(c.name, this.statusOf(c))))) : this.statusOf(c))
   }
 
   /** The furthest stage a build card reached, as the engine keeps it: never lowered (fixtures-forward.ts). */
