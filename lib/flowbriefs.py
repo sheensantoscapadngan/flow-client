@@ -15,8 +15,9 @@ A pass is a list of items a person goes through one at a time (the findings open
 rounds, the reviewers' comments on their own PR), in the app's order, grouped by file into groups of at most
 `pass_group_items`; each group is one agent session (bin/flow pass_turn).
 
-earlier() finds the exchange of a long conversation that a message is about, by the words they share, for a session
-that was rolled over to a summary (bin/flow session_rollover).
+earlier() finds the exchange of a long conversation that a message is about, by the words they share, for a
+conversation an earlier Flow moved to a fresh session with a summary (bin/flow earlier_note). Flow no longer moves a
+conversation for its length (the tool underneath summarises when it needs to); the summaries it wrote are still read.
 
 Standard library only."""
 import hashlib
@@ -340,8 +341,8 @@ def earlier(exchanges, words, skip_last=0, threshold=0.25, chars=6000):
 
 def exchanges_of(transcript):
     """A conversation's transcript (Flow's .jsonl: turn_start lines, the agent's assistant text, and a `summarised`
-    line where a rollover happened) as [("x", question, answer)] for exchanges and [("summary", text, "")] for those
-    lines, oldest first."""
+    line where an earlier Flow moved it to a fresh session with a summary) as [("x", question, answer)] for exchanges
+    and [("summary", text, "")] for those lines, oldest first."""
     out, q, a = [], None, []
     try:
         lines = Path(transcript).read_text(errors="replace").splitlines()
@@ -381,7 +382,7 @@ def since_summary(transcript):
 
 
 def before_summary(transcript):
-    """The exchanges before the last summary, as (question, answer); none when there was no rollover."""
+    """The exchanges before the last summary, as (question, answer); none when there is no summary."""
     items = exchanges_of(transcript)
     at = max([i for i, x in enumerate(items) if x[0] == "summary"], default=-1)
     return [(q, a) for k, q, a in items[:at] if k == "x"] if at >= 0 else []

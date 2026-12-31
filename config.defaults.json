@@ -44,7 +44,6 @@
     "idle_minutes": 20,
     "max_live": 6,
     "warm_on_focus": true,
-    "rollover_tokens": 100000,
     "pass_group_items": 6,
     "max_prepared": 4
   },

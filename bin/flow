@@ -5681,8 +5681,12 @@ def run_meanwhile(clock, work):
 # `flow home` keeps each conversation's Claude running between messages (lib/flowsessions.py, design.md section 45):
 # run_turn hands its message to that process (FLOW_SESSIONS_SOCK) instead of starting Claude, and starts Claude itself
 # as before when there is none. A conversation's agent session can differ from the session its transcript is named
-# after: the items of a pass share one session (pass_agent), and a rollover moves a conversation to a new one with a
-# summary (session_rollover). agent-sessions.json keeps which ({sid: {runner, native, started, seed, code}}).
+# after: the items of a pass share one session (pass_agent). agent-sessions.json keeps which ({sid: {runner, native,
+# started, seed, code}}). A conversation stays in its session however long it gets: the tool underneath summarises
+# its earlier messages when it needs to (Claude Code says so in its events, which the app shows), and Flow has no token
+# limit of its own. An earlier Flow moved a long conversation to a fresh session with a summary it wrote; what such a
+# move left (a prepared session with its handover note `seed`, the old session `rolled`, a `summarised` line in the
+# transcript) is still read, so those conversations carry on.
 
 def sessions_lib():
     if str(ROOT / "lib") not in sys.path:
@@ -5715,8 +5719,8 @@ def agent_of(t, sid):
     if (entry.get("runner") or "claude") != "claude":
         return {"session": sid, "started": True, "seed": None, "code": None}
     session = entry.get("native") or sid
-    # Several conversations can go to one session (a pass's items, after a rollover): whichever speaks first starts
-    # it, and Claude's own file of it says so to the others.
+    # Several conversations can go to one session (a pass's items): whichever speaks first starts it, and Claude's own
+    # file of it says so to the others.
     started = entry.get("started", True) is not False or sessions_lib().session_file(session) is not None
     return {"session": session, "started": started, "seed": None if started else entry.get("seed"),
             "code": entry.get("code"), "mapped": session != sid, "rolled": entry.get("rolled")}
@@ -5724,7 +5728,8 @@ def agent_of(t, sid):
 
 def terminal_session(t, sid, words=None):
     """How a terminal session continues conversation `sid` (`flow plan`, `flow discuss`): Claude's arguments for the
-    session its turns go to now (agent_of), a rollover's new session started with its seed."""
+    session its turns go to now (agent_of); a session an earlier Flow prepared for it starts with its handover note
+    (`seed`)."""
     agent = agent_of(t, sid)
     if agent.get("seed") and not agent["started"]:
         try:
@@ -5773,15 +5778,11 @@ def changed_note(t, before):
             % (", ".join(files) if files else "the last commit itself moved"))
 
 
-# The conversations Flow rolls over to a new session with a summary once their context passes `rollover_tokens`: the
-# ones on a card, whose record the new session starts from.
-ROLLOVER_KINDS = ("plan", "discuss", "chat", "thread")
-
-
-def after_agent_turn(t, kind, sid, agent, agent_first, ended, seen, code):
+def after_agent_turn(t, sid, agent, agent_first, ended, code):
     """What a Claude turn leaves for the conversation's next one (agent_of): the session it now goes to (a fork the
-    manager made, a pass's or a rollover's session now started), and the code as it was when it answered (code_stamp);
-    and the rollover, in the background, once its context passed the budget."""
+    manager made, a pass's session or one an earlier Flow prepared, now started), and the code as it was when it
+    answered (code_stamp). Never a move to another session: however long the conversation is, its next message goes to
+    the same one, and the tool summarises when it needs to."""
     fields = {}
     if ended.get("forked"):
         fields.update(native=ended["forked"], started=True, seed=None)
@@ -5793,36 +5794,12 @@ def after_agent_turn(t, kind, sid, agent, agent_first, ended, seen, code):
         fields["code"] = stamp
     if fields:
         move_agent(t, sid, **fields)
-    conf = live_settings()
-    # Never past half the model's window: Claude's own compacting starts later than that, so Flow's rollover is the
-    # one that happens.
-    budget = min(conf["rollover_tokens"], (ended.get("window") or 10 ** 9) // 2)
-    if code == 0 and conf["enabled"] and kind in ROLLOVER_KINDS and seen.get("context", 0) > budget \
-            and getattr(t, "worktree", None):
-        rollover_later(t, kind, sid)
 
 
-def rollover_later(t, kind, sid):
-    """Starts `flow session-rollover` for conversation `sid` in the background, detached: the person reads the reply
-    meanwhile, and their next message goes to the new session (session_rollover)."""
-    start_background(t, "session-rollover", ["session-rollover", "--kind", kind, "--session", sid], "upkeep")
-
-
-# What a rollover keeps word for word: the last exchanges, up to this many characters (about 8k tokens).
-ROLLOVER_TAIL = 3
-ROLLOVER_TAIL_CHARS = 32000
-
-
-def cmd_session_rollover(argv):
-    """`flow session-rollover --kind <kind> --session <id>`: rollover_later's work (session_rollover)."""
-    p = argparse.ArgumentParser(prog="flow session-rollover")
-    p.add_argument("--kind", required=True)
-    p.add_argument("--session", required=True)
-    args = p.parse_args(argv)
-    t = Task()
-    if not t.state:
-        raise FlowError("no card here")
-    return session_rollover(t, args.kind, args.session)
+# What a conversation that moves keeps word for word (to another tool, told_before; to the fresh session an earlier
+# Flow prepared): the last exchanges, up to this many characters (about 8k tokens).
+CARRIED_TAIL = 3
+CARRIED_TAIL_CHARS = 32000
 
 
 def first_message(session):
@@ -5857,88 +5834,24 @@ def decided_so_far(t):
 def last_exchanges(exchanges):
     """The last exchanges word for word, as many as fit, for a session that carries a conversation on."""
     tail, used = [], 0
-    for q, a in reversed(exchanges[-ROLLOVER_TAIL:]):
+    for q, a in reversed(exchanges[-CARRIED_TAIL:]):
         text = "The user: %s\n\nYou: %s" % (q.strip(), a.strip())
-        if used + len(text) > ROLLOVER_TAIL_CHARS:
+        if used + len(text) > CARRIED_TAIL_CHARS:
             break
         tail.insert(0, text)
         used += len(text)
     return tail
 
 
-def session_rollover(t, kind, sid):
-    """Moves conversation `sid` (and every conversation sharing its agent session, a pass's items) to a new session
-    whose first message, sent with the person's next one, holds what the old one knew: how it began, the card's
-    record (what was decided), a summary of what was said (skills/summarise-chat, on the cheap model unattended
-    checks use), and the last exchanges word for word. The transcripts stay whole: each gets a `summarised` line,
-    which the app shows as one quiet row."""
-    fb = briefs_lib()
-    old = agent_of(t, sid)["session"]
-    try:
-        data = json.loads((t.dir / SESSIONS_FILE).read_text())
-    except (OSError, ValueError):
-        data = {}
-    sids = [sid] + [k for k, v in data.items() if k != sid and isinstance(v, dict) and v.get("native") == old]
-    transcripts = [p for s in sids for p in sorted(t.p(CONVERSATIONS).glob("*-%s.jsonl" % s))]
-    previous, exchanges = None, []
-    for path in transcripts:
-        summary, since = fb.since_summary(path)
-        previous = previous or summary
-        exchanges += since
-    if not exchanges:
-        return 0
-    record = decided_so_far(t)
-    folder = t.p("sessions")
-    folder.mkdir(exist_ok=True)
-    given = folder / ("%s.rollover.json" % old)
-    given.write_text(json.dumps({"kind": kind, "previous_summary": previous, "record": record,
-                                 "exchanges": [{"user": q, "flow": a} for q, a in exchanges]}, indent=1) + "\n")
-    out = folder / ("%s.summary.md" % old)
-    body = ("Summarise this conversation for the session that carries it on, following the skill. The conversation "
-            "and the card's record: %s. Your final message ends with the summary's JSON block." % given)
-    proc, log = claude_exec(t, "check-decision-summary", unattended_prompt(t, "summarise-chat", body), out,
-                            extra=READ_ONLY_PASS)
-    wait_all([(proc, log)])
-    try:
-        if proc.returncode != 0 or not out.exists():
-            raise FlowError("the summary failed; see %s" % log)
-        got = agent_json(out)
-    except FlowError as e:
-        # The conversation stays where it is; the next turn past the budget tries again.
-        print("flow: the conversation was not rolled over: %s" % e, file=sys.stderr)
-        return 1
-    summary = " ".join(str(got.get("summary") or "").split()) if isinstance(got, dict) else ""
-    prefs = [str(x) for x in (got.get("preferences") or []) if isinstance(x, str)] if isinstance(got, dict) else []
-    tail = last_exchanges(exchanges)
-    new = str(uuid.uuid4())
-    seed = folder / ("%s.seed.md" % new)
-    seed.write_text("\n\n".join(x for x in [
-        "Flow: this conversation grew long, so it carries on in a fresh session. Below are how it began, what was "
-        "decided on the change, a summary of what was said, and the last exchanges word for word. The user still "
-        "sees the whole conversation; carry on from where it stopped, and never mention this note.",
-        "How it began:\n\n" + first_message(old) if first_message(old) else "",
-        "Decided on this change so far:\n" + "\n".join("- " + r for r in record) if record else "",
-        "Summary of what was said:\n" + summary + (
-            "\n\nWhat the user asked for, in their words:\n" + "\n".join("- " + p for p in prefs) if prefs else ""),
-        "The last exchanges, word for word:\n\n" + "\n\n---\n\n".join(tail) if tail else ""] if x) + "\n")
-    for s in sids:
-        move_agent(t, s, native=new, started=False, seed=str(seed), rolled=old)
-    kept = {"summary": summary, "preferences": prefs, "record_items": len(record), "verbatim_turns": len(tail)}
-    for path in transcripts:
-        with open(str(path), "a") as f:
-            f.write(json.dumps({"type": "flow", "event": "summarised", "at": now(), "kind": kind, "kept": kept}) + "\n")
-    emit(t, "session_rollover", conversation=kind, turns=len(exchanges))
-    return 0
-
-
 def earlier_note(t, sid, words):
-    """For a conversation that was rolled over: the exchange from before the summary that the person's words are
-    about, when one shares enough of them, as a line for the message ("" when none)."""
+    """For a conversation an earlier Flow moved to a fresh session with a summary (agent_of's `rolled`): the exchange
+    from before the summary that the person's words are about, when one shares enough of them, as a line for the
+    message ("" when none)."""
     fb = briefs_lib()
     before = []
     for path in sorted(t.p(CONVERSATIONS).glob("*-%s.jsonl" % sid)):
         before += fb.before_summary(path)
-    found = fb.earlier(before, words, skip_last=ROLLOVER_TAIL) if before else None
+    found = fb.earlier(before, words, skip_last=CARRIED_TAIL) if before else None
     return ("From earlier in this conversation (Flow found it in the full record, from before the summary):\n\n%s"
             % found) if found else ""
 
@@ -6139,17 +6052,12 @@ def repo_chat_prepared(parser, argv, args):
 
 def turn_seen(seen, ev):
     """What run_turn keeps of one event of the turn (in Claude's shape): when the first event and the first words came,
-    whether a tool call drove the browser (browser_tool), the agent's words (for BROWSER_ASK), and how large its
-    context is (the last request's input, cached or not)."""
+    whether a tool call drove the browser (browser_tool), and the agent's words (for BROWSER_ASK). Never how large its
+    context is: Flow has no limit on it, and the tool summarises by itself."""
     if not isinstance(ev, dict) or ev.get("type") == "flow_output":
         return
     at = time.monotonic()
     seen["first_event"] = seen["first_event"] or at
-    if ev.get("type") == "assistant":
-        usage = (ev.get("message") or {}).get("usage")
-        if isinstance(usage, dict):
-            size = sessions_lib().context_of(usage)
-            seen["context"] = size or seen.get("context", 0)
     if ev.get("type") == "stream_event":
         delta = (ev.get("event") or {}).get("delta") or {}
         if delta.get("type") == "text_delta" and delta.get("text"):
@@ -6213,9 +6121,10 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     fails the turn. The turn's phases go out as one timing event (turn_timing).
 
     Claude's turns go to `flow home`'s live session when it serves them (live_on, lib/flowsessions.py), else Claude
-    starts as before. They go to the conversation's agent session (agent_of): a pass's shared one, or the one a
-    rollover started, whose seed then opens the message. A resumed conversation is told when the code changed since
-    its last reply (changed_note). A conversation sharing its session (a pass's item) goes to a copy of it when another
+    starts as before. They go to the conversation's agent session (agent_of): a pass's shared one, or the one an
+    earlier Flow prepared when it moved a long conversation, whose handover note then opens the message. Flow itself
+    never moves a conversation for its length: every tool continues its own session and summarises when it needs to.
+    A resumed conversation is told when the code changed since its last reply (changed_note). A conversation sharing its session (a pass's item) goes to a copy of it when another
     is answering in it, so the person never waits for that answer.
 
     `answered`: for an app turn whose command has only its own bookkeeping left once the reply is whole (a thread's,
@@ -6251,7 +6160,8 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
         if note:
             prompt = note + "\n\n" + prompt
     if claude and agent.get("seed") and not agent["started"]:
-        # A rollover's new session: what the old one knew, then this message (session_rollover).
+        # A session an earlier Flow prepared when it moved this conversation: what the old one knew (its handover
+        # note), then this message.
         try:
             prompt = Path(agent["seed"]).read_text().rstrip() + "\n\n" + prompt
         except OSError:
@@ -6424,7 +6334,7 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
     turn_timing(t, stream, clock, spawned, seen["first_event"], seen["first_text"], name, browser, code,
                 live=ended if live_turn is not None else None)
     if claude and card:
-        after_agent_turn(t, kind, session_id, agent, agent_first, ended, seen, code)
+        after_agent_turn(t, session_id, agent, agent_first, ended, code)
     if stopped:
         stream.flow("turn_end", code=code, stopped=True)
         raise KeyboardInterrupt
@@ -37058,7 +36968,7 @@ UPKEEP = {"browser": cmd_browser, "doctor": cmd_doctor, "support-bundle": cmd_su
           "tickets": cmd_tickets, "repos": cmd_repos, "record": cmd_record, "machines": cmd_machines,
           "title": cmd_title, "dismiss": cmd_dismiss, "done": cmd_done, "merge": cmd_merge, "reopen": cmd_reopen,
           "delete": cmd_delete, "repo-chat": cmd_repo_chat, "replay": cmd_replay,
-          "session-rollover": cmd_session_rollover, "rec": cmd_rec,
+          "rec": cmd_rec,
           "http": cmd_http}
 
 
