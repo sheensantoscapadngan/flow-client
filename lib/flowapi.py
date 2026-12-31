@@ -544,6 +544,9 @@ class Api:
         self.browser_dir = Path(browser_dir) if browser_dir else None
         self._browser_lock = threading.Lock()
         self._stopping = set()
+        # Cards made from a chat's changes get their branches one after another: a free branch name is chosen before
+        # the branch exists (repo_chat_build).
+        self._chat_starting = threading.Lock()
         self.settings = settings or dict
         # `flow address --prepare` per PR url, started on new comments (address_prepare_start): the thread keys each
         # read started on, and its process.
@@ -1283,13 +1286,22 @@ class Api:
             raise ApiError(e.code, str(e), e.reason)
         return d
 
+    def repo_chat_now(self, cid):
+        """The chat as it stands now (lib/flowchats.py repo_current: a start or a draft whose process is gone no longer
+        holds it)."""
+        import flowchats
+        try:
+            return flowchats.repo_current(self.work, cid)
+        except flowchats.ChatError as e:
+            raise ApiError(e.code, str(e), e.reason)
+
     def repo_chat_cwd(self):
         return self.work if self.work.is_dir() else Path.home()
 
     def repo_chats_route(self, method, rest, body):
-        """/api/chats[/<id>[/turn|/stop|/attachments|/brief|/proposal/dismiss|/build|/repos|/branch|/rename|/close|
-        /reopen]]: chats about one to three repositories before there is a card. GET /api/chats/branches is
-        chat_branches."""
+        """/api/chats[/<id>[/turn|/stop|/attachments|/brief|/changes/<change>/dismiss|/proposal/dismiss|/build|/repos|
+        /branch|/rename|/close|/reopen]]: chats about one to three repositories before there is a card. GET
+        /api/chats/branches is chat_branches."""
         import flowchats
         cwd = self.repo_chat_cwd()
         if not rest and method == "GET":
@@ -1305,7 +1317,7 @@ class Api:
         cid = rest[0]
         d = self.repo_chat_dir(cid)
         if len(rest) == 1 and method == "GET":
-            chat = flowchats.repo_load(self.work, cid)
+            chat = self.repo_chat_now(cid)
             return 200, {"chat": flowchats.repo_public(self.work, chat),
                          "lines": flowchats.lines(d, chat.get("session_id"))}
         if len(rest) == 1 and method == "DELETE":
@@ -1328,7 +1340,22 @@ class Api:
         if what == "warm":
             return 200, self.warm(None, ["repo-chat", cid, "--turn"], cwd, d)
         if what == "brief":
-            return 200, self.flow_out(["repo-chat", cid, "--brief", "--json"], cwd, timeout=300, code=409)
+            # What Build this at the top offers (bin/flow repo_chat_brief): {changes, all_started, cards, title, notes}
+            # for an app that asks for the list ({changes: true}); an older app gets {title, notes} of the first.
+            offer = self.flow_out(["repo-chat", cid, "--brief", "--json"], cwd, timeout=660, code=409)
+            if (body or {}).get("changes") is True:
+                return 200, offer
+            if not offer.get("changes"):
+                raise ApiError(409, "everything this chat settled has already started", "all_started")
+            return 200, {"title": offer.get("title"), "notes": offer.get("notes")}
+        if len(rest) == 4 and rest[1] == "changes" and rest[3] == "dismiss":
+            # Not yet on one change: it is set aside, the others stay.
+            try:
+                self.repo_chat_now(cid)
+                return 200, flowchats.repo_public(self.work, flowchats.repo_update(
+                    self.work, cid, lambda c: flowchats.set_aside(c, rest[2])))
+            except flowchats.ChatError as e:
+                raise ApiError(e.code, str(e), e.reason)
         if what in ("proposal/dismiss", "close", "reopen", "rename"):
             title = (body or {}).get("title")
             if what == "rename" and (not isinstance(title, str) or not title.strip()):
@@ -1453,45 +1480,242 @@ class Api:
         return dict(entry, pr=dict(pr, **{k: v for k, v in got.items() if k != "build"})) if pr else entry
 
     def repo_chat_build(self, cid, d, body):
-        """POST /api/chats/<id>/build {title, notes, base?}: the chat becomes a build card exactly as New change makes
-        one (create_card, with the chat's repositories and the notes), its first planning turn told to start from the
-        chat's transcript. The same stream as POST /api/cards; at card_ready the chat lists the card and its proposal
-        clears."""
+        """POST /api/chats/<id>/build {changes: [{id, title, notes, repos?}], bases?: {repository: branch}}: each
+        picked change of the chat becomes a build card exactly as New change makes one (create_card), covering only
+        the repositories it needs, its planning started from the whole conversation and told its own part
+        (app/docs/design.md section 38, "Several changes"). One request carries every pick, so the starts go on if the app
+        closes.
+
+        Before it answers, every pick is marked as starting under the chat's lock (lib/flowchats.py start_take: one
+        that has started, or that another start holds, is refused), and each start writes its own copy of the
+        conversation outside the chat's folder, so deleting the chat meanwhile loses nothing. The stream then says,
+        per change: change_starting, card_created, change_card {task, title} once the card exists and the chat links
+        it (before planning's first answer), the planning turn's lines, card_ready; or change_failed {error, reason}.
+        Branches are made one after another; planning runs side by side. The last line is exit {code, failed}.
+
+        A base belongs to a repository: `bases` names it by the repository's key (its GitHub name, else its path),
+        for every change that covers it; without one, the branch the chat read there, or where a change from its
+        pull request goes. The older request {title, notes, base?} starts the one change an older app is shown, with
+        `base` for the chat's first repository; a change already started answers 409 then."""
         import flowchats
         import flowtickets
-        body = body or {}
-        title, notes, base = body.get("title"), body.get("notes"), body.get("base")
-        if not isinstance(title, str) or not 0 < len(" ".join(title.split())) <= flowtickets.CARD_TITLE_MAX:
-            raise ApiError(400, "title is text of 1 to %d characters" % flowtickets.CARD_TITLE_MAX)
-        if not isinstance(notes, str) or not notes.strip():
-            raise ApiError(400, "notes say what to build")
-        chat = flowchats.repo_load(self.work, cid)
-        # Each repository after the first starts from the branch the chat read of it, or where a change from its pull
-        # request goes (flowchats.build_base); the first from `base` (the app offers the same there, section 37).
+        body = body if isinstance(body, dict) else {}
+        legacy = "changes" not in body
+        chat = self.repo_chat_now(cid)
+        entries = [x for x in chat.get("repos") or [] if isinstance(x, dict) and flowchats.repo_key(x)]
+        keys = {flowchats.repo_key(x).lower(): flowchats.repo_key(x) for x in entries}
+
+        def words(item):
+            title, notes = item.get("title"), item.get("notes")
+            if not isinstance(title, str) or not 0 < len(" ".join(title.split())) <= flowtickets.CARD_TITLE_MAX:
+                raise ApiError(400, "title is text of 1 to %d characters" % flowtickets.CARD_TITLE_MAX, "bad_request")
+            if not isinstance(notes, str) or not notes.strip():
+                raise ApiError(400, "notes say what to build", "bad_request")
+            return {"title": " ".join(title.split()), "notes": notes.strip()}
+
+        def repo_keys(named, what):
+            out = []
+            for k in named:
+                if not isinstance(k, str) or k.lower() not in keys:
+                    raise ApiError(400, "%s is not one of this chat's repositories" % (k,), "bad_repo")
+                out.append(keys[k.lower()])
+            return out
+
+        bases = {}
+        if legacy:
+            picks = [dict(words(body), id=None)]
+            if body.get("base") is not None and entries:
+                bases = {flowchats.repo_key(entries[0]): body["base"]}
+        else:
+            listed = body["changes"]
+            if not isinstance(listed, list) or not 0 < len(listed) <= flowchats.CHANGE_MAX \
+                    or not all(isinstance(x, dict) and isinstance(x.get("id"), str) for x in listed):
+                raise ApiError(400, "changes lists 1 to %d changes to start, each {id, title, notes}"
+                               % flowchats.CHANGE_MAX, "bad_request")
+            if len({x["id"] for x in listed}) != len(listed):
+                raise ApiError(400, "a change is named once", "bad_request")
+            picks = []
+            for x in listed:
+                if flowchats.change_get(chat, x["id"]) is None:
+                    raise ApiError(404, "this chat has no change %s" % x["id"], "no_change")
+                pick = dict(words(x), id=x["id"])
+                if x.get("repos") is not None:
+                    if not isinstance(x["repos"], list) or not x["repos"]:
+                        raise ApiError(400, "repos lists the chat's repositories the change covers", "bad_repo")
+                    pick["repos"] = repo_keys(x["repos"], "repos")
+                picks.append(pick)
+            given = body.get("bases")
+            if given is not None:
+                if not isinstance(given, dict):
+                    raise ApiError(400, "bases gives a branch for a repository: {repository: branch}", "bad_request")
+                bases = dict(zip(repo_keys(list(given), "bases"), given.values()))
+        for base in bases.values():
+            if not isinstance(base, str) or not BRANCH.match(base):
+                raise ApiError(400, "%r is not a base name flow accepts" % (base,), "bad_branch")
+        if not entries:
+            raise ApiError(409, "pick the repository to build in first", "no_repo")
+        taken = {}
+
+        def take(c):
+            if legacy:
+                # The one change an older app was shown (what Build this offers first), else the words given.
+                target = (flowchats.offer(c) or [flowchats.draft_of(c)])[0]
+                if target is None:
+                    target = flowchats.change_new(c, title=picks[0]["title"], notes=picks[0]["notes"])
+                    flowchats.changes(c).append(target)
+                picks[0]["id"] = target["id"]
+            taken.update(flowchats.start_take(c, picks, os.getpid()))
+        try:
+            chat = flowchats.repo_update(self.work, cid, take)
+        except flowchats.ChatError as e:
+            raise ApiError(e.code, str(e), e.reason)
+        if legacy and "token" not in taken[picks[0]["id"]]:
+            raise ApiError(409, taken[picks[0]["id"]]["message"], taken[picks[0]["id"]]["reason"])
+        # Each start's own copy of the conversation, and its part of it, written now: before any branch is made, and
+        # outside the chat's folder.
+        folder = flowchats.repo_root(self.work) / flowchats.STARTS
+        folder.mkdir(parents=True, exist_ok=True)
+        text = flowchats.transcript_markdown(flowchats.repo_public(self.work, chat)["title"], d, chat.get("session_id"))
+        for pick in picks:
+            token = taken[pick["id"]].get("token")
+            if not token:
+                continue
+            stem = "%s-%s-%s" % (cid, pick["id"], token[:12])
+            pick["copy"], pick["part"] = folder / ("%s.md" % stem), folder / ("%s.json" % stem)
+            pick["copy"].write_text(text)
+            pick["part"].write_text(json.dumps({
+                "chat": cid, "change": pick["id"], "part": {"title": pick["title"], "notes": pick["notes"]},
+                "others": [{"title": x.get("title"), "line": x.get("line") or ""} for x in flowchats.changes(chat)
+                           if x["id"] != pick["id"] and not x.get("draft")]}) + "\n")
+        return self.background(lambda put: self.chat_starts(cid, chat, picks, taken, bases, put))
+
+    def chat_starts(self, cid, chat, picks, taken, bases, put):
+        """The work of repo_chat_build, after it answered: a card for each pick, their branches made one after another,
+        their planning side by side; then the stream's exit line."""
+        import flowchats
+        failed, threads = [], []
+
+        def snapshot():
+            try:
+                return flowchats.repo_public(self.work, flowchats.repo_current(self.work, cid))
+            except flowchats.ChatError:
+                return None  # the chat was deleted meanwhile: the cards are made all the same
+
+        def say(event, chid, **fields):
+            put(dict({"type": "flow", "event": event, "chat": cid, "change": chid}, **fields))
+
+        def fail(pick, message, reason, card=None, keep=True):
+            if keep:
+                try:
+                    flowchats.repo_update(self.work, cid, lambda c: flowchats.start_failed(
+                        c, pick["id"], taken[pick["id"]].get("token"), message, reason))
+                except flowchats.ChatError:
+                    pass
+            failed.append((pick["id"], message, reason))
+            say("change_failed", pick["id"], error=message, reason=reason, snapshot=snapshot(),
+                **({"card": card} if card else {}))
+
+        def follow(pick, lines, state, to_branch=False):
+            """Passes one start's lines on, each named for its change, up to its branch (`to_branch`) or to the end;
+            at the end, says how the start ended. True when the lines are read out."""
+            for line in lines:
+                event = line.get("event") if line.get("type") == "flow" else None
+                if event == "exit":
+                    if line.get("code") and not state.get("task"):
+                        state.update(error=line.get("error"), reason=line.get("reason"))
+                elif event == "chat_card":
+                    state["task"] = line.get("task")
+                    say("change_card", pick["id"], task=line.get("task"), title=line.get("title"),
+                        **({"snapshot": snapshot()} if line.get("linked") else {}))
+                elif event == "card_ready":
+                    if state.get("task"):
+                        say("card_ready", pick["id"], task=state["task"])
+                else:
+                    # The card's own lines, as POST /api/cards sends them, each named for its change.
+                    put(dict(line, change=pick["id"]))
+                    if event == "card_created" and to_branch:
+                        return False
+            if not state.get("task"):
+                # No card was saved by this start. One may still be there: saved just before the command died (the chat
+                # finds it by what the card keeps), or made by another start that won.
+                found = []
+
+                def look(c):
+                    card = flowchats.start_check(c, pick["id"])
+                    mine = flowchats.card_from(self.work, cid, pick["id"]) if not card else None
+                    if mine:
+                        flowchats.start_done(c, pick["id"], *mine)
+                    found.append((card, mine))
+                try:
+                    flowchats.repo_update(self.work, cid, look)
+                except flowchats.ChatError:
+                    found.append((None, None))
+                card, mine = found[0]
+                if mine:
+                    say("change_card", pick["id"], task=mine[0], title=mine[1], snapshot=snapshot())
+                    say("card_ready", pick["id"], task=mine[0])
+                elif card:
+                    fail(pick, "this change has already started", "already_started",
+                         {"task": card.get("task"), "title": card.get("title")}, keep=False)
+                else:
+                    fail(pick, state.get("error") or "the card was not made", state.get("reason"))
+            for path in (pick.get("copy"), pick.get("part")):
+                with contextlib.suppress(OSError, TypeError):
+                    os.unlink(str(path))
+            return True
+
+        for pick in picks:
+            if "token" in taken[pick["id"]]:
+                say("change_starting", pick["id"])
+        for pick in picks:
+            got = taken[pick["id"]]
+            if "token" not in got:
+                fail(pick, got["message"], got["reason"], got.get("card"), keep=False)
+                continue
+            state = {}
+            with self._chat_starting:
+                try:
+                    lines = self.chat_start_card(chat, pick, bases)
+                except ApiError as e:
+                    fail(pick, str(e), e.reason)
+                    for path in (pick.get("copy"), pick.get("part")):
+                        with contextlib.suppress(OSError):
+                            os.unlink(str(path))
+                    continue
+                done = follow(pick, lines, state, to_branch=True)
+            if not done:
+                threads.append(threading.Thread(target=follow, args=(pick, lines, state), daemon=True))
+                threads[-1].start()
+        for thread in threads:
+            thread.join()
+        put(dict({"type": "flow", "event": "exit", "code": 1 if failed else 0, "chat": cid, "snapshot": snapshot()},
+                 **({"failed": [f[0] for f in failed], "error": failed[0][1], "reason": failed[0][2]}
+                    if failed else {})))
+
+    def chat_start_card(self, chat, pick, bases):
+        """The card of one picked change (create_card), over the repositories the change covers only: each starts
+        from the base picked for it, else from the branch the chat read there or where a change from its pull request
+        goes (flowchats.build_base), else from its default branch."""
+        import flowchats
+        c = flowchats.change_get(chat, pick["id"])
+        covered = [k.lower() for k in pick.get("repos") or flowchats.change_repos(chat, c)]
         repos = []
-        for i, x in enumerate(chat.get("repos") or []):
-            start = flowchats.build_base(self.chat_pull_now(x)) if i else None
-            repos.append(dict({"repo": x["repo"]} if x.get("repo") and os.path.isdir(x["repo"])
-                              else {"github": x.get("github")}, **({"base": start} if start else {})))
+        for x in chat.get("repos") or []:
+            key = flowchats.repo_key(x) if isinstance(x, dict) else None
+            if not key or key.lower() not in covered:
+                continue
+            start = bases.get(key) or flowchats.build_base(self.chat_pull_now(x))
+            if x.get("repo") and os.path.isdir(x["repo"]):
+                where = {"repo": x["repo"]}
+            elif x.get("github"):
+                where = {"github": x["github"]}
+            else:
+                raise ApiError(409, "%s is no longer on this machine" % (x.get("name") or key), "bad_repo")
+            repos.append(dict(where, **({"base": start} if start else {})))
         if not repos:
             raise ApiError(409, "pick the repository to build in first", "no_repo")
-        if any(r.get("github") is None and "repo" not in r for r in repos):
-            raise ApiError(409, "a repository of this chat is no longer on this machine", "bad_repo")
-        cwd = self.repo_chat_cwd()
-        card = dict({"repos": repos, "notes": notes, "title": title, "from_chat": cid},
-                    **({"base": base} if base is not None else {}))
-        lines = self.create_card(card)
-
-        def work(put):
-            for line in lines:
-                if line.get("type") == "flow" and line.get("event") == "card_ready" and line.get("task"):
-                    r = self.flow(["repo-chat", cid, "--built", line["task"], "--title=" + title, "--json"], cwd)
-                    if r.returncode != 0:
-                        put({"type": "flow", "event": "warning",
-                             "message": "the card was made, but the chat could not list it: %s"
-                                        % (r.stderr or r.stdout).strip()[-300:]})
-                put(line)
-        return self.background(work)
+        return self.create_card({"repos": repos, "notes": pick["notes"], "title": pick["title"]},
+                                chat_start={"copy": pick["copy"], "part": pick["part"]})
 
 
     def capacity(self):
@@ -4240,7 +4464,7 @@ class Api:
             raise ApiError(409, "%s already exists" % target, "worktree_exists")
         return branch, target
 
-    def create_card(self, body):
+    def create_card(self, body, chat_start=None):
         """A new build card, as a stream: a branch and worktree, then the first planning turn.
 
         Body: `repo` (a checkout's absolute path) or `github` (owner/name or a GitHub URL: its checkout here, else a
@@ -4257,7 +4481,13 @@ class Api:
 
         `title` names the card (as `flow title` does; its branch is named after it), and `from_chat` is the id of the
         repository chat it is built from (section 37): the card keeps the chat's transcript, and its first planning
-        turn is told to start from it."""
+        turn is told to start from it.
+
+        `chat_start` (never from a request: repo_chat_build gives it) is a card made from one of a chat's changes: `copy`,
+        the start's own copy of the conversation, and `part`, which chat and change the card is and what the chat's
+        other changes cover (`flow plan --from-change`). The step that saves such a card also adds it to the chat
+        and says `chat_card`; when that step never saved it (the change had a card already, or the command failed
+        first), the branch and worktrees made for it are removed again, so a change never leaves a second branch."""
         import flowchats
         import flowmulti
         import flowrepos
@@ -4276,13 +4506,19 @@ class Api:
         if title is not None and (not isinstance(title, str)
                                   or not 0 < len(" ".join(title.split())) <= flowtickets.CARD_TITLE_MAX):
             raise ApiError(400, "title is text of 1 to %d characters" % flowtickets.CARD_TITLE_MAX)
-        chat_file = None
-        if body.get("from_chat") is not None:
-            # The chat's transcript as it is now, written out for the card to keep (`flow repo-chat --transcript`).
+        chat_file = Path(chat_start["copy"]) if chat_start else None
+        if body.get("from_chat") is not None and not chat_start:
+            # The chat's transcript as it is now, written out for the card to keep: this start's own copy, outside the
+            # chat's folder, which goes away once the card has it (bin/flow plan_started_from).
             if not isinstance(body["from_chat"], str) or not flowchats.REPO_ID.match(body["from_chat"]):
                 raise ApiError(404, "no chat %s to build from" % body["from_chat"], "no_chat")
-            chat_file = Path(self.flow_out(["repo-chat", body["from_chat"], "--transcript", "--json"],
-                                           self.repo_chat_cwd())["path"])
+            came = self.repo_chat_now(body["from_chat"])
+            folder = flowchats.repo_root(self.work) / flowchats.STARTS
+            folder.mkdir(parents=True, exist_ok=True)
+            chat_file = folder / ("%s-%s.md" % (came["id"], secrets.token_hex(6)))
+            chat_file.write_text(flowchats.transcript_markdown(
+                flowchats.repo_public(self.work, came)["title"], flowchats.repo_folder(self.work, came["id"]),
+                came.get("session_id")))
         for value, what in ((branch, "branch"), (base, "base")):
             if value is not None and (not isinstance(value, str) or not BRANCH.match(value)):
                 raise ApiError(400, "%r is not a %s name flow accepts" % (value, what), "bad_branch")
@@ -4365,14 +4601,28 @@ class Api:
                      **({"repos": spans} if spans else {})))
             args = (["plan", "--turn", "--message-file", msg, "--base-ref", start] + (["--ticket", ref] if ref else []) + uploads
                     + flowmulti.Card.args(made) + (["--title=" + " ".join(title.split())] if title else [])
-                    + (["--from-chat", str(chat_file)] if chat_file else []))
-            for line in self.stream(args, where, None, logs / ("new-card-%s.log" % time.strftime("%Y%m%d-%H%M%S"))):
+                    + (["--from-chat", str(chat_file)] if chat_file else [])
+                    + (["--from-change", str(chat_start["part"])] if chat_start else []))
+            ended = {}
+            for line in self.stream(args, where, None, logs / ("new-card-%s-%s.log" % (
+                    time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3)))):
+                if line.get("type") == "flow" and line.get("event") == "exit":
+                    ended = line
                 put(line)
             task = self.task_for(where)
+            if chat_start and not task:
+                # The card was never saved, so nothing may be left of it: not its branch, not a worktree.
+                self.git(["worktree", "remove", "--force", str(where)], here)
+                self.git(["branch", "-D", name], here)
+                if made:
+                    group.undo(made)
+                if not ended.get("code"):
+                    put({"type": "flow", "event": "exit", "code": 1, "error": "the card was not made"})
+                return
             put({"type": "flow", "event": "card_ready", "task": task})
 
         # The card's first turn copies each uploaded file into the task; the uploads folder keeps none of them.
-        return self.background(work, [msg] + uploads[1::2])
+        return self.background(work, [msg] + uploads[1::2] + ([str(chat_file)] if chat_file and not chat_start else []))
 
     def related_pr(self, name, body):
         """POST /api/tasks/<id>/related {pr}: another repository's PR checked out and linked to a review card, as a
