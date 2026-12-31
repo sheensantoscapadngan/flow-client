@@ -7,6 +7,7 @@
 import type { AddressView, ReviewThread } from './address'
 import type { CommitRef, FollowupPoint } from './types'
 import { fillBlobLinks, type ReviewView } from './review'
+import { privateNote } from './private'
 
 export type ThreadState = 'fixed' | 'answered' | 'open' | 'new'
 
@@ -35,6 +36,8 @@ export interface Turn {
   url?: string | null
   /** Said after your last round: the person has not looked at it yet. */
   fresh?: boolean
+  /** Under what you posted: how many private details Flow replaced in it before posting (shared/private.ts). */
+  note?: string | null
 }
 
 export interface Conversation {
@@ -91,7 +94,7 @@ export function reviewConversations(v: Pick<ReviewView, 'followup' | 'pr'>): Con
       if (h.commits?.length || (h.what_changed && h.status !== 'open'))
         turns.push({ you: false, name: author, kind: 'changed', round: r, text: h.what_changed ?? '', commits: h.commits ?? [] })
       for (const mine of (p.replied ?? []).filter((x) => x.round === r && x.text))
-        turns.push({ you: true, name: 'You', kind: 'said', round: r, text: mine.text, url: mine.url })
+        turns.push({ you: true, name: 'You', kind: 'said', round: r, text: mine.text, url: mine.url, note: privateNote(mine.private) })
     }
     // The author's words since the last round read the thread: they open your next round, which reads them.
     const th = p.thread

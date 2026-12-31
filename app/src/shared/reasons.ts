@@ -119,6 +119,9 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'failed.nothing_to_undo': () => 'There is nothing to undo.',
   'failed.nothing_to_check': () => 'No code changed, so there is nothing to check.',
   'failed.check_unsettled': () => 'The check of your edits didn’t come back clean, so nothing was posted. See what it found in the chat, then post again.',
+  // The check that keeps private details out of what Flow posts could not run (bin/flow private_checked): nothing
+  // went to GitHub, and the draft is as it was.
+  'failed.private_check': () => 'The check for private details couldn’t run, so nothing was posted. Your draft is kept. Try again.',
   'failed.unknown_kind': () => 'This copy of Flow doesn’t know that action. Update Flow, then try again.',
   'failed.bad_request': () => UNKNOWN_REASON,
   'failed.cancelled': () => 'Cancelled.',

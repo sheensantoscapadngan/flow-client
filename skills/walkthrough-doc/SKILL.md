@@ -960,7 +960,10 @@ in their voice, one or two short sentences, never @-mentioning anyone. For `addr
 (they resolve the thread with it). For `partly`, `open` or `reopened`, what is still missing, said
 kindly and specifically. For `pushed-back`, a reply that engages with the author's reason; leave it
 empty when only the user can judge whether that reason holds. The user confirms or changes each reply
-before anything is posted. Your final message is one JSON block and nothing else:
+before anything is posted. A reply goes on GitHub, so leave private details out of it (an email
+address, a customer's or a company's name, a key): follow `private-details/SKILL.md` in the `skills`
+folder above this skill's folder (flow's `skills/private-details/SKILL.md`). Your final message is one
+JSON block and nothing else:
 
 ```json
 {"points": [{"id": "D3", "status": "addressed", "what_changed": "The payment link is now saved, encrypted, on the invoice before ExamplePay is called, and a retry reuses it.", "reason": "This closes the window where a failed save lost the link.", "refs": ["api/services/invoices/resend-queue.ts:212"], "parts": ["G3"], "reply": "Thanks, saving the link first closes the gap."}], "other_changes": [{"summary": "...", "concern": "", "refs": ["path:line"]}]}

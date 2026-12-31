@@ -117,6 +117,7 @@ import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
 import { DemoFeed, demoFeedOn } from './fixtures-feed'
+import { reasonLine } from '../shared/reasons'
 
 const SNAPSHOTS = ['1-planning-open-decision', '2-plan-ready', '3-approved', '4-building', '5-needs-you',
   '6-ready-to-test', '7-finished'] as const
@@ -143,6 +144,8 @@ interface Card {
   undone?: Set<string> // snapshot decisions taken back (Undo: `flow decide KEY undecided`)
   own?: DiscussPoint[] // findings the person raised themselves (Add a finding, a highlight, the pane)
   edits?: Map<number, string> // edited drafts
+  /** Posted drafts Flow replaced private details in before posting: how many, by draft (demoPrivate). */
+  privates?: Map<number, number>
   stale?: Set<number> // drafts whose decision changed after they were written (changeDecision)
   talked?: Set<number> // of those, the ones stale because their finding's thread went on (talkAbout)
   staleSeq?: number // counts what made drafts stale, for their stale_key
@@ -384,6 +387,10 @@ declare global {
   var __flowPostGate: Promise<void> | undefined
   /** Set by an e2e spec: the next post is refused with these words, as GitHub refusing it would be. */
   var __flowPostFail: string | undefined
+  /** The comments as the stand-in of GitHub got them: each post's bodies, after the check for private details. */
+  var __flowCommentBodies: string[][] | undefined
+  /** Set by an e2e spec: the next check for private details cannot run, so that post sends nothing. */
+  var __flowPrivateFail: boolean | undefined
   /** Set by an e2e spec: a review drafts a comment for every finding commented on (extraDrafts), not only the
    * recording's three. */
   var __flowDraftEach: boolean | undefined
@@ -398,6 +405,23 @@ async function demoPostWait() {
     globalThis.__flowPostFail = undefined
     throw new Error(fail)
   }
+}
+
+/** The check for private details on demo data (design.md section 54), as the engine's before a post: an email
+ * address outside the example domains becomes user@example.com. Returns the text as it goes up and how many details
+ * were replaced; refuses, as the engine does, when a spec makes the check fail. */
+function demoPrivate(text: string): { text: string; n: number } {
+  if (globalThis.__flowPrivateFail) {
+    globalThis.__flowPrivateFail = undefined
+    throw new Error(reasonLine('failed.private_check'))
+  }
+  const found = new Set<string>()
+  const out = text.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, (m) => {
+    if (/@(?:[\w-]+\.)*example\.(?:com|org|net)$/i.test(m)) return m
+    found.add(m)
+    return 'user@example.com'
+  })
+  return { text: out, n: found.size }
 }
 
 // What Preview shows for a demo card's slot: a stand-in for the app the change runs in.
@@ -806,6 +830,7 @@ export class FixtureSource implements DataSource {
     for (const d of s.comments?.drafts ?? []) {
       const body = c.edits?.get(d.n)
       if (body !== undefined) d.body = body
+      if (c.privates?.get(d.n)) d.private = c.privates.get(d.n)
       if (c.stale?.has(d.n)) {
         d.stale = true
         d.stale_reason = c.talked?.has(d.n) ? 'conversation' : 'decision'
@@ -2532,6 +2557,8 @@ export class FixtureSource implements DataSource {
       if (d.stale) throw new Error('Flow is drafting that comment again; post it once the new draft is in')
       return d
     })
+    // Before anything goes up, one check for the whole post: what it replaces is what is posted and what the card keeps.
+    const safe = picked.map((d) => demoPrivate(d.body))
     const url = `https://github.com/acme/app/pull/${c.number ?? 7}#pullrequestreview-${(globalThis.__flowCommentPosts?.length ?? 0) + 1}`
     if (this.later.has(c.name) && c.at === RAT['6-waiting']) {
       if (!this.later.post(c.name)) throw new Error('that comment is already on the pull request')
@@ -2543,7 +2570,13 @@ export class FixtureSource implements DataSource {
       c.held = drafts.filter((d) => !d.posted && !going.has(d.n)).map((d) => d.n)
       c.at = RAT['6-waiting']
     } else throw new Error('there is nothing to post on this review now')
+    picked.forEach((d, i) => {
+      if (!safe[i].n) return
+      ;(c.edits ??= new Map()).set(d.n, safe[i].text)
+      ;(c.privates ??= new Map()).set(d.n, safe[i].n)
+    })
     ;(globalThis.__flowCommentPosts ??= []).push(picked.map((d) => d.ids))
+    ;(globalThis.__flowCommentBodies ??= []).push(safe.map((x) => x.text))
     return { posted: picked.map((d) => ({ ids: d.ids, url })) }
   }
 

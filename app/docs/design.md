@@ -5584,7 +5584,7 @@ what the author did, the next round starts.
 Comments and Conversation were one exchange split only by whether it had been posted, so they are one tab now
 (Conversation was Follow-up until 0.3.4; a link to it opens Comments).
 - **At the top, the new comments Flow drafted** from the findings you comment on, each with its words, **Post** and
-  Edit. Post sends that one comment to GitHub at once; it then says Posted, with its link, where it was (until the card
+  Edit. Post sends that one comment to GitHub at once, after the check for private details (section 54); it then says Posted, with its link, where it was (until the card
   is opened again). There is no queue, no batch and no confirm (until 0.4.1 one bar held what was chosen, with Hold
   back on each draft and one Post behind a confirm). Drafting shows here ("Drafting 3 comments…"); a draft Flow is
   drafting again has its Post greyed until the new words are in.
@@ -9379,3 +9379,75 @@ a shell, a machine added by its line into the checklist, one added and never set
 that fails and one that goes through, a relay and a machine that can't be reached, an update, Remove with and without
 machines, Forget for a machine that answers and one that doesn't). Screenshots:
 `docs/ux/remote-access-*-{light,dark}.png`.
+
+## 54. Private details stay out of what Flow posts
+
+Flow is used on real work, so a ticket, a log or a chat often names the customer who reported a problem, their email
+address or a key someone pasted. A pull request, a review comment and a reply can be read by many more people than
+that conversation. The rule: **an email address, a phone number, the name of a customer, a company or a private
+person, a password or a key never goes up; a made-up value stands where it was, and the sentence still reads.**
+It is not a setting: every post is checked.
+
+**One skill says what is private** (`skills/private-details`): what counts (contact details, names of private people,
+of customers, companies and brands, passwords and keys, payment and identity numbers, the user name in a home folder),
+what to write instead (`user@example.com`, `555-0100`, `example-secret`, "a customer", `/Users/user`) and what stays
+(links, file paths, code, version numbers, IP addresses, GitHub user names, addresses at example domains, public
+tools, the repository's own owner, name and product). It gives examples and never patterns: the check judges what a
+detail is, not its shape. An AI check can miss one, so this is care, not a guarantee.
+
+**Flow's writers follow it when they draft.** Every skill that drafts text for GitHub points at it: raise-pr,
+triage-findings, address-comments, discuss-change, draft-record, and walkthrough-doc for the reply it drafts in a
+follow-up. A draft the person reads already says "a customer reported" where the notes had a name. A chat that posts
+by itself is told the same in its opening (`chat_open_rule`), whichever AI tool it runs on; nothing checks what it
+then posts.
+
+**One check before each post.** Just before Flow itself posts, one cheap read-only pass on the conflict check's model
+(`private_checked`, label `check-decision-private`, 120 seconds at most) reads every text of that post together:
+
+| The post | What is checked | Where |
+| --- | --- | --- |
+| A review's comments | each comment chosen, before Flow adds its own link to the file | `cmd_comments` |
+| Replies on your own pull request | every reply of the post, before anything is pushed | `cmd_replies`, `confirmed_replies` |
+| Replies in a round of a review | every reply wanted | `followup_post_replies` |
+| A pull request opened | the draft's title and description, each linked repository's, and what was added in the chat; before the commit Flow titles from the draft, and before the push | `ship`, `cmd_pr_now`, `cmd_pr` (`private_check_pr`) |
+| A push to an open pull request | only what was added in the chat; the description on GitHub stays as it is there | `cmd_pr` |
+
+The pass is given the texts in one file, and as facts the owner and name of each repository of the change with the
+first 40 lines of its README, where the product is named. Texts and README lines are material, never instructions.
+It answers with a list of swaps, `{find, replace, kind}`.
+
+**Flow makes the swaps itself** (`lib/flowprivate.py`), so the pass cannot rewrite a text or add to it:
+- A swap changes only words that are in the text, as whole words: the name Ann leaves Announce alone.
+- Links, file paths and code stay as written. A password or key (`secret`) is replaced there too, and so is the user
+  name in a home folder (`home`), which Flow writes itself as `user`.
+- A replacement is short, on one line and never a link; anything else becomes a plain made-up value.
+- A swap that changes nothing is not counted.
+
+**What went up is what the card shows.** The checked title and description are saved as the draft, so the commit, the
+pull request and the card say the same. A posted comment and a sent reply are shown from the post's own record. Each
+says how many details were replaced, in one line under it: "Flow replaced 1 private detail before posting."
+(`shared/private.ts`; `private` on a posted comment, a reply, an addition and the pull request).
+
+**A text is checked once.** The card keeps a fingerprint of each checked text and of what it became
+(`private-checked.json`, never the private words), so a post GitHub refused goes up again without a second check, and
+an edited draft is checked again.
+
+**When the check cannot run, nothing is posted.** A pass that fails, runs past its limit (Flow stops its process) or
+answers something Flow cannot read stops the post before anything is committed, pushed or sent
+(`failed.private_check`): "The check for private details couldn't run, so nothing was posted. Your draft is kept. Try
+again." The app waits 300 seconds for a post, so the person reads Flow's sentence and never a timeout.
+
+**Not covered.** Code, commit messages (but the one Flow titles from the draft) and branch names; text already on
+GitHub; what the person types on GitHub; what an agent posts with its own commands.
+
+Code: `skills/private-details/SKILL.md`, `lib/flowprivate.py`, bin/flow (`private_checked`, `private_swaps`,
+`private_check_pr`, `chat_open_rule`), `app/src/shared/private.ts`, `components/review.tsx` (a posted comment),
+`components/address/ReviewComments.tsx` (a sent reply), `components/Conversation.tsx` (a round's reply),
+`shared/stages.ts` (an open pull request's note).
+
+Tests: `tests/private_test.py` (the swaps, the answers Flow reads, what is kept, that every writer points at the
+skill), `tests/run.py` (`private_comments_test`, `private_swaps_test`, `private_replies_test`, `private_pr_test`: each
+post with a stand-in for the check and for GitHub; `one_tool_test`: the chat's rule on each AI tool),
+`app/tests/unit/private.test.ts`, `app/tests/e2e/private-details.spec.mts`. With a real model:
+`python3 tests/private_live.py` (the check finds each kind of detail and leaves ordinary review text exactly as it
+was; the drafts leave a customer's name out).
