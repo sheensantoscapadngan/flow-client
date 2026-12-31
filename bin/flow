@@ -7984,7 +7984,7 @@ def cmd_run(t, args):
     entry.set_holds({}, "running.run")
     hold(t, conversation("build"), "running.run", label="run", begins=False)
     t.save()  # with what the build it waited for wrote
-    start_progress(t, "run")  # also when approve or next goes on to run
+    start_progress(t, "run", only=args.only)  # also when approve or next goes on to run
     if not approved(t):
         raise FlowError("the current plan.md is not approved; run `flow approve`")
     progress_rework(t)
@@ -33302,10 +33302,11 @@ def progress_turn(begins=False):
         pass
 
 
-def start_progress(t, command, over=False):
+def start_progress(t, command, over=False, only=None):
     """Keeps `t`'s progress.json and its progress events current while `command` runs (when it is a long one). Its first
     step and clock start once the command holds what that step needs (progress_turn), never here.
-    `over`: the person asked for all of its work again (its START_OVER flag), so it keeps nothing of a last attempt."""
+    `over`: the person asked for all of its work again (its START_OVER flag), so it keeps nothing of a last attempt.
+    `only`: the reviews a build was asked to run by name (`flow run --only`), whose steps it lists too (run_steps)."""
     global PROGRESS
     fp = progress_lib()
     # The command's own entry on the card's registry is in the folder it runs in (lib/flowres.py: an address task's
@@ -33379,6 +33380,7 @@ def start_progress(t, command, over=False):
         return flowpid.children(os.getpid()) != []
 
     PROGRESS = fp.Ticker(command, t.dir, logs, pending, stages, procs,
+                         steps=run_steps(t, only) if command == "run" else None,
                          emit=lambda ev: emit(t, "progress", **ev), repo=(t.state or {}).get("repo"),
                          name=name, also=[entry_dir / fp.entry_file()],
                          names={stage: spec["lane"]["name"] for stage, spec in CUSTOM_LANES.items()}, lanes=lanes,
@@ -33389,6 +33391,23 @@ def start_progress(t, command, over=False):
                          # once rather than at flow home's next look (lib/flowclient.py: never slows the command).
                          wrote=lambda: owner_report(t, {"type": "progress"}), helped=helped, waits=command_waits)
     return PROGRESS
+
+
+def run_steps(t, only=None):
+    """The steps a build's progress lists (lib/flowprogress.py steps_for): only the ones its lanes make it run
+    (report_stages, as its status lists them: run_stages), so a check that is off is never listed, counted or timed.
+    `only`: the reviews named for this run alone (`flow run --only`), which run though their lane is off, so their
+    step is listed too. Every step when the lanes cannot be read: progress never fails the command."""
+    fp = progress_lib()
+    try:
+        lanes = report_stages(t)
+    except Exception:  # noqa: BLE001 - progress never fails the command
+        return fp.steps_for("run")
+    try:
+        lanes = lanes + only_stages(only)
+    except FlowError:
+        pass  # names it does not know: the run itself refuses them (cmd_run)
+    return fp.steps_for("run", lanes)
 
 
 def end_progress(state, error=None):
@@ -37549,7 +37568,8 @@ def main():
             emit(t, "command", command=args.command, status="start", pid=os.getpid())
         # A setup's Done only checks for the profile: not long, and not how long setting up takes.
         if not (args.command == "stack-init" and getattr(args, "done", False)) and not quick:
-            start_progress(t, progress_command(args), over=starts_over(args))
+            start_progress(t, progress_command(args), over=starts_over(args),
+                           only=getattr(args, "only", None) if args.command == "run" else None)
         if args.command in RESTARTABLE or args.command == "next":
             clear_signin_stop(t)
         code = handlers[args.command](t, args)

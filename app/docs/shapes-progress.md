@@ -39,7 +39,11 @@ or count change, and at its end. A streamed route (`flow machine add|update --js
   `eta_s` null; when it goes on, `started` leaves out the time it waited. An event is written when it starts to wait
   and when what it waits for changes. The app shows no progress for one (shared/progress.ts `toWorking` is null); what
   it waits for is said on its line.
-- `step` is 1-based. The steps are fixed per command, and a command never goes back a step.
+- `step` is 1-based. The steps are fixed per command, and a command never goes back a step. A build is the one
+  exception to fixed: it lists only the steps its review lanes make it run (flowprogress `steps_for`, from bin/flow
+  `report_stages`, the lanes its status lists), chosen once when its progress starts. A step left out is not in
+  `steps` at all, so `of`, each step's place, `took` and the time left count the listed steps only; it is never a
+  skipped step, which stays listed with its reason.
 - `count` is a step's inner count: reviews (6 of 10), a test pass's scenarios, and the walkthrough's parts.
 - `detail` is what is going on inside the step, when the command knows (null otherwise); a change to it is an event,
   in the same one as its count:
@@ -95,7 +99,7 @@ The steps, by command:
 | --- | --- |
 | plan | Write the plan, Review the plan |
 | approve (Send plan for review) | Tidy the plan's wording (the writing pass on plan.md), Review the plan; it ends done before it goes on to run |
-| run (also when approve or next goes on to run) | Build it, Check it is as simple as it can be, Review it (count), Fix what the reviews found, Try it end to end |
+| run (also when approve or next goes on to run) | Build it, Check it is as simple as it can be (only with the Simplicity lane on), Review it (count; only with a review lane on), Fix what the reviews found, Try it end to end. So four steps with the Quick preset, or with Simplicity as the only lane. A build that was already reviewed keeps the steps of its first review's lanes; before that it follows the lanes set now. `flow run --only <reviews>` lists the named reviews' step too, though their lane is off. While the findings are checked against the code on a resumed build, the step is the last of the two checks it lists |
 | test | Start the app, Try each scenario |
 | finish | Run the tests again, Check what changed (test-report.md written), Write the PR description (pr.md written) |
 | doc | Write the walkthrough (parts count) |

@@ -12562,6 +12562,9 @@ def lanes_run_test():
         check(b.n("simplicity-gate") == 0 and b.n("review-bugs") == 1 and b.n("review-impact") == 1
               and b.n("review-security") == 0 and b.n("review-bugs-codex") == 0,
               "a build runs only its lanes: with the simplicity gate off, it goes from the code straight to them")
+        listed = {tuple(x["steps"]) for x in events(b, "TEST-90") if x["type"] == "progress" and x.get("command") == "run"}
+        check(listed == {("Build it", "Review it", "Fix what the reviews found", "Try it end to end")},
+              "and its progress lists the steps it runs: no simplicity step, from its first event (%r)" % listed)
         d = json.loads(b.flow("status", "--json"))
         names = [x["name"] for x in d["stages"]]
         check("gate" not in names and "review-security" not in names and "review-impact" in names
@@ -14273,6 +14276,9 @@ def stages_forward_test():
     check(("build", 2, "building") in rounds and ("build", 2, "checking") in rounds
           and not [x for x in progress if x.get("round") and x["round"]["kind"] == "build" and x["step"] == 1],
           "the simplicity check sending the build back is attempt 2 inside its step, never Build it again (%r)" % rounds)
+    check(all(x["of"] == 5 and x["step"] == 2 for x in progress if x.get("round") and x["round"]["kind"] == "build")
+          and {x["of"] for x in progress} == {5},
+          "with every lane on the build lists its five steps, and that attempt is inside step 2 of them")
     built = [x["round"] for x in progress if x.get("round") and x["round"]["kind"] == "build"]
     check(built and all(r["why"] == "simplicity" and r["of"] == 3 and r["estimate_s"] and r["started"] for r in built),
           "each attempt says why, and has its own start and estimate")
@@ -14324,6 +14330,156 @@ def stages_forward_test():
                              if k in ("implement", "test", "discuss", "finish")}],))
     check(not [n for n in os.listdir(e.count) if calls.get(n) != open(os.path.join(e.count, n), "rb").read()
                and n != "bg-wait-ceilings"], "and starts no agent")
+
+
+def lane_steps_test():
+    print("== a build's progress lists only the steps its lanes make it run, however it was started")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowlanes
+    build, simple, review, fix, tryit = ("Build it", "Check it is as simple as it can be", "Review it",
+                                         "Fix what the reviews found", "Try it end to end")
+    five, no_simple, no_review = [build, simple, review, fix, tryit], [build, review, fix, tryit], [build, simple, fix, tryit]
+    quick, standard = ["review-bugs"], list(flowlanes.DEFAULT_LANES)
+
+    def started(name, branch):
+        e = Env(name)
+        e.env["FAKE_AUTOFIX"] = "none"
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/calc.js", "w").write("orig\n")
+        e.git("add", ".")
+        e.commit("init")
+        e.git("checkout", "-qb", branch)
+        e.flow("plan", branch, env={"FAKE_PLAN_ANSWER": "yes"})
+        return e
+
+    def progress(e, task, seen=0, command="run"):
+        return [x for x in events(e, task)[seen:] if x["type"] == "progress" and x.get("command") == command]
+
+    def lists(evs, steps):
+        """Whether every event lists exactly `steps`. A step left out is not one shown as skipped: the only step
+        skipped with a reason here is the end-to-end pass (no stack to run the app in), still at its own place."""
+        return bool(evs) and all(x["steps"] == steps and x["of"] == len(steps)
+                                 and all(steps[k["step"] - 1] == tryit and k["why"] for k in x.get("skipped") or [])
+                                 for x in evs)
+
+    def settings(lanes, **more):
+        return dict({"autopilot": False, "run_doc": False, "review_lanes": lanes}, **more)
+
+    # Quick: four steps from the first event to the last, and the simplicity check never runs.
+    a = started("steps-quick", "ABC-201")
+    with machine_settings(settings({"default": quick})):
+        a.flow("approve", "--skip-plan-review")
+        a.flow("run")
+        evs = progress(a, "ABC-201")
+        check(lists(evs, no_simple) and evs[0]["step"] in (None, 1) and a.n("simplicity-gate") == 0,
+              "Quick: every event of the build lists Build it, Review it, the fixes and trying it, 4 in all, and the "
+              "simplicity check never runs (%r)" % sorted({tuple(x["steps"]) for x in evs}))
+        check(evs[-1]["state"] == "done" and {x["phase"] for x in evs if x.get("phase")} >= {"implement", "reviews", "test"}
+              and next(x["step"] for x in evs if x.get("phase") == "reviews") == 2,
+              "it ends as done, with the reviews as step 2 (%r)" % [(x.get("phase"), x.get("step")) for x in evs][-3:])
+    # A build reviewed under Quick keeps its four steps after a switch to Standard.
+    with machine_settings(settings({"default": standard})):
+        open(a.repo + "/calc.js", "a").write("an edit after the build\n")
+        seen = len(events(a, "ABC-201"))
+        a.flow("run")
+        check(lists(progress(a, "ABC-201", seen), no_simple) and a.n("simplicity-gate") == 0,
+              "reviewed under Quick, then the lanes set to Standard: run again, it still lists its four steps")
+    # A review named for one run has its step listed for that run, though its lane is off.
+    with machine_settings(settings({"default": quick})):
+        seen = len(events(a, "ABC-201"))
+        a.flow("run", "--only", "simplicity")
+        evs = progress(a, "ABC-201", seen)
+        check(lists(evs, five) and "simplicity" in [x.get("phase") for x in evs] and a.n("simplicity-gate") == 1,
+              "flow run --only simplicity under Quick lists the simplicity step and moves to it while the check runs "
+              "(%r)" % [(x.get("phase"), x.get("of")) for x in evs])
+        out = a.flow("run", "--only", "nosuch", expect=1)
+        check("unknown stage for --only: nosuch (choose from " in out,
+              "a review name that does not exist is refused as before (%r)" % out.strip()[-120:])
+
+    # Simplicity as the only lane: no Review it, and the check sending the build back is attempt 2 inside step 2 of 4.
+    b = started("steps-simple", "ABC-202")
+    with machine_settings(settings({"default": ["gate"]})):
+        b.flow("approve", "--skip-plan-review")
+        b.flow("run", env={"FAKE_GATE_FAILS": "1"})
+        evs = progress(b, "ABC-202")
+        check(lists(evs, no_review) and "simplicity" in [x.get("phase") for x in evs] and evs[-1]["state"] == "done"
+              and b.n("simplicity-gate") == 2 and b.n("review-bugs") == 0,
+              "Simplicity alone: four steps with no Review it, through the simplicity step to done (%r)"
+              % sorted({tuple(x["steps"]) for x in evs}))
+        rounds = [(x["step"], x["of"], x["round"]["n"], x["round"]["doing"]) for x in evs
+                  if x.get("round") and x["round"]["kind"] == "build"]
+        check((2, 4, 2, "building") in rounds and (2, 4, 2, "checking") in rounds and all(r[0] == 2 for r in rounds)
+              and rounds.index((2, 4, 2, "building")) < rounds.index((2, 4, 2, "checking")),
+              "sent back by the check, it is attempt 2 inside step 2 of 4, building then checking, never step 1 again "
+              "(%r)" % rounds)
+
+    # Standard: the same five steps as before, through both checks; and they stay after a switch to Quick.
+    c = started("steps-standard", "ABC-203")
+    with machine_settings(settings({"default": standard})):
+        c.flow("approve", "--skip-plan-review")
+        c.flow("run")
+        evs = progress(c, "ABC-203")
+        check(lists(evs, five) and {"simplicity", "reviews"} <= {x.get("phase") for x in evs}
+              and evs[-1]["state"] == "done",
+              "Standard: the same five steps in the same order, through the simplicity step and the reviews")
+    with machine_settings(settings({"default": quick})):
+        open(c.repo + "/calc.js", "a").write("an edit after the build\n")
+        seen = len(events(c, "ABC-203"))
+        c.flow("run")
+        check(lists(progress(c, "ABC-203", seen), five),
+              "reviewed under Standard, then the lanes set to Quick: run again, it still lists its five steps")
+
+    # Approving the plan goes on to a build with the same four steps.
+    d = started("steps-approve", "ABC-204")
+    with machine_settings(settings({"default": quick}, autopilot=True)):
+        d.flow("approve")
+        mine, built = progress(d, "ABC-204", command="approve"), progress(d, "ABC-204")
+        check(lists(mine, ["Tidy the plan's wording", "Review the plan"]) and lists(built, no_simple)
+              and built[-1]["state"] == "done" and d.n("simplicity-gate") == 0,
+              "approve shows its own two steps, then the build it goes on to lists four from its first event (%r)"
+              % [len(x["steps"]) for x in mine[:1] + built[:1]])
+
+    # Before its first review a build follows the lanes set now: its repository's own, else the default.
+    e = started("steps-repo", "ABC-205")
+
+    def first_steps(lanes):
+        """Starts the build, held while it writes the code, and stops it there: the steps its first event lists."""
+        with machine_settings(settings(lanes)):
+            seen = len(events(e, "ABC-205"))
+            p = subprocess.Popen([FLOW, "run"], cwd=e.repo, start_new_session=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True,
+                                 env=dict(e.env, FAKE_SLOW="implement", FAKE_SLOW_SECS="300",
+                                          FAKE_SLOW_UNTIL=os.path.join(TMP, "never-released")))
+            deadline = time.time() + 120
+            while time.time() < deadline and p.poll() is None and not [
+                    x for x in progress(e, "ABC-205", seen) if x.get("step")]:
+                time.sleep(0.2)
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGINT)
+            try:
+                p.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.communicate()
+            evs = progress(e, "ABC-205", seen)
+            return [evs[0]["steps"], sorted({tuple(x["steps"]) for x in evs})] if evs else None
+
+    with machine_settings(settings({"default": quick})):
+        e.flow("approve", "--skip-plan-review")
+    got = first_steps({"default": standard, "repos": {"repo": quick}})
+    check(got == [no_simple, [tuple(no_simple)]],
+          "the default is Standard and this repository's own choice Quick: four steps, no simplicity step (%r)" % (got,))
+    got = first_steps({"default": quick, "repos": {"repo": standard}})
+    check(got == [five, [tuple(five)]],
+          "the two swapped, the build stopped while it wrote the code and started again: all five (%r)" % (got,))
+    with machine_settings(settings({"default": quick})):
+        seen = len(events(e, "ABC-205"))
+        e.flow("run")
+        evs = progress(e, "ABC-205", seen)
+        check(lists(evs, no_simple) and evs[-1]["state"] == "done" and e.n("simplicity-gate") == 0
+              and e.state("ABC-205")["lanes"] == quick,
+              "stopped before its first review under Standard and resumed under Quick: four steps from its first "
+              "event, and those are the lanes it keeps")
 
 
 def settled_plan_test():
@@ -20338,7 +20494,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, stages_forward_test, lane_steps_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, nothing_said_how_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])
