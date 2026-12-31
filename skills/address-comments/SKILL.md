@@ -7,6 +7,8 @@ description: Go through the unresolved review threads on the user's own PR in ba
 
 **Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
 
+**Private details:** leave private details out of everything you write for GitHub (a pull request's title and description, a review comment, a reply, a line added to a pull request): follow `private-details/SKILL.md` in the `skills` folder above this skill's folder (flow's `skills/private-details/SKILL.md`). It says what is private (contact details, names of customers, companies, brands and private people, passwords and keys), what to write instead (`user@example.com`, "a customer"), and what stays.
+
 Reviewers left comments on the user's PR. The user still decides what to do with each one, but they
 should not have to screenshot comments, explain the context, or write every reply by hand. You do
 that legwork. flow has already fetched each thread (every comment, the code it was written on, and

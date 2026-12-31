@@ -20,4 +20,8 @@ regexes = [
   '''eyJzdWIiOiIxMjM0NTY3ODkwIn0''',
   # A made-up token the recordings' tests split at random to check it is never let out (tests/cast_test.py).
   '''eyJmbG93IjoidGVzdCJ9''',
+  # Made-up access keys the private details tests have the check replace (tests/private_test.py, tests/run.py,
+  # tests/private_live.py).
+  '''zk_test_4f9a8b7c6d5e''',
+  '''zk_live_9f8e7d6c5b4a3f2e''',
 ]

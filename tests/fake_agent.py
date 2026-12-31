@@ -19,6 +19,10 @@ calc.js (FAKE_ADDRESS_EDIT=first only in the first session that sees it, tracked
 FAKE_DISCUSS_EDIT=1 makes a discussion of someone else's PR edit calc.js, as when the user asks for the change.
 FAKE_GH_API names a JSON file of {"<api path prefix>": answer} that `gh api <path>` answers from (GitHub's listings
 for New card's repository picker), before anything else answers it.
+FAKE_PRIVATE and FAKE_PRIVATE_SWAPS steer the check for private details before a post (fake_private).
+FAKE_PR_TITLE_SAYS and FAKE_PR_SAYS add words to the title and description the PR's writer drafts, FAKE_PR_LINKED_SAYS
+to a linked repository's draft for Open the PR now (pr_says); FAKE_PR_CREATE_FAIL=1 makes GitHub refuse a pull request
+in a repository that keeps its own (own_pr).
 FAKE_REFUSE=<skill> makes Codex refuse that skill review the way OpenAI's cybersecurity filter does.
 FAKE_LANE_FAIL=<skill>[,<skill>] makes those skill reviews end with no report, printing FAKE_LANE_FAIL_SAYS on stderr.
 FAKE_MALFORMED=<skill> makes that skill review end its report without the JSON block, the first time it runs in a test
@@ -497,6 +501,10 @@ def own_pr():
     if not full or full in ("acme/app", "acme/sdk"):
         return None
     if args[1] == "create":
+        if os.environ.get("FAKE_PR_CREATE_FAIL"):
+            # GitHub refuses the pull request, after the branch was pushed.
+            print("pull request create failed: GraphQL: was submitted too quickly (createPullRequest)", file=sys.stderr)
+            return 1
         body = open(flag("--body-file")).read() if flag("--body-file") else flag("--body") or ""
         number = 11 + sum(len(v) for v in prs.values())
         prs.setdefault(full, {})[str(number)] = {"title": flag("--title") or "", "body": body, "base": flag("--base") or "main",
@@ -524,7 +532,8 @@ def own_pr():
             "headRefName": pr["branch"], "headRefOid": "0" * 40, "baseRefName": pr["base"], "comments": [],
             "updatedAt": "2026-12-12T10:00:00Z", "mergeCommit": None}
     if flag("-q") or flag("--jq"):
-        print(view["url"] if "url" in (flag("-q") or flag("--jq")) else "")
+        q = flag("-q") or flag("--jq")
+        print(view["url"] if "url" in q else view["body"] if q == ".body" else "")
     else:
         print(json.dumps(view))
     return 0
@@ -1452,6 +1461,51 @@ def plan_review_says():
         {"review": "plan-review", "round": n, "verdict": "revise" if revise else "approve", "findings": findings})
 
 
+# What the stand-in for the private details check takes for an email address and a phone number.
+PRIVATE_EMAIL = re.compile(r"[\w.+-]+@(?!example\.(?:com|org|net)\b)[\w-]+(?:\.[\w-]+)+")
+PRIVATE_PHONE = re.compile(r"\+\d[\d ()-]{8,}\d")
+
+
+def pr_says():
+    """What a test has the PR's writer put in its draft: FAKE_PR_TITLE_SAYS after the title, FAKE_PR_SAYS after the
+    description (a private detail the check before posting should find)."""
+    title, body = os.environ.get("FAKE_PR_TITLE_SAYS", ""), os.environ.get("FAKE_PR_SAYS", "")
+    return (" " + title if title else "", "\n" + body if body else "")
+
+
+def fake_private():
+    """The check for private details before a post (bin/flow private_checked): by default it names every email
+    address outside the example domains (to user@example.com) and every phone number written with a leading plus (to
+    555-0100) in the texts it was given. FAKE_PRIVATE_SWAPS (a JSON list of {find, replace, kind}) is its fixed answer
+    instead; FAKE_PRIVATE=fail makes it fail, =hang keeps it running (its pid is kept in private-pid), =junk answers
+    without JSON, =nolist answers JSON with no list. What it was given is kept (private-given.jsonl, private-prompt),
+    and each run is counted (private-details)."""
+    bump("private-details")
+    open(os.path.join(C, "private-prompt"), "w").write(prompt)
+    given = json.load(open(re.search(r"The texts: (\S+?)\. ", prompt).group(1)))
+    open(os.path.join(C, "private-given.jsonl"), "a").write(json.dumps([x["text"] for x in given["texts"]]) + "\n")
+    how = os.environ.get("FAKE_PRIVATE")
+    if how == "fail":
+        sys.exit(1)
+    if how == "hang":
+        open(os.path.join(C, "private-pid"), "w").write(str(os.getpid()))
+        time.sleep(600)
+        return
+    if how == "junk":
+        print("I read the texts and they look fine to me.")
+        return
+    if how == "nolist":
+        print("Checked.\n\n```json\n%s\n```" % json.dumps({"swaps": "none"}))
+        return
+    if os.environ.get("FAKE_PRIVATE_SWAPS"):
+        swaps = json.loads(os.environ["FAKE_PRIVATE_SWAPS"])
+    else:
+        said = "\n".join(x["text"] for x in given["texts"])
+        swaps = [{"find": m, "replace": "user@example.com", "kind": "contact"} for m in sorted(set(PRIVATE_EMAIL.findall(said)))] \
+            + [{"find": m, "replace": "555-0100", "kind": "contact"} for m in sorted(set(PRIVATE_PHONE.findall(said)))]
+    print("Checked.\n\n```json\n%s\n```" % json.dumps({"swaps": swaps}))
+
+
 def fake_claude():
     task = os.environ.get("FLOW_TASK_DIR")
     if "--include-partial-messages" in args:
@@ -1563,6 +1617,9 @@ def fake_claude():
             to = [k for k in x["compare_with"] if ids(k) == want.get(ids(x["key"]))]
             matches.append({"key": x["key"], "same_as": to[0] if to else None})
         print("Matched.\n\n```json\n%s\n```" % json.dumps({"matches": matches}))
+        return
+    if "-p" in args and "skills/private-details/SKILL.md" in prompt:
+        fake_private()
         return
     if "-p" in args and "skills/same-meaning/SKILL.md" in prompt:
         # The read marks' meaning check (flow record --meaning): words that are the same once case, punctuation and
@@ -2022,7 +2079,11 @@ def fake_claude():
         open(os.path.join(C, "pr-now-last-prompt"), "w").write(prompt)
         if not os.environ.get("FAKE_PR_NOW_FAIL"):
             open(after("Write the PR draft to:"), "w").write(
-                "# feat(orders): export orders as CSV\n\n## Context\nAdds a CSV export of the orders list.\n")
+                "# feat(orders): export orders as CSV%s\n\n## Context\nAdds a CSV export of the orders list.%s\n" % pr_says())
+            for name, path in re.findall(r"Write the PR draft for the linked repository (\S+) to: (\S+) ", prompt):
+                if os.environ.get("FAKE_PR_LINKED_SAYS"):
+                    open(path, "w").write("# feat(%s): the client side\n\n## Context\n%s\n"
+                                          % (name, os.environ["FAKE_PR_LINKED_SAYS"]))
         return
     if "Mode: verify" in prompt:
         bump("finish")
@@ -2045,7 +2106,7 @@ def fake_claude():
             scenarios = [dict(x, apps=apps if n == 0 else apps[:1]) for n, x in enumerate(scenarios)]
         write(after("- Write test-report.md, holding only the scenarios you reran, to:"), "Tests", {"report": "test-report", "scenarios": scenarios + [
             {"id": x, "name": "parallel run", "file": "tests/Makefile", "line": 66, "result": "fail"} for x in failing]})
-        open(after("Write the PR draft to:"), "w").write("# fix(calc): correct average\n\n## Context\nx\n")
+        open(after("Write the PR draft to:"), "w").write("# fix(calc): correct average%s\n\n## Context\nx%s\n" % pr_says())
         for name, path in re.findall(r"Write the PR draft for the linked repository (\S+) to: (\S+) ", prompt):
             open(path, "w").write("# feat(%s): the client side\n\n## Context\ny\n" % name)
         return
@@ -2137,7 +2198,7 @@ def codex_says(cwd):
 
 
 SMALL_JOBS = {"check-decision", "draft-build", "draft-record", "draft-scenario", "explain-failure", "glance-pr",
-              "link-behaviours", "plain-words", "same-finding", "same-meaning", "second-look"}
+              "link-behaviours", "plain-words", "private-details", "same-finding", "same-meaning", "second-look"}
 
 
 def fake_codex():

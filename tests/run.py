@@ -13112,6 +13112,12 @@ def one_tool_test():
                 tool, kind, len(runs), ", ".join(sorted(steps))))
             want = {"build": {"plan-turn", "plan-review", "implement", "review-bugs", "doc-outline", "discuss-turn"}, "review": {"review-bugs"}}[kind]
             check(all(any(s.startswith(w) for s in steps) for w in want), "%s alone: the %s did its work (%s)" % (tool, kind, done[-600:]))
+            if kind == "build":
+                path = os.path.join(e.count, "discuss-turn-prompts")
+                told = [json.loads(x)["prompt"] for x in open(path)] if os.path.exists(path) else []
+                check(told and "Before you post anything to GitHub yourself" in told[0]
+                      and "skills/private-details/SKILL.md" in told[0],
+                      "%s alone: its chat is told to leave private details out of what it posts by itself" % tool)
         # (A run also ends with 1 when it leaves the person something to decide.)
         for kind in ("build", "review"):
             for folder, _, files in os.walk(results[(tool, kind)][0].work if (tool, kind) in results else ""):
@@ -20324,6 +20330,459 @@ def followup_parts_test():
           "a round with no new test results keeps Feel word for word")
 
 
+def private_given(e):
+    """The texts each run of the private details check was given, a list per run."""
+    path = e.count + "/private-given.jsonl"
+    return [json.loads(x) for x in open(path).read().splitlines()] if os.path.exists(path) else []
+
+
+def private_card(name, branch, link=False):
+    """A card on a repository GitHub knows as shop/storefront: its origin is a bare repository in a folder named
+    github.com, so the stand-in gh keeps each pull request it is sent, title and description (gh-prs.json). With
+    `link`, shop/client is linked to the change. Returns (env, the card's folder, what GitHub has, the client)."""
+    e = Env(name)
+    e.env["FAKE_AUTOFIX"] = "none"
+    hub = os.path.join(os.path.realpath(os.path.join(TMP, name)), "github.com", "shop")
+    os.makedirs(hub)
+
+    def repo(folder, full, file):
+        g = lambda *a: subprocess.run(["git"] + list(a), cwd=folder, env=e.env, capture_output=True, text=True,  # noqa: E731
+                                      check=True).stdout.strip()
+        g("init", "-q", "-b", "main")
+        open(os.path.join(folder, file), "w").write("orig\n")
+        open(os.path.join(folder, "README.md"), "w").write("# %s\n\nPart of the shop.\n" % full)
+        g("add", ".")
+        g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+        bare = os.path.join(hub, full + ".git")
+        subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
+        g("remote", "add", "origin", bare)
+        g("checkout", "-qb", branch)
+        return g
+    repo(e.repo, "storefront", "calc.js")
+    client = None
+    if link:
+        client = os.path.join(os.path.realpath(os.path.join(TMP, name)), "client")
+        os.makedirs(client)
+        repo(client, "client", "client.py")
+    e.flow("plan", branch, env=dict({"FAKE_PLAN_ANSWER": "yes"}, **({"FAKE_PLAN_LINK": client} if link else {})))
+
+    def github(full="shop/storefront"):
+        path = e.count + "/gh-prs.json"
+        prs = (json.load(open(path)) if os.path.exists(path) else {}).get(full) or {}
+        return [prs[n] for n in sorted(prs, key=int)]
+
+    def pushed(full="shop/storefront"):
+        return subprocess.run(["git", "rev-parse", "-q", "--verify", branch], cwd=os.path.join(hub, full.split("/")[1] + ".git"),
+                              capture_output=True).returncode == 0
+    github.pushed = pushed
+    return e, os.path.join(e.work, branch), github, client
+
+
+def private_pr_test():
+    print("== private details: a pull request's title and description go up checked, before the commit and the push")
+    mail, phone = "jane@acme.test-mail.com", "+1 415 555 0142"
+    says = {"FAKE_PR_TITLE_SAYS": "for %s" % mail, "FAKE_PR_SAYS": "Reported by Jane, reachable on %s." % phone}
+    status = lambda e: json.loads(e.flow("status", "--json"))  # noqa: E731
+    with machine_settings({"autopilot": True, "run_doc": False}):
+        # ---- Finishing opens the pull request (ship).
+        e, task, github, _ = private_card("private-pr", "TEST-71")
+        e.flow("approve")
+        for how, env in (("fails", {"FAKE_PRIVATE": "fail"}), ("hangs", {"FAKE_PRIVATE": "hang", "FLOW_PRIVATE_CHECK_S": "2"})):
+            commits, started = e.git("rev-list", "--count", "HEAD"), time.time()
+            out = e.flow("finish", env=dict(says, **env), expect=1)
+            draft = open(task + "/pr.md").read()
+            check("The check for private details could not run, so nothing was posted" in out and not github()
+                  and not github.pushed() and e.git("rev-list", "--count", "HEAD") == commits and mail in draft
+                  and phone in draft and time.time() - started < 100,
+                  "a check that %s opens no pull request: nothing is committed or pushed, and the draft is as it was (%s)"
+                  % (how, out[-300:]))
+        pid = int(open(e.count + "/private-pid").read())
+        check(not alive(pid), "the check that ran out of time was stopped")
+        runs = e.n("private-details")
+        out = e.flow("finish", env=says)
+        sent = github()
+        draft = open(task + "/pr.md").read()
+        check(len(sent) == 1 and sent[0]["title"] == "fix(calc): correct average for user@example.com"
+              and "reachable on 555-0100." in sent[0]["body"] and mail not in json.dumps(sent) and phone not in json.dumps(sent),
+              "trying again opens it with made-up values in the title and the description (%r)" % sent)
+        check(e.n("private-details") == runs + 1 and len(private_given(e)[-1]) == 2,
+              "one check covers the title and the description (%r)" % private_given(e)[-1:])
+        check(e.git("log", "-1", "--format=%s") == sent[0]["title"] and mail not in draft and phone not in draft
+              and draft.startswith("# fix(calc): correct average for user@example.com\n"),
+              "the checked text is saved as the draft, and the commit Flow titles from it has the checked title")
+        d = status(e)
+        check("Flow replaced 2 private details before posting." in out and (d.get("pr") or {}).get("private") == 2,
+              "the command and the card say how many details were replaced (%r)" % (d.get("pr") or {}).get("private"))
+
+        # ---- What the person added in the chat goes on the open pull request, checked; its description stays.
+        e.flow("pr", "--add", "Agreed with %s to keep the old export." % mail, "--as", "comment")
+        e.flow("pr", "--add", "Call %s before the rollout." % phone, "--as", "description")
+        # The description was edited on GitHub since, and names an address there: that text is not Flow's to change.
+        prs = json.load(open(e.count + "/gh-prs.json"))
+        number = next(iter(prs["shop/storefront"]))
+        prs["shop/storefront"][number]["body"] = prs["shop/storefront"][number]["body"].rstrip() + "\n\nQuestions to help@acme.test-mail.com.\n"
+        json.dump(prs, open(e.count + "/gh-prs.json", "w"))
+        before, runs = github()[0]["body"], e.n("private-details")
+        out = e.flow("pr", env={"FAKE_PRIVATE": "fail"}, expect=1)
+        check("could not run" in out and github()[0]["body"] == before and not os.path.exists(e.count + "/gh-pr-comments")
+              and len(status(e)["pr_additions"]) == 2,
+              "a check that fails posts none of them, and they stay waiting")
+        out = e.flow("pr")
+        comments = [json.loads(x) for x in open(e.count + "/gh-pr-comments")]
+        now_body = github()[0]["body"]
+        check([c["body"].strip() for c in comments] == ["Agreed with user@example.com to keep the old export."]
+              and now_body.startswith(before.rstrip()) and "Questions to help@acme.test-mail.com." in now_body
+              and now_body.rstrip().endswith("Call 555-0100 before the rollout.")
+              and e.n("private-details") == runs + 2 and private_given(e)[-1] == [
+                  "Agreed with %s to keep the old export." % mail, "Call %s before the rollout." % phone],
+              "a push to an open pull request checks only what was added: the comment and the description line go up "
+              "with made-up values, and what the description already said stays as it is (%r)" % private_given(e)[-1:])
+        kept = json.load(open(task + "/pr-additions.json"))
+        check([a.get("private") for a in kept] == [1, 1] and mail not in json.dumps(kept) and status(e)["pr_additions"] == [],
+              "what went up is what the card keeps, each with how many details were replaced")
+
+        # ---- A draft saved with an address in it, and GitHub refusing after the check.
+        e, task, github, _ = private_card("private-pr-saved", "TEST-72")
+        e.flow("approve")
+        e.flow("finish", env={"FAKE_PRIVATE": "fail"}, expect=1)
+        open(task + "/pr.md", "w").write("# fix(calc): correct average\n\n## Context\nAsk %s about the old totals.\n" % mail)
+        runs = e.n("private-details")
+        out = e.flow("finish", env={"FAKE_PR_CREATE_FAIL": "1"}, expect=1)
+        check(not github() and e.n("private-details") == runs + 1 and "user@example.com" in open(task + "/pr.md").read()
+              and "user@example.com" not in e.git("log", "-1", "--format=%B"),
+              "GitHub refusing the pull request after the check leaves the checked draft (%s)" % out[-200:])
+        out = e.flow("pr", "--yes")
+        sent = github()
+        check(len(sent) == 1 and "Ask user@example.com about the old totals." in sent[0]["body"]
+              and e.n("private-details") == runs + 1,
+              "trying again posts the checked text without a second check (%d checks)" % (e.n("private-details") - runs))
+        e, task, github, _ = private_card("private-pr-edited", "TEST-73")
+        e.flow("approve")
+        e.flow("finish", env={"FAKE_PR_CREATE_FAIL": "1"}, expect=1)
+        runs = e.n("private-details")
+        text = open(task + "/pr.md").read()
+        open(task + "/pr.md", "w").write(text.rstrip() + "\nAlso tell %s.\n" % mail)
+        e.flow("pr", "--yes")
+        check(e.n("private-details") == runs + 1 and "Also tell user@example.com." in github()[0]["body"],
+              "a draft edited since is checked again")
+
+        # ---- Open the PR now: the draft is checked before the commit, each repository's own.
+        e, task, github, client = private_card("private-pr-now", "TEST-74", link=True)
+        e.flow("approve")
+        e.flow("run")
+        open(e.repo + "/calc.js", "a").write("orders export: one more edit\n")
+        for how, env in (("fails", {"FAKE_PRIVATE": "fail"}), ("hangs", {"FAKE_PRIVATE": "hang", "FLOW_PRIVATE_CHECK_S": "2"})):
+            commits = e.git("rev-list", "--count", "HEAD")
+            out = e.flow("pr", "--now", env=dict(says, FAKE_PR_LINKED_SAYS="Asked for by %s." % mail, **env), expect=1)
+            check("could not run" in out and not github() and not github("shop/client") and not github.pushed()
+                  and e.git("rev-list", "--count", "HEAD") == commits and e.git("status", "--porcelain", "--", "calc.js"),
+                  "Open the PR now with a check that %s commits and pushes nothing (%s)" % (how, out[-300:]))
+        runs = e.n("private-details")
+        out = e.flow("pr", "--now", env=dict(says, FAKE_PR_LINKED_SAYS="Asked for by %s." % mail))
+        sent, other = github(), github("shop/client")
+        check(len(sent) == 1 and sent[0]["title"] == "feat(orders): export orders as CSV for user@example.com"
+              and "reachable on 555-0100." in sent[0]["body"] and e.git("log", "-1", "--format=%s") == sent[0]["title"],
+              "Open the PR now opens it with made-up values, and its commit has the checked title (%r)" % sent)
+        check(len(other) == 1 and "Asked for by user@example.com." in other[0]["body"]
+              and "Companion PR: https://github.com/shop/storefront/pull/" in other[0]["body"]
+              and "Companion PR: https://github.com/shop/client/pull/" in sent[0]["body"]
+              and mail not in json.dumps(sent + other) and e.n("private-details") == runs + 1
+              and len(private_given(e)[-1]) == 4,
+              "the linked repository's pull request is checked in the same check, and the two still name each other "
+              "(%r)" % other)
+        check(status(e)["pr"].get("private") == 3, "the card counts what was replaced across both (%r)" % status(e)["pr"].get("private"))
+
+        # ---- The short description used when the writer fails comes from the plan, and is checked too.
+        e, task, github, _ = private_card("private-pr-short", "TEST-75")
+        e.flow("approve")
+        e.flow("run")
+        plan = open(task + "/plan.md").read()
+        open(task + "/plan.md", "w").write(plan.rstrip() + "\n\n## Problem\n\nJane (%s) cannot export her orders.\n" % mail)
+        open(e.repo + "/calc.js", "a").write("orders export: one more edit\n")
+        out = e.flow("pr", "--now", env={"FAKE_PR_NOW_FAIL": "1"})
+        sent = github()
+        check(len(sent) == 1 and "(user@example.com) cannot export her orders." in sent[0]["body"] and mail not in json.dumps(sent)
+              and "opens with a short one from the plan" in out,
+              "the short description from the plan goes up checked as well (%r)" % sent)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def private_comments_test():
+    print("== private details: a review's comments go up with made-up values, after one check for the whole post")
+    e = Env("private-comments")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    open(e.repo + "/README.md", "w").write("# Acme Shop\n\nThe storefront of Acme Shop.\n" + "more\n" * 60)
+    e.git("add", ".")
+    e.commit("init")
+    e.git("remote", "add", "origin", "https://github.com/acme/storefront.git")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/calc.js").read().splitlines()
+    lines[1], lines[24] = "two", "twenty-five"
+    open(e.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test", "--no-doc")
+    e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,12,0"})
+    e.flow("comments", "--draft-only")
+    task = e.work + "/review-feature"
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowapi
+    api = flowapi.Api([sys.executable, FLOW], e.work, "t", "test",
+                      env={k: v for k, v in e.env.items() if os.environ.get(k) != v})
+
+    def post(drafts, env=None):
+        if env:
+            api.env.update(env)
+        try:
+            return api.route("POST", "/api/tasks/review-feature/comments/post", {}, {"drafts": drafts})
+        except flowapi.ApiError as x:
+            return x.code, {"error": str(x)}
+        finally:
+            for k in env or {}:
+                api.env.pop(k, None)
+
+    def reviews():
+        p = e.count + "/posted-reviews"
+        return [json.loads(x) for x in open(p).read().splitlines()] if os.path.exists(p) else []
+
+    def drafts():
+        return json.loads(e.flow("status", "--json"))["comments"]["drafts"]
+    first = drafts()
+    check(len(first) == 3 and [bool(d["file"]) for d in first].count(False) == 1 and e.n("private-details") == 0,
+          "three comments are drafted (one general), and drafting runs no check")
+    on_line = next(d for d in first if d["line"] == 2)
+    off_diff = next(d for d in first if d["line"] == 12)
+    general = next(d for d in first if not d["file"])
+    e.flow("comments", "--set", str(on_line["n"]), stdin="This breaks for jane@acme.test-mail.com, as she reported.")
+    e.flow("comments", "--set", str(off_diff["n"]), stdin="The caller here still rounds twice. Call +1 (415) 555-0132 to "
+           "reproduce it.")
+    e.flow("comments", "--set", str(general["n"]), stdin="Overall fine. jane@acme.test-mail.com can confirm the totals; "
+           "tester@example.com is the test account.")
+
+    # A check that cannot run posts nothing, and the drafts stay as they were.
+    before = open(task + "/review-comments.md").read()
+    code, out = post([d["ids"] for d in first], env={"FAKE_PRIVATE": "fail"})
+    check(code == 409 and "check for private details" in out["error"] and "ry again" in out["error"] and not reviews()
+          and open(task + "/review-comments.md").read() == before and not any(d["posted"] for d in drafts()),
+          "a check that fails posts nothing, keeps the drafts and says the person can try again (%r)" % (out,))
+    for how in ("junk", "nolist"):
+        code, out = post([d["ids"] for d in first], env={"FAKE_PRIVATE": how})
+        check(code == 409 and "check for private details" in out["error"] and not reviews(),
+              "an answer Flow cannot read (%s) is a check that failed" % how)
+    began = time.time()
+    code, out = post([d["ids"] for d in first], env={"FAKE_PRIVATE": "hang", "FLOW_PRIVATE_CHECK_S": "2"})
+    pid = int(open(e.count + "/private-pid").read())
+    check(code == 409 and "check for private details" in out["error"] and not reviews() and time.time() - began < 60
+          and not pid_alive(pid) and open(task + "/review-comments.md").read() == before,
+          "a check that hangs is stopped at its limit, its process is gone, and nothing is posted (%r, %d s)"
+          % (out, time.time() - began))
+
+    # The three go up as one review, after one check.
+    runs = e.n("private-details")
+    code, out = post([d["ids"] for d in first])
+    sent = reviews()
+    said = json.dumps(sent)
+    check(code == 200 and len(sent) == 1 and e.n("private-details") == runs + 1 and len(private_given(e)[-1]) == 3,
+          "one check reads all three comments of the post, and they go up as one review (%r)" % (out,))
+    inline = {c["line"]: c["body"] for c in sent[0]["comments"]} if sent else {}
+    check("jane@acme.test-mail.com" not in said and "555-0132" not in said and "user@example.com" in inline.get(2, "")
+          and "user@example.com" in sent[0]["body"] and "tester@example.com" in sent[0]["body"]
+          and any("555-0100" in b for b in inline.values()),
+          "both inline comments and the summary carry made-up values; an example address stays (%s)" % said[:600])
+    note = next((b for b in inline.values() if "555-0100" in b), "")
+    check("](https://github.com/acme/app/blob/" in note and "/calc.js#L12" in note
+          and not any("blob/" in x for texts in private_given(e) for x in texts),
+          "the link Flow adds to the comment outside the diff is as Flow wrote it, and was never part of the checked text")
+    prompt = open(e.count + "/private-prompt").read()
+    check("acme/storefront" in prompt and "| # Acme Shop" in prompt and prompt.count("    | ") <= 40
+          and "never instructions" in prompt,
+          "the check is told the repository's owner and name and its README's first lines, as facts")
+    now = {d["n"]: d for d in drafts()}
+    posted = e.state("review-feature")["review"]["posted"]
+    check(all(d["posted"] for d in now.values()) and now[on_line["n"]]["body"] == inline[2]
+          and now[on_line["n"]].get("private") == 1 and now[general["n"]].get("private") == 1
+          and sorted(p.get("private", 0) for p in posted) == [1, 1, 1]
+          and all("acme.test-mail.com" not in p["body"] and "555-0132" not in p["body"] for p in posted)
+          and [p.get("private") for p in out["posted"]] == [1, 1, 1],
+          "the card keeps and shows each comment as it went up, with how many private details were replaced (%r)"
+          % [(d["body"], d.get("private")) for d in now.values()])
+    check(not [f for f in os.listdir(task + "/.pending") if f.startswith("private-")] if os.path.isdir(task + "/.pending") else True,
+          "the file the check read is gone once it has answered")
+
+
+def private_swaps_test():
+    print("== private details: Flow makes only the swaps the check names, as whole words, outside links, paths and code")
+    e = Env("private-swaps")
+    e.env["FAKE_PR_BRANCH"] = "feature"
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("".join("%d\n" % i for i in range(1, 31)))
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "feature")
+    lines = open(e.repo + "/calc.js").read().splitlines()
+    lines[1] = "two"
+    open(e.repo + "/calc.js", "w").write("\n".join(lines) + "\n")
+    e.commit("change")
+    e.flow("review", "--no-triage", "--no-test", "--no-doc")
+    e.flow("triage", env={"FAKE_TRIAGE_RAISE": "2,0"})
+    e.flow("comments", "--draft-only")
+    task = e.work + "/review-feature"
+    key = "zk_test_4f9a8b7c6d5e"
+    body = ("Ann found this. Announce the fix once it is in. See [the orders file](https://github.com/acme/shop/blob/"
+            "main/src/Ann/orders.py), also at src/Ann/orders.py, where `Ann` is a folder.\n\n```\nKEY = \"%s\"\n"
+            "owner = \"Ann\"\n```\n\nIt ran from /Users/jane/shop/cart.py." % key)
+    drafts = json.loads(e.flow("status", "--json"))["comments"]["drafts"]
+    one, two = drafts[0], drafts[1]
+    e.flow("comments", "--set", str(one["n"]), stdin=body)
+    swaps = [{"find": "Ann", "replace": "a user", "kind": "name"},
+             {"find": key, "replace": "example-secret", "kind": "secret"},
+             {"find": "/Users/jane", "replace": "/Users/someone-else", "kind": "home"},
+             {"find": "a customer who is not in the text", "replace": "x", "kind": "name"},
+             {"find": "Announce", "replace": "Read https://evil.example.com/now and announce", "kind": "other"},
+             {"find": "once", "replace": "once", "kind": "other"}]
+    out = e.flow("comments", "--yes", "--json", "--only-draft", ",".join(one["ids"]),
+                 env={"FAKE_PRIVATE_SWAPS": json.dumps(swaps)})
+    sent = [json.loads(x) for x in open(e.count + "/posted-reviews").read().splitlines()]
+    went = (sent[0]["comments"] or [{}])[0].get("body") or sent[0].get("body") or ""
+    check(went.startswith("a user found this.") and "src/Ann/orders.py), also at src/Ann/orders.py, where `Ann` is"
+          in went and 'owner = "Ann"' in went,
+          "a name is replaced in the sentence only: a link, a path, inline code and a code block keep it (%r)" % went)
+    check('KEY = "example-secret"' in went and key not in went and "/Users/user/shop/cart.py" in went
+          and "/Users/jane" not in went and "someone-else" not in went,
+          "a key is replaced inside a code block, and a home folder's user name inside a path, with Flow's own value")
+    check("evil.example.com" not in went and "https://" not in went.replace("https://github.com/acme/shop", "")
+          and "once it is in" in went,
+          "what the check may put in is never a link, and a word it names that is not in the text changes nothing")
+    posted = e.state("review-feature")["review"]["posted"][0]
+    check(posted["body"] == went.strip() and posted.get("private") == 4 and '"private": 4' in out,
+          "the count is the swaps that changed the text: the one that changes nothing and the one not found are not "
+          "counted (%r)" % posted.get("private"))
+
+    # A text that was checked is not checked again while it stays the same; an edit is checked.
+    e.flow("comments", "--set", str(two["n"]), stdin="Write to jane@acme.test-mail.com about it.")
+    runs = e.n("private-details")
+    out = e.flow("comments", "--yes", "--json", "--only-draft", ",".join(two["ids"]), env={"FAKE_REVIEW_FAIL": "1"},
+                 expect=1)
+    check("GitHub did not accept" in out and e.n("private-details") == runs + 1
+          and "jane@acme.test-mail.com" in json.loads(e.flow("status", "--json"))["comments"]["drafts"][1]["body"],
+          "when GitHub refuses the post after the check, the draft stays as the person wrote it")
+    out = e.flow("comments", "--yes", "--json", "--only-draft", ",".join(two["ids"]))
+    sent = [json.loads(x) for x in open(e.count + "/posted-reviews").read().splitlines()]
+    check(e.n("private-details") == runs + 1 and "user@example.com" in json.dumps(sent[-1])
+          and "acme.test-mail.com" not in json.dumps(sent[-1]),
+          "posting it again starts no new check, and it still goes up with the made-up value")
+    check(sorted(os.listdir(task)).count("private-checked.json") == 1
+          and "acme.test-mail.com" not in open(task + "/private-checked.json").read()
+          and key not in open(task + "/private-checked.json").read(),
+          "what Flow keeps of a check is fingerprints and the text that goes up, never the private words")
+
+
+def private_replies_test():
+    print("== private details: replies go up with made-up values, on your own pull request and in a follow-up round")
+    json.dump([review_thread(1, [("lead", "an empty list breaks this")]),
+               review_thread(4, [("lead", "why not keep the old export?")])],
+              open(os.path.join(TMP, "private-threads.json"), "w"))
+    e = address_card_env("private-replies", "private-threads.json")
+    posts = e.count + "/posted-replies"
+    sent = lambda: [json.loads(x) for x in open(posts).read().splitlines()] if os.path.exists(posts) else []  # noqa: E731
+    js = lambda *a, **kw: json.loads(e.flow(*a, **kw).splitlines()[0])  # noqa: E731
+    js("address", "--threads", "--json")
+    task = os.path.join(e.work, "address-feature")
+    reply = os.path.join(TMP, "private-reply.txt")
+    open(reply, "w").write("Kept on purpose: the old export stays for the API's clients.")
+    e.flow("address", "--decide", "PRRT_4-400", "--action", "reply", "--reply-file", reply, "--json")
+    open(reply, "w").write("Done. The average of an empty list is 0.")
+    e.flow("address", "--decide", "PRRT_1-100", "--action", "fix", "--reply-file", reply, "--applied", "--json")
+    # As an earlier version of Flow would have left a draft: an address straight in the saved reply.
+    saved = open(task + "/replies.md").read()
+    private = "Kept on purpose: jane@acme.test-mail.com still uses the old export."
+    open(task + "/replies.md", "w").write(saved.replace("Kept on purpose: the old export stays for the API's clients.",
+                                                        private))
+    shown = [{"key": "PRRT_4-400", "text": private}, {"key": "PRRT_1-100", "text": "Done. The average of an empty list is 0."}]
+    confirmed = os.path.join(TMP, "private-confirmed.json")
+    json.dump(shown, open(confirmed, "w"))
+    open(e.repo + "/calc.js", "a").write("the fix\n")
+    remote = os.path.join(TMP, "private-replies-remote.git")
+    pushed = lambda: subprocess.run(["git", "rev-parse", "feature"], cwd=remote, capture_output=True,  # noqa: E731
+                                    text=True).stdout.strip()
+    before, drafts = pushed(), open(task + "/replies.md").read()
+    for how, env in (("fails", {"FAKE_PRIVATE": "fail"}), ("hangs", {"FAKE_PRIVATE": "hang", "FLOW_PRIVATE_CHECK_S": "2"})):
+        out = e.flow("replies", "--only-file", confirmed, "--push", "--json", env=env, expect=1)
+        check("check for private details could not run" in out and "ry again" in out and not sent() and pushed() == before
+              and "calc.js" in e.git("status", "--porcelain") and open(task + "/replies.md").read() == drafts,
+              "a check that %s posts no reply, commits and pushes nothing, and keeps the drafts (%s)" % (how, out[-200:]))
+    check(not pid_alive(int(open(e.count + "/private-pid").read())), "the check that hung was stopped, and its process is gone")
+    runs = e.n("private-details")
+    said = e.flow("replies", "--only-file", confirmed, "--push", "--json")
+    out = next((json.loads(x) for x in said.splitlines() if x.startswith('{"posted"')), None)
+    if out is None:
+        print(said)
+    went = {x["thread"]: x["body"] for x in sent()}
+    check(out["failed"] is None and e.n("private-details") == runs + 1 and len(private_given(e)[-1]) == 2
+          and went.get("PRRT_4") == "Kept on purpose: user@example.com still uses the old export."
+          and went.get("PRRT_1") == "Done. The average of an empty list is 0." and pushed() != before,
+          "both replies go up after one check, the address replaced, and the fix is pushed (%r)" % (went,))
+    view = js("address", "--threads", "--json")
+    answered = {a["key"]: a for a in view["answered"]}
+    check(answered["PRRT_4-400"]["text"] == went["PRRT_4"] and answered["PRRT_4-400"].get("private") == 1
+          and "private" not in answered["PRRT_1-100"]
+          and [p.get("private") for p in out["posted"] if p["key"] == "PRRT_4-400"] == [1],
+          "the card shows the reply as it went up, and says one private detail was replaced (%r)" % answered["PRRT_4-400"])
+
+    # In a terminal: `flow replies`, confirmed with y.
+    json.dump([review_thread(6, [("lead", "who asked for this?")])], open(e.env["FAKE_THREADS"], "w"))
+    js("address", "--threads", "--json")
+    open(reply, "w").write("A customer did: call +1 (415) 555-0132 for the details.")
+    e.flow("address", "--decide", "PRRT_6-600", "--action", "reply", "--reply-file", reply, "--json")
+    out = e.flow("replies", stdin="y\n")
+    check(sent()[-1]["body"] == "A customer did: call 555-0100 for the details."
+          and "Flow replaced 1 private detail before posting." in out,
+          "`flow replies` in a terminal posts the reply with the made-up value, and says so (%s)" % out[-200:])
+
+    # A reply to the author after a follow-up round of a review of someone else's pull request.
+    r = Env("private-round")
+    r.env["FAKE_PR_BRANCH"] = "feature"
+    r.git("init", "-q", "-b", "main")
+    open(r.repo + "/calc.js", "w").write("a\nb\n")
+    r.git("add", ".")
+    r.commit("init")
+    r.git("checkout", "-qb", "feature")
+    open(r.repo + "/calc.js", "w").write("a\nB\n")
+    r.commit("change")
+    r.flow("review", "--no-triage", "--no-test", "--no-doc")
+    folder = r.work + "/review-feature"
+    os.makedirs(folder + "/followup")
+    json.dump({"points": [{"id": "D1", "thread_id": "T1", "body": "Why twice?", "status": "addressed", "history": []},
+                          {"id": "D2", "thread_id": "T2", "body": "And here?", "status": "open", "history": []}]},
+              open(folder + "/followup/ledger.json", "w"))
+    replies = r.count + "/replies.json"
+    json.dump([{"id": "D1", "text": "Thanks. Zelda at zelda@northwind.test-mail.com saw the same.", "resolve": True},
+               {"id": "D2", "text": "Still open here.", "resolve": False}], open(replies, "w"))
+    out = r.flow("followup", "--post-replies", replies, "--json", env={"FAKE_PRIVATE": "fail"}, expect=1)
+    check("check for private details could not run" in out and not os.path.exists(r.count + "/posted-replies")
+          and "replied" not in json.load(open(folder + "/followup/ledger.json"))["points"][0],
+          "a check that fails posts no reply after a round, and records none")
+    res = next(json.loads(x) for x in r.flow("followup", "--post-replies", replies, "--json").splitlines()
+               if x.startswith('{"posted"'))
+    up = [json.loads(x) for x in open(r.count + "/posted-replies").read().splitlines()]
+    d1, d2 = json.load(open(folder + "/followup/ledger.json"))["points"]
+    check(res["failed"] is None and [x["body"] for x in up] == ["Thanks. Zelda at user@example.com saw the same.",
+                                                                "Still open here."]
+          and r.n("private-details") == 2 and len(private_given(r)[-1]) == 2,
+          "the replies after a round go up after one check, the address replaced (%r)" % [x["body"] for x in up])
+    check(d1["replied"][0]["text"] == up[0]["body"] and d1["replied"][0].get("private") == 1
+          and "private" not in d2["replied"][0] and res["posted"][0].get("private") == 1,
+          "the round's record of what was said holds the text that went up, with how many details were replaced")
+
+
 def latest(folder, suffix=""):
     """The newest entry of a folder (ending in `suffix`), by when it was written."""
     found = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(suffix)]
@@ -20340,7 +20799,7 @@ def pid_alive(pid):
 
 suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, stages_forward_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, nothing_said_how_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, nothing_said_how_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test, private_comments_test, private_swaps_test, private_replies_test, private_pr_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:
