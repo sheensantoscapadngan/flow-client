@@ -20397,7 +20397,7 @@ def private_pr_test():
                   "a check that %s opens no pull request: nothing is committed or pushed, and the draft is as it was (%s)"
                   % (how, out[-300:]))
         pid = int(open(e.count + "/private-pid").read())
-        check(not alive(pid), "the check that ran out of time was stopped")
+        check(not pid_alive(pid), "the check that ran out of time was stopped")
         runs = e.n("private-details")
         out = e.flow("finish", env=says)
         sent = github()
@@ -20505,13 +20505,6 @@ def private_pr_test():
               and "opens with a short one from the plan" in out,
               "the short description from the plan goes up checked as well (%r)" % sent)
 
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
 
 
 def private_comments_test():
