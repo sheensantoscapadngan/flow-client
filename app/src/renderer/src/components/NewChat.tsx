@@ -1,11 +1,13 @@
 // The Chat page's two small dialogs (design.md section 37). New chat: the repositories to talk about, one to three,
 // each at a branch or a pull request (its link pasted anywhere in the dialog), with the same picker New change uses
 // (the one used last comes first), and, for someone with other machines, which one the chat runs on (this computer
-// unless they pick another). Build this: what the chat settled as a
-// change's title and notes, editable, and the base branch; Start building makes the card the way New change does.
+// unless they pick another). Build this: one or more of the changes the chat settled on, each with its title and
+// notes, editable, and a base branch for each repository; Start hands them to the page, which makes each card the way
+// New change does.
 import { Check, ChevronDown, GitBranch, GitPullRequest, Hammer, Plus, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { chatBranchPick, chatLink, chatRepoRequest, linkedBranch, MAX_CHAT_REPOS, onlyHere, onlyHereLine, prBuildNote, repoChipLabel, repoLabel, unpickedBranch, type ChatBrief, type ChatLink, type RepoChat } from '../../../shared/chats'
+import { chatBranchPick, chatLink, chatRepoRequest, linkedBranch, MAX_CHAT_REPOS, onlyHere, onlyHereLine, prBuildNote, repoChipLabel, repoLabel, unpickedBranch, type ChatLink, type ChatRepo, type RepoChat } from '../../../shared/chats'
+import { repoKey, type ChatChange, type ChatStart } from '../../../shared/chatchanges'
 import { otherMachines, type TermMachine } from '../../../shared/terminal'
 import { couldnt } from '../../../shared/errors'
 import { firstRepo, refOf, reposOf } from '../../../shared/picks'
@@ -339,69 +341,126 @@ export function AddChatRepo({ chat, onClose, onAdded }: { chat: RepoChat; onClos
   )
 }
 
+/** One change as the sheet holds it: its words, editable, and the chat's repositories it covers (none named: all). */
+interface SheetItem {
+  id: string
+  title: string
+  notes: string
+  repos: string[]
+  waits: string | null
+}
+const sheetItem = (c: ChatChange): SheetItem => ({ id: c.id, title: c.title, notes: c.notes, repos: c.repos, waits: c.waits?.words ?? null })
+
 /**
- * Build this: the change's title and notes as the chat settled them (or drafted now, when nothing was proposed yet),
- * and the base branch, its default first. Start building hands them to the page that makes the card.
+ * The base branch of one repository in the sheet: the branch the chat read there (or where a change from its pull
+ * request goes, as GitHub has it now), else its default, until the person picks another. The pick is the
+ * repository's, so it holds for every change in the sheet that covers it.
  */
-export function BuildSheet({ chat, brief, onClose, onStart }: {
+function useBase(repo: ChatRepo | null, ref: string, fallback: string | null = null) {
+  const { list: branches, reading } = useBranches(ref)
+  // A chat that read a branch builds on it: that branch is the base, the default one pick away. One that read a pull
+  // request builds where its change can go: into the pull request while it is open and in this repository, else on
+  // the branch it goes into (lib/flowbranches.py build_base).
+  const fresh = usePull(repo?.pr?.url ?? null).found
+  const pr = repo?.pr ? fresh?.pr ?? repo.pr : null
+  const read = pr ? pr.build?.base ?? null : repo?.branch ?? null
+  // Picked by the person: it stays whatever GitHub says of the pull request meanwhile.
+  const [picked, setPicked] = useState<string | null>(null)
+  useEffect(() => setPicked(null), [ref])
+  const [query, setQuery] = useState('')
+  const base = picked ?? read
+  const name = base ?? branches?.default ?? fallback
+  // The branch the chat read is offered even when GitHub's list lacks it (a branch on this Mac only).
+  const tag = pr ? `#${pr.number}` : 'this chat read it'
+  const sections = useMemo(() => branchSections(branches, query, reading, read ? { name: read, tag } : null), [branches, query, reading, read, tag])
+  // What the request names: a pick, or the branch the chat read. The default branch needs no naming.
+  const send = base && (read || base !== branches?.default) ? base : null
+  return { repo, ref, branches, reading, pr, read, setPicked, query, setQuery, name, sections, send }
+}
+type Base = ReturnType<typeof useBase>
+
+/** One repository's base branch picker. */
+function BasePicker({ b, testid, className }: { b: Base; testid: string; className?: string }) {
+  return (
+    <Picker label={b.repo ? `Base branch of ${repoLabel(b.repo)}` : 'Base branch'} testid={testid} placeholder="Search branches" disabled={!b.ref} className={className}
+      value={b.name && <><GitBranch className="size-3.5 flex-none text-muted" /><span className="truncate" data-testid={`${testid}-value`}>{b.name}</span></>}
+      query={b.query} onQuery={b.setQuery} sections={b.sections} onPick={b.setPicked} loading={b.reading} empty="No branches match" />
+  )
+}
+
+/** Where the change starts and why, said under the pickers; `alone`: the sheet has one repository. */
+function baseNote(b: Base, alone: boolean, many: boolean): string | null {
+  const of = alone || !b.repo ? '' : repoLabel(b.repo)
+  if (b.pr) return (of ? `${of}: ` : '') + prBuildNote(b.pr, b.name)
+  if (!b.read) return null
+  // Beside other repositories, one short line each.
+  if (of) return b.name === b.read ? `${of} starts from ${b.read}, the branch this chat read of it.` : `${of} starts from ${b.name ?? 'its default branch'}, not ${b.read}, the branch this chat read of it.`
+  const what = many ? 'each change starts' : 'the change starts'
+  return b.name === b.read
+    ? `This chat read ${b.read}, so ${what} from it and its pull request goes into it. Pick ${b.branches?.default ?? 'the default branch'} to start from the default branch instead.`
+    : `This chat read ${b.read}; ${what} from ${b.name ?? 'the default branch'} instead.`
+}
+
+/**
+ * Build this: one or more of the chat's changes, each with its title and notes as the chat settled them, editable,
+ * the repositories it covers, and one base branch for each repository the sheet's changes cover. A change can be left
+ * out before starting; it stays in the chat. With no changes given (Build this at the top), Flow says what the button
+ * offers: the ready changes, else the waiting ones, else the ones set aside, else its draft from the conversation,
+ * written now; or that everything the chat settled has started, with links to the cards. Start hands what the sheet
+ * holds to the page, which starts every change in one request.
+ */
+export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
   chat: RepoChat
-  /** What the chat proposed; null: Flow writes it from the conversation now. */
-  brief: ChatBrief | null
+  /** The changes to start, as the chat lists them; null: what Build this at the top offers, asked of Flow now. */
+  changes: ChatChange[] | null
   onClose: () => void
-  onStart: (body: { title: string; notes: string; base?: string }) => void
+  onStart: (start: ChatStart) => void
+  onOpenCard: (task: string) => void
 }) {
-  const [title, setTitle] = useState(brief?.title ?? '')
-  const [notes, setNotes] = useState(brief?.notes ?? '')
-  const [drafting, setDrafting] = useState(!brief)
+  const [items, setItems] = useState<SheetItem[] | null>(() => changes?.map(sheetItem) ?? null)
+  // Everything the chat settled has started: its cards, and nothing to start.
+  const [started, setStarted] = useState<{ task: string; title: string }[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEscape(onClose)
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    if (brief) return void field.current?.focus()
+    if (changes) return void field.current?.focus()
     let live = true
     void flow().repoChats.brief(chat.id).then((r) => {
       if (!live) return
-      setDrafting(false)
-      if (!r.ok || !r.value) return setError(couldnt('write what to build', r.error))
-      setTitle((t) => t || r.value!.title)
-      setNotes((n) => n || r.value!.notes)
+      if (!r.ok || !r.value) return (setItems([]), setError(couldnt('write what to build', r.error)))
+      if (r.value.allStarted || !r.value.changes.length) setStarted(r.value.cards)
+      setItems(r.value.changes.map(sheetItem))
       requestAnimationFrame(() => field.current?.focus())
     })
     return () => {
       live = false
     }
-  }, [brief, chat.id])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat.id])
+  const drafting = items === null
+  const many = (items?.length ?? 0) > 1
+  const edit = (id: string, patch: Partial<SheetItem>) => setItems((list) => list && list.map((i) => (i.id === id ? { ...i, ...patch } : i)))
 
-  // A chat with no repository yet (flow#7): Build this asks where to build, and adds it to the chat first.
+  // A chat with no repository yet (flow#7): Build this asks where to build, once, and adds it to the chat first.
   const needsRepo = !chat.repos.length
   const pick = useRepoSearch(needsRepo)
   const noneTaken = useMemo(() => new Set<string>(), [])
-  // The base branch of the first repository; the default unless picked.
-  const first = chat.repos[0]
-  const ref = first ? first.github ?? first.repo ?? '' : refOf(pick.repo)
-  const { list: branches, reading } = useBranches(ref)
-  // A chat that read a branch of its first repository builds on it: that branch is the base, the default one pick away.
-  // One that read a pull request builds where its change can go: into the pull request while it is open and in this
-  // repository, else on the branch it goes into (lib/flowbranches.py build_base), as GitHub has it now.
-  const fresh = usePull(first?.pr?.url ?? null).found
-  const pr = first?.pr ? fresh?.pr ?? first.pr : null
-  const read = pr ? pr.build?.base ?? null : first?.branch ?? null
-  // Picked by the person: it stays whatever GitHub says of the pull request meanwhile.
-  const [picked, setPicked] = useState<string | null>(null)
-  useEffect(() => setPicked(null), [ref])
-  const base = picked ?? read
-  const [branchQuery, setBranchQuery] = useState('')
+  // The repositories the sheet's changes cover, and each one's base branch (a chat has at most three).
+  const keys = chat.repos.map(repoKey)
+  const covers = (i: SheetItem, key: string) => !i.repos.length || i.repos.includes(key)
+  const covered = (n: number) => (items?.length ? items.some((i) => covers(i, keys[n])) : n === 0)
+  const slot = (n: number): [ChatRepo | null, string] => (chat.repos[n] && covered(n) ? [chat.repos[n], chat.repos[n].github ?? chat.repos[n].repo ?? ''] : [null, ''])
+  const b0 = useBase(...(needsRepo ? [null, refOf(pick.repo)] as [null, string] : slot(0)), pick.repo?.defaultBranch ?? null)
+  const b1 = useBase(...slot(1))
+  const b2 = useBase(...slot(2))
+  const bases = needsRepo ? [b0] : [b0, b1, b2].filter((b) => b.repo)
   const [adding, setAdding] = useState(false)
-  const baseName = base ?? branches?.default ?? pick.repo?.defaultBranch ?? null
-  // The branch the chat read is offered even when GitHub's list lacks it (a branch on this Mac only).
-  const tag = pr ? `#${pr.number}` : 'this chat read it'
-  const ofBase = useMemo(() => branchSections(branches, branchQuery, reading, read ? { name: read, tag } : null), [branches, branchQuery, reading, read, tag])
-  // The other repositories start from the branch the chat read of each, if any (the engine does it).
-  const othersRead = chat.repos.slice(1).filter((r) => r.branch || r.pr)
 
-  const ready = !drafting && Boolean(title.trim()) && (!needsRepo || Boolean(pick.repo)) && !adding
+  const ready = !drafting && !started && items.length > 0 && items.every((i) => i.title.trim()) && (!needsRepo || Boolean(pick.repo)) && !adding
   const start = async () => {
     if (!ready) return
+    let first: string | null = null
     if (needsRepo && pick.repo) {
       const names = chat.machine ? onlyHere([pick.repo]) : []
       if (names.length) return setError(onlyHereLine(names, chat.machine!, THIS_MACHINE))
@@ -409,61 +468,143 @@ export function BuildSheet({ chat, brief, onClose, onStart }: {
       const r = await flow().repoChats.addRepos(chat.id, chatRepoRequest([pick.repo], Boolean(chat.machine)))
       setAdding(false)
       if (!r.ok) return setError(couldnt('add the repository', r.error))
+      first = r.value?.repos[0] ? repoKey(r.value.repos[0]) : null
     }
-    onStart({ title: title.trim(), notes: notes.trim(), ...(base && (read || base !== branches?.default) ? { base } : {}) })
+    const picked = Object.fromEntries(bases.flatMap((b) => {
+      const key = b.repo ? repoKey(b.repo) : first
+      return key && b.send ? [[key, b.send]] : []
+    }))
+    onStart({
+      changes: items.map((i) => {
+        const repos = first ? [first] : i.repos
+        return { id: i.id, title: i.title.trim(), notes: i.notes.trim() || i.title.trim(), ...(repos.length ? { repos } : {}) }
+      }),
+      bases: picked,
+      // An older Flow takes one base, the first repository's.
+      ...(bases[0] === b0 && b0.send ? { base: b0.send } : {})
+    })
   }
   useCmdEnter(() => void start())
   // Whether it goes into the pull request the chat read is the base branch's to say, below.
-  const where = chat.repos.map((r) => (r.pr ? repoLabel(r) : repoChipLabel(r))).join(', ')
+  const where = chat.repos.filter((_r, n) => covered(n)).map((r) => (r.pr ? repoLabel(r) : repoChipLabel(r))).join(', ')
+  const notes = bases.map((b) => baseNote(b, bases.length === 1, many)).filter(Boolean)
+  // The repositories one change covers, corrected in place: at least one stays.
+  const toggle = (i: SheetItem, key: string) => {
+    const now = i.repos.length ? i.repos : keys
+    const next = keys.filter((k) => (k === key ? !now.includes(k) : now.includes(k)))
+    if (next.length) edit(i.id, { repos: next })
+  }
+  const reposOf = (i: SheetItem) => chat.repos.length > 1 && (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="build-repos">
+      <span className="text-[12px] font-medium text-text">Repositories</span>
+      {chat.repos.map((r) => {
+        const on = covers(i, repoKey(r))
+        return (
+          <button key={repoKey(r)} type="button" aria-pressed={on} onClick={() => toggle(i, repoKey(r))} data-testid="build-repo-toggle" data-repo={repoKey(r)}
+            title={on ? `This change covers ${repoLabel(r)}` : `This change leaves ${repoLabel(r)} alone`}
+            className={cn('inline-flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60',
+              on ? 'border-border-strong text-text' : 'border-dashed border-border text-muted')}>
+            <Check className={cn('size-3 flex-none', !on && 'invisible')} aria-hidden /><span className="truncate">{repoLabel(r)}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+
+  const head = started ? 'Build this' : many ? `Build ${items!.length} changes` : 'Build this'
+  const sub = started ? null
+    : many ? `Each becomes its own change${needsRepo || !where ? '' : ` in ${where}`}. Each plan covers its own part and starts from everything said in this chat.`
+      : `${needsRepo || !where ? 'A new change.' : `A new change in ${where}.`} Its plan starts from everything said in this chat.`
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label="Build this" data-testid="build-sheet"
         className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
         <div className="flex flex-col gap-1">
-          <h1 className="m-0 text-[15px] font-semibold">Build this</h1>
-          <p className="m-0 text-[12px] text-muted">{needsRepo ? 'A new change.' : `A new change in ${where}.`} Its plan starts from everything said in this chat.</p>
+          <h1 className="m-0 text-[15px] font-semibold" data-testid="build-heading">{head}</h1>
+          {sub && <p className="m-0 text-[12px] text-muted">{sub}</p>}
         </div>
-        {needsRepo && (
-          <div className="flex min-w-0 flex-col gap-1.5" data-testid="build-repo">
-            <span className="text-[12px] font-medium text-text">Repository <span className="font-normal text-muted">where to build it</span></span>
-            <RepoField s={pick} value={pick.repo} onPick={pick.setRepo} taken={noneTaken} testid="build-repo-pick" />
-          </div>
-        )}
-        {drafting ? (
-          <div className="flex min-h-[180px] items-center justify-center rounded-md border border-border bg-surface px-4 text-[13px] text-muted" data-testid="build-drafting">
-            <Shimmer>Writing what to build from the chat…</Shimmer>
+        {started ? (
+          <div className="flex min-w-0 flex-col gap-2" data-testid="build-all-started">
+            <p className="m-0 text-[13px] leading-5 text-text">Everything this chat settled has started. Say what else to build in the chat, and Flow writes it up.</p>
+            <ul className="m-0 flex list-none flex-col gap-1 p-0">
+              {started.map((c) => (
+                <li key={c.task} className="min-w-0">
+                  <button type="button" onClick={() => onOpenCard(c.task)} title="Open the change in Build" data-testid="build-started-card"
+                    className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60">
+                    <Hammer className="size-3.5 flex-none text-muted" aria-hidden /><span className="min-w-0 truncate"><span className="text-muted">Building: </span><span className="font-medium text-text">{c.title}</span></span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           </div>
         ) : (
           <>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[12px] font-medium text-text">Title</span>
-              <input type="text" ref={field} value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} className="h-8 rounded-md px-2.5 text-[13px]" data-testid="build-title" />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[12px] font-medium text-text">Notes <span className="font-normal text-muted">what to build, why, and what to leave alone</span></span>
-              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={8}
-                className="field min-h-[140px] resize-y rounded-md px-2.5 py-2 text-[13px] leading-5" data-testid="build-notes" />
-            </label>
+            {needsRepo && (
+              <div className="flex min-w-0 flex-col gap-1.5" data-testid="build-repo">
+                <span className="text-[12px] font-medium text-text">Repository <span className="font-normal text-muted">where to build {many ? 'them' : 'it'}</span></span>
+                <RepoField s={pick} value={pick.repo} onPick={pick.setRepo} taken={noneTaken} testid="build-repo-pick" />
+              </div>
+            )}
+            {drafting ? (
+              <div className="flex min-h-[180px] items-center justify-center rounded-md border border-border bg-surface px-4 text-[13px] text-muted" data-testid="build-drafting">
+                <Shimmer>Writing what to build from the chat…</Shimmer>
+              </div>
+            ) : many ? items.map((i, n) => (
+              <div key={i.id} className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-3" data-testid="build-change" data-change={i.id}>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <input type="text" ref={n ? undefined : field} value={i.title} onChange={(e) => edit(i.id, { title: e.target.value })} maxLength={120} aria-label={`Title of change ${n + 1}`}
+                    className="h-8 min-w-0 flex-1 rounded-md px-2.5 text-[13px] font-medium" data-testid="build-title" />
+                  <Button variant="ghost" size="sm" className="w-8 flex-none px-0" aria-label={`Leave change ${n + 1} out`} title="Leave it out. It stays in the chat."
+                    onClick={() => setItems((list) => list && list.filter((x) => x.id !== i.id))} data-testid="build-remove"><X /></Button>
+                </div>
+                {i.waits && <p className="m-0 text-[12px] text-muted" data-testid="build-waits">{i.waits}. You can start it now all the same.</p>}
+                <textarea value={i.notes} onChange={(e) => edit(i.id, { notes: e.target.value })} rows={4} aria-label={`Notes of change ${n + 1}`}
+                  className="field min-h-[84px] resize-y rounded-md px-2.5 py-2 text-[13px] leading-5" data-testid="build-notes" />
+                {reposOf(i)}
+              </div>
+            )) : items.map((i) => (
+              <div key={i.id} className="contents" data-testid="build-change" data-change={i.id}>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium text-text">Title</span>
+                  <input type="text" ref={field} value={i.title} onChange={(e) => edit(i.id, { title: e.target.value })} maxLength={120} className="h-8 rounded-md px-2.5 text-[13px]" data-testid="build-title" />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium text-text">Notes <span className="font-normal text-muted">what to build, why, and what to leave alone</span></span>
+                  <textarea value={i.notes} onChange={(e) => edit(i.id, { notes: e.target.value })} rows={8}
+                    className="field min-h-[140px] resize-y rounded-md px-2.5 py-2 text-[13px] leading-5" data-testid="build-notes" />
+                </label>
+                {i.waits && <p className="-mt-2 m-0 text-[12px] text-muted" data-testid="build-waits">{i.waits}. You can start it now all the same.</p>}
+                {reposOf(i)}
+              </div>
+            ))}
+            {bases.length > 1 && (
+              <div className="flex min-w-0 flex-col gap-1.5" data-testid="build-bases">
+                <div className="text-[12px] font-medium text-text">Base branches</div>
+                {bases.map((b, n) => (
+                  <div key={b.ref} className="flex min-w-0 items-center gap-2" data-testid="build-base-row" data-repo={b.repo ? repoKey(b.repo) : ''}>
+                    <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{b.repo ? repoLabel(b.repo) : ''}</span>
+                    <BasePicker b={b} testid={n ? `build-base-${n + 1}` : 'build-base'} className="w-[200px] flex-none" />
+                  </div>
+                ))}
+              </div>
+            )}
           </>
         )}
         <div className="flex min-w-0 items-end gap-3">
-          <div className="w-[200px] flex-none">
-            <div className="mb-1.5 text-[12px] font-medium text-text">Base branch</div>
-            <Picker label="Base branch" testid="build-base" placeholder="Search branches" disabled={!ref}
-              value={baseName && <><GitBranch className="size-3.5 flex-none text-muted" /><span className="truncate" data-testid="build-base-value">{baseName}</span></>}
-              query={branchQuery} onQuery={setBranchQuery} sections={ofBase} onPick={setPicked} loading={reading} empty="No branches match" />
-          </div>
+          {!started && bases.length === 1 && (
+            <div className="w-[200px] flex-none">
+              <div className="mb-1.5 text-[12px] font-medium text-text">Base branch</div>
+              <BasePicker b={bases[0]} testid="build-base" />
+            </div>
+          )}
           <span className="flex-1" />
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="default" disabled={!ready} loading={adding} onClick={() => void start()} kbd="⌘↵" data-testid="build-start"><Hammer />Start building</Button>
+          <Button variant="ghost" onClick={onClose} data-testid="build-cancel">{started ? 'Close' : 'Cancel'}</Button>
+          {!started && <Button variant="default" disabled={!ready} loading={adding} onClick={() => void start()} kbd="⌘↵" data-testid="build-start"><Hammer />{many ? `Start ${items!.length} changes` : 'Start building'}</Button>}
         </div>
-        {(read || pr || othersRead.length > 0) && (
+        {!started && notes.length > 0 && (
           <p className="-mt-2 m-0 text-[12px] text-muted" data-testid="build-base-note">
-            {pr ? prBuildNote(pr, baseName) : read && (baseName === read
-              ? `This chat read ${read}, so the change starts from it and its pull request goes into it. Pick ${branches?.default ?? 'the default branch'} to start from the default branch instead.`
-              : `This chat read ${read}; the change starts from ${baseName ?? 'the default branch'} instead.`)}
-            {othersRead.map((r) => r.pr ? ` ${repoLabel(r)} starts from ${r.pr.build?.base ?? 'its default branch'}.` : ` ${repoLabel(r)} starts from ${r.branch}, the branch this chat read of it.`).join('')}
+            {notes.length > 1 ? notes.map((n) => <span key={n} className="block">{n}</span>) : notes[0]}
           </p>
         )}
         {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}

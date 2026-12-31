@@ -16,7 +16,8 @@ import { SAFETY_POLL_MS } from '../../shared/feed'
 import { NewCard, NewCardProgress, prefillNewCard } from './components/NewCard'
 import { NewReview } from './components/NewReview'
 import { NewChat } from './components/NewChat'
-import { Chats, type BuildBody } from './views/Chats'
+import { Chats, type BuildOne } from './views/Chats'
+import { repoKey } from '../../shared/chatchanges'
 import { Palette } from './components/Palette'
 import { TerminalPanel, togglePanel, TopTerminalButton, useOutsidePanel, usePanelShown } from './components/Terminal'
 import { cardLabel, HOME_PANE, onCard, onMachine, otherMachines, outsideCards } from '../../shared/terminal'
@@ -234,10 +235,10 @@ export function App() {
   const section: BoardKind | 'machine' | 'settings' | 'chat' =
     nav.view === 'chats' ? 'chat' : nav.view === 'settings' ? 'settings' : nav.view === 'machine' ? 'machine' : nav.view === 'review' || nav.view === 'inbox' || (nav.view === 'board' && nav.kind === 'review') ? 'review' : 'build'
   // Build this (design.md section 37): the card is made as New change makes it, from the chat, and opens in Build.
-  const buildFromChat = (chat: RepoChat, body: BuildBody) => {
-    const repos: CardRepoRequest[] = chat.repos.map((r) => (r.repo ? { repo: r.repo } : { github: r.github ?? r.name }))
-    const req: CardRequest = { ...(repos.length > 1 ? { repos } : repos[0] ?? {}), ...(body.base ? { base: body.base } : {}), description: body.notes || body.title }
-    setNav({ view: 'new', req, title: body.title, run: (onLine) => flow().repoChats.build(chat.id, body, onLine) })
+  const buildFromChat = (chat: RepoChat, one: BuildOne) => {
+    const repos: CardRepoRequest[] = chat.repos.filter((r) => !one.repos.length || one.repos.includes(repoKey(r))).map((r) => (r.repo ? { repo: r.repo } : { github: r.github ?? r.name }))
+    const req: CardRequest = { ...(repos.length > 1 ? { repos } : repos[0] ?? {}), ...(one.base ? { base: one.base } : {}), description: one.notes || one.title }
+    setNav({ view: 'new', req, title: one.title, run: one.run })
   }
   const open = (t: TaskSummary, tab?: TabId) => setNav(t.kind === 'review' ? { view: 'review', name: t.name } : { view: 'card', name: t.name, ...(tab ? { tab } : {}) })
   // A minimized conversation's chip (design.md section 19): its page and tab, where its Ask host takes it.

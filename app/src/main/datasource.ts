@@ -26,7 +26,8 @@ import type {
   TaskSummary
 } from '../shared/types'
 import type { Attachment } from '../shared/chat'
-import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, NewerCommits, PullLookup, RepoChat } from '../shared/chats'
+import type { CardChat, ChatBranches, ChatRepoRequest, NewerCommits, PullLookup, RepoChat } from '../shared/chats'
+import type { ChatStart, TopOffer } from '../shared/chatchanges'
 import type { Connection, TicketLookup } from '../shared/tickets'
 import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
 import type { AppAction, EngineSlot } from '../shared/browser'
@@ -411,11 +412,14 @@ export interface DataSource {
   /** The chat's branches and pull requests with commits Flow has not read for an answer yet. */
   repoChatNewer?(id: string): Promise<NewerCommits[]>
   repoChatUpload?(id: string, file: Upload): Promise<Attachment>
-  /** What to build, drafted now from the conversation (Build this with nothing proposed). */
-  repoChatBrief?(id: string): Promise<ChatBrief>
-  repoChatDismiss?(id: string): Promise<RepoChat>
-  /** Makes the build card from the chat, streaming as New change does; resolves with the card. */
-  repoChatBuild?(id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void): Promise<string>
+  /** What Build this at the top of a chat offers (shared/chatchanges.ts TopOffer): the ready changes, else the
+   * waiting ones, else the ones set aside, else Flow's draft from the conversation, written now. */
+  repoChatBrief?(id: string): Promise<TopOffer>
+  /** Not yet: sets one change aside (`change`, its id), or an older Flow's one proposal. */
+  repoChatDismiss?(id: string, change?: string): Promise<RepoChat>
+  /** Starts the picked changes, each as its own card, in one request that goes on in Flow if the app closes;
+   * streams as New change does, each line naming its change. Resolves with the first card made. */
+  repoChatBuild?(id: string, start: ChatStart, onLine: (l: StreamLine) => void): Promise<string>
   repoChatSet?(id: string, op: ChatOp | 'delete', title?: string): Promise<RepoChat | null>
 }
 
