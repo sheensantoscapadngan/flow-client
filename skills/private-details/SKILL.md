@@ -111,7 +111,9 @@ So:
   not in the texts.
 - Name each detail once, however often it appears. When a text has a full name and, elsewhere, the
   first name alone, name both.
-- `replace` is what to write instead, by the table above. One short value on one line, never a link.
+- `replace` is what to write instead, by the table above. One short value on one line, in plain words: never a
+  link, a mention such as `@someone`, a reference to an issue, or any markup. Flow puts a plain made-up value
+  in place of anything else.
 - `kind` is one of `contact`, `name`, `secret`, `number`, `home`, `other`. Use `secret` only for a
   password, key or token, and `home` only for a home folder: then `find` is the folder with its user
   name, such as `/Users/jane`, and nothing after it.

@@ -9,7 +9,9 @@ this module makes exactly those swaps, so the pass cannot rewrite the rest of a 
 - A swap changes only words that are in the text, as whole words: swapping the name Ann leaves Announce alone.
 - A swap leaves links, file paths and code alone (`protected`). Two kinds of detail are replaced there too: a password
   or key (`secret`), and the user name in a home folder (`home`, whose replacement Flow writes itself).
-- What the pass may put in a text is short, on one line and never a link; anything else becomes a plain made-up value.
+- What the pass may put in a text is short, on one line and plain words: never a link, a mention, a reference to an
+  issue or any markup (`plain`); anything else becomes a plain made-up value.
+- Words written with one slash between them ("Zelda Roe/Northwind Bakery") are prose, not a file path (`names_a_path`).
 - A swap that changes nothing is not counted.
 
 A text that was checked is not checked again while it stays the same: the task folder keeps a fingerprint of each
@@ -44,9 +46,16 @@ MAX_KEPT = 300
 # What stands in when the pass's own replacement is not one Flow puts in a text (too long, several lines, a link).
 PLAIN = {"contact": "user@example.com", "name": "a user", "secret": "example-secret", "number": "000-0000",
          "other": "example"}
-# A home folder with its user name, and what Flow writes for it.
-HOME = re.compile(r"^(/Users/|/home/|[A-Za-z]:\\Users\\)([^/\\\s]+)$")
+# A home folder with its user name, at the start of what the pass named (it may have named the whole path), and what
+# Flow writes for it.
+HOME = re.compile(r"^(/Users/|/home/|[A-Za-z]:\\Users\\)([^/\\\s]+)")
 HOME_USER = "user"
+# What a replacement may be made of: words, digits, spaces and the punctuation of a made-up value ("a customer",
+# "user@example.com", "555-0100", "0000 0000 0000 0000"). Nothing GitHub would turn into a link, a mention, a reference
+# to an issue, or markup.
+PLAIN_VALUE = re.compile(r"^(?:[^\W_]|[ .,'\u2019\"()+/:@-])+$")
+MADE_UP_ADDRESS = re.compile(r"^[\w.+-]+@example\.(?:com|org|net)$")
+ISSUE_REF = re.compile(r"\bGH-\d", re.I)
 
 FENCE = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", re.M | re.S)
 INLINE = re.compile(r"`[^`\n]+`")
@@ -55,6 +64,8 @@ URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>)\]]+", re.I)
 PATH = re.compile(r"(?<![\w/])(?:~|\.{1,2})?(?:/[\w.@%+~:#-]+)+/?|(?<![\w/])[\w.@%+~-]+(?:/[\w.@%+~:#-]+)+/?")
 WINDOWS_PATH = re.compile(r"\b[A-Za-z]:\\[^\s`\"']+")
 LINKISH = re.compile(r"://|\bwww\.|\]\(|<[a-z/!]", re.I)
+# Two words with one slash between them, a capital letter among them: "Roe/Northwind", "Mac/Linux", "Ann/Bob".
+PROSE_SLASH = re.compile(r"^[^\W\d_]+(?:-[^\W\d_]+)*/[^\W\d_]+(?:-[^\W\d_]+)*$")
 
 
 class PrivateError(Exception):
@@ -71,10 +82,12 @@ def given(texts):
 
 
 def readme_lines(folder):
-    """The first lines of a repository's README, for the check to know the product's own name; [] without one."""
+    """The first lines of a repository's README, for the check to know the product's own name; [] without one. Only
+    a file of the repository's own: a README that is a link to a file elsewhere (someone else's pull request can
+    carry one that points into this machine) is never read."""
     try:
         names = sorted(n for n in os.listdir(str(folder)) if n.lower().split(".")[0] == "readme"
-                       and os.path.isfile(os.path.join(str(folder), n)))
+                       and os.path.isfile(os.path.join(str(folder), n)) and not os.path.islink(os.path.join(str(folder), n)))
     except OSError:
         return []
     for name in sorted(names, key=lambda n: (not n.lower().endswith(".md"), n)):
@@ -123,11 +136,33 @@ def parse(data):
             kind = "other"
         replace = " ".join((s.get("replace") or "").split())
         if kind == "home":
-            replace = home.group(1) + HOME_USER
-        elif not replace or len(replace) > REPLACE_MAX or LINKISH.search(replace):
+            # Only the folder with its user name, whatever of the path the pass named after it.
+            find, replace = home.group(0), home.group(1) + HOME_USER
+        elif not plain(replace):
             replace = PLAIN[kind]
         out.append({"find": find, "replace": replace, "kind": kind})
     return out
+
+
+def plain(replace):
+    """Whether `replace` is a value Flow puts in a text: short, and plain words. Not a link, not a mention (an `@` is
+    only ever part of an address at an example domain), not a reference to an issue, and no markup, so the pass can
+    never add something GitHub acts on."""
+    if not replace or len(replace) > REPLACE_MAX or LINKISH.search(replace) or not PLAIN_VALUE.match(replace):
+        return False
+    if ISSUE_REF.search(replace):
+        return False
+    return all(MADE_UP_ADDRESS.match(word.strip(".,'\u2019\"()")) for word in replace.split() if "@" in word)
+
+
+def names_a_path(token):
+    """Whether words with slashes in them name a file or a folder. A date or a phone number written with slashes does
+    not, and neither do two capitalised words with one slash between them ("Zelda Roe/Northwind Bakery", "Mac/Linux"):
+    that is prose, and a name in it is replaced as anywhere else."""
+    if not re.search(r"[A-Za-z]", token):
+        return False
+    words = token.rstrip(".:")  # the full stop or colon that ends its sentence
+    return not (PROSE_SLASH.match(words) and words != words.lower())
 
 
 def protected(text):
@@ -135,8 +170,7 @@ def protected(text):
     spans = []
     for pattern in (FENCE, INLINE, LINK_TARGET, URL, WINDOWS_PATH):
         spans += [m.span() for m in pattern.finditer(text)]
-    # A path names something: a date or a phone number written with slashes is not one.
-    return spans + [m.span() for m in PATH.finditer(text) if re.search(r"[A-Za-z]", m.group(0))]
+    return spans + [m.span() for m in PATH.finditer(text) if names_a_path(m.group(0))]
 
 
 def _pattern(swap):

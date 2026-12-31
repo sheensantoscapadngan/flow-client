@@ -20730,6 +20730,30 @@ def private_pr_test():
         check([a.get("private") for a in kept] == [1, 1] and mail not in json.dumps(kept) and status(e)["pr_additions"] == [],
               "what went up is what the card keeps, each with how many details were replaced")
 
+        # ---- What the person adds while the pull request is being pushed was not in this command's check: it waits
+        # for the next push, which checks it first. Here git's own pre-push hook adds it, once, in the middle of the push.
+        e, task, github, _ = private_card("private-pr-late", "TEST-76")
+        e.flow("approve")
+        hook = os.path.join(e.repo, ".git", "hooks", "pre-push")
+        open(hook, "w").write(
+            "#!/bin/sh\n[ -f \"$0.done\" ] && exit 0\n: > \"$0.done\"\nunset GIT_DIR GIT_WORK_TREE\n"
+            "{ %s pr --add 'Call %s first.' --as comment; %s pr --add 'Ask %s about the totals.' --as description; } "
+            "> \"$0.out\" 2>&1\nexit 0\n" % (FLOW, phone, FLOW, mail))
+        os.chmod(hook, 0o755)
+        e.flow("finish")
+        sent, said = github(), open(hook + ".out").read() if os.path.exists(hook + ".out") else "the hook did not run"
+        check(len(sent) == 1 and said.count("Added") == 2 and not os.path.exists(e.count + "/gh-pr-comments")
+              and mail not in sent[0]["body"] and phone not in json.dumps(sent)
+              and [a["id"] for a in status(e)["pr_additions"]] == ["N1", "N2"],
+              "what is added while the pull request is being pushed does not go up unchecked: it stays waiting (%s; %r)"
+              % (said.strip()[-200:], sent))
+        e.flow("pr")
+        comments = [json.loads(x)["body"].strip() for x in open(e.count + "/gh-pr-comments")] \
+            if os.path.exists(e.count + "/gh-pr-comments") else []
+        check(comments == ["Call 555-0100 first."] and github()[0]["body"].rstrip().endswith("Ask user@example.com about the totals.")
+              and phone not in json.dumps(github()) and status(e)["pr_additions"] == [],
+              "the next push checks it and posts it with made-up values (%r)" % comments)
+
         # ---- A draft saved with an address in it, and GitHub refusing after the check.
         e, task, github, _ = private_card("private-pr-saved", "TEST-72")
         e.flow("approve")

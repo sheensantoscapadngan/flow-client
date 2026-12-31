@@ -20525,18 +20525,26 @@ def private_checked(t, texts):
     CHECKED). Raises the refusal that stops the post when the check cannot run: nothing was changed."""
     fp = private_lib()
     texts = [x or "" for x in texts]
-    todo = []
+    # Answered from what this call read and checked, never from a second read of what the card keeps: that file is
+    # bounded, and another post on the card may be writing it.
+    seen, todo = {}, []
     for x in texts:
-        if x.strip() and x not in todo and fp.known(t.dir, x) is None:
-            todo.append(x)
+        if x.strip() and x not in seen and x not in todo:
+            was = fp.known(t.dir, x)
+            if was is None:
+                todo.append(x)
+            else:
+                seen[x] = was
     if todo:
         if sys.stderr.isatty():
             # For a person at a terminal: the wait is said. A command the app runs prints only its answer.
             print("Checking %s for private details before posting..." % ("the text" if len(todo) == 1 else "%d texts" % len(todo)),
                   file=sys.stderr, flush=True)
         swaps = private_swaps(t, todo)
-        fp.keep(t.dir, [(x,) + fp.apply(x, swaps) for x in todo])
-    return [fp.known(t.dir, x) if x.strip() else (x, 0) for x in texts]
+        done = [(x,) + fp.apply(x, swaps) for x in todo]
+        fp.keep(t.dir, done)
+        seen.update((x, (out, n)) for x, out, n in done)
+    return [seen[x] if x.strip() else (x, 0) for x in texts]
 
 
 def private_check_pr(t, drafts=True):
@@ -20545,7 +20553,8 @@ def private_check_pr(t, drafts=True):
     that has not gone up yet (pr_additions). One check covers all of it. The checked text is saved as the draft and as
     the addition, so the commit Flow titles from the draft, the pull request and the card all say the same; how many
     details were replaced is kept (`pr_private` in the state, `private` on an addition). Runs before anything is
-    committed or pushed; a check that cannot run stops the command there."""
+    committed or pushed; a check that cannot run stops the command there. Returns the ids of the additions it
+    checked: the only ones this command may post (post_pr_additions)."""
     paths = [p for p in [t.p("pr.md")] + [t.p("pr-%s.md" % l["name"]) for l in linked(t)] if p.exists()] if drafts else []
     waiting = [a for a in pr_additions(t) if not a.get("posted")]
     # A draft is its title line and its description, checked as two texts, so a swap never touches the "# " that
@@ -20553,8 +20562,9 @@ def private_check_pr(t, drafts=True):
     parts = [(p.read_text().split("\n", 1) + [""])[:2] for p in paths]
     texts = [x for title, body in parts for x in (title[2:] if title.startswith("# ") else title, body)] \
         + [a["body"] for a in waiting]
+    checked = {a["id"] for a in waiting}
     if not texts:
-        return
+        return checked
     safe = private_checked(t, texts)
     counts = []
     for i, (path, (title, body)) in enumerate(zip(paths, parts)):
@@ -20578,6 +20588,7 @@ def private_check_pr(t, drafts=True):
     note = private_note(n for _, n in safe)
     if note:
         print(note)
+    return checked
 
 
 def private_note(counts):
@@ -20644,14 +20655,20 @@ def pr_additions_view(t):
     return [{k: a.get(k) for k in ("id", "where", "body", "at")} for a in pr_additions(t) if not a.get("posted")]
 
 
-def post_pr_additions(t, url, description_posted):
+def post_pr_additions(t, url, description_posted, checked):
     """Posts the comments waiting, on `url`, and marks them and (when `description_posted`) the description lines
-    posted. A comment that fails to post stays waiting for the next push, and says so."""
+    posted. A comment that fails to post stays waiting for the next push, and says so. `checked`: the ids this
+    command's check for private details read (private_check_pr). Only those go up; one added since (the person adds
+    from the chat while the pull request is being pushed) waits for the next push, which checks it first."""
     items = pr_additions(t)
-    if not any(not a.get("posted") for a in items):
+    late = [a for a in items if not a.get("posted") and a["id"] not in checked]
+    if late:
+        print("note: %d addition%s came in while this ran; %s to the pull request with the next push"
+              % (len(late), "" if len(late) == 1 else "s", "it goes" if len(late) == 1 else "they go"))
+    if not any(not a.get("posted") and a["id"] in checked for a in items):
         return
     for a in items:
-        if a.get("posted"):
+        if a.get("posted") or a["id"] not in checked:
             continue
         if a["where"] == "description":
             if description_posted:
@@ -20671,9 +20688,11 @@ def post_pr_additions(t, url, description_posted):
     write_pr_additions(t, items)
 
 
-def pending_description(t):
-    """The description lines waiting, as one block to append to the PR's description, or ""."""
-    lines = [a["body"] for a in pr_additions(t) if a["where"] == "description" and not a.get("posted")]
+def pending_description(t, checked):
+    """The description lines waiting that this command's check for private details read (`checked`, the ids
+    private_check_pr returns), as one block to append to the PR's description, or ""."""
+    lines = [a["body"] for a in pr_additions(t) if a["where"] == "description" and not a.get("posted")
+             and a["id"] in checked]
     return "\n\n".join(lines)
 
 
@@ -21287,7 +21306,7 @@ def cmd_pr(t, args):
     # Before anything is pushed: what this command posts is checked for private details in one check
     # (private_check_pr). An open pull request gets only what the person added in the chat; its description on GitHub
     # stays as it is there.
-    private_check_pr(t, drafts=not existing)
+    checked = private_check_pr(t, drafts=not existing)
     text = t.p("pr.md").read_text()
     title, body = text.split("\n", 1)
     title = title[2:].strip()
@@ -21307,7 +21326,7 @@ def cmd_pr(t, args):
         push_for_pr(t.worktree)
         t.state["stages"]["pr"] = dict(t.state["stages"].get("pr") or {}, status="done", url=existing, at=now())
         t.save()
-        added = pending_description(t)
+        added = pending_description(t, checked)
         described = False
         if added:
             # The description as it is on GitHub now (the person may have edited it there), with the lines added.
@@ -21319,7 +21338,7 @@ def cmd_pr(t, args):
                                            cwd=str(t.worktree), capture_output=True).returncode == 0
             if not described:
                 print("note: could not add to the description of %s; the lines stay waiting for the next push" % existing)
-        post_pr_additions(t, existing, described)
+        post_pr_additions(t, existing, described, checked)
         notify("%s pushed to its PR: %s" % (t.state.get("ticket") or t.branch, existing),
                t, "done", code="pr_pushed", url=existing)
         keep_record(t)
@@ -21355,7 +21374,7 @@ def cmd_pr(t, args):
     if opened:
         body_path.write_text(body_path.read_text().rstrip() + "\n\nCompanion PR%s: %s\n"
                              % ("" if len(opened) == 1 else "s", ", ".join(u for _, u, _ in opened)))
-    added = pending_description(t)
+    added = pending_description(t, checked)
     if added:
         body_path.write_text(body_path.read_text().rstrip() + "\n\n" + added + "\n")
     url = open_pr(t.worktree, title, body_path, into)
@@ -21363,7 +21382,7 @@ def cmd_pr(t, args):
     # the PR now's pr_now included).
     t.state["stages"]["pr"] = {"status": "done", "url": url, "at": now(), "companions": [u for _, u, _ in opened]}
     t.save()
-    post_pr_additions(t, url, True)
+    post_pr_additions(t, url, True, checked)
     for link, lurl, lbody_path in opened:
         lbody_path.write_text(lbody_path.read_text().rstrip() + "\n\nCompanion PR: %s\n" % url)
         subprocess.run(["gh", "pr", "edit", lurl, "--body-file", str(lbody_path)], cwd=link["worktree"], capture_output=True)
