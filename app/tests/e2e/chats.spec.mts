@@ -179,14 +179,14 @@ test('a repository is added to a chat later, from its header', async () => {
   await expect(page.getByTestId('repo-chat-add-repo')).toHaveText('Add')
 })
 
-test('Build this with nothing proposed drafts the brief from the chat; Not yet sets a proposal aside', async () => {
+test('Not yet sets a change aside, and Build this at the top still offers it', async () => {
   await page.getByTestId('nav-chat').click()
   await rows().filter({ hasText: 'Could people download their invoices' }).click()
   await page.getByTestId('chat-not-yet').click()
   await expect(page.getByTestId('chat-ready')).toHaveCount(0)
-  // The header's Build this asks for the brief now.
+  // The header's Build this offers the change that was set aside, with the words the chat settled.
   await page.getByTestId('chat-build').click()
-  await expect(page.getByTestId('build-title')).toHaveValue('Download their invoices as PDFs', { timeout: 10_000 })
+  await expect(page.getByTestId('build-title')).toHaveValue('Download invoices as PDF', { timeout: 10_000 })
   // The base branch is the sheet's last row: its list opens over the sheet, whole, and a click in it picks.
   await page.getByTestId('build-base-button').click()
   await whole(page.getByTestId('build-base'))
