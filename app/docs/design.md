@@ -2805,7 +2805,9 @@ screen. Where it conflicts with an earlier section, it wins.
     The engine still writes every event (`events.jsonl`); a catch-up after sleep still reads them for the stops and the
     boards. A tab remembered from before (a review card's stored tab, a link to `activity`) falls back to the card's
     own tab: Behaviour on a review, the phase's tab on a change.
-  - Over the chat the Next panel is compact (tighter spacing only: it says the same lines on every tab), so the chat keeps the room. The plan
+  - Over the chat the Next panel is compact, so the chat keeps the room: tighter spacing, and its lines under the
+    sentence fold past three (section 24, "Over a conversation"). It says the same lines on every tab, each one click
+    away at most. The plan
     document stays one click away ("Plan" in the head row). Its content already lives in Behaviour (intended) and Decisions (open).
   - Review cards: **Chat**, then **Behaviour, Decisions** (triage is deciding on findings, so it lives here, alongside discuss
     decisions), **Comments** (everything between you and the PR's author: what goes to GitHub, then the
@@ -4597,6 +4599,44 @@ card no longer alerts on ("The last test pass failed: …", "The last build stop
 attempts have one home. Nothing the stopped work wrote is removed by the stop or by starting again. Demo:
 `FLOW_APP_DEMO_REVIEW_RUNNING=<card>` (src/main/fixtures-stopped.ts); tests: tests/unit/attempt.test.ts,
 tests/e2e/stopped.spec.mts, and the engine's `person_stop_test`.
+
+**Over a conversation, the conversation keeps its room** (shared/room.ts, ui/room.tsx). On the Chat tab of a change
+and of a review, what sits above the conversation is bounded. The head, the tabs and the chat row are a few lines by
+design; the Next panel is the part that grows (a stop whose error is long, many notes, what runs and what waits, a
+log), so the panel gives way:
+- **Always in sight:** its sentence and its buttons. A sentence longer than three lines is cut there (a stop's
+  sentence carries its error's first line, which can be a whole command).
+- **Three lines under them, the rest folded.** Each line shows whole or not at all: the run's own line first, then
+  the notes, what runs and what waits, Flow's line, and what the page adds (failed reviews' logs, the last attempt's
+  log, what setup left). With more than three, two show and one quiet line stands in for the rest: "Show 4 more",
+  and "1 needs you" beside it when a folded line needs the person, so a fold never hides that silently. One short
+  line alone is never folded ("Show 1 more" would take the room it frees); one tall thing is (a log, a run's opened
+  steps). The first line shows whole up to 90px, with the fold line under it when more follows: over a chat it is
+  the run's own line (its bar, the step, what it is doing now and, far past its usual time, that it is late), and
+  what Flow is doing now is never behind the fold. With only the sentence cut, the line says "Show all". A folded
+  line takes no click and no focus.
+- **Opened**, the panel shows everything, with "Show less" in the same place (the focus stays on it). The sentence and
+  the lines grow by what the page can give: until the part above the conversation takes two thirds of the page, and
+  never past the point where less than 140px of the conversation would show (about six lines of a message). Past
+  that, the lines scroll in place, and so does a sentence longer than eight lines.
+- **What the person opens inside the panel opens the panel.** See what it did, Show details and the steps of a run
+  open under their line; the panel opens with them and brings them into sight, so nothing opens out of view. Closing
+  them folds it again once everything fits.
+- **Nothing is dropped, and other tabs are unchanged.** Every line is on the Chat tab as on any other (a line once
+  showed on Decisions and not on Chat: tests/unit/next-compact.test.ts); on the other tabs the panel scrolls with
+  the page, whole.
+The fold is the same in every window, so the panel never changes with the window's size; only the opened panel's
+height follows the page. It is one mechanism: the page wraps what sits above its conversation
+(`AboveConversation`), and a box inside it folds (`useRoom`, its lines marked `roomRow`); the rule and its numbers are
+in shared/room.ts (`foldAt`, `openRoom`, `foldWords`). Guard: tests/e2e/room.spec.mts opens the Chat tab of every
+demo card and review, and of ones with much to say (`FLOW_APP_DEMO_LONG_PANEL=<card>[:notes]`,
+src/main/fixtures-long.ts: a long stop, or lines beyond the card's own; beside `FLOW_APP_DEMO_REVIEW_FAILED` and
+`FLOW_APP_DEMO_REVIEW_RUNNING`), at 1134x720 and at the narrowest window (980x640). It fails when the folded panel
+leaves less of the conversation than 30% of the first window or 140px of the second, and when the opened panel
+leaves less than 140px. A run far past its usual time (`FLOW_APP_DEMO_PROGRESS=late`) has the tallest first line,
+71px where three lines are 64: its line must show, and the conversation may give those few px (215px of it at
+1134x720, 135px at 980x640). Folded at about 1470x900, more than 40% of the window is the conversation.
+tests/unit/room.test.ts covers the rule.
 
 **Open the PR now** (shared/prnow.ts, `flow pr --now`, the `pr-now` action, API level 19). On a built change with no
 PR yet, whenever something still runs or waits on the person (reviews, a round of fixes, tests, the check of fixes,
