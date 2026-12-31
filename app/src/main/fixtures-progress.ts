@@ -10,6 +10,9 @@
 //   "round"    the reviewing card's follow-up round (`flow followup`) is checking the walkthrough (step 6 of 6): it
 //              skipped its end-to-end pass because Flow may not run the author's code, and no earlier round gives
 //              an estimate to go by;
+//   "quick"    as "1" for the building card, whose build runs the Quick preset's lanes: it lists four steps, with no
+//              simplicity check, and its one review is Bugs (lib/flowprogress.py steps_for);
+//   "simple"   the same with Simplicity as its only lane: four steps, with no "Review it";
 //   "testing"  the building card's `flow run` is trying it end to end (step 5 of 5), one scenario passed, one failed
 //              and the third being tried, and stays there.
 //   "late"     the building card's reviews have run 4 h 35 min, against a usual 10 min: the engine calls the step and
@@ -27,6 +30,9 @@ type Step = [phase: string, label: string, estimate: number]
 
 const RUN: Step[] = [['implement', 'Build it', 1200], ['simplicity', 'Check it is as simple as it can be', 300],
   ['reviews', 'Review it', 600], ['autofix', 'Fix what the reviews found', 900], ['test', 'Try it end to end', 900]]
+// A build lists only the steps its lanes make it run: Quick has no simplicity check, Simplicity alone no reviews.
+const RUN_QUICK = RUN.filter((s) => s[0] !== 'simplicity')
+const RUN_SIMPLE = RUN.filter((s) => s[0] !== 'reviews')
 const FINISH: Step[] = [['retest', 'Run the tests again', 600], ['verify', 'Check what changed', 300], ['pr', 'Write the PR description', 180]]
 const DRAFT: Step[] = [['draft', 'Write a comment for each finding raised', 90]]
 const REVIEW: Step[] = [['reviews', 'Review it', 600], ['test', 'Try it end to end', 900], ['doc', 'Write the walkthrough', 600]]
@@ -55,10 +61,10 @@ const SCENARIOS = [['T1', 'Five wrong passwords lock the login for a minute'], [
   ['T3', 'Another account is not locked'], ['T4', 'The lock message says how long to wait']]
 
 /** What is going on inside a demo step, `within` (0..1) of the way through it. */
-function detail(phase: string, within: number, stepBegan: number): Record<string, unknown> | null {
+function detail(phase: string, within: number, stepBegan: number, lanes = LANES): Record<string, unknown> | null {
   if (phase === 'reviews') {
-    const done = Math.min(LANES.length, Math.floor(within * LANES.length))
-    return { unit: 'reviews', items: LANES.map((name, i) => ({
+    const done = Math.min(lanes.length, Math.floor(within * lanes.length))
+    return { unit: 'reviews', items: lanes.map((name, i) => ({
       id: `review-${i}`, name, state: i < done ? 'done' : i < done + 2 ? 'running' : 'waiting',
       started: i >= done && i < done + 2 ? local(stepBegan) : null, took: i < done ? 140 + i * 25 : null })) }
   }
@@ -95,6 +101,8 @@ interface Run {
   skipped?: { step: number; why: string }[]
   /** No earlier run to go by: the estimates are Flow's own defaults (`estimate_known`, `later_known` false). */
   guessed?: boolean
+  /** The reviews its reviews step runs, when not every one (LANES). */
+  lanes?: string[]
 }
 
 export class DemoProgress {
@@ -120,6 +128,8 @@ export class DemoProgress {
       }
     }
     if (this.mode === '1') this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now })
+    if (this.mode === 'quick') this.runs.set('login-rate-limit', { command: 'run', steps: RUN_QUICK, began: now, lanes: ['Bugs'] })
+    if (this.mode === 'simple') this.runs.set('login-rate-limit', { command: 'run', steps: RUN_SIMPLE, began: now })
     if (this.mode === 'stalled') {
       this.runs.set('login-rate-limit', { command: 'run', steps: RUN, began: now - 20 * 60_000, frozen: { step: 3, idle: 6 * 60, state: 'running' } })
       this.runs.set('members-csv', { command: 'finish', steps: FINISH, began: now - 9 * 60_000, frozen: { step: 2, idle: 4 * 60, state: 'stopped' } })
@@ -174,11 +184,12 @@ export class DemoProgress {
     const stepBegan = f ? now - (f.stepAgo ?? 420) * 1000 : r.began + i * ms
     const [phase, label, estimate] = r.steps[i]
     const within = f ? (f.within ?? 0.4) : at - i
-    const count = phase === 'reviews' ? { done: Math.min(10, Math.floor(within * 10)), of: 10, unit: 'reviews' }
+    const lanes = r.lanes ?? LANES
+    const count = phase === 'reviews' ? { done: Math.min(lanes.length, Math.floor(within * lanes.length)), of: lanes.length, unit: 'reviews' }
       : phase === 'doc' ? { done: Math.floor(within * 12), of: 12, unit: 'parts' } : null
     // The estimate scaled so the bar and the time left move as the demo does.
     const est = f ? estimate : Math.round(ms / 1000 * (estimate / 300))
-    const inside = detail(phase, within, stepBegan)
+    const inside = detail(phase, within, stepBegan, lanes)
     // Far past its usual time, as the engine judges it: the step, and each review still running.
     if (f?.late && Array.isArray(inside?.items))
       for (const x of inside.items as Record<string, unknown>[]) if (x.state === 'running') x.late = true

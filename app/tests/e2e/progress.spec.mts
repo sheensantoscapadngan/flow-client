@@ -147,6 +147,47 @@ test.describe('progress that moves', () => {
   })
 })
 
+// A build lists only the steps its review lanes make it run (lib/flowprogress.py steps_for): the card draws the list
+// the engine sends, so four steps are four rows, counted and filled as four.
+for (const [mode, labels] of [
+  ['quick', ['Build it', 'Review it', 'Fix what the reviews found', 'Try it end to end']],
+  ['simple', ['Build it', 'Check it is as simple as it can be', 'Fix what the reviews found', 'Try it end to end']]
+] as const) {
+  test(`a build whose lanes leave a step out (${mode}) shows four steps, none skipped, from 1 of 4 to 4 of 4`, async () => {
+    const { app, page, userData } = await launch({ FLOW_APP_DEMO_PROGRESS: mode, FLOW_APP_DEMO_STEP_MS: '8000' })
+    try {
+      const t = tile(page, 'Rate limit the login endpoint')
+      await expect(t.getByTestId('tile-progress')).toHaveAttribute('title', /^Building · \d of 4: /)
+      await t.click()
+      const p = page.getByTestId('progress')
+      const line = p.getByTestId('progress-line')
+      await expect(line).toHaveText(/^1 of 4: build it · (about \d+ min left|less than a minute left)$/)
+      await line.click()
+      const steps = p.getByTestId('progress-step')
+      await expect(steps).toHaveCount(4)
+      for (const [i, label] of labels.entries()) await expect(steps.nth(i)).toContainText(label)
+      // A step left out is no row at all: nothing says Skipped, and no reason is given for it.
+      await expect(p.locator('[data-testid="progress-step"][data-state="skipped"]')).toHaveCount(0)
+      await expect(p.getByTestId('progress-skipped-why')).toHaveCount(0)
+      await expect(p.getByTestId('progress-steps')).not.toContainText('Skipped')
+      await shot(app, page, `four-steps-${mode}`)
+      // It moves through its four steps, and the bar fills by quarters: the last step is its last quarter (a
+      // finished build's bar is full: unit/progress.test.ts).
+      const bar = async () => Number(await p.getByTestId('progress-bar').getAttribute('aria-valuenow'))
+      await expect(line).toHaveText(/^2 of 4: /, { timeout: 15_000 })
+      expect(await bar()).toBeGreaterThanOrEqual(25)
+      expect(await bar()).toBeLessThan(50)
+      await expect(p).toHaveAttribute('data-step', '4', { timeout: 30_000 })
+      await expect(line).toHaveText(/^4 of 4: try it end to end/)
+      await expect(steps).toHaveCount(4)
+      expect(await bar()).toBeGreaterThanOrEqual(75)
+    } finally {
+      await closeApp(app)
+      rmSync(userData, { recursive: true, force: true })
+    }
+  })
+}
+
 test.describe('progress that went quiet', () => {
   let app: ElectronApplication
   let page: Page

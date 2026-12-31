@@ -126,6 +126,28 @@ describe('the line and the bar', () => {
       { label: 'Write the PR description', state: 'next', took: null }
     ])
   })
+  it('a build that lists four steps is drawn and counted as four: a step left out is no row, and never skipped', () => {
+    // What the engine sends for a build whose lanes leave a step out (lib/flowprogress.py steps_for): the Quick
+    // preset has no simplicity check, and Simplicity as the only lane has no reviews.
+    const quick = ['Build it', 'Review it', 'Fix what the reviews found', 'Try it end to end']
+    const build = (over: Record<string, unknown> = {}) => w({ command: 'run', phase: 'implement', step: 1, of: 4, label: quick[0], steps: quick,
+      estimate_s: 1200, later_s: 600 + 900 + 900, took: [], ...over })
+    expect(progressLine(build(), NOW)).toBe('Building · 1 of 4: build it · about 59 min left')
+    expect(stepList(build(), NOW).map((s) => [s.label, s.state])).toEqual([
+      ['Build it', 'current'], ['Review it', 'next'], ['Fix what the reviews found', 'next'], ['Try it end to end', 'next']])
+    expect(stepList(build(), NOW).some((s) => s.state === 'skipped' || s.why)).toBe(false)
+    expect(fraction(build(), NOW)).toBeCloseTo((60 / 1200) / 4)
+    const reviewing = build({ phase: 'reviews', step: 2, label: quick[1], estimate_s: 600, later_s: 1800, took: [900], count: { done: 1, of: 2, unit: 'reviews' } })
+    expect(fraction(reviewing, NOW)).toBeCloseTo(1.5 / 4)
+    expect(stepList(reviewing, NOW).map((s) => s.state)).toEqual(['done', 'current', 'next', 'next'])
+    const ended = build({ phase: 'test', step: 4, label: quick[3], took: [900, 500, 700], state: 'done' })
+    expect(fraction(ended, NOW)).toBe(1)
+    expect(stepList(ended, NOW).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done'])
+    const simple = ['Build it', 'Check it is as simple as it can be', 'Fix what the reviews found', 'Try it end to end']
+    const again = build({ phase: 'simplicity', step: 2, label: simple[1], steps: simple, took: [900],
+      round: { kind: 'build', n: 2, of: 3, why: 'simplicity', doing: 'checking', started: ago(30), estimate_s: 300 } })
+    expect(stepList(again, NOW).map((s) => s.label)).toEqual(['Build it', 'Check it is as simple as it can be · attempt 2', 'Fix what the reviews found', 'Try it end to end'])
+  })
   it('a step the command did not do is skipped with its reason, wherever the command is, and never done', () => {
     const why = 'tester isn’t a member of this repository, so Flow hasn’t run their code.'
     const steps = ['Check your comments', 'Review the new commits', 'Confirm findings', 'Update the walkthrough', 'Try it end to end', 'Check the walkthrough']
