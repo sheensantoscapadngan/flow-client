@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { DataSource } from '../../src/main/datasource'
 import { Homes, keyedChat, mergedSource } from '../../src/main/homes'
 import { branchListKey, chatRepoRequest, onlyHere, onlyHereLine, parseBranchListKey, type ChatRepoRequest, type RepoChat } from '../../src/shared/chats'
+import { oldChange, type ChatStart } from '../../src/shared/chatchanges'
 import { chatKey, inChatFolder, parseChat } from '../../src/shared/chat-files'
 import { chatFileRequest, chatFileResponse } from '../../src/main/chat-files'
 import { fileUrl as fileAt, READ_EACH_TIME } from '../../src/renderer/src/api'
@@ -14,7 +15,7 @@ import type { StreamLine } from '../../src/shared/types'
 const fileUrl = (of: string, path: string) => fileAt({ chat: of }, path, READ_EACH_TIME)
 
 const chat = (id: string, updated: string, more: Partial<RepoChat> = {}): RepoChat => ({
-  id, title: id, repos: [], created: updated, updated, turns: 1, running: false, closed: false, cards: [], proposal: null, branches: false, prs: false, ...more
+  id, title: id, repos: [], created: updated, updated, turns: 1, running: false, closed: false, cards: [], proposal: null, changes: null, branches: false, prs: false, ...more
 })
 
 /** A Flow that keeps chats, and says what it was asked. */
@@ -45,10 +46,11 @@ function home(chats: RepoChat[], kind: 'service' | 'fixtures' = 'service') {
     repoChatSet: async (id: string, op: string, title?: string) => (calls.push(`set ${id} ${op} ${title ?? ''}`.trim()), op === 'delete' ? null : find(id)),
     repoChatNewer: async (id: string) => (calls.push(`newer ${id}`), []),
     repoChatUpload: async (id: string, file: { name: string }) => (calls.push(`upload ${id} ${file.name}`), { id: 'f1', name: file.name, kind: 'file', size: 1 }),
-    repoChatBrief: async (id: string) => (calls.push(`brief ${id}`), { title: 'Export members', notes: 'As CSV.' }),
-    repoChatBuild: async (id: string, body: { title: string }, onLine: (l: StreamLine) => void) => {
-      calls.push(`build ${id} ${body.title}`)
+    repoChatBrief: async (id: string) => (calls.push(`brief ${id}`), { changes: [{ ...oldChange({ title: 'Export members', notes: 'As CSV.' }), state: 'started' as const, card: { task: 'export-members', title: 'Export members' } }], allStarted: false, cards: [{ task: 'export-members', title: 'Export members' }] }),
+    repoChatBuild: async (id: string, body: ChatStart, onLine: (l: StreamLine) => void) => {
+      calls.push(`build ${id} ${body.changes[0].title}`)
       onLine({ type: 'flow', event: 'created', task: 'export-members' } as StreamLine)
+      if (body.changes.length > 1) onLine({ type: 'flow', event: 'change_failed', change: body.changes[1].id, reason: 'already_started', card: { task: 'members-audit', title: 'Audit members' } } as StreamLine)
       onLine({ type: 'text', text: 'made' } as unknown as StreamLine)
       return 'export-members'
     },
@@ -175,7 +177,8 @@ describe('a chat is on one machine from start to end', () => {
     expect((await ds.repoChatSet!(id, 'rename', 'Exports'))?.id).toBe(id)
     expect(await ds.repoChatNewer!(id)).toEqual([])
     await ds.repoChatUpload!(id, { name: 'orders.csv', type: 'text/csv', bytes: new ArrayBuffer(1) } as never)
-    expect(await ds.repoChatBrief!(id)).toEqual({ title: 'Export members', notes: 'As CSV.' })
+    // What Build this at the top offers names that machine's cards by their keys, as the chat does.
+    expect(await ds.repoChatBrief!(id)).toMatchObject({ changes: [{ title: 'Export members', card: { task: 'build-box:export-members' } }], cards: [{ task: 'build-box:export-members' }] })
     await ds.transcript(id, 'repo')
     await ds.turn(id, 'repo', 'and tests?', [], () => {})
     await ds.stopTurn(id, 'repo')
@@ -208,12 +211,17 @@ describe('a chat is on one machine from start to end', () => {
     const box = home([chat('rc-7', '')])
     const { ds, mac } = several({ 'build-box': box })
     const lines: StreamLine[] = []
-    expect(await ds.repoChatBuild!('build-box:rc-7', { title: 'Export members', notes: '' }, (l) => lines.push(l))).toBe('build-box:export-members')
+    expect(await ds.repoChatBuild!('build-box:rc-7', { changes: [{ id: 'ch1', title: 'Export members', notes: 'n' }], bases: {} }, (l) => lines.push(l))).toBe('build-box:export-members')
     expect(lines).toEqual([{ type: 'flow', event: 'created', task: 'build-box:export-members' }, { type: 'text', text: 'made' }])
     expect(box.calls).toEqual(['build rc-7 Export members'])
+    // A change that already has its card there names that card by its key too.
+    lines.length = 0
+    await ds.repoChatBuild!('build-box:rc-7', { changes: [{ id: 'ch1', title: 'Export members', notes: 'n' }, { id: 'ch2', title: 'Audit members', notes: 'n' }], bases: {} }, (l) => lines.push(l))
+    expect(lines[1]).toMatchObject({ event: 'change_failed', change: 'ch2', card: { task: 'build-box:members-audit', title: 'Audit members' } })
+    box.calls.length = 1
     // This computer's: as it was.
     lines.length = 0
-    expect(await ds.repoChatBuild!('rc-1', { title: 'Here', notes: '' }, (l) => lines.push(l))).toBe('export-members')
+    expect(await ds.repoChatBuild!('rc-1', { changes: [{ id: 'ch1', title: 'Here', notes: 'n' }], bases: {} }, (l) => lines.push(l))).toBe('export-members')
     expect(lines[0]).toEqual({ type: 'flow', event: 'created', task: 'export-members' })
     expect(mac.calls).toEqual(['build rc-1 Here'])
   })

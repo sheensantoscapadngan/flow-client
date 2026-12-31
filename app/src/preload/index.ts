@@ -8,7 +8,8 @@ import type { LinkView } from '../shared/link'
 import type { LiveProgress } from '../main/datasource'
 import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import type { Attachment } from '../shared/chat'
-import type { CardChat, ChatBranches, ChatBrief, ChatRepoRequest, NewerCommits, PullLookup, RepoChat } from '../shared/chats'
+import type { CardChat, ChatBranches, ChatRepoRequest, NewerCommits, PullLookup, RepoChat } from '../shared/chats'
+import type { ChatStart, TopOffer } from '../shared/chatchanges'
 import type { Connection, TicketLookup } from '../shared/tickets'
 import type { Branches, MyTickets, RepoSearch } from '../shared/repos'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -128,12 +129,14 @@ const api = {
     newer: (id: string): Promise<Result & { value?: NewerCommits[] }> => ipcRenderer.invoke('repo-chat-newer', id),
     upload: (id: string, file: { name: string; type: string; bytes: ArrayBuffer }): Promise<Result & { value?: Attachment }> =>
       ipcRenderer.invoke('repo-chat-upload', id, file),
-    /** What to build, drafted now from the conversation. */
-    brief: (id: string): Promise<Result & { value?: ChatBrief }> => ipcRenderer.invoke('repo-chat-brief', id),
-    dismiss: (id: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-dismiss', id),
-    /** Makes the build card, streaming as New change does; `task` is the card. */
-    build: (id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void): Promise<Result & { task?: string }> =>
-      streamed((sid) => ipcRenderer.invoke('repo-chat-build', sid, id, body), onLine) as Promise<Result & { task?: string }>,
+    /** What Build this at the top offers: the chat's changes to start, or Flow's draft from the conversation. */
+    brief: (id: string): Promise<Result & { value?: TopOffer }> => ipcRenderer.invoke('repo-chat-brief', id),
+    /** Not yet on one change (its id); none: an older Flow's one proposal. */
+    dismiss: (id: string, change?: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-dismiss', id, change),
+    /** Starts the picked changes, each as its own card, in one request; streams as New change does, each line naming
+     * its change. `task` is the first card made. */
+    build: (id: string, start: ChatStart, onLine: (l: StreamLine) => void): Promise<Result & { task?: string }> =>
+      streamed((sid) => ipcRenderer.invoke('repo-chat-build', sid, id, start), onLine) as Promise<Result & { task?: string }>,
     rename: (id: string, title: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-set', id, 'rename', title),
     close: (id: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-set', id, 'close'),
     reopen: (id: string): Promise<Result & { value?: RepoChat }> => ipcRenderer.invoke('repo-chat-set', id, 'reopen'),

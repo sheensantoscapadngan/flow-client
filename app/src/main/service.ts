@@ -35,7 +35,8 @@ import type { CommentAbout, CommentDraft, FileAt } from '../shared/behaviour'
 import type { PatchEntry } from '../shared/diff'
 import { toRepliesPosted, type RoundReply } from '../shared/rounds'
 import { ServiceUnavailable, type ChatOp, type DataSource, type LiveProgress, type SessionKind, type TurnOptions, type Upload } from './datasource'
-import { toCardChat, toCardChats, toChatBranches, toNewer, toPullLookup, toRepoChat, toRepoChats, type CardChat, type ChatBranches, type ChatBrief, type ChatRepoRequest, type NewerCommits, type PullLookup, type RepoChat } from '../shared/chats'
+import { OLD_CHANGE, startBody, startEvent, TOP_OFFER_BODY, toTopOffer, type ChatStart, type TopOffer } from '../shared/chatchanges'
+import { toCardChat, toCardChats, toChatBranches, toNewer, toPullLookup, toRepoChat, toRepoChats, type CardChat, type ChatBranches, type ChatRepoRequest, type NewerCommits, type PullLookup, type RepoChat } from '../shared/chats'
 import { serviceMachines, type MachinesApi } from './machines'
 import { drop, httpFetch, type HttpInit } from './http'
 import { toAddress, toPosted, type AddressDecision, type AddressView, type FixOptions } from '../shared/address'
@@ -441,25 +442,35 @@ export class ServiceSource implements DataSource {
     return this.uploadTo(`${this.repoChatPath(id)}/attachments`, file)
   }
 
-  async repoChatBrief(id: string): Promise<ChatBrief> {
-    const b = await this.json<{ title?: unknown; notes?: unknown }>(`${this.repoChatPath(id)}/brief`, this.post())
-    return { title: typeof b.title === 'string' ? b.title : '', notes: typeof b.notes === 'string' ? b.notes : '' }
+  /** What Build this at the top offers. An older Flow ignores the body and answers its one draft ({title, notes}). */
+  async repoChatBrief(id: string): Promise<TopOffer> {
+    return toTopOffer(await this.json<unknown>(`${this.repoChatPath(id)}/brief`, this.post(TOP_OFFER_BODY)))
   }
 
-  async repoChatDismiss(id: string): Promise<RepoChat> {
-    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/proposal/dismiss`, this.post()))
+  /** Not yet on one change; with no id (an older Flow's chat), on its one proposal. */
+  async repoChatDismiss(id: string, change?: string): Promise<RepoChat> {
+    const path = change && change !== OLD_CHANGE ? `changes/${encodeURIComponent(change)}/dismiss` : 'proposal/dismiss'
+    const c = toRepoChat(await this.json<unknown>(`${this.repoChatPath(id)}/${path}`, this.post()))
     if (!c) throw new Error('Flow did not answer with the chat.')
     return c
   }
 
-  /** The same stream as POST /api/cards: card_created, the first planning turn, card_ready {task}. */
-  async repoChatBuild(id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void): Promise<string> {
+  /**
+   * Starts changes (POST /api/chats/<id>/build): the stream of POST /api/cards for each, every line naming its
+   * change, with Flow's own lines on how each start goes (shared/chatchanges.ts startEvent), then exit. Resolves
+   * with the first card made; throws with why when none was. The chat a line carries (`snapshot`) is left out: the
+   * window reads the chat itself.
+   */
+  async repoChatBuild(id: string, start: ChatStart, onLine: (l: StreamLine) => void): Promise<string> {
     let task = ''
     let failed = ''
-    await this.stream(`${this.repoChatPath(id)}/build`, body, (l) => {
-      if (l.type === 'flow' && l.event === 'card_ready' && typeof l.task === 'string') task = l.task
-      if (l.type === 'flow' && l.event === 'exit' && Number(l.code ?? 0) && !task) failed = String(l.error ?? '')
-      onLine(l)
+    await this.stream(`${this.repoChatPath(id)}/build`, startBody(start), (l) => {
+      const e = startEvent(l)
+      if ((e?.kind === 'card' || e?.kind === 'ready') && !task) task = e.task
+      if (e?.kind === 'failed' && !failed) failed = e.error
+      if (e?.kind === 'exit' && e.code && !failed) failed = e.error
+      const { snapshot: _snapshot, ...line } = l as StreamLine & { snapshot?: unknown }
+      onLine(line as StreamLine)
     })
     if (!task) throw new Error(failed || 'flow made the branch but did not report the new change')
     return task

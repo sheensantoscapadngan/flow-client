@@ -108,7 +108,9 @@ import { DemoReplay } from './fixtures-replay'
 import { DemoCommandReplay } from './fixtures-replay-cli'
 import { DemoDue } from './fixtures-due'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
-import { DemoChats, demoChatBranches, demoChatRepo, demoPull, FIX_MESSAGE, flowRound, oldDiscussion, streamText } from './fixtures-chats'
+import { chatDemo, DemoChats, demoChatBranches, demoChatRepo, demoPull, FIX_MESSAGE, flowRound, oldDiscussion, StartRefused, streamText, type DemoStart } from './fixtures-chats'
+import type { ChatStart } from '../shared/chatchanges'
+import { sentence } from '../shared/errors'
 import { chatAsk, gaveSomething, type ChatAsk } from './fixtures-chatsteps'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
@@ -2084,7 +2086,8 @@ export class FixtureSource implements DataSource {
     return { tickets, connections, error: null }
   }
 
-  async createCard(req: CardRequest, onLine: (l: StreamLine) => void): Promise<string> {
+  /** `made`: told once the card exists, before its first planning turn (a chat links its card from there). */
+  async createCard(req: CardRequest, onLine: (l: StreamLine) => void, made?: (task: string) => Promise<void> | void): Promise<string> {
     if (req.machine) return this.machinesDemo.create(req, onLine)
     // Not on this Mac yet: flow clones it first, with progress.
     if (req.github) {
@@ -2105,6 +2108,7 @@ export class FixtureSource implements DataSource {
     onLine({ type: 'flow', event: 'card_created', branch: name, repo: req.repo ?? req.github, base: req.base ?? 'main', ...this.multi.created(name, req) })
     this.cards.set(name, { kind: 'build', name, title: ticket?.title ?? text, at: AT['1-planning-open-decision'], transcript: {}, decided: [], created: new Date().toISOString(),
       ticket: ticket ? { ...ticket, assignee: ticket.assignee, labels: ticket.labels, priority: ticket.priority, description: ticket.description } : undefined })
+    await made?.(name)
     await this.turn(name, 'plan', ticket ? `${ticket.key}: ${ticket.title}${notes}` : text, req.attachments ?? [], onLine)
     onLine({ type: 'flow', event: 'card_ready', task: name })
     return name
@@ -2151,25 +2155,89 @@ export class FixtureSource implements DataSource {
     return this.upload('', file)
   }
   repoChatBrief(id: string) {
-    return this.chatsDemo.brief(id)
+    return this.chatsDemo.top(id)
   }
-  async repoChatDismiss(id: string) {
-    return this.chatsDemo.dismiss(id)
+  async repoChatDismiss(id: string, change?: string) {
+    return this.chatsDemo.dismiss(id, change)
   }
   async repoChatSet(id: string, op: 'rename' | 'close' | 'reopen' | 'delete', title?: string) {
     return this.chatsDemo.repoSet(id, op, title)
   }
-  /** Build this: the card made as New change makes it, from the chat's repositories and the brief. */
-  async repoChatBuild(id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void) {
+  /**
+   * Build this: each picked change's card made as New change makes it, from the repositories the change covers and
+   * the words the sheet held, in one request (bin/flow's POST /api/chats/<id>/build). Every change is marked starting
+   * before anything is made; branches are made one after another and planning then runs side by side; a card is on
+   * its chat as soon as it exists (change_card), before planning answers. A spec holds parts of it back or breaks
+   * them through fixtures-chats.ts chatDemo().
+   */
+  async repoChatBuild(id: string, start: ChatStart, onLine: (l: StreamLine) => void) {
+    const demo = chatDemo()
+    if (demo.unreached) throw new Error(demo.unreached)
+    let taken: DemoStart[]
+    try {
+      taken = this.chatsDemo.starting(id, start)
+    } catch (err) {
+      throw err instanceof StartRefused ? new Error(sentence(err.message)) : err
+    }
     const chat = this.chatsDemo.repo(id)
-    if (!chat.repos.length) throw new Error('pick the repository to build in first')
-    const one = (r: ChatRepo, base?: string) => ({ ...(r.repo ? { repo: r.repo } : { github: r.github ?? r.name }), ...(base ? { base } : {}) })
-    const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : r.pr?.build?.base ?? r.branch ?? undefined)) } : one(chat.repos[0], body.base)
-    const branch = body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'from-chat'
-    const name = await this.createCard({ ...where, branch, description: body.notes.trim() || body.title }, onLine)
-    this.card(name).title = body.title
-    this.chatsDemo.built(id, name, body.title)
-    return name
+    const held = async (what: 'holdCards' | 'holdPlan') => {
+      while (chatDemo()[what]) await sleep(50)
+    }
+    const say = (change: string, l: StreamLine, snapshot = false) =>
+      onLine({ ...l, chat: id, change, ...(snapshot && this.chatsDemo.snapshot(id) ? { snapshot: this.chatsDemo.snapshot(id) } : {}) })
+    for (const t of taken) if (!t.refused) say(t.change, { type: 'flow', event: 'change_starting' })
+    const made: string[] = []
+    const failed: { change: string; error: string; reason: string | null }[] = []
+    // One branch at a time, in the order asked (a free branch name is chosen before the branch exists).
+    let turn = Promise.resolve()
+    const runs = taken.map((t) => {
+      const before = turn
+      let next!: () => void
+      turn = new Promise<void>((r) => (next = r))
+      return (async () => {
+        await before
+        let name = ''
+        try {
+          if (t.refused) throw Object.assign(new Error(t.refused.error), { reason: t.refused.reason, card: t.refused.card })
+          await held('holdCards')
+          const gone = t.repos.find((r) => r.github && r.github === demo.goneRepo)
+          if (gone) throw Object.assign(new Error(`${gone.github} is no longer on this machine.`), { reason: 'bad_repo' })
+          const lost = t.repos.find((r) => t.bases[r.github ?? r.repo ?? ''] && t.bases[r.github ?? r.repo ?? ''] === demo.goneBase)
+          if (lost) throw Object.assign(new Error(`${lost.github ?? lost.name} has no branch ${demo.goneBase} to start from.`), { reason: 'no_base' })
+          const one = (r: ChatRepo) => ({ ...(r.repo ? { repo: r.repo } : { github: r.github ?? r.name }), ...(t.bases[r.github ?? r.repo ?? ''] ? { base: t.bases[r.github ?? r.repo ?? ''] } : {}) })
+          const where: CardRequest = t.repos.length > 1 ? { repos: t.repos.map(one) } : one(t.repos[0])
+          const branch = t.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'from-chat'
+          await this.createCard({ ...where, branch, description: t.notes.trim() || t.title }, (l) => say(t.change, l), async (task) => {
+            name = task
+            made.push(task)
+            this.card(task).title = t.title
+            // A chat on one of the demo's machines makes its card there (the demo's board labels it).
+            const machine = chat.machine ?? null
+            if (machine) this.machinesDemo.where.set(task, machine)
+            this.chatsDemo.started(id, t.change, task, t.title)
+            say(t.change, { type: 'flow', event: 'change_card', task, title: t.title }, true)
+            next()
+            await held('holdPlan')
+            if (chatDemo().planFails) throw new Error('planning stopped')
+          })
+        } catch (err) {
+          const e = err as Error & { reason?: string; card?: { task: string; title: string } | null }
+          // Its card exists: planning failing changes nothing for the chat, which keeps its link.
+          if (name) return say(t.change, { type: 'flow', event: 'card_ready', task: name })
+          if (!t.refused) this.chatsDemo.failedStart(id, t.change, e.message, e.reason ?? null)
+          failed.push({ change: t.change, error: e.message, reason: e.reason ?? null })
+          say(t.change, { type: 'flow', event: 'change_failed', error: e.message, reason: e.reason ?? null, ...(e.card ? { card: e.card } : {}) }, true)
+        } finally {
+          next()
+        }
+      })()
+    })
+    await Promise.all(runs)
+    const snap = this.chatsDemo.snapshot(id)
+    onLine({ type: 'flow', event: 'exit', code: failed.length ? 1 : 0, ...(failed.length ? { failed: failed.map((f) => f.change), error: failed[0].error, reason: failed[0].reason } : {}),
+      ...(snap ? { snapshot: snap } : {}) })
+    if (!made.length) throw new Error(failed[0]?.error ?? 'Flow did not make it.')
+    return made[0]
   }
 
   /** "Add a related PR" on a review card (FLOW_APP_DEMO_MULTI=1 shows the result on the card). */

@@ -7,8 +7,9 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { EngineSlot } from '../shared/browser'
 import type { RepoChat } from '../shared/chats'
+import { keyChanges } from '../shared/chatchanges'
 import type { QueuedCard } from '../shared/machines'
-import type { BrowserInfo, FlowEvent, TaskStatus, TaskSummary } from '../shared/types'
+import type { BrowserInfo, FlowEvent, StreamLine, TaskStatus, TaskSummary } from '../shared/types'
 import { withNothingRunning } from '../shared/running'
 import { mergeSearch, type CardSearch } from '../shared/search'
 import type { DataSource } from './datasource'
@@ -45,7 +46,8 @@ export function parseKey(key: string): { machine: string | null; name: string } 
 /** A chat on a machine as the Chat page names it (design.md section 37, "On another machine"): by its key, as a card
  * there is, with the cards it started by theirs, and where it is. */
 export function keyedChat(chat: RepoChat, machine: string): RepoChat {
-  return { ...chat, id: cardKey(machine, chat.id), machine, cards: chat.cards.map((c) => ({ ...c, task: cardKey(machine, c.task) })) }
+  const key = (task: string) => cardKey(machine, task)
+  return { ...chat, id: key(chat.id), machine, cards: chat.cards.map((c) => ({ ...c, task: key(c.task) })), changes: keyChanges(chat.changes, key) }
 }
 
 /** What Flow says when something is asked of a machine it no longer has (forgotten since, most often). */
@@ -506,9 +508,9 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
       const c = await chatAt(id)
       return c.keyed(await c.need('repoChatSetBranch')(c.name, repo))
     },
-    repoChatDismiss: async (id) => {
+    repoChatDismiss: async (id, change) => {
       const c = await chatAt(id)
-      return c.keyed(await c.need('repoChatDismiss')(c.name))
+      return c.keyed(await c.need('repoChatDismiss')(c.name, change))
     },
     repoChatSet: async (id, op, title) => {
       const c = await chatAt(id)
@@ -525,14 +527,22 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
     },
     repoChatBrief: async (id) => {
       const c = await chatAt(id)
-      return c.need('repoChatBrief')(c.name)
+      const { machine } = c
+      const offer = await c.need('repoChatBrief')(c.name)
+      const key = (task: string) => cardKey(machine, task)
+      return machine ? { ...offer, changes: keyChanges(offer.changes, key) ?? [], cards: offer.cards.map((x) => ({ ...x, task: key(x.task) })) } : offer
     },
-    // Build this happens where the chat is: the card is that machine's, named by its key, its lines too.
-    repoChatBuild: async (id, body, onLine) => {
+    // Build this happens where the chat is: each card is that machine's, named by its key, its lines too.
+    repoChatBuild: async (id, start, onLine) => {
       const c = await chatAt(id)
       const { machine } = c
-      const task = await c.need('repoChatBuild')(c.name, body, (l) =>
-        onLine(machine && l.type === 'flow' && typeof l.task === 'string' ? { ...l, task: cardKey(machine, l.task) } : l))
+      const keyed = (l: StreamLine): StreamLine => {
+        if (!machine || l.type !== 'flow') return l
+        const card = (l as { card?: { task?: unknown } }).card
+        return { ...l, ...(typeof l.task === 'string' ? { task: cardKey(machine, l.task) } : {}),
+          ...(card && typeof card.task === 'string' ? { card: { ...card, task: cardKey(machine, card.task) } } : {}) }
+      }
+      const task = await c.need('repoChatBuild')(c.name, start, (l) => onLine(keyed(l)))
       return task && machine ? cardKey(machine, task) : task
     },
     // The branches a chat there can read are that machine's to say: its own checkout, and GitHub as it signs in.
