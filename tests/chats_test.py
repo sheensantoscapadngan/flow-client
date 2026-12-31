@@ -202,7 +202,9 @@ def unit_test():
     listed = fc.repo_list(work)
     check([c["id"] for c in listed] == [b["id"], a["id"]] and listed[0]["title"] == "Rate limits"
           and listed[1]["title"] == "app" and set(listed[0]) == {"id", "title", "repos", "created", "updated",
-                                                                   "turns", "running", "closed", "cards", "proposal"},
+                                                                   "turns", "running", "closed", "cards", "proposal",
+                                                                   "changes", "asked", "drafting"}
+          and listed[0]["changes"] == [] and listed[0]["asked"] is None and listed[0]["drafting"] is False,
           "repository chats list newest first, skip corrupt folders, and are in the contract's shape")
     check(fc.REPO_ID.match(a["id"]) and str(fc.repo_folder(work, a["id"])).startswith(str(work / ".chats")),
           "a repository chat lives in the work folder's .chats")
@@ -744,11 +746,11 @@ def repo_test():
           "the chat keeps the proposal")
     chat = e.json("repo-chat", cid, "--dismiss", "--json")
     check(chat["proposal"] is None, "Not yet clears the proposal")
+    passes = e.n("draft-build")
     brief = e.json("repo-chat", cid, "--brief", "--json")
-    check(brief.get("title") and brief.get("notes")
-          and json.load(open(e.count + "/draft-build-given.json"))["mode"] == "brief"
-          and json.load(open(e.count + "/draft-build-given.json"))["dismissed"],
-          "the brief is drafted on demand, and the pass knows what was set aside")
+    check(brief.get("title") == prop[0]["title"] and brief.get("notes") and e.n("draft-build") == passes
+          and [c["state"] for c in brief["changes"]] == ["aside"],
+          "Build this then offers what was set aside, with no pass (tests/chat_changes_test.py has the rest)")
 
     # The API's routes.
     code, out = api.route("GET", "/api/chats", {}, None)
@@ -790,7 +792,8 @@ def repo_test():
           and kept in plan_prompt and "starts from a conversation" in plan_prompt,
           "the card is titled and noted from the chat, and its first planning turn is told the chat's transcript")
     chat = e.json("repo-chat", cid, "--json")
-    check(chat["cards"] == [{"task": task, "title": "Empty average is zero"}] and chat["proposal"] is None,
+    check(chat["cards"] == [{"task": task, "title": "Empty average is zero", "change": chat["changes"][0]["id"]}]
+          and chat["proposal"] is None and chat["changes"][0]["state"] == "started",
           "the chat lists the card it started, and its proposal clears")
     check(refused(api, "POST", "/api/chats/%s/build" % cid, {"title": "", "notes": "x"})[0] == 400
           and refused(api, "POST", "/api/cards", {"repo": e.repo, "notes": "x", "from_chat": "rc-00000000"})[0] == 404,

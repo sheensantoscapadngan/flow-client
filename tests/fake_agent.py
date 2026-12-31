@@ -910,7 +910,13 @@ def fake_turn():
     started = os.path.join(C, "confirm-findings")
     open(os.path.join(C, "turn-confirms"), "a").write("%s\n" % (open(started).read().strip() if os.path.exists(started)
                                                                  else "0"))
-    if os.environ.get("FAKE_TURN_FAIL"):
+    # A turn held back for as long as <kind>-turn-hold is there (planning that has not answered yet), and one that
+    # fails while <kind>-turn-fail is.
+    held = 0
+    while os.path.exists(os.path.join(C, "%s-turn-hold" % kind)) and held < 120:
+        time.sleep(0.1)
+        held += 0.1
+    if os.environ.get("FAKE_TURN_FAIL") or os.path.exists(os.path.join(C, "%s-turn-fail" % kind)):
         print("API error", file=sys.stderr)
         sys.exit(1)
     open(os.path.join(C, "%s-turn-args" % kind), "w").write(" ".join(args[:-1]))
@@ -1253,19 +1259,65 @@ def fake_draft():
 
 
 def fake_draft_build():
-    """skills/draft-build: a repository chat's build card, from its turns. In propose mode it proposes only when the
-    person said "build it" in a turn; asked for the brief, it always drafts one."""
+    """skills/draft-build: the list of changes a repository chat settled, from its turns and the list as it stands.
+
+    Scripted by files in the counter folder: `draft-build-answer.json` is answered as it is (a test's exact list);
+    `draft-build-fail` fails the pass; `draft-build-hold` holds it back for as long as the file is there (a pass that
+    overlaps a start). Otherwise, in propose mode: the offered changes stay as they are; a list in Flow's newest
+    reply after a line "Changes to build:" ("1. Title: one line", with "(after N)" for one that waits) adds each
+    change the list does not have yet; "build it" in a turn settles the one change the stand-in always knew; and
+    "start 1 and 2" in the newest message marks those rows as asked for. In brief mode it drafts that one change,
+    with the newest message in its notes, or nothing when a started change already has its title."""
     bump("draft-build")
     given = json.load(open(re.search(r"The conversation and the repositories: (\S+?)\. ", prompt).group(1)))
     open(os.path.join(C, "draft-build-given.json"), "w").write(json.dumps(given))
     open(os.path.join(C, "draft-build-args"), "w").write(" ".join(args[:-1]))
+    hold, waited = os.path.join(C, "draft-build-hold"), 0
+    while os.path.exists(hold) and waited < 120:
+        time.sleep(0.1)
+        waited += 0.1
+    if os.path.exists(os.path.join(C, "draft-build-fail")):
+        print("API error", file=sys.stderr)
+        sys.exit(1)
+    scripted = os.path.join(C, "draft-build-answer.json")
+    if os.path.exists(scripted):
+        print("Drafted.\n\n```json\n%s\n```" % open(scripted).read())
+        return
     said = [t["person"] for t in given["turns"]]
-    if given["mode"] == "brief" or any("build it" in x.lower() for x in said):
-        build = {"title": "Average of an empty list is 0", "notes": "Make average return 0 for an empty list.\n\n"
-                 "Decided:\n- " + said[-1]}
-    else:
-        build = None
-    print("Drafted.\n\n```json\n%s\n```" % json.dumps({"build": build}))
+    have = given.get("changes") or []
+    names = [r["name"] for r in given["repos"]]
+    known = "Average of an empty list is 0"
+    if given["mode"] == "brief":
+        started = any(c["title"] == known for c in have if c["state"] in ("starting", "started"))
+        draft = None if started else {"title": known, "line": "An empty list averages to 0.", "repos": names[:1],
+                                      "notes": "Make average return 0 for an empty list.\n\nDecided:\n- " + said[-1]}
+        print("Drafted.\n\n```json\n%s\n```" % json.dumps({"draft": draft}))
+        return
+    offered = [dict(c) for c in have if c["state"] == "offered"]
+    titles = {c["title"] for c in have}
+    listed = re.search(r"Changes to build:\n((?:\d+\. .+\n?)+)", given["turns"][-1]["flow"] + "\n")
+    fresh = []
+    for n, row in enumerate(re.findall(r"\d+\. (.+)", listed.group(1)) if listed else [], 1):
+        waits = re.search(r"\s*\(after (\d+)\)\s*$", row)
+        title, _, line = (row[:waits.start()] if waits else row).partition(": ")
+        if title not in titles:
+            fresh.append({"id": "new-%d" % n, "title": title, "line": line, "repos": names[:1],
+                          "notes": "%s\n\nDecided:\n- as listed in the chat." % (line or title),
+                          "after": "new-%s" % waits.group(1) if waits else None,
+                          "waits": "After change %s" % waits.group(1) if waits else None})
+    if any("build it" in x.lower() for x in said) and known not in titles and not listed:
+        fresh.append({"id": "new-0", "title": known, "line": "An empty list averages to 0.", "repos": names[:1],
+                      "notes": "Make average return 0 for an empty list.\n\nDecided:\n- " + said[-1]})
+    out = offered + fresh
+    asked = re.match(r"start ([\d, and]+)$", said[-1].strip().lower())
+    for n in [int(x) for x in re.findall(r"\d+", asked.group(1))] if asked else []:
+        if 0 < n <= len(out):
+            out[n - 1]["start"] = True
+    # The one change the person set aside comes back once they ask for it.
+    again = next((dict(c) for c in have if c["state"] == "aside"), None)
+    if again and "build it now" in said[-1].lower():
+        out.append(again)
+    print("Drafted.\n\n```json\n%s\n```" % json.dumps({"changes": out, "dropped": []}))
 
 
 def fake_scenario():

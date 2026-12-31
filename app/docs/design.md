@@ -6900,12 +6900,70 @@ A turn runs in the first repository's checkout, read-only: no editing tools, and
 chat's own. A GitHub repository with no checkout here is named at once and cloned into the clones folder on the first
 turn, as New change does (its progress as `clone` lines). The chat runs on the model chosen for planning (role
 Building; its step is `plan-chat`). After each turn a cheap read-only pass (skills/draft-build, on the write-ups
-model) reads the newest turns and, when the conversation has settled something to build, proposes `{title, notes}`:
-the stream has a `proposal` line before its `result`, and the chat keeps it until Build this or Not yet. Not yet keeps
-what was set aside, so the pass proposes it again only when the talk has moved on. **Build this** (any time: the brief
-is drafted on demand) makes the card exactly as New change does (`create_card`, the chat's repositories, the notes,
-and the title), and the card's first planning turn is told the chat's transcript: the card keeps a copy,
-`from-chat.md`, and planning starts from it. The chat then lists the card, and can start more over time.
+model) reads the newest turns and keeps the chat's list of changes to build (below). **Build this** makes a card
+from one of them exactly as New change does (`create_card`, the repositories the change needs, the notes, and the
+title), and the card's first planning turn is told the chat's transcript: the card keeps a copy, `from-chat.md`, and
+planning starts from it. The chat lists each card it started, and can start more over time.
+
+**Several changes.** A chat can settle on several changes, and each becomes its own card. chat.json keeps them in
+`changes`, in the chat's order, each `{id, title, line, notes, repos, after, waits, state, draft?, row?, turn, card?,
+failed?, mark?}`. The `id` (`ch1`, `ch2`, ...) stays the same while the words change and is never reused, so an
+edit, a start or Not yet lands on the right change. `state` is `offered` (it can be started; it waits when `waits`
+says what for, and can be started all the same: order is shown, never enforced), `aside` (Not yet), `starting` (a
+start holds it) or `started` (its card exists). The rules, each in one place in lib/flowchats.py:
+
+- *The pass* (`bin/flow repo_chat_draft`) is given the list as it stands, every change with its id, words and state,
+  the started ones too, so it recognises one said in other words. It reads the newest answers whole
+  (`flowchats.WHOLE`), so a list at the end of a long answer is not cut off. It answers `{changes, dropped}`: the
+  changes on offer, existing ones by id, and the ids the talk dropped. A change it does not mention stays as it is,
+  and a pass that fails changes nothing.
+- *The merge* (`merge`). The pass runs outside the chat's lock, so a start or a Not yet can land meanwhile. Its
+  answer is merged under the lock into the list as it is then. It may change the words, order and presence only of
+  changes that were offered when it began and are still offered. One that is starting, has started or was set aside
+  meanwhile keeps its words and its state, and a failure reason stays when the pass rewords its change. It may bring
+  back a change that was aside all along, when the talk asks for it.
+- *A repeat* (`bin/flow repo_chat_repeat`). A change the pass offers as new is dropped when it repeats a started
+  one: the titles share all their words, small words aside, with no number and no "not" that differs
+  (lib/flowcarry.py `words`, `says_other`), or the notes are the same text. It is this strict because a looser check
+  hides changes that are really different. A new change is compared with started ones only, never with its siblings.
+- *The limit.* A chat offers up to 12 changes at a time (`CHANGE_MAX`): its rows that have not started.
+- *Asked to start.* The pass marks the changes the person asked to start ("start 1 and 2"); the turn's stream says
+  them (`changes` line, `asked`), and the app opens its sheet. Nothing starts until the person confirms.
+- *A start* (`start_take`, `lib/flowapi.py repo_chat_build`). One request carries every picked change, so the starts
+  go on if the app closes. Before it answers, each pick is marked as starting under the chat's lock, with the pid of
+  the process that holds it; a second start is refused while that mark holds. The mark ends when the card exists,
+  when the start fails, or when that process is gone (`settle`, on the next read of the chat: a card that was made
+  is linked, else the change is offered again and says that Flow stopped). Each start also writes its own copy of
+  the conversation, and its part of it, to `.chats/.starts/`, outside the chat's folder and before any branch is
+  made; the copy goes away once the card has it. Branches are then made one after another, because a free branch
+  name is chosen before the branch exists; planning runs side by side.
+- *Saving the card* (`bin/flow plan_card_of_change`). The step that saves a new card also adds it to the chat, under
+  the chat's lock and before planning starts. It checks there once more that the change has no card, so two starts
+  can never both finish; the one that loses removes its branch. The card keeps which chat and change it came from
+  (`from_chat: {chat, change, part, others}`), so the chat finds it again if Flow stops between the two writes
+  (`card_from`). A chat deleted meanwhile is skipped, and the card is made all the same.
+- *Its own part* (`plan_part_of_chat`). The card's first planning turn gets the whole conversation, its own title
+  and notes as its part, and the chat's other changes as covered elsewhere, to plan none of them.
+- *Repositories and bases.* A change covers only the chat's repositories it needs (`repos`, by the repository's
+  GitHub name, else its path). A base branch belongs to a repository: the request names it by repository, for every
+  change that covers it, and without one the card starts from the branch the chat read there. A base from an older
+  app is for the chat's first repository; one given in a terminal is for the change's first repository.
+- *A failed start* keeps its reason with the change (`failed`) until the next try or Not yet. The app reads the
+  prompt, the link and the reason from the chat, never from its own memory of a click.
+- *Build this at the top* (`bin/flow repo_chat_brief`) offers the ready changes; with none ready the waiting ones;
+  with none waiting the ones set aside. With none of those it offers the chat's kept draft, made or rewritten from
+  the conversation first. A chat keeps one draft until it is started, as a change with an id that shows no row
+  (`draft`). The first request marks the chat as drafting under its lock and runs the pass outside it; a second
+  waits for that draft. Pressed again with no newer turn, the draft is answered as it is; after a newer turn the
+  pass rewrites it under the same id; and when a pass after an answer settles it, it becomes that row. So a sheet
+  still open in another window starts the same change, never a second one. The draft may come back empty when the
+  started changes cover everything: the answer then says so, with the cards.
+- *Rows* (`rows_leave`). Started changes stay above the message box while another change is offered or starting.
+  Once every change has started, they stay until the person's next message. The cards at the top of the chat stay.
+- *The chat's agent* is told which changes the rows show when they change (`repo_chat_rows_told`), and that the
+  person starts them there. It never says that it started one.
+- *Older apps and chats.* `proposal` is still sent: the first offered change that waits for nothing. The older
+  request `{title, notes, base?}` starts that change. A chat kept with one proposal reads as a list of one.
 
 **Reading a branch.** A repository chat reads each repository's checkout as it is, unless the person picks a branch
 of it. Each of the chat's `repos` in chat.json is `{name, repo, github, branch, read?}`: `branch` is the branch it
@@ -6923,8 +6981,8 @@ branch <b>, commit <sha>, in <path>.)", and the first turn after a change of bra
 as `added` for a repository added). A chat whose repositories are all read at a picked branch runs in its own folder
 (its session's folder must stay put while branches change). The stream has a `read_branch` line per branch (not kept
 in the transcript). The draft-build pass gets each repository's `branch` and says in the notes which branch the
-change builds on; `flow repo-chat --build` without `--base` starts from the first repository's branch, and each other
-repository's card worktree starts from the branch the chat read of it. A branch gone from origin and from the checkout
+change builds on; without a base named for it, each repository's card worktree starts from the branch the chat read
+of it. A branch gone from origin and from the checkout
 fails the turn, saying to pick another.
 
 **Reading a pull request.** A repository of a chat may carry `pr` in place of `branch`: `{number, url, title, state,
@@ -6964,24 +7022,37 @@ engine answers 404), `GET /api/chats/<id>/newer` (`{newer: [{repo, github, name,
 read for an answer yet; it asks origin and changes nothing). Each repository in `POST /api/chats`, `/repos` and
 `/branch` takes `pr` (a number) in place of `branch`,
 `GET /api/chats/<id>`, `POST /api/chats/<id>/turn`, `/stop`,
-`/attachments`, `/brief`, `/proposal/dismiss`, `/build {title, notes, base?}` (the stream of POST /api/cards; at
-card_ready the chat lists the card and its proposal clears), `/rename`, `/close`, `/reopen`, and `DELETE
-/api/chats/<id>` (409 while a turn runs). `POST /api/cards` takes `title` and `from_chat` (a repository chat's id)
-too. Lists read the files and never start an agent; everything that changes a chat runs `flow chat` or `flow
+`/attachments`, `/brief`, `/changes/<change>/dismiss`, `/proposal/dismiss`, `/build`, `/rename`, `/close`, `/reopen`,
+and `DELETE /api/chats/<id>` (409 while a turn runs). `POST /api/cards` takes `title` and `from_chat` (a repository
+chat's id) too.
+
+A chat's answer carries `changes` (each `{id, title, line, notes, repos, state, draft, row, waits: {id, words}|null,
+card: {task, title}|null, failed: {message, reason}|null}`), `asked` (`{turn, ids}` or null), `drafting`, `cards`
+(`{task, title, change}`, oldest first) and `proposal`. An engine from before this has no `changes`, and the app
+then shows its one proposal. A turn's stream has a `changes` line (`{changes, asked}`) before its `result` when the
+pass ran well. `POST /build {changes: [{id, title, notes, repos?}], bases?: {repository: branch}}` starts each
+picked change; a request that is wrong is refused before anything starts (400, 404 `no_change`, 409 `no_repo`). Its
+stream says, per change, `change_starting`, `card_created`, `change_card {task, title}` once the card exists and the
+chat links it, the planning turn's lines, `card_ready`, or `change_failed {error, reason}` (`already_started`,
+`starting`, or why the card could not be made); its last line is `exit {code, failed}`. `change_card`,
+`change_failed` and `exit` carry the chat as it is then (`snapshot`). `POST /brief {changes: true}` answers
+`{changes, all_started, cards, title, notes}`; without it, `{title, notes}` as before, or 409 `all_started`. Lists read the files and never start an agent; everything that changes a chat runs `flow chat` or `flow
 repo-chat`, so another machine's service answers the same. The routes' level is 12 (flowops.API_LEVEL).
 
 **From a terminal.** `flow chat` in the card's worktree: `--list`, `--new [--title]`, `<id> --turn --message ...`,
 `--rename`, `--close`, `--reopen`, `--done`. `flow repo-chat`: `--list`, `--new --repo PATH | --github OWNER/NAME`,
 each optionally followed by `--branch BRANCH` or `--pr NUMBER` (or `--pr LINK` alone), `<id> --add ...` (the same),
-`<id> --read --repo PATH [--branch BRANCH | --pr NUMBER]`, `<id> --ready`, `<id> --newer`, `<id> --turn --message ...`, `--brief`, `--dismiss`, `--build` (through this machine's flow home), `--rename`,
-`--close`, `--reopen`, `--delete`.
+`<id> --read --repo PATH [--branch BRANCH | --pr NUMBER]`, `<id> --ready`, `<id> --newer`, `<id> --turn --message ...`,
+`--brief`, `--dismiss [N]`, `--build [N]` (through this machine's flow home: with several changes to build and no
+number it lists them, and makes nothing), `--rename`, `--close`, `--reopen`, `--delete`.
 
 Code: `lib/flowchats.py` (the files), `bin/flow` (`cmd_chat`, `chat_powers`, `chat_turn`, `chat_done`, `RepoChat`,
-`cmd_repo_chat`, `repo_chat_draft`, `plan_started_from`, `repo_chat_reads`, `repo_chat_read`, `repo_chat_ready`, `repo_chat_newer`), `lib/flowapi.py`
-(`card_chats_route`, `repo_chats_route`, `chat_branches`, `repo_chat_build`, `create_card`'s `title` and
-`from_chat`), `lib/flowbranches.py` (the branch list, a branch's commit, the worktree), `lib/flowdraft.py`
+`cmd_repo_chat`, `repo_chat_draft`, `repo_chat_merge`, `repo_chat_repeat`, `repo_chat_brief`, `plan_started_from`,
+`plan_card_of_change`, `repo_chat_reads`, `repo_chat_read`, `repo_chat_ready`, `repo_chat_newer`), `lib/flowapi.py`
+(`card_chats_route`, `repo_chats_route`, `chat_branches`, `repo_chat_build`, `chat_starts`, `create_card`'s `title`
+and `from_chat`), `lib/flowbranches.py` (the branch list, a branch's commit, the worktree), `lib/flowdraft.py`
 (`chat:<id>`), `lib/flowdone.py` (the scratch step), `skills/draft-build`. Tests: `tests/chats_test.py`,
-`tests/repo_chat_branch_test.py`, `tests/repo_chat_pr_test.py`.
+`tests/chat_changes_test.py`, `tests/repo_chat_branch_test.py`, `tests/repo_chat_pr_test.py`.
 
 ## 39. Terminals
 
