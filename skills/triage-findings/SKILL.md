@@ -7,6 +7,8 @@ description: Go through a review's findings one at a time with the user, check e
 
 **Writing:** write everything a person reads by flow's writing rules: `writing-rules.md` in the `skills` folder above this skill's folder (flow's `skills/writing-rules.md`). It covers short sentences with one fact each, the active voice, one word for one thing, and no code or ids in plain text.
 
+**Private details:** leave private details out of everything you write for GitHub (a pull request's title and description, a review comment, a reply, a line added to a pull request): follow `private-details/SKILL.md` in the `skills` folder above this skill's folder (flow's `skills/private-details/SKILL.md`). It says what is private (contact details, names of customers, companies, brands and private people, passwords and keys), what to write instead (`user@example.com`, "a customer"), and what stays.
+
 The review agents found things. Some are real, some are wrong, some do not matter. Your job is to
 help the user decide quickly and with confidence, one finding at a time. You check each claim
 against the code before presenting it, because the user is relying on you to catch false positives.

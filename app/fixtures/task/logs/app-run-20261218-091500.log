@@ -1,0 +1,24 @@
+$ flow run
+build: writing the code
+build: 6 files changed
+test: starting the app for the tests
+test: docker compose -f deploy/compose.yml -f deploy/compose.test.yml up --wait web worker mailer search
+ Container shop-db-1  Started
+ Container shop-mailer-1  Started
+ Container shop-search-1  Started
+ Container shop-worker-1  Started
+ Container shop-web-1  Started
+ Container shop-db-1  Healthy
+ Container shop-mailer-1  Healthy
+ Container shop-search-1  Waiting
+ Container shop-search-1  Waiting
+ Container shop-search-1  Waiting
+ Container shop-search-1  Waiting
+ Container shop-search-1  Waiting
+ Container shop-search-1  Waiting
+ Container shop-search-1  Error
+web-1     | search is not reachable at http://search:9200, giving up after 30 attempts
+web-1 exited with code 1
+dependency failed to start: container shop-search-1 is unhealthy
+test: the app did not start (exit code 1 after 4 min 12 s)
+flow: the build could not start the app for its tests

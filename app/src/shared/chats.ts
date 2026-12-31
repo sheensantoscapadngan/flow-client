@@ -7,6 +7,7 @@
 // there is a card (/api/chats); one turns into a build card in a click. This file reads what the engine answers, and
 // holds the small rules both views share.
 import type { ChatTurn } from './chat'
+import { oldChange, repoKey, toChanges, type ChatChange } from './chatchanges'
 import { parsePr } from './multi'
 import { reasonLine } from './reasons'
 import { toListing, type Listing } from './repos'
@@ -75,9 +76,15 @@ export interface RepoChat {
   turns: number
   running: boolean
   closed: boolean
-  /** The cards it started, oldest first. */
-  cards: { task: string; title: string }[]
+  /** The cards it started, oldest first, each with the change it was made from (null: by an older Flow). */
+  cards: { task: string; title: string; change?: string | null }[]
+  /** What an older Flow proposes to build, its one draft; with `changes` the list says it. */
   proposal: ChatBrief | null
+  /** The changes it settled on, in its order (shared/chatchanges.ts); null from an older Flow, which keeps one
+   * proposal and no list. */
+  changes: ChatChange[] | null
+  /** Flow is writing what Build this at the top offers. */
+  drafting?: boolean
   /** Its engine reads a chosen branch of each repository (its repositories carry `branch`); an older one cannot, and
    * the chips offer none. */
   branches: boolean
@@ -191,7 +198,7 @@ export function toRepoChat(v: unknown): RepoChat | null {
     pr: toChatPr(r.pr)
   }))
   const cards = (Array.isArray(o.cards) ? o.cards : []).map(obj).filter((c): c is Raw => Boolean(c && str(c.task)))
-    .map((c) => ({ task: String(c.task), title: str(c.title) ?? String(c.task) }))
+    .map((c) => ({ task: String(c.task), title: str(c.title) ?? String(c.task), ...('change' in c ? { change: str(c.change) } : {}) }))
   return {
     id,
     title: str(o.title)?.trim() || NEW_CHAT_TITLE,
@@ -203,6 +210,8 @@ export function toRepoChat(v: unknown): RepoChat | null {
     closed: o.closed === true,
     cards,
     proposal: toBrief(o.proposal),
+    changes: toChanges(o.changes),
+    ...(o.drafting === true ? { drafting: true } : {}),
     branches: raw.length > 0 && raw.every((r) => 'branch' in r),
     prs: raw.length > 0 && raw.every((r) => 'pr' in r)
   }
@@ -600,6 +609,12 @@ export function turnProposal(lines: readonly StreamLine[]): ChatBrief | null {
     else if (l.type === 'flow' && l.event === 'proposal') found = toBrief(l) ?? found
   }
   return found
+}
+
+/** A chat's changes, whichever Flow keeps it: its list, or an older Flow's one proposal as a list of one (covering
+ * every repository of the chat, as its card does). */
+export function chatChanges(chat: Pick<RepoChat, 'changes' | 'proposal' | 'repos'>, proposal: ChatBrief | null = chat.proposal): ChatChange[] {
+  return chat.changes ?? (proposal ? [oldChange(proposal, chat.repos.map(repoKey))] : [])
 }
 
 /** The same proposal again (a stream's line and the chat's `proposal`), so Not yet holds for both. */

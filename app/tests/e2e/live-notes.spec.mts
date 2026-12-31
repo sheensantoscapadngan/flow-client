@@ -1,8 +1,10 @@
 // Live sessions' notes in a chat (design.md section 45), on the demo data's stand-in turns (src/main/fixtures-live.ts):
 // a message that waits behind the same conversation open in a terminal says so, with Take it over (confirmed), and
-// goes on once taken over; where Flow summarised the earlier messages for the agent, a note opens to that summary;
-// and the box frees the moment the answer is whole, while Flow's bookkeeping after it still runs, so the next message
-// can be written and sent at once. Views go to docs/ux/live-*.png, light and dark.
+// goes on once taken over; on an older chat, where an earlier Flow summarised the earlier messages for the agent, a
+// note opens to that summary; the box frees the moment the answer is whole, while Flow's bookkeeping after it still
+// runs, so the next message can be written and sent at once; and while the AI tool itself summarises the earlier
+// messages, the reply's status line says so, Stop still works, and one quiet line stays under the reply once the
+// messages were replaced. Views go to docs/ux/live-*.png, light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -89,7 +91,7 @@ test('a message behind the conversation open in a terminal waits, says so, and g
   await expect(page.getByTestId('chat-waiting')).toHaveCount(0)
 })
 
-test('where Flow summarised the earlier messages, the note opens to what it gave the agent', async () => {
+test('on an older chat, where Flow summarised the earlier messages, the note opens to what it gave the agent', async () => {
   await openChat()
   await ask('Remind me what we settled about the export')
   await expect(turns().last()).toHaveAttribute('data-state', 'done', { timeout: 15_000 })
@@ -119,4 +121,115 @@ test('the box frees the moment the answer is whole, while Flow finishes after it
   await expect(turns()).toHaveCount(before + 1)
   await expect(turns().last()).toHaveAttribute('data-state', 'done', { timeout: 15_000 })
   await expect(page.getByTestId('queued')).toHaveCount(0)
+})
+
+// ------------------------------------------------------------------------------------------------ the tool summarises
+
+const SUMMARISING = 'Summarising earlier messages…'
+/** The last reply's status line (its work row), as it reads on the screen now; '' when the reply shows none. Read in
+ * one look: counting the row and then reading it would wait for a row that went away in between. */
+const statusLine = async () => ((await turns().last().getByTestId('work-row').allTextContents())[0] ?? '').trim()
+/** Waits for the status line to read `want`, looking often: a state of the demo's lasts about a second. */
+const statusReads = (want: string | RegExp) =>
+  expect.poll(statusLine, { intervals: [40], timeout: 10_000 })[typeof want === 'string' ? 'toBe' : 'toMatch'](want as never)
+const summaryNotes = () => turns().last().getByTestId('chat-summary')
+
+test('while the AI tool summarises before its first words, the status line says so, then the reply arrives with one quiet line', async () => {
+  await openChat()
+  await ask('Go back over the whole export and tell me what we settled')
+  await statusReads(SUMMARISING)
+  await expect(turns().last()).toHaveAttribute('data-state', 'running')
+  await expect(page.getByTestId('stop-turn')).toBeVisible()
+  await shot('summarising')
+  // The summary ends: the line goes back to its usual words before the reply's first ones.
+  await statusReads('Starting…')
+  await expect(turns().last()).toHaveAttribute('data-state', 'done', { timeout: 15_000 })
+  await expect(turns().last().getByTestId('answer')).toContainText('an empty list writes the header row only')
+  expect(await statusLine()).not.toContain(SUMMARISING)
+  // One quiet line under that reply, with nothing to open: the tool keeps its own summary.
+  await expect(summaryNotes()).toHaveCount(1)
+  await expect(summaryNotes()).toHaveText('Earlier messages summarised for Flow')
+  await expect(summaryNotes().locator('svg')).toHaveCount(0)
+  await expect(summaryNotes().getByRole('button')).toBeDisabled()
+  await shot('summarised')
+})
+
+test('after words and tool calls the status line says it too, and the line shows once, live and after the chat is opened again', async () => {
+  await openChat()
+  await ask('Check every column of the export against the plan')
+  // The reply already holds words and a finished tool call: the summarising comes before anything else.
+  await statusReads(SUMMARISING)
+  await expect(turns().last().getByTestId('work-row')).toBeVisible()
+  await statusReads('Working…')
+  // It summarises a second time in the same reply.
+  await statusReads(SUMMARISING)
+  await expect(turns().last()).toHaveAttribute('data-state', 'done', { timeout: 15_000 })
+  await expect(turns().last().getByTestId('answer')).toContainText('Every column matches')
+  await expect(summaryNotes()).toHaveCount(1)
+  await expect(summaryNotes().locator('svg')).toHaveCount(0)
+  // Closed and opened again, the chat reads the same from what was kept.
+  await page.getByTestId('nav-review').click()
+  await openChat()
+  await expect(turns().last().getByTestId('answer')).toContainText('Every column matches')
+  await expect(summaryNotes()).toHaveCount(1)
+  await expect(summaryNotes()).toHaveText('Earlier messages summarised for Flow')
+  await expect(summaryNotes().locator('svg')).toHaveCount(0)
+  await expect(turns().last()).not.toContainText(SUMMARISING)
+})
+
+test('Stop while the AI tool summarises ends the reply at once, and the next message is answered in the same chat', async () => {
+  await openChat()
+  await ask('Go back over the whole export once more')
+  await statusReads(SUMMARISING)
+  const before = await turns().count()
+  await page.getByTestId('stop-turn').click()
+  await expect(turns().last()).toHaveAttribute('data-state', 'stopped', { timeout: 5_000 })
+  await expect(turns().last().getByTestId('turn-stopped')).toBeVisible()
+  await expect(turns().last()).not.toContainText(SUMMARISING)
+  await expect(summaryNotes()).toHaveCount(0)
+  await expect(page.getByTestId('turn-failed')).toHaveCount(0)
+  await ask('What does the export write for one member?')
+  await expect(turns()).toHaveCount(before + 1)
+  await expect(turns().last()).toHaveAttribute('data-state', 'done', { timeout: 15_000 })
+  await expect(turns().last().getByTestId('answer')).toContainText('Here is how that part works today')
+})
+
+test('when the AI tool cannot summarise, the status line stops saying so, and the reply carries on or fails with Try again', async () => {
+  await openChat()
+  // It fails after the reply's first words, and the reply goes on.
+  await ask('Carry on with the export')
+  await statusReads(SUMMARISING)
+  await expect(turns().last().getByTestId('answer').first()).toContainText('Carrying on with the export.')
+  await statusReads('')
+  await expect(turns().last()).toHaveAttribute('data-state', 'done', { timeout: 15_000 })
+  await expect(turns().last().getByTestId('answer').last()).toContainText('one row for each member')
+  await expect(summaryNotes()).toHaveCount(0)
+  await expect(turns().last().getByTestId('turn-failed')).toHaveCount(0)
+
+  // It fails, and the reply ends in an error.
+  await ask('One more pass over the export')
+  await statusReads(SUMMARISING)
+  await expect(turns().last()).toHaveAttribute('data-state', 'failed', { timeout: 15_000 })
+  await expect(turns().last().getByTestId('turn-error')).toHaveText('Flow couldn’t answer.')
+  await expect(turns().last().getByTestId('turn-retry')).toHaveText('Try again')
+  await expect(turns().last()).not.toContainText(SUMMARISING)
+  await expect(summaryNotes()).toHaveCount(0)
+
+  // The agent ends while it summarises before its first words: another answers, and no failure shows.
+  await ask('Pick up where we left off')
+  await statusReads(SUMMARISING)
+  await statusReads('Starting…')
+  await expect(turns().last()).toHaveAttribute('data-state', 'done', { timeout: 15_000 })
+  await expect(turns().last().getByTestId('answer')).toContainText('Picking up from the export')
+  await expect(turns().last().getByTestId('turn-failed')).toHaveCount(0)
+  await expect(summaryNotes()).toHaveCount(0)
+
+  // The agent ends while it summarises after its first words: the reply fails, as any other.
+  await ask('Finish the long check of the export')
+  await statusReads(SUMMARISING)
+  await expect(turns().last()).toHaveAttribute('data-state', 'failed', { timeout: 15_000 })
+  await expect(turns().last().getByTestId('turn-error')).toHaveText('Flow couldn’t answer.')
+  await expect(turns().last().getByTestId('turn-retry')).toHaveText('Try again')
+  await expect(turns().last()).not.toContainText(SUMMARISING)
+  await expect(summaryNotes()).toHaveCount(0)
 })

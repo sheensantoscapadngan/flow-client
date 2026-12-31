@@ -59,7 +59,7 @@ import type { ModelsPatch, ToolId } from '../shared/models'
 import { DemoProgress } from './fixtures-progress'
 import { forwardDemo, withReached } from './fixtures-forward'
 import { ChatDemo, DemoPending } from './fixtures-chat'
-import { BOOKKEEPING_MS, liveDemo, liveOpening } from './fixtures-live'
+import { BOOKKEEPING_MS, liveDemo, liveOpening, summarisingDemo, summarisingTurn } from './fixtures-live'
 import { DemoBase } from './fixtures-base'
 import type { TryAsk } from '../shared/tryit'
 import type { Attachment } from '../shared/chat'
@@ -72,6 +72,7 @@ import { DemoTests } from './fixtures-tests'
 import { DemoTrust } from './fixtures-trust'
 import { owesDemo } from './fixtures-owes'
 import { DemoFailed } from './fixtures-failed'
+import { longPanelDemo } from './fixtures-long'
 import { DemoPlanReview } from './fixtures-planreview'
 import { DemoStopped } from './fixtures-stopped'
 import { CHANGE_CARD, changeCardOn, DemoChange, madeAfterBuild } from './fixtures-change'
@@ -108,12 +109,15 @@ import { DemoReplay } from './fixtures-replay'
 import { DemoCommandReplay } from './fixtures-replay-cli'
 import { DemoDue } from './fixtures-due'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
-import { DemoChats, demoChatBranches, demoChatRepo, demoPull, FIX_MESSAGE, flowRound, oldDiscussion, streamText } from './fixtures-chats'
+import { chatDemo, DemoChats, demoChatBranches, demoChatRepo, demoPull, FIX_MESSAGE, flowRound, oldDiscussion, StartRefused, streamText, type DemoStart } from './fixtures-chats'
+import type { ChatStart } from '../shared/chatchanges'
+import { sentence } from '../shared/errors'
 import { chatAsk, gaveSomething, type ChatAsk } from './fixtures-chatsteps'
 import { browserTurn, HOLD } from './fixtures-chat-browser'
 import type { ChatRepo, ChatRepoRequest } from '../shared/chats'
 import { thisMachine } from '../shared/platform'
 import { DemoFeed, demoFeedOn } from './fixtures-feed'
+import { reasonLine } from '../shared/reasons'
 
 const SNAPSHOTS = ['1-planning-open-decision', '2-plan-ready', '3-approved', '4-building', '5-needs-you',
   '6-ready-to-test', '7-finished'] as const
@@ -140,6 +144,8 @@ interface Card {
   undone?: Set<string> // snapshot decisions taken back (Undo: `flow decide KEY undecided`)
   own?: DiscussPoint[] // findings the person raised themselves (Add a finding, a highlight, the pane)
   edits?: Map<number, string> // edited drafts
+  /** Posted drafts Flow replaced private details in before posting: how many, by draft (demoPrivate). */
+  privates?: Map<number, number>
   stale?: Set<number> // drafts whose decision changed after they were written (changeDecision)
   talked?: Set<number> // of those, the ones stale because their finding's thread went on (talkAbout)
   staleSeq?: number // counts what made drafts stale, for their stale_key
@@ -381,6 +387,10 @@ declare global {
   var __flowPostGate: Promise<void> | undefined
   /** Set by an e2e spec: the next post is refused with these words, as GitHub refusing it would be. */
   var __flowPostFail: string | undefined
+  /** The comments as the stand-in of GitHub got them: each post's bodies, after the check for private details. */
+  var __flowCommentBodies: string[][] | undefined
+  /** Set by an e2e spec: the next check for private details cannot run, so that post sends nothing. */
+  var __flowPrivateFail: boolean | undefined
   /** Set by an e2e spec: a review drafts a comment for every finding commented on (extraDrafts), not only the
    * recording's three. */
   var __flowDraftEach: boolean | undefined
@@ -395,6 +405,23 @@ async function demoPostWait() {
     globalThis.__flowPostFail = undefined
     throw new Error(fail)
   }
+}
+
+/** The check for private details on demo data (design.md section 54), as the engine's before a post: an email
+ * address outside the example domains becomes user@example.com. Returns the text as it goes up and how many details
+ * were replaced; refuses, as the engine does, when a spec makes the check fail. */
+function demoPrivate(text: string): { text: string; n: number } {
+  if (globalThis.__flowPrivateFail) {
+    globalThis.__flowPrivateFail = undefined
+    throw new Error(reasonLine('failed.private_check'))
+  }
+  const found = new Set<string>()
+  const out = text.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, (m) => {
+    if (/@(?:[\w-]+\.)*example\.(?:com|org|net)$/i.test(m)) return m
+    found.add(m)
+    return 'user@example.com'
+  })
+  return { text: out, n: found.size }
 }
 
 // What Preview shows for a demo card's slot: a stand-in for the app the change runs in.
@@ -605,7 +632,8 @@ export class FixtureSource implements DataSource {
   }
 
   private statusEnded(c: Card): TaskStatus {
-    return this.ending.over(c.name, c.kind === 'build' ? this.reachedOf(c, this.repairDemo.over(c.name, forwardDemo(c.name, this.statusOf(c)))) : this.statusOf(c))
+    // A panel with much to say (FLOW_APP_DEMO_LONG_PANEL, fixtures-long.ts): a long stop, or lines beyond its own.
+    return this.ending.over(c.name, c.kind === 'build' ? longPanelDemo(c.name, this.reachedOf(c, this.repairDemo.over(c.name, forwardDemo(c.name, this.statusOf(c))))) : this.statusOf(c))
   }
 
   /** The furthest stage a build card reached, as the engine keeps it: never lowered (fixtures-forward.ts). */
@@ -802,6 +830,7 @@ export class FixtureSource implements DataSource {
     for (const d of s.comments?.drafts ?? []) {
       const body = c.edits?.get(d.n)
       if (body !== undefined) d.body = body
+      if (c.privates?.get(d.n)) d.private = c.privates.get(d.n)
       if (c.stale?.has(d.n)) {
         d.stale = true
         d.stale_reason = c.talked?.has(d.n) ? 'conversation' : 'decision'
@@ -1165,6 +1194,14 @@ export class FixtureSource implements DataSource {
         push(l)
       }
       return true
+    }
+    // A reply during which the AI tool summarises the earlier messages by itself (fixtures-live.ts): Stop works all
+    // along, as in any reply.
+    const summarising = session === 'discuss' || session.startsWith('chat:') ? summarisingDemo(message) : null
+    if (summarising) {
+      const turn = summarisingTurn(summarising, lines.length)
+      if ((await play(turn.lines, 8)) && !turn.ended) end()
+      return
     }
     if (session.startsWith('thread:step:')) return this.setupTurn(c, session.slice('thread:step:'.length), message, lines.length, push, play, end)
     if (session.startsWith('thread:')) {
@@ -2076,7 +2113,8 @@ export class FixtureSource implements DataSource {
     return { tickets, connections, error: null }
   }
 
-  async createCard(req: CardRequest, onLine: (l: StreamLine) => void): Promise<string> {
+  /** `made`: told once the card exists, before its first planning turn (a chat links its card from there). */
+  async createCard(req: CardRequest, onLine: (l: StreamLine) => void, made?: (task: string) => Promise<void> | void): Promise<string> {
     if (req.machine) return this.machinesDemo.create(req, onLine)
     // Not on this Mac yet: flow clones it first, with progress.
     if (req.github) {
@@ -2097,6 +2135,7 @@ export class FixtureSource implements DataSource {
     onLine({ type: 'flow', event: 'card_created', branch: name, repo: req.repo ?? req.github, base: req.base ?? 'main', ...this.multi.created(name, req) })
     this.cards.set(name, { kind: 'build', name, title: ticket?.title ?? text, at: AT['1-planning-open-decision'], transcript: {}, decided: [], created: new Date().toISOString(),
       ticket: ticket ? { ...ticket, assignee: ticket.assignee, labels: ticket.labels, priority: ticket.priority, description: ticket.description } : undefined })
+    await made?.(name)
     await this.turn(name, 'plan', ticket ? `${ticket.key}: ${ticket.title}${notes}` : text, req.attachments ?? [], onLine)
     onLine({ type: 'flow', event: 'card_ready', task: name })
     return name
@@ -2143,25 +2182,89 @@ export class FixtureSource implements DataSource {
     return this.upload('', file)
   }
   repoChatBrief(id: string) {
-    return this.chatsDemo.brief(id)
+    return this.chatsDemo.top(id)
   }
-  async repoChatDismiss(id: string) {
-    return this.chatsDemo.dismiss(id)
+  async repoChatDismiss(id: string, change?: string) {
+    return this.chatsDemo.dismiss(id, change)
   }
   async repoChatSet(id: string, op: 'rename' | 'close' | 'reopen' | 'delete', title?: string) {
     return this.chatsDemo.repoSet(id, op, title)
   }
-  /** Build this: the card made as New change makes it, from the chat's repositories and the brief. */
-  async repoChatBuild(id: string, body: { title: string; notes: string; base?: string }, onLine: (l: StreamLine) => void) {
+  /**
+   * Build this: each picked change's card made as New change makes it, from the repositories the change covers and
+   * the words the sheet held, in one request (bin/flow's POST /api/chats/<id>/build). Every change is marked starting
+   * before anything is made; branches are made one after another and planning then runs side by side; a card is on
+   * its chat as soon as it exists (change_card), before planning answers. A spec holds parts of it back or breaks
+   * them through fixtures-chats.ts chatDemo().
+   */
+  async repoChatBuild(id: string, start: ChatStart, onLine: (l: StreamLine) => void) {
+    const demo = chatDemo()
+    if (demo.unreached) throw new Error(demo.unreached)
+    let taken: DemoStart[]
+    try {
+      taken = this.chatsDemo.starting(id, start)
+    } catch (err) {
+      throw err instanceof StartRefused ? new Error(sentence(err.message)) : err
+    }
     const chat = this.chatsDemo.repo(id)
-    if (!chat.repos.length) throw new Error('pick the repository to build in first')
-    const one = (r: ChatRepo, base?: string) => ({ ...(r.repo ? { repo: r.repo } : { github: r.github ?? r.name }), ...(base ? { base } : {}) })
-    const where: CardRequest = chat.repos.length > 1 ? { repos: chat.repos.map((r, i) => one(r, i === 0 ? body.base : r.pr?.build?.base ?? r.branch ?? undefined)) } : one(chat.repos[0], body.base)
-    const branch = body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'from-chat'
-    const name = await this.createCard({ ...where, branch, description: body.notes.trim() || body.title }, onLine)
-    this.card(name).title = body.title
-    this.chatsDemo.built(id, name, body.title)
-    return name
+    const held = async (what: 'holdCards' | 'holdPlan') => {
+      while (chatDemo()[what]) await sleep(50)
+    }
+    const say = (change: string, l: StreamLine, snapshot = false) =>
+      onLine({ ...l, chat: id, change, ...(snapshot && this.chatsDemo.snapshot(id) ? { snapshot: this.chatsDemo.snapshot(id) } : {}) })
+    for (const t of taken) if (!t.refused) say(t.change, { type: 'flow', event: 'change_starting' })
+    const made: string[] = []
+    const failed: { change: string; error: string; reason: string | null }[] = []
+    // One branch at a time, in the order asked (a free branch name is chosen before the branch exists).
+    let turn = Promise.resolve()
+    const runs = taken.map((t) => {
+      const before = turn
+      let next!: () => void
+      turn = new Promise<void>((r) => (next = r))
+      return (async () => {
+        await before
+        let name = ''
+        try {
+          if (t.refused) throw Object.assign(new Error(t.refused.error), { reason: t.refused.reason, card: t.refused.card })
+          await held('holdCards')
+          const gone = t.repos.find((r) => r.github && r.github === demo.goneRepo)
+          if (gone) throw Object.assign(new Error(`${gone.github} is no longer on this machine.`), { reason: 'bad_repo' })
+          const lost = t.repos.find((r) => t.bases[r.github ?? r.repo ?? ''] && t.bases[r.github ?? r.repo ?? ''] === demo.goneBase)
+          if (lost) throw Object.assign(new Error(`${lost.github ?? lost.name} has no branch ${demo.goneBase} to start from.`), { reason: 'no_base' })
+          const one = (r: ChatRepo) => ({ ...(r.repo ? { repo: r.repo } : { github: r.github ?? r.name }), ...(t.bases[r.github ?? r.repo ?? ''] ? { base: t.bases[r.github ?? r.repo ?? ''] } : {}) })
+          const where: CardRequest = t.repos.length > 1 ? { repos: t.repos.map(one) } : one(t.repos[0])
+          const branch = t.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'from-chat'
+          await this.createCard({ ...where, branch, description: t.notes.trim() || t.title }, (l) => say(t.change, l), async (task) => {
+            name = task
+            made.push(task)
+            this.card(task).title = t.title
+            // A chat on one of the demo's machines makes its card there (the demo's board labels it).
+            const machine = chat.machine ?? null
+            if (machine) this.machinesDemo.where.set(task, machine)
+            this.chatsDemo.started(id, t.change, task, t.title)
+            say(t.change, { type: 'flow', event: 'change_card', task, title: t.title }, true)
+            next()
+            await held('holdPlan')
+            if (chatDemo().planFails) throw new Error('planning stopped')
+          })
+        } catch (err) {
+          const e = err as Error & { reason?: string; card?: { task: string; title: string } | null }
+          // Its card exists: planning failing changes nothing for the chat, which keeps its link.
+          if (name) return say(t.change, { type: 'flow', event: 'card_ready', task: name })
+          if (!t.refused) this.chatsDemo.failedStart(id, t.change, e.message, e.reason ?? null)
+          failed.push({ change: t.change, error: e.message, reason: e.reason ?? null })
+          say(t.change, { type: 'flow', event: 'change_failed', error: e.message, reason: e.reason ?? null, ...(e.card ? { card: e.card } : {}) }, true)
+        } finally {
+          next()
+        }
+      })()
+    })
+    await Promise.all(runs)
+    const snap = this.chatsDemo.snapshot(id)
+    onLine({ type: 'flow', event: 'exit', code: failed.length ? 1 : 0, ...(failed.length ? { failed: failed.map((f) => f.change), error: failed[0].error, reason: failed[0].reason } : {}),
+      ...(snap ? { snapshot: snap } : {}) })
+    if (!made.length) throw new Error(failed[0]?.error ?? 'Flow did not make it.')
+    return made[0]
   }
 
   /** "Add a related PR" on a review card (FLOW_APP_DEMO_MULTI=1 shows the result on the card). */
@@ -2454,6 +2557,8 @@ export class FixtureSource implements DataSource {
       if (d.stale) throw new Error('Flow is drafting that comment again; post it once the new draft is in')
       return d
     })
+    // Before anything goes up, one check for the whole post: what it replaces is what is posted and what the card keeps.
+    const safe = picked.map((d) => demoPrivate(d.body))
     const url = `https://github.com/acme/app/pull/${c.number ?? 7}#pullrequestreview-${(globalThis.__flowCommentPosts?.length ?? 0) + 1}`
     if (this.later.has(c.name) && c.at === RAT['6-waiting']) {
       if (!this.later.post(c.name)) throw new Error('that comment is already on the pull request')
@@ -2465,7 +2570,13 @@ export class FixtureSource implements DataSource {
       c.held = drafts.filter((d) => !d.posted && !going.has(d.n)).map((d) => d.n)
       c.at = RAT['6-waiting']
     } else throw new Error('there is nothing to post on this review now')
+    picked.forEach((d, i) => {
+      if (!safe[i].n) return
+      ;(c.edits ??= new Map()).set(d.n, safe[i].text)
+      ;(c.privates ??= new Map()).set(d.n, safe[i].n)
+    })
     ;(globalThis.__flowCommentPosts ??= []).push(picked.map((d) => d.ids))
+    ;(globalThis.__flowCommentBodies ??= []).push(safe.map((x) => x.text))
     return { posted: picked.map((d) => ({ ids: d.ids, url })) }
   }
 

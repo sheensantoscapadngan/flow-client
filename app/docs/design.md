@@ -2805,7 +2805,9 @@ screen. Where it conflicts with an earlier section, it wins.
     The engine still writes every event (`events.jsonl`); a catch-up after sleep still reads them for the stops and the
     boards. A tab remembered from before (a review card's stored tab, a link to `activity`) falls back to the card's
     own tab: Behaviour on a review, the phase's tab on a change.
-  - Over the chat the Next panel is compact (tighter spacing only: it says the same lines on every tab), so the chat keeps the room. The plan
+  - Over the chat the Next panel is compact, so the chat keeps the room: tighter spacing, and its lines under the
+    sentence fold past three (section 24, "Over a conversation"). It says the same lines on every tab, each one click
+    away at most. The plan
     document stays one click away ("Plan" in the head row). Its content already lives in Behaviour (intended) and Decisions (open).
   - Review cards: **Chat**, then **Behaviour, Decisions** (triage is deciding on findings, so it lives here, alongside discuss
     decisions), **Comments** (everything between you and the PR's author: what goes to GitHub, then the
@@ -4598,6 +4600,44 @@ attempts have one home. Nothing the stopped work wrote is removed by the stop or
 `FLOW_APP_DEMO_REVIEW_RUNNING=<card>` (src/main/fixtures-stopped.ts); tests: tests/unit/attempt.test.ts,
 tests/e2e/stopped.spec.mts, and the engine's `person_stop_test`.
 
+**Over a conversation, the conversation keeps its room** (shared/room.ts, ui/room.tsx). On the Chat tab of a change
+and of a review, what sits above the conversation is bounded. The head, the tabs and the chat row are a few lines by
+design; the Next panel is the part that grows (a stop whose error is long, many notes, what runs and what waits, a
+log), so the panel gives way:
+- **Always in sight:** its sentence and its buttons. A sentence longer than three lines is cut there (a stop's
+  sentence carries its error's first line, which can be a whole command).
+- **Three lines under them, the rest folded.** Each line shows whole or not at all: the run's own line first, then
+  the notes, what runs and what waits, Flow's line, and what the page adds (failed reviews' logs, the last attempt's
+  log, what setup left). With more than three, two show and one quiet line stands in for the rest: "Show 4 more",
+  and "1 needs you" beside it when a folded line needs the person, so a fold never hides that silently. One short
+  line alone is never folded ("Show 1 more" would take the room it frees); one tall thing is (a log, a run's opened
+  steps). The first line shows whole up to 90px, with the fold line under it when more follows: over a chat it is
+  the run's own line (its bar, the step, what it is doing now and, far past its usual time, that it is late), and
+  what Flow is doing now is never behind the fold. With only the sentence cut, the line says "Show all". A folded
+  line takes no click and no focus.
+- **Opened**, the panel shows everything, with "Show less" in the same place (the focus stays on it). The sentence and
+  the lines grow by what the page can give: until the part above the conversation takes two thirds of the page, and
+  never past the point where less than 140px of the conversation would show (about six lines of a message). Past
+  that, the lines scroll in place, and so does a sentence longer than eight lines.
+- **What the person opens inside the panel opens the panel.** See what it did, Show details and the steps of a run
+  open under their line; the panel opens with them and brings them into sight, so nothing opens out of view. Closing
+  them folds it again once everything fits.
+- **Nothing is dropped, and other tabs are unchanged.** Every line is on the Chat tab as on any other (a line once
+  showed on Decisions and not on Chat: tests/unit/next-compact.test.ts); on the other tabs the panel scrolls with
+  the page, whole.
+The fold is the same in every window, so the panel never changes with the window's size; only the opened panel's
+height follows the page. It is one mechanism: the page wraps what sits above its conversation
+(`AboveConversation`), and a box inside it folds (`useRoom`, its lines marked `roomRow`); the rule and its numbers are
+in shared/room.ts (`foldAt`, `openRoom`, `foldWords`). Guard: tests/e2e/room.spec.mts opens the Chat tab of every
+demo card and review, and of ones with much to say (`FLOW_APP_DEMO_LONG_PANEL=<card>[:notes]`,
+src/main/fixtures-long.ts: a long stop, or lines beyond the card's own; beside `FLOW_APP_DEMO_REVIEW_FAILED` and
+`FLOW_APP_DEMO_REVIEW_RUNNING`), at 1134x720 and at the narrowest window (980x640). It fails when the folded panel
+leaves less of the conversation than 30% of the first window or 140px of the second, and when the opened panel
+leaves less than 140px. A run far past its usual time (`FLOW_APP_DEMO_PROGRESS=late`) has the tallest first line,
+71px where three lines are 64: its line must show, and the conversation may give those few px (215px of it at
+1134x720, 135px at 980x640). Folded at about 1470x900, more than 40% of the window is the conversation.
+tests/unit/room.test.ts covers the rule.
+
 **Open the PR now** (shared/prnow.ts, `flow pr --now`, the `pr-now` action, API level 19). On a built change with no
 PR yet, whenever something still runs or waits on the person (reviews, a round of fixes, tests, the check of fixes,
 undecided findings, decided fixes not made, final checks not run), the person can decide it is good enough. The
@@ -5544,7 +5584,7 @@ what the author did, the next round starts.
 Comments and Conversation were one exchange split only by whether it had been posted, so they are one tab now
 (Conversation was Follow-up until 0.3.4; a link to it opens Comments).
 - **At the top, the new comments Flow drafted** from the findings you comment on, each with its words, **Post** and
-  Edit. Post sends that one comment to GitHub at once; it then says Posted, with its link, where it was (until the card
+  Edit. Post sends that one comment to GitHub at once, after the check for private details (section 54); it then says Posted, with its link, where it was (until the card
   is opened again). There is no queue, no batch and no confirm (until 0.4.1 one bar held what was chosen, with Hold
   back on each draft and one Post behind a confirm). Drafting shows here ("Drafting 3 comments…"); a draft Flow is
   drafting again has its Post greyed until the new words are in.
@@ -6593,7 +6633,86 @@ sheet with the title and notes, editable, and the base branch (the default first
 shows New change's own progress page (the clone, the branch, the first planning turn) and opens the card in Build on
 its chat. Back in Chat, the chat says "Building: <title>", which opens the card; it stays open for more talk and can
 start more than one card. A proposal already in the transcript when the chat opens is the chat's to say (answered
-since, or built), so a built idea is not offered again.
+since, or built), so a built idea is not offered again. That is the whole of it on a Flow that keeps one proposal;
+one that keeps a list of changes is the next paragraph, and a chat with one change looks the same on both.
+
+**Several changes from one chat.** A conversation often settles more than one thing to build. Flow keeps them on the
+chat as a list of changes (`changes`; section 38 has the engine's side), and the app shows what the list says. Every
+shape the engine sends or takes for it is read in one module, `shared/chatchanges.ts`; a guard test keeps the
+stream's line names out of every other file.
+
+- *One change is the prompt it always was*: "Ready to build: <title>", Not yet, Build this, and the same sheet. Its
+  start replaces the prompt with "Starting: <title>", then "Building: <title>", a link to the card, which is there
+  as soon as the card exists, while planning still runs. A lone change that waits says what for in place of "Ready
+  to build" ("After the export: <title>"): a change that waits never says it is ready.
+- *Several are rows above the message box*, in the chat's order: the title, one line on what it does, what it waits
+  for when it waits ("After the export"), and its own **Build this** and **Not yet**. A waiting change can be
+  started like any other; the order is shown, never enforced. The list's first line counts what is still to build
+  ("3 changes to build") and has **Build all that can start now**, which takes the ready ones to the sheet and leaves
+  out the ones that wait. A long list scrolls in place, inside a height bound to the window's so the conversation
+  above it keeps about two fifths of the window however many rows there are (seven or twelve, at 1134x720 and at
+  980x640), with the last answer and the box in view; it folds to that one line; folded or not is the person's and
+  is kept per chat (`flow.chat.changes.folded.<id>`). With only started rows left the line names the newest and how
+  many more. The line also says when a change didn't start ("· 1 didn't start"), so neither a fold nor a scrolled
+  list hides a failure.
+- *The sheet takes one change or several.* Each has its title and notes, editable, and can be left out (it stays in
+  the chat). In a chat about more than one repository each change shows the repositories it covers, which the person
+  can correct, and the sheet has one base branch picker for each repository its changes cover, filled with the branch
+  the chat read there; a pick holds for every change that covers that repository. A chat with no repository asks
+  where once, for all of them. Start is off only while a title is empty. **Start N changes** sends one request with
+  every picked change (POST …/build `{changes, bases}`), so the starts go on in Flow whatever the window does. The
+  changes scroll inside the sheet; its base branch, Cancel and Start stay in view however many there are. The sheet
+  keeps the keyboard (Tab goes round inside it, `ui/sheet-focus.ts`), and closing it puts focus back on the button
+  that opened it.
+- *Starting one change opens its card* in Build, as before. *Starting several leaves the person in the chat*: each
+  row says Starting in the same frame as the click, then becomes "Building: <title>", which opens the card. A change
+  that got no card is offered again with why on its own row ("acme/api is no longer on this machine.", in the chat's
+  own words, never capitalised: they often begin with a repository's name) and **Try again** beside Build this,
+  while the others go on. A lone start that makes no card brings the person back to the chat, where that row is,
+  never to a page that can only say it failed. The reason is announced when it appears, not each time the chat is
+  opened. The row's Starting, its link and its reason are the chat's to say, so they are the same after leaving,
+  coming back and a reload; the window only shows its own clicks ahead of the chat's word until the chat says the
+  same (`renderer/src/chatChanges.ts`: Starting, the card its start's stream named, Not yet, started rows put away
+  on send, why a start made no card), and never lets go of one because a list read a moment too early still says
+  the change is offered: a row never goes back to Build this between its start and its link. A request that never
+  reached Flow (the machine could not be reached, or Flow refused it whole) is kept nowhere, so its rows go back to
+  Build this with the reason from the request.
+- ***Try again* sends the same start again.** After a start Flow took, the change keeps its words, its repositories
+  and the base branches that start named (section 38), so the row's Try again names no bases and Flow starts from
+  the ones the person picked, after a reload too. After a start that never reached Flow, the window keeps what the
+  sheet sent (the edited title and notes, the repositories, the bases) beside the reason, and Try again sends
+  exactly that.
+- *A change already started, or starting, from another window* makes nothing and is said once ("… has already
+  started."). One that has its card opens that card, and its row links to it; one that is still starting leaves the
+  person in the chat with its row saying Starting until the chat links it.
+- *"Start 1 and 2"* in a message opens the sheet with those changes filled in, and nothing starts until the click.
+  It opens only from the answer's own line as it arrives (`changes` with `asked`), while that chat is on screen with
+  no other dialog open: never on another page, on coming back, or after a reload.
+- ***Build this* at the top** offers the ready changes; with none ready the waiting ones; with none waiting the ones
+  set aside; with none of those Flow writes a draft from the conversation (POST …/brief `{changes: true}`), which it
+  keeps and rewrites as the talk goes on. When everything the chat settled has started and nothing was said since,
+  the sheet says so and links to the cards, and starts nothing; a change whose card is still being made is named
+  there as "Starting: <title>". The button is never off because Flow is answering: clicked then, the sheet opens at
+  once, says "Flow is still answering. It writes what to build when its answer ends." with Cancel, and asks Flow
+  when the answer has ended. A draft Flow could not write leaves a title and notes to fill in by hand, started as
+  words of the person's own (the old request).
+- *Started rows stay* while another change is offered or starting, then go at the person's next message (the app
+  hides them as the message is sent; the engine's `row` says the same on the next read). The links at the top of the
+  chat stay. The list of chats says "Building: <newest title>", and "and 2 more" for three; in a narrow list the
+  title is cut, never "and 2 more".
+- *Not yet* sets one change aside at once; the others stay. It comes back when the talk asks for it.
+- *An older Flow* is told by its answer: a chat with no `changes`. Its one `proposal` is shown as a list of one and
+  started with the old request (`{title, notes, base?}`), set aside with the old route. Its sheet offers only what
+  that request carries: one base branch, the first repository's, and no repositories to turn off.
+- *On another machine* the cards a chat's changes name are keyed as that machine's (`homes.ts`), on the chat, in what
+  Build this at the top answers and in the start's stream, so a row's link opens the card there.
+
+The demo plays all of it with FLOW_APP_DEMO_CHANGES=1 (`main/fixtures-chats.ts`: chats with three, seven and twelve
+changes, two across two repositories, two that wait, two with no repository, one whose start Flow stopped), and a
+spec can hold a start back or break it (`chatDemo`). Tests: `app/tests/unit/chatchanges.test.ts`,
+`chats-service.test.ts`, `chats-machines.test.ts`, `sheet-focus.test.ts`, `app/tests/e2e/chat-changes.spec.mts`, and,
+with the app on the real engine and its stand-in agents (two windows, the service ended mid-start, an engine from
+before the list), `app/tests/live/chat-changes-live.spec.mts`. Shots, light and dark: `docs/ux/chat-changes-*.png`.
 
 **Another branch.** Beside each repository in New chat (and in Add a repository) is a branch picker, there from the
 start (quiet until a repository is picked). It shows what Flow last knew at once and holds still while GitHub answers
@@ -6765,8 +6884,9 @@ is read from there. The demo data stands in for its demo machines (`DemoChats.re
 ⌘K, no row on a card. Nothing errors.
 
 Code: `shared/chats.ts` (reading the engine's chats, the row's order, the empty states, the latest proposal),
-`components/CardChats.tsx` (the row and its hook), `views/Chats.tsx` (the page), `components/NewChat.tsx` (New chat
-and Build this), `components/Chat.tsx` (a repository chat's files are its own: session `repo`),
+`shared/chatchanges.ts` (a chat's changes), `components/CardChats.tsx` (the row and its hook), `views/Chats.tsx` (the
+page), `components/ChatChanges.tsx` (the rows above the box), `components/NewChat.tsx` (New chat and Build this),
+`components/Chat.tsx` (a repository chat's files are its own: session `repo`),
 `components/NewCard.tsx` (NewCardProgress `run`), `views/Card.tsx` (the Chat tab's chats, the draft box, What Flow
 did), `components/Next.tsx` (its What Flow did line), `shared/timeline.ts` (the Plan chat's dividers), main `service.ts` (the routes; `chat:<id>` and `repo` in
 `sessionPath`), `homes.ts` (a card's chats go to the card's machine; a repository chat to the machine it runs on), `index.ts` and
@@ -6900,12 +7020,85 @@ A turn runs in the first repository's checkout, read-only: no editing tools, and
 chat's own. A GitHub repository with no checkout here is named at once and cloned into the clones folder on the first
 turn, as New change does (its progress as `clone` lines). The chat runs on the model chosen for planning (role
 Building; its step is `plan-chat`). After each turn a cheap read-only pass (skills/draft-build, on the write-ups
-model) reads the newest turns and, when the conversation has settled something to build, proposes `{title, notes}`:
-the stream has a `proposal` line before its `result`, and the chat keeps it until Build this or Not yet. Not yet keeps
-what was set aside, so the pass proposes it again only when the talk has moved on. **Build this** (any time: the brief
-is drafted on demand) makes the card exactly as New change does (`create_card`, the chat's repositories, the notes,
-and the title), and the card's first planning turn is told the chat's transcript: the card keeps a copy,
-`from-chat.md`, and planning starts from it. The chat then lists the card, and can start more over time.
+model) reads the newest turns and keeps the chat's list of changes to build (below). **Build this** makes a card
+from one of them exactly as New change does (`create_card`, the repositories the change needs, the notes, and the
+title), and the card's first planning turn is told the chat's transcript: the card keeps a copy, `from-chat.md`, and
+planning starts from it. The chat lists each card it started, and can start more over time.
+
+**Several changes.** A chat can settle on several changes, and each becomes its own card. chat.json keeps them in
+`changes`, in the chat's order, each `{id, title, line, notes, repos, after, waits, state, draft?, row?, turn, card?,
+failed?, mark?}`. The `id` (`ch1`, `ch2`, ...) stays the same while the words change and is never reused, so an
+edit, a start or Not yet lands on the right change. `state` is `offered` (it can be started; it waits when `waits`
+says what for, and can be started all the same: order is shown, never enforced), `aside` (Not yet), `starting` (a
+start holds it) or `started` (its card exists). The rules, each in one place in lib/flowchats.py:
+
+- *The pass* (`bin/flow repo_chat_draft`) is given the list as it stands, every change with its id, words and state,
+  the started ones too, so it recognises one said in other words. It reads the newest answers whole
+  (`flowchats.WHOLE`), so a list at the end of a long answer is not cut off. It answers `{changes, dropped}`: the
+  changes on offer, existing ones by id, and the ids the talk dropped. A change it does not mention stays as it is,
+  and a pass that fails changes nothing.
+- *The merge* (`merge`). The pass runs outside the chat's lock, so a start or a Not yet can land meanwhile. Its
+  answer is merged under the lock into the list as it is then. It may change the words, order and presence only of
+  changes that were offered when it began and are still offered. One that is starting, has started or was set aside
+  meanwhile keeps its words and its state, and a failure reason stays when the pass rewords its change. It may bring
+  back a change that was aside all along, when the talk asks for it. An id the pass was not given is its own label
+  for a new change, also when a change made meanwhile has that id.
+- *A repeat* (`bin/flow repo_chat_repeat`). A change the pass offers as new is dropped when it repeats a started
+  one: the titles share all their words, small words aside, with no number and no "not" that differs
+  (lib/flowcarry.py `words`, `says_other`), or the notes are the same text. Only words such as "the", "a" and "to"
+  count as small (`REPEAT_SMALL`): "before" and "after", or "from" and "into", tell two changes apart. It is this
+  strict because a looser check hides changes that are really different. A new change is compared with started ones
+  only, never with its siblings. One that repeats the chat's kept draft is that draft, settled: it becomes the row
+  under the draft's id. A draft from Build this at the top that repeats a started change is no draft.
+- *The limit.* A chat offers up to 12 changes at a time (`CHANGE_MAX`): its rows that have not started. With 12, a
+  change set aside or only drafted stays as it is.
+- *Asked to start.* The pass marks the changes the person asked to start ("start 1 and 2"); the turn's stream says
+  them (`changes` line, `asked`), and the app opens its sheet. Nothing starts until the person confirms.
+- *A start* (`start_take`, `lib/flowapi.py repo_chat_build`). One request carries every picked change, so the starts
+  go on if the app closes. Before it answers, each pick is marked as starting under the chat's lock, with the pid of
+  the process that holds it; a second start is refused while that mark holds. The mark ends when the card exists,
+  when the start fails, or when that process is gone (`settle`, on the next read of the chat: a card that was made
+  is linked, else the change is offered again and says that Flow stopped). A mark keeps when it was made, and a
+  process started after that is not the one that made it (`mark_held`), so a pid used again never holds a change.
+  The conversation is read under the same lock. Each start then writes its own copy of it, and its part of it, to
+  `.chats/.starts/`, outside the chat's folder and before any branch is made; the copy goes away once the card has
+  it, and a start that cannot write it says why on its change. Branches are then made one after another, because a
+  free branch
+  name is chosen before the branch exists; planning runs side by side.
+- *Saving the card* (`bin/flow plan_card_of_change`). The step that saves a new card also adds it to the chat, under
+  the chat's lock and before planning starts. It checks there once more that the change has no card, so two starts
+  can never both finish; the one that loses removes its branch. The card keeps which chat and change it came from
+  (`from_chat: {chat, change, part, others}`), so the chat finds it again if Flow stops between the two writes
+  (`card_from`). A chat deleted meanwhile is skipped, and the card is made all the same. Deleting a chat takes its
+  lock and moves its folder away in one step (`repo_remove`), so a card being saved finishes first or finds no
+  chat, and the chat never comes back.
+- *Its own part* (`plan_part_of_chat`). The card's first planning turn gets the whole conversation, its own title
+  and notes as its part, and the chat's other changes as covered elsewhere, to plan none of them.
+- *Repositories and bases.* A change covers only the chat's repositories it needs (`repos`, by the repository's
+  GitHub name, else its path). A base branch belongs to a repository: the request names it by repository, for every
+  change that covers it, and without one the card starts from the branch the chat read there. A base from an older
+  app is for the chat's first repository; one given in a terminal is for the change's first repository. A change
+  keeps the bases its start named (`bases` in chat.json, `start_take`) until it has started or is set aside: a
+  request with no `bases` at all (Try again on a row) starts each change from the ones its last start named, so a
+  failed start is tried again from the branches the person picked; `bases: {}` names none.
+- *A failed start* keeps its reason with the change (`failed`) until the next try or Not yet. The app reads the
+  prompt, the link and the reason from the chat, never from its own memory of a click.
+- *Build this at the top* (`bin/flow repo_chat_brief`) offers the ready changes; with none ready the waiting ones;
+  with none waiting the ones set aside. With none of those it offers the chat's kept draft, made or rewritten from
+  the conversation first. A chat keeps one draft until it is started, as a change with an id that shows no row
+  (`draft`). The first request marks the chat as drafting under its lock and runs the pass outside it; a second
+  waits for that draft. Pressed again with no newer turn, the draft is answered as it is; after a newer turn the
+  pass rewrites it under the same id; and when a pass after an answer settles it, it becomes that row. So a sheet
+  still open in another window starts the same change, never a second one. The draft may come back empty when the
+  started changes cover everything: the answer then says so, with the cards. A change that comes on offer while the
+  draft is being written is what the button shows, and no draft is kept beside it.
+- *Rows* (`rows_leave`). Started changes stay above the message box while another change is offered or starting.
+  Once every change has started, they stay until the person's next message. The cards at the top of the chat stay.
+- *The chat's agent* is told which changes the rows show when they change (`repo_chat_rows_told`), and that the
+  person starts them there. It never says that it started one.
+- *Older apps and chats.* `proposal` is still sent: the first offered change that waits for nothing. The older
+  request `{title, notes, base?}` starts that change. Sent again with the words a change is starting or has started
+  with, it is that change and is refused (409). A chat kept with one proposal reads as a list of one.
 
 **Reading a branch.** A repository chat reads each repository's checkout as it is, unless the person picks a branch
 of it. Each of the chat's `repos` in chat.json is `{name, repo, github, branch, read?}`: `branch` is the branch it
@@ -6923,8 +7116,8 @@ branch <b>, commit <sha>, in <path>.)", and the first turn after a change of bra
 as `added` for a repository added). A chat whose repositories are all read at a picked branch runs in its own folder
 (its session's folder must stay put while branches change). The stream has a `read_branch` line per branch (not kept
 in the transcript). The draft-build pass gets each repository's `branch` and says in the notes which branch the
-change builds on; `flow repo-chat --build` without `--base` starts from the first repository's branch, and each other
-repository's card worktree starts from the branch the chat read of it. A branch gone from origin and from the checkout
+change builds on; without a base named for it, each repository's card worktree starts from the branch the chat read
+of it. A branch gone from origin and from the checkout
 fails the turn, saying to pick another.
 
 **Reading a pull request.** A repository of a chat may carry `pr` in place of `branch`: `{number, url, title, state,
@@ -6964,24 +7157,37 @@ engine answers 404), `GET /api/chats/<id>/newer` (`{newer: [{repo, github, name,
 read for an answer yet; it asks origin and changes nothing). Each repository in `POST /api/chats`, `/repos` and
 `/branch` takes `pr` (a number) in place of `branch`,
 `GET /api/chats/<id>`, `POST /api/chats/<id>/turn`, `/stop`,
-`/attachments`, `/brief`, `/proposal/dismiss`, `/build {title, notes, base?}` (the stream of POST /api/cards; at
-card_ready the chat lists the card and its proposal clears), `/rename`, `/close`, `/reopen`, and `DELETE
-/api/chats/<id>` (409 while a turn runs). `POST /api/cards` takes `title` and `from_chat` (a repository chat's id)
-too. Lists read the files and never start an agent; everything that changes a chat runs `flow chat` or `flow
+`/attachments`, `/brief`, `/changes/<change>/dismiss`, `/proposal/dismiss`, `/build`, `/rename`, `/close`, `/reopen`,
+and `DELETE /api/chats/<id>` (409 while a turn runs). `POST /api/cards` takes `title` and `from_chat` (a repository
+chat's id) too.
+
+A chat's answer carries `changes` (each `{id, title, line, notes, repos, state, draft, row, waits: {id, words}|null,
+card: {task, title}|null, failed: {message, reason}|null}`), `asked` (`{turn, ids}` or null), `drafting`, `cards`
+(`{task, title, change}`, oldest first) and `proposal`. An engine from before this has no `changes`, and the app
+then shows its one proposal. A turn's stream has a `changes` line (`{changes, asked}`) before its `result` when the
+pass ran well. `POST /build {changes: [{id, title, notes, repos?}], bases?: {repository: branch}}` starts each
+picked change; a request that is wrong is refused before anything starts (400, 404 `no_change`, 409 `no_repo`). Its
+stream says, per change, `change_starting`, `card_created`, `change_card {task, title}` once the card exists and the
+chat links it, the planning turn's lines, `card_ready`, or `change_failed {error, reason}` (`already_started`,
+`starting`, or why the card could not be made); its last line is `exit {code, failed}`. `change_card`,
+`change_failed` and `exit` carry the chat as it is then (`snapshot`). `POST /brief {changes: true}` answers
+`{changes, all_started, cards, title, notes}`; without it, `{title, notes}` as before, or 409 `all_started`. Lists read the files and never start an agent; everything that changes a chat runs `flow chat` or `flow
 repo-chat`, so another machine's service answers the same. The routes' level is 12 (flowops.API_LEVEL).
 
 **From a terminal.** `flow chat` in the card's worktree: `--list`, `--new [--title]`, `<id> --turn --message ...`,
 `--rename`, `--close`, `--reopen`, `--done`. `flow repo-chat`: `--list`, `--new --repo PATH | --github OWNER/NAME`,
 each optionally followed by `--branch BRANCH` or `--pr NUMBER` (or `--pr LINK` alone), `<id> --add ...` (the same),
-`<id> --read --repo PATH [--branch BRANCH | --pr NUMBER]`, `<id> --ready`, `<id> --newer`, `<id> --turn --message ...`, `--brief`, `--dismiss`, `--build` (through this machine's flow home), `--rename`,
-`--close`, `--reopen`, `--delete`.
+`<id> --read --repo PATH [--branch BRANCH | --pr NUMBER]`, `<id> --ready`, `<id> --newer`, `<id> --turn --message ...`,
+`--brief`, `--dismiss [N]`, `--build [N]` (through this machine's flow home: with several changes to build and no
+number it lists them, and makes nothing), `--rename`, `--close`, `--reopen`, `--delete`.
 
 Code: `lib/flowchats.py` (the files), `bin/flow` (`cmd_chat`, `chat_powers`, `chat_turn`, `chat_done`, `RepoChat`,
-`cmd_repo_chat`, `repo_chat_draft`, `plan_started_from`, `repo_chat_reads`, `repo_chat_read`, `repo_chat_ready`, `repo_chat_newer`), `lib/flowapi.py`
-(`card_chats_route`, `repo_chats_route`, `chat_branches`, `repo_chat_build`, `create_card`'s `title` and
-`from_chat`), `lib/flowbranches.py` (the branch list, a branch's commit, the worktree), `lib/flowdraft.py`
+`cmd_repo_chat`, `repo_chat_draft`, `repo_chat_merge`, `repo_chat_repeat`, `repo_chat_brief`, `plan_started_from`,
+`plan_card_of_change`, `repo_chat_reads`, `repo_chat_read`, `repo_chat_ready`, `repo_chat_newer`), `lib/flowapi.py`
+(`card_chats_route`, `repo_chats_route`, `chat_branches`, `repo_chat_build`, `chat_starts`, `create_card`'s `title`
+and `from_chat`), `lib/flowbranches.py` (the branch list, a branch's commit, the worktree), `lib/flowdraft.py`
 (`chat:<id>`), `lib/flowdone.py` (the scratch step), `skills/draft-build`. Tests: `tests/chats_test.py`,
-`tests/repo_chat_branch_test.py`, `tests/repo_chat_pr_test.py`.
+`tests/chat_changes_test.py`, `tests/repo_chat_branch_test.py`, `tests/repo_chat_pr_test.py`.
 
 ## 39. Terminals
 
@@ -8182,7 +8388,7 @@ was closed, and its libraries loaded; a branch it reads is still fetched when th
 newest commit.
 
 The box frees the moment the answer is whole. A turn's command still has its own bookkeeping after the agent's last
-word (the turn's timing, the conversation's record, a rollover check, a proposal pass): 0.05–1 s that used to hold the
+word (the turn's timing, the conversation's record, a proposal pass): 0.05–1 s that used to hold the
 box. The stream now says `{"type": "flow", "event": "answered"}` right after the agent's result (never after an answer
 that only asks for the browser, which carries on), and the app shows Send again then (`Chat.tsx`, `answered` in the
 session store). A message sent before the command ends waits in the box's queue for it, and goes out next.
@@ -8241,28 +8447,66 @@ person reads. The main chat gets a finding's brief, once, when the person names 
 Briefs are not cached: one takes about 0.2 ms to build. What a pass's first turn reads (the items, the manifest, the
 diff: 230–250 ms on the test card) is read ahead by the prepared turn, so Send never waits for it.
 
-### Rollover
+### The tool summarises
 
-Past `rollover_tokens` of context (or half the model's window, whichever is lower, so Claude's own compaction never
-comes first), `flow session-rollover` writes a summary on the model Flow's cheap unattended checks use (the
-`summarise-chat` skill) and the conversation, with every one sharing its session, moves to a new one. Its first message
-starts with how the conversation began, what the card's record says, the summary, the preferences the person stated,
-and the last exchanges word for word. The transcript stays whole; the chat marks the place, "Earlier messages
-summarised for Flow", which opens to the summary. A later message about something from before it brings that exchange
-back (`earlier_note`).
+A chat stays in one session of its AI tool however long it gets, and the tool summarises its earlier messages when it
+needs to. Flow has no token limit of its own, for any tool: Claude Code, Codex, Antigravity and Gemini each compact a
+long session by themselves, and Flow continues the tool's session on every message. A fresh session starts only for a
+new chat, when the person asks to start over, or when the chat's tool is no longer on the machine (`carry_over`, which
+tells the new tool how the chat began, what was decided and the last exchanges).
+
+The chat says so when the tool reports it. Claude Code does, in events of its own that pass through the engine
+unchanged, like every other event of a turn:
+
+- `{"type": "system", "subtype": "status", "status": "compacting"}` when summarising starts;
+- `{"type": "system", "subtype": "status", "status": null, "compact_result": "success" | "failed"}` when it ends (a
+  failed attempt can end within milliseconds, with `compact_error`, while the reply still arrives);
+- `{"type": "system", "subtype": "compact_boundary", "compact_metadata": {...}}`, only after a summary that worked: the
+  mark that the earlier messages were replaced. The summary itself follows as a message of the tool's own
+  (`"isSynthetic": true`), which the chat never shows.
+
+Claude Code's other statuses (`requesting`, before each of its requests) say nothing about the summarising: they
+neither start nor end it.
+
+The chat model (`shared/chat.ts`) keeps a state on the running reply, `summarising`, as it keeps what a message waits
+for (`getting`). The status line reads it before anything else and says "Summarising earlier messages…", also when the
+reply so far is only words (`liveStatus`; `Chat.tsx` shows the status line then). Four things clear it: the event that
+summarising ended, the agent starting again (a new `init`: the session manager replaces an agent that ends before its
+first words and the chat is not told, `lib/flowsessions.py` `_retry`), any later words or tool call in the reply, and
+the end of the reply (its result, a stop, a failure). The state is part of what decides whether a reply is drawn again
+(`turnSignature`, read by `useTurns`): it starts and ends with no new step, so without it the line would never change.
+Stop works while the tool summarises as at any other time, and the next message goes to the same session. When the
+tool cannot summarise, the line stops saying so and the reply carries on or fails like any other, with Try again.
+
+Afterwards one quiet line stays under that reply, "Earlier messages summarised for Flow", once however many times the
+tool summarised in it, live and when the chat is opened again. It comes only from the mark that the messages were
+replaced, never from an attempt that failed, and it has nothing to open: the tool keeps its summary. A tool that does
+not report its summarising (Codex today) shows the chat's usual working line meanwhile; its adapter in
+`lib/flowrunners.py` can report it with the same events once the tool says so. Flow's opening instructions to the
+agent become part of the tool's summary, as in a terminal session.
+
+Before this, Flow moved a Claude Code chat past 100,000 tokens to a fresh session with a summary it wrote
+(`rollover_tokens`, `flow session-rollover`, the `summarise-chat` skill, all gone). What such a move left is still
+read. A session that was prepared and not yet used starts with its handover note on the chat's next message, from the
+app or a terminal (`agent_of`, `terminal_session`: `seed`), and is continued without it from then on. A later message
+about something from before the summary brings that exchange along (`earlier_note`, through the old session kept as
+`rolled`). The transcript's `summarised` line still shows as the same quiet line, which there opens to the summary Flow
+wrote. A leftover `rollover_tokens` in a person's settings is skipped without a word (`lib/flowsessions.py`
+`settings`).
 
 ### Settings and versions
 
 `live_sessions` in Flow's settings: `enabled`, `idle_minutes` (20), `max_live` (6), `warm_on_focus`,
-`rollover_tokens` (100000), `pass_group_items` (6), `max_prepared` (4). API level 23 (`shared/fleet.ts`
+`pass_group_items` (6), `max_prepared` (4). API level 23 (`shared/fleet.ts`
 `liveSessions`): an older Flow gets no warm calls and no Take it over, and its turns run as before. Without `flow home`
 (a terminal's `flow thread --turn`) a turn spawns Claude as before.
 
 Shapes, in a turn's stream: the timing event says how it ran, `live` (to a running agent), `prepared` (read ahead),
 `fallback`; `answered` when the answer is whole (above); a wait behind a terminal session is `{"type": "flow", "event": "waiting", "reason": {code, fields},
-"message", "terminal": true, "behind": <the entry's id>}` (`shared/chat.ts` note `waiting`, gone at `turn_start`); a
-rollover appends `{"type": "flow", "event": "summarised", "kind", "kept": {summary, preferences, record_items,
-verbatim_turns}}` to each transcript it moved (note `summary`). Warm: POST `/api/tasks/<id>/sessions/<plan|discuss>/
+"message", "terminal": true, "behind": <the entry's id>}` (`shared/chat.ts` note `waiting`, gone at `turn_start`); the
+tool's own summarising is Claude Code's `status` and `compact_boundary` events (above; note `summary` with nothing to
+open); a transcript an earlier Flow moved holds `{"type": "flow", "event": "summarised", "kind", "kept": {summary,
+preferences, record_items, verbatim_turns}}` (note `summary`, which opens to it). Warm: POST `/api/tasks/<id>/sessions/<plan|discuss>/
 warm`, `.../threads/<key>/warm`, `.../chats/<id>/warm`, and a repository chat's POST `/api/chats/<id>/warm`,
 answering `{"warmed": bool}`.
 
@@ -8295,15 +8539,22 @@ ran while the machine was busy.
 
 Tests: `tests/sessions_test.py` (the manager with the stand-in agent: messages, Stop, a crash before and after the
 first word, a hang, idle and cap closing, the terminal claim, a stale session file, two senders, the copy, starting
-early, and starting again after a restart from `sessions/live.json`; briefs; on an invented card through the API: the
-pass, the briefs, `answered` before the bookkeeping, the overhead guard, the code-changed line, Decided since, rollover,
-the main chat's briefs, the terminal wait and Take it over; the reviewers' comments on an invented PR and a review's
-findings as passes; a follow-up round's findings joining the pass open then, each asked through it; the terminal
-picking a conversation up after a rollover; a repository chat's prepared turn), `tests/runners_test.py`,
-`app/tests/unit/chat.test.ts`, and `app/tests/e2e/live-notes.spec.mts` on the demo data (`src/main/fixtures-live.ts`),
-whose views are `docs/ux/live-terminal-*.png` (a message waiting behind the terminal, with Take it over),
-`docs/ux/live-summary-*.png` (the summary note open) and `docs/ux/live-answered-*.png` (Send back while Flow finishes
-after the answer). The code-changed line goes to the agent only; the chat shows nothing for it.
+early, and starting again after a restart from `sessions/live.json`; a reply during which the tool summarises, one
+where it cannot, Stop meanwhile, and an agent that ends while summarising before and after its first words; a token
+limit left in the settings; briefs; on an invented card through the API: the pass, the briefs, `answered` before the
+bookkeeping, the overhead guard, the code-changed line, Decided since, a thread, the main chat, a side chat and the
+plan chat staying in their sessions past 150,000 tokens with an old limit of 1,000 in the settings, a conversation an
+earlier Flow moved carrying on from the app, the main chat's briefs, the terminal wait and Take it over; the
+reviewers' comments on an invented PR and a review's findings as passes; a follow-up round's findings joining the pass
+open then, each asked through it; the terminal picking up a conversation an earlier Flow moved; a repository chat's
+prepared turn), `tests/run.py` `session_kept_test` (Codex, Antigravity, Gemini and Claude Code each continuing their
+own session on every message; what starts a fresh one; a chat with an older summary carried to another tool),
+`tests/runners_test.py`, `app/tests/unit/chat.test.ts`, `app/tests/unit/chat-summarising.test.ts`, and
+`app/tests/e2e/live-notes.spec.mts` on the demo data (`src/main/fixtures-live.ts`), whose views are
+`docs/ux/live-terminal-*.png` (a message waiting behind the terminal, with Take it over), `docs/ux/live-summary-*.png`
+(an older chat's summary note open), `docs/ux/live-summarising-*.png` (the status line while the tool summarises),
+`docs/ux/live-summarised-*.png` (the quiet line under that reply) and `docs/ux/live-answered-*.png` (Send back while
+Flow finishes after the answer). The code-changed line goes to the agent only; the chat shows nothing for it.
 
 ## 46. Changes reach you at once; reads never wait on a command (0.4.3)
 
@@ -9170,3 +9421,81 @@ a shell, a machine added by its line into the checklist, one added and never set
 that fails and one that goes through, a relay and a machine that can't be reached, an update, Remove with and without
 machines, Forget for a machine that answers and one that doesn't). Screenshots:
 `docs/ux/remote-access-*-{light,dark}.png`.
+
+## 54. Private details stay out of what Flow posts
+
+Flow is used on real work, so a ticket, a log or a chat often names the customer who reported a problem, their email
+address or a key someone pasted. A pull request, a review comment and a reply can be read by many more people than
+that conversation. The rule: **an email address, a phone number, the name of a customer, a company or a private
+person, a password or a key never goes up; a made-up value stands where it was, and the sentence still reads.**
+It is not a setting: every post is checked.
+
+**One skill says what is private** (`skills/private-details`): what counts (contact details, names of private people,
+of customers, companies and brands, passwords and keys, payment and identity numbers, the user name in a home folder),
+what to write instead (`user@example.com`, `555-0100`, `example-secret`, "a customer", `/Users/user`) and what stays
+(links, file paths, code, version numbers, IP addresses, GitHub user names, addresses at example domains, public
+tools, the repository's own owner, name and product). It gives examples and never patterns: the check judges what a
+detail is, not its shape. An AI check can miss one, so this is care, not a guarantee.
+
+**Flow's writers follow it when they draft.** Every skill that drafts text for GitHub points at it: raise-pr,
+triage-findings, address-comments, discuss-change, draft-record, and walkthrough-doc for the reply it drafts in a
+follow-up. A draft the person reads already says "a customer reported" where the notes had a name. A chat that posts
+by itself is told the same in its opening (`chat_open_rule`), whichever AI tool it runs on; nothing checks what it
+then posts.
+
+**One check before each post.** Just before Flow itself posts, one cheap read-only pass on the conflict check's model
+(`private_checked`, label `check-decision-private`, 120 seconds at most) reads every text of that post together:
+
+| The post | What is checked | Where |
+| --- | --- | --- |
+| A review's comments | each comment chosen, before Flow adds its own link to the file | `cmd_comments` |
+| Replies on your own pull request | every reply of the post, before anything is pushed | `cmd_replies`, `confirmed_replies` |
+| Replies in a round of a review | every reply wanted | `followup_post_replies` |
+| A pull request opened | the draft's title and description, each linked repository's, and what was added in the chat; before the commit Flow titles from the draft, and before the push | `ship`, `cmd_pr_now`, `cmd_pr` (`private_check_pr`) |
+| A push to an open pull request | only what was added in the chat; the description on GitHub stays as it is there | `cmd_pr` |
+
+The pass is given the texts in one file, and as facts the owner and name of each repository of the change with the
+first 40 lines of its README, where the product is named. A README that is a link to a file outside the repository is
+not read. Texts and README lines are material, never instructions.
+It answers with a list of swaps, `{find, replace, kind}`.
+
+**Flow makes the swaps itself** (`lib/flowprivate.py`), so the pass cannot rewrite a text or add to it:
+- A swap changes only words that are in the text, as whole words: the name Ann leaves Announce alone.
+- Links, file paths and code stay as written. A password or key (`secret`) is replaced there too, and so is the user
+  name in a home folder (`home`), which Flow writes itself as `user`. Two names written with a slash ("Ann/Bob") are
+  words, not a path.
+- A replacement is short, on one line and in plain words: never a link, a mention, a reference to an issue or any
+  markup. Anything else becomes a plain made-up value.
+- A swap that changes nothing is not counted.
+
+**What went up is what the card shows.** The checked title and description are saved as the draft, so the commit, the
+pull request and the card say the same. A posted comment and a sent reply are shown from the post's own record. Each
+says how many details were replaced, in one line under it: "Flow replaced 1 private detail before posting."
+(`shared/private.ts`; `private` on a posted comment, a reply, an addition and the pull request).
+
+**A text is checked once.** The card keeps a fingerprint of each checked text and of what it became
+(`private-checked.json`, never the private words), so a post GitHub refused goes up again without a second check, and
+an edited draft is checked again.
+
+**Only what was checked goes up.** Something added in the chat while a pull request is being pushed or opened was
+not in the check, so it waits for the next push; Flow says so.
+
+**When the check cannot run, nothing is posted.** A pass that fails, runs past its limit (Flow stops its process) or
+answers something Flow cannot read stops the post before anything is committed, pushed or sent
+(`failed.private_check`): "The check for private details couldn't run, so nothing was posted. Your draft is kept. Try
+again." The app waits 300 seconds for a post, so the person reads Flow's sentence and never a timeout.
+
+**Not covered.** Code, commit messages (but the one Flow titles from the draft) and branch names; text already on
+GitHub; what the person types on GitHub; what an agent posts with its own commands.
+
+Code: `skills/private-details/SKILL.md`, `lib/flowprivate.py`, bin/flow (`private_checked`, `private_swaps`,
+`private_check_pr`, `chat_open_rule`), `app/src/shared/private.ts`, `components/review.tsx` (a posted comment),
+`components/address/ReviewComments.tsx` (a sent reply), `components/Conversation.tsx` (a round's reply),
+`shared/stages.ts` (an open pull request's note).
+
+Tests: `tests/private_test.py` (the swaps, the answers Flow reads, what is kept, that every writer points at the
+skill), `tests/run.py` (`private_comments_test`, `private_swaps_test`, `private_replies_test`, `private_pr_test`: each
+post with a stand-in for the check and for GitHub; `one_tool_test`: the chat's rule on each AI tool),
+`app/tests/unit/private.test.ts`, `app/tests/e2e/private-details.spec.mts`. With a real model:
+`python3 tests/private_live.py` (the check finds each kind of detail and leaves ordinary review text exactly as it
+was; the drafts leave a customer's name out).

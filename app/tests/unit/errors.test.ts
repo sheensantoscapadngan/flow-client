@@ -9,6 +9,13 @@ describe('errors as one sentence', () => {
     expect(plainError('{"error": "box could not start it: Connection closed by remote host box port 22"}')).toBe('box dropped the connection. Try again in a moment.')
     expect(plainError('the worktree has uncommitted changes')).toBe('The worktree has uncommitted changes.')
   })
+  it('keeps a repository’s or a path’s own spelling at the start of a sentence', () => {
+    expect(sentence('acme/api is no longer on this machine')).toBe('acme/api is no longer on this machine.')
+    expect(couldnt('create the change', '{"error": "acme/api is no longer on this machine", "reason": "bad_repo"}')).toBe("Couldn't create the change: acme/api is no longer on this machine.")
+    expect(sentence('/work/acme/app is not a git repository')).toBe('/work/acme/app is not a git repository.')
+    // A word is capitalised as ever.
+    expect(sentence('the worktree has uncommitted changes')).toBe('The worktree has uncommitted changes.')
+  })
   it("turns the engine's {error} into a sentence, without the pid", () => {
     expect(apiError(409, '{"error": "flow approve (pid 71510) is already running for this task"}')).toBe('Flow approve is already running for this task.')
   })

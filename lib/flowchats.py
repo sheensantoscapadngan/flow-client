@@ -11,7 +11,9 @@ closes and reopens alike, the card's own conversations too: of those, chats.json
 
 A repository chat has no card: it lives in the work folder's .chats/<id>/ (chat.json, conversations/, logs/,
 attachments/, and read/ for the worktrees it reads chosen branches from), never in the private folder. Ids are
-rc-<8 hex digits>.
+rc-<8 hex digits>. chat.json also keeps the changes the chat settled to build, each of which becomes its own card
+(below, "the changes a repository chat settled"; app/docs/design.md section 38, "Several changes"). .chats/.starts/
+holds each start's own copy of the conversation until its card has it.
 
 Each chat has a folder of its own for the files its agent makes for the person to look at (a page, a demo, an image, a
 chart), outside every repository: a card's chats in the task folder's chat-files/<id>/ (the main chat's is
@@ -26,6 +28,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -61,9 +64,21 @@ CARD_CONVERSATIONS = {"build": {"plan": "plan"}, "review": {"review": "discuss"}
 REPO_ID = re.compile(r"^rc-[0-9a-f]{8}$")
 # A repository chat spans one repository, or up to three (a card across repositories).
 REPO_MAX = 3
-# The newest turns the proposal pass reads, and how much of each of Flow's replies.
+# The newest turns the pass that drafts changes reads, and how much of each of Flow's older replies: the newest WHOLE
+# replies are read whole, so a list at the end of a long answer is never cut off.
 TURNS = 16
 REPLY = 2000
+WHOLE = 4
+# A change a chat settled on (section 38, "Several changes"): ids are ch1, ch2, ... per chat, never reused.
+CHANGE_ID = re.compile(r"^ch[1-9][0-9]{0,5}$")
+# The most changes a chat offers at a time: its rows that have not started.
+CHANGE_MAX = 12
+OFFERED, ASIDE, STARTING, STARTED = "offered", "aside", "starting", "started"
+LINE_MAX = 200
+WAITS_MAX = 80
+# Where each start keeps its own copy of the conversation until its card has it, outside every chat's folder (so
+# deleting the chat meanwhile loses nothing): .chats/.starts/.
+STARTS = ".starts"
 
 
 class ChatError(Exception):
@@ -148,9 +163,10 @@ def lines(folder, session_id):
     return out
 
 
-def turns(folder, session_id, limit=None, reply=REPLY):
+def turns(folder, session_id, limit=None, reply=REPLY, whole=0):
     """[{turn, person, flow}] of a chat, oldest first: a turn starts at flow's turn_start (the person's words), and
-    the reply is the text of the agent's messages after it."""
+    the reply is the text of the agent's messages after it. Replies longer than `reply` are cut, but for the newest
+    `whole` turns, which are given in full."""
     out = []
     for line in lines(folder, session_id):
         if line.get("type") == "flow" and line.get("event") == "turn_start":
@@ -161,7 +177,7 @@ def turns(folder, session_id, limit=None, reply=REPLY):
             if text.strip():
                 out[-1]["flow"] = (out[-1]["flow"] + "\n\n" + text.strip()).strip()
     if reply:
-        for t in out:
+        for t in out[:max(0, len(out) - whole)]:
             if len(t["flow"]) > reply:
                 t["flow"] = t["flow"][:reply] + "..."
     return out[-limit:] if limit else out
@@ -347,6 +363,7 @@ def repo_load(work, cid):
     data = read_json(folder / REPO_FILE)
     if not isinstance(data, dict) or data.get("id") != cid:
         raise ChatError("no chat %s" % cid, 404, "no_chat")
+    changes(data)
     return data
 
 
@@ -381,20 +398,428 @@ def build_base(entry):
     return entry.get("branch")
 
 
+# ------------------------------------------------------------------------------- the changes a repository chat settled
+# A chat can settle on several changes; each becomes its own card. chat.json keeps them in `changes`, in the chat's
+# order, each {id, title, line, notes, repos: [keys], after, waits, state, draft?, row?, turn, card?, failed?,
+# mark?}:
+#   state   offered (can be started; "waiting" when `waits` says what for), aside (Not yet), starting (a start holds
+#           it: `mark` {pid, token, at}), started (`card` {task, title, at}).
+#   draft   the one change Build this at the top drafted while nothing was offered: never a row, until it is started
+#           or the talk settles it.
+#   row     for a started change, whether it still shows above the message box (rows_leave).
+# The pass that drafts them (bin/flow repo_chat_draft, skills/draft-build) gets the list and answers it updated
+# (merge); a start marks its changes under the chat's lock before any branch is made (start_take), and the step that
+# saves the card adds it to the chat under the same lock (start_done), so a change never gets two cards.
+
+def repo_key(entry):
+    """The name a chat's repository goes by wherever a change or a request names it: its GitHub name, else its
+    checkout's path."""
+    return entry.get("github") or entry.get("repo")
+
+
+def changes(chat):
+    """The chat's list of changes, kept in `chat`. A chat an older version kept, with one proposal, reads as a list:
+    each card it started is a started change, a proposal set aside is aside, its proposal is offered."""
+    have = chat.get("changes")
+    if isinstance(have, list):
+        return have
+    have, seq = [], 0
+    keys = [repo_key(r) for r in chat.get("repos") or [] if isinstance(r, dict) and repo_key(r)]
+
+    def add(title, notes, **more):
+        nonlocal seq
+        seq += 1
+        have.append(dict({"id": "ch%d" % seq, "title": str(title or ""), "line": "", "notes": str(notes or ""),
+                          "repos": list(keys), "after": None, "waits": None, "turn": 0}, **more))
+        return have[-1]
+    cards = [c for c in chat.get("cards") or [] if isinstance(c, dict) and c.get("task")]
+    for c in cards:
+        made = add(c.get("title") or c["task"], "", state=STARTED, row=False,
+                   card={"task": c["task"], "title": c.get("title") or c["task"], "at": c.get("at")})
+        c.setdefault("change", made["id"])
+    aside, offered = chat.get("dismissed"), chat.get("proposal")
+    if isinstance(aside, dict) and aside.get("title") and not (
+            isinstance(offered, dict) and offered.get("title") == aside.get("title")):
+        add(aside.get("title"), aside.get("notes"), state=ASIDE)
+    if isinstance(offered, dict) and offered.get("title"):
+        add(offered.get("title"), offered.get("notes"), state=OFFERED)
+    chat["changes"], chat["change_seq"] = have, seq
+    for old in ("proposal", "dismissed", "dismissed_all"):
+        chat.pop(old, None)
+    return have
+
+
+def change_new(chat, **fields):
+    """A new change of the chat, with the next id; the caller places it in the list."""
+    changes(chat)
+    chat["change_seq"] = int(chat.get("change_seq") or 0) + 1
+    return dict({"id": "ch%d" % chat["change_seq"], "title": "", "line": "", "notes": "", "repos": [], "after": None,
+                 "waits": None, "state": OFFERED, "turn": 0}, **fields)
+
+
+def change_get(chat, chid):
+    return next((c for c in changes(chat) if c.get("id") == chid), None)
+
+
+def is_row(c):
+    """Whether a change shows above the message box: one offered or starting does, one set aside or only drafted by
+    Build this does not, and a started one does until rows_leave says otherwise."""
+    if c.get("state") == STARTED:
+        return c.get("row") is not False
+    return c.get("state") == STARTING or (c.get("state") == OFFERED and not c.get("draft"))
+
+
+def to_build(chat):
+    """The chat's rows that have not started: what the limit of CHANGE_MAX counts."""
+    return [c for c in changes(chat) if c.get("state") in (OFFERED, STARTING) and is_row(c)]
+
+
+def rows_leave(chat):
+    """The person sent a message: started changes leave the space above the message box once no other change is
+    offered or starting. Until then they stay, so the person sees what was started beside what is left. One rule,
+    for one change and for several; the links at the top of the chat (`cards`) stay."""
+    if not to_build(chat):
+        for c in changes(chat):
+            if c.get("state") == STARTED:
+                c["row"] = False
+
+
+def change_repos(chat, c):
+    """The chat's repositories a change covers, by key, in the chat's order: the ones it names that the chat still
+    has, else every one (a change kept before the chat had a repository)."""
+    keys = [repo_key(r) for r in chat.get("repos") or [] if isinstance(r, dict) and repo_key(r)]
+    named = {str(k).lower() for k in c.get("repos") or []}
+    return [k for k in keys if k.lower() in named] or keys
+
+
+def change_public(chat, c):
+    """A change as the app is given it (app/docs/design.md section 38, "Several changes")."""
+    ids = {x.get("id") for x in changes(chat)}
+    card, failed = c.get("card"), c.get("failed")
+    return {"id": c.get("id"), "title": c.get("title") or "", "line": c.get("line") or "",
+            "notes": c.get("notes") or "", "repos": change_repos(chat, c), "state": c.get("state") or OFFERED,
+            "draft": bool(c.get("draft")) and c.get("state") == OFFERED, "row": is_row(c),
+            "waits": {"id": c.get("after") if c.get("after") in ids else None, "words": c["waits"]}
+            if c.get("waits") and c.get("state") != STARTED else None,
+            "card": {"task": card.get("task"), "title": card.get("title")} if isinstance(card, dict) else None,
+            "failed": {"message": failed.get("message") or "", "reason": failed.get("reason")}
+            if isinstance(failed, dict) and c.get("state") == OFFERED else None}
+
+
+def proposal_of(chat):
+    """The one change an older app is offered (the old single proposal): the first offered row that waits for
+    nothing, else the first offered row; None when there is none."""
+    rows = [c for c in changes(chat) if c.get("state") == OFFERED and not c.get("draft")]
+    return next((c for c in rows if not c.get("waits")), rows[0] if rows else None)
+
+
+def offer(chat):
+    """What Build this at the top of the chat offers without drafting anything: the ready changes; with none ready
+    the waiting ones; with none waiting the ones set aside; [] when the chat has none of those (the kept draft is
+    next, bin/flow repo_chat_brief)."""
+    rows = [c for c in changes(chat) if c.get("state") == OFFERED and not c.get("draft")]
+    return [c for c in rows if not c.get("waits")] or rows or [c for c in changes(chat) if c.get("state") == ASIDE]
+
+
+def draft_of(chat):
+    """The draft Build this at the top keeps for the chat, until it is started: at most one."""
+    return next((c for c in changes(chat) if c.get("draft") and c.get("state") == OFFERED), None)
+
+
+def pass_state(c):
+    return "draft" if c.get("draft") and c.get("state") == OFFERED else c.get("state")
+
+
+def pass_given(chat):
+    """The list as the drafting pass is given it: each change with its id, its words, the repositories it covers (by
+    name) and where it stands (offered, aside, starting, started, or draft)."""
+    names = {str(repo_key(r)).lower(): r.get("name") for r in chat.get("repos") or [] if isinstance(r, dict)}
+    return [{"id": c["id"], "title": c.get("title"), "line": c.get("line"), "notes": c.get("notes"),
+             "repos": [names.get(k.lower(), k) for k in change_repos(chat, c)], "after": c.get("after"),
+             "waits": c.get("waits"), "state": pass_state(c)} for c in changes(chat)]
+
+
+def _one_line(text, most):
+    return " ".join(str(text or "").split())[:most]
+
+
+def change_words(chat, raw, title_max):
+    """What the pass wrote for one change, cleaned: {title, line, notes, repos, after, waits}; None when it has no
+    title or no notes."""
+    if not isinstance(raw, dict):
+        return None
+    title, notes = _one_line(raw.get("title"), title_max), str(raw.get("notes") or "").strip()
+    if not title or not notes:
+        return None
+    known = {}
+    for r in chat.get("repos") or []:
+        if isinstance(r, dict) and repo_key(r):
+            for name in (r.get("name"), r.get("github"), r.get("repo")):
+                if name:
+                    known[str(name).lower()] = repo_key(r)
+    named = [known[str(x).lower()] for x in raw.get("repos") or [] if str(x).lower() in known] \
+        if isinstance(raw.get("repos"), list) else []
+    after = raw.get("after") if isinstance(raw.get("after"), str) else None
+    return {"title": title, "line": _one_line(raw.get("line"), LINE_MAX), "notes": notes,
+            "repos": list(dict.fromkeys(named)), "after": after, "waits": _one_line(raw.get("waits"), WAITS_MAX) or None}
+
+
+def merge(chat, began, out, turn, repeats, title_max):
+    """Merges what the drafting pass answered into the chat's list as it is now, under the chat's lock: the pass ran
+    outside it, so a start or a Not yet may have landed meanwhile. `began` {id: state} is the list as the pass was
+    given it (pass_state), `out` its answer {changes: [{id, title, line, notes, repos, after, waits, start}],
+    dropped: [id]}, `repeats(words, started)` says whether a new change only repeats a started one.
+
+    The pass may change the words, order and presence only of changes that were offered when it began and are still
+    offered. One that is starting, has started or was set aside meanwhile keeps its words and its state. Two things
+    it may bring back, when the talk asks: a change that was aside all along, and the kept draft (never once it is
+    starting), which then becomes a row under its id. A change leaves only when the pass says the talk dropped it;
+    one it does not mention stays as it is. New changes are added while the chat has room (CHANGE_MAX rows not
+    started), unless one repeats a started change; one that repeats the kept draft is that draft, settled. An id the
+    pass was not given is its own label for a new change. Returns the ids the pass touched or added."""
+    have = changes(chat)
+    by = {c["id"]: c for c in have}
+
+    def may(c):
+        was = began.get(c["id"])
+        if c.get("state") in (STARTING, STARTED) or c.get("mark"):
+            return False
+        if c.get("draft"):
+            return was == "draft"
+        return was == c.get("state") and was in (OFFERED, ASIDE)
+
+    touched, fresh, asked = [], [], []
+    for raw in out.get("changes") if isinstance(out.get("changes"), list) else []:
+        words = change_words(chat, raw, title_max)
+        if not words:
+            continue
+        # An id the pass was not given is a label of its own for a new change, also when a change made meanwhile
+        # (a draft by Build this) happens to have it.
+        c = by.get(raw.get("id")) if raw.get("id") in began else None
+        if c is None:
+            fresh.append((raw.get("id"), words, bool(raw.get("start"))))
+        elif may(c) and not is_row(c) and len(to_build(chat)) >= CHANGE_MAX:
+            continue  # set aside or only drafted, and the rows are full: it stays as it is
+        elif may(c):
+            c.update(words, state=OFFERED, turn=turn)
+            c.pop("draft", None)
+            touched.append(c["id"])
+            if raw.get("start"):
+                asked.append(c["id"])
+        elif raw.get("start") and c.get("state") == OFFERED and not c.get("draft"):
+            asked.append(c["id"])
+    for chid in out.get("dropped") if isinstance(out.get("dropped"), list) else []:
+        c = by.get(chid)
+        if c is not None and may(c) and chid not in touched:
+            have.remove(c)
+            by.pop(chid)
+    # The changes the pass reworded keep the places they had, in the order it now gives them.
+    places = sorted(i for i, c in enumerate(have) if c["id"] in touched)
+    for i, chid in zip(places, touched):
+        have[i] = by[chid]
+    started = [c for c in have if c.get("state") in (STARTING, STARTED)]
+    labels, added = {}, []
+    for label, words, start in fresh:
+        if any(repeats(words, s) for s in started) or len(to_build(chat)) >= CHANGE_MAX:
+            continue
+        draft = draft_of(chat)
+        if draft is not None and not draft.get("mark") and repeats(words, draft):
+            # The talk settled what the kept draft says, and the pass wrote it as a new change: it is the draft, which
+            # becomes the row under its id, also when Build this drafted it while this pass ran. A second change
+            # beside it could be started as well (a sheet still open on the draft), and the change would get two
+            # cards.
+            c = draft
+            c.update(words, state=OFFERED, turn=turn)
+            c.pop("draft", None)
+        else:
+            c = change_new(chat, turn=turn, **words)
+            have.append(c)
+            by[c["id"]] = c
+        added.append(c["id"])
+        if isinstance(label, str):
+            labels[label] = c["id"]
+        if start:
+            asked.append(c["id"])
+    for chid in touched + added:
+        c = by[chid]
+        c["after"] = labels.get(c.get("after"), c.get("after"))
+        if c["after"] not in by or c["after"] == chid:
+            c["after"] = None
+        if c["after"] and not c.get("waits"):
+            c["waits"] = _one_line("After %s" % by[c["after"]].get("title"), WAITS_MAX)
+    chat["asked"] = {"turn": turn, "ids": list(dict.fromkeys(asked))} if asked else None
+    return touched + added
+
+
+# How much later than its mark a process may seem to have started and still be the one that made it: `ps` tells a
+# process's age to the second.
+MARK_SLACK_S = 5
+
+
+def mark_new(pid, token):
+    """A mark a process takes (a start's on a change, a draft's on the chat): who holds it and since when."""
+    return {"pid": pid, "token": token, "at": now(), "t": time.time()}
+
+
+def mark_held(mark):
+    """Whether the process that took a mark (a start's on a change, a draft's on the chat) still runs. A pid is used
+    again once its process is gone (after the machine restarts, say), so a process that started after the mark was
+    made is not the one that made it: the mark then holds nothing, and never keeps a change starting for good."""
+    import flowpid
+    if not isinstance(mark, dict) or not flowpid.alive(mark.get("pid")):
+        return False
+    made = mark.get("t")
+    if not isinstance(made, (int, float)) or isinstance(made, bool):
+        return True
+    born = flowpid.born(mark.get("pid"))
+    return born is None or born <= made + MARK_SLACK_S
+
+
+def start_take(chat, picks, pid, bases=None):
+    """Marks each picked change as starting, under the chat's lock, before any branch is made. `picks` [{id, title,
+    notes, repos?}] carry the words the sheet held. Returns {id: {token}} for each change taken and {id: {reason,
+    message, card?}} for each refused: one that has started, or that another start still holds. The change keeps
+    the words it is started with, and stops being a draft.
+
+    It keeps the base branches it is started from as well (`bases`, {repository: branch}, as the request named
+    them), until it has started or is set aside: a start that names none (None: Try again on its row) goes from
+    the ones its last start named, so a start that failed is tried again from the branches the person picked."""
+    out = {}
+    for pick in picks:
+        c = change_get(chat, pick["id"])
+        if c is None:
+            out[pick["id"]] = {"reason": "no_change", "message": "this chat has no change %s" % pick["id"]}
+        elif c.get("state") == STARTED:
+            card = c.get("card") or {}
+            out[c["id"]] = {"reason": "already_started", "message": "this change has already started",
+                            "card": {"task": card.get("task"), "title": card.get("title")}}
+        elif c.get("state") == STARTING and mark_held(c.get("mark")):
+            out[c["id"]] = {"reason": "starting", "message": "this change is already starting"}
+        else:
+            token = uuid.uuid4().hex
+            c.update(title=pick["title"], notes=pick["notes"], state=STARTING, row=True,
+                     mark=mark_new(pid, token))
+            if pick.get("repos"):
+                c["repos"] = list(pick["repos"])
+            if bases is not None:
+                c["bases"] = dict(bases)
+            c.pop("draft", None)
+            c.pop("failed", None)
+            out[c["id"]] = {"token": token}
+    chat["asked"] = None
+    return out
+
+
+def set_aside(chat, chid):
+    """Not yet: the change is set aside, with its failure reason gone; the others stay. One that has started, or
+    that a start holds, is refused."""
+    c = change_get(chat, chid)
+    if c is None:
+        raise ChatError("this chat has no change %s" % chid, 404, "no_change")
+    if c.get("state") == STARTED:
+        raise ChatError("this change has already started", 409, "already_started")
+    if c.get("state") == STARTING and mark_held(c.get("mark")):
+        raise ChatError("this change is already starting", 409, "starting")
+    c["state"] = ASIDE
+    for gone in ("failed", "mark", "draft", "bases"):
+        c.pop(gone, None)
+    chat["asked"] = None
+
+
+def start_failed(chat, chid, token, message, reason=None):
+    """A start made no card: its change is offered again, with why, until the next try or Not yet. Only the start
+    that still holds the change says so; True when it did."""
+    c = change_get(chat, chid)
+    if c is None or c.get("state") != STARTING or (c.get("mark") or {}).get("token") != token:
+        return False
+    c.update(state=OFFERED, failed={"message": str(message), "reason": reason, "at": now()})
+    c.pop("mark", None)
+    return True
+
+
+def start_done(chat, chid, task, title):
+    """The card `task` exists: its change has started, and the chat lists the card. Called under the chat's lock by
+    the step that saves the card, which has just checked there that the change has no card yet (start_check)."""
+    cards = chat.setdefault("cards", [])
+    if not any(isinstance(x, dict) and x.get("task") == task for x in cards):
+        cards.append({"task": task, "title": title, "at": now(), "change": chid})
+    c = change_get(chat, chid)
+    if c is not None:
+        c.update(state=STARTED, row=True, title=title, card={"task": task, "title": title, "at": now()})
+        for gone in ("mark", "failed", "draft", "bases"):
+            c.pop(gone, None)
+
+
+def start_check(chat, chid):
+    """The card a change already has, or None: a change never gets two."""
+    c = change_get(chat, chid)
+    return c.get("card") if c is not None and c.get("state") == STARTED else None
+
+
+def card_from(work, cid, chid):
+    """The card on this machine that says it was made from change `chid` of chat `cid` (its state's `from_chat`), as
+    (task, title), or None: how the chat finds a card again when Flow stopped between saving the card and noting
+    it on the chat."""
+    for folder in sorted(flowres.cards(work)):
+        state = read_json(Path(folder) / "state.json")
+        came = state.get("from_chat") if isinstance(state, dict) else None
+        if isinstance(came, dict) and came.get("chat") == cid and came.get("change") == chid:
+            return Path(folder).name, state.get("title") or Path(folder).name
+    return None
+
+
+def unsettled(chat):
+    """Whether the chat holds a mark whose process is gone: a start that never said how it ended, or a draft."""
+    return any(c.get("state") == STARTING and not mark_held(c.get("mark")) for c in changes(chat)) \
+        or bool(chat.get("drafting") and not mark_held(chat.get("drafting")))
+
+
+STOPPED = "Flow stopped before it made the card."
+
+
+def settle(work, chat):
+    """Ends every mark whose process is gone, under the chat's lock: a starting change whose card was made is
+    started (card_from); one with no card is offered again and says that Flow stopped; a draft pass that died no
+    longer holds the chat."""
+    for c in changes(chat):
+        if c.get("state") == STARTING and not mark_held(c.get("mark")):
+            found = card_from(work, chat["id"], c["id"])
+            if found:
+                start_done(chat, c["id"], *found)
+            else:
+                start_failed(chat, c["id"], (c.get("mark") or {}).get("token"), STOPPED, "stopped")
+    if chat.get("drafting") and not mark_held(chat.get("drafting")):
+        chat["drafting"] = None
+
+
+def repo_current(work, cid):
+    """A repository chat as it stands now: as kept, with any mark left by a process that is gone ended first
+    (settle). Everything that shows or acts on a chat reads it this way."""
+    chat = repo_load(work, cid)
+    return repo_update(work, cid, lambda c: settle(work, c)) if unsettled(chat) else chat
+
+
 def repo_public(work, c):
     # `branch`: the branch the chat reads of that repository, or null for its checkout as it is; `pr`: the pull request
-    # it reads instead, at its head (section 38).
+    # it reads instead, at its head (section 38). `changes`: what the chat settled to build, each with where it stands
+    # (change_public); `proposal` is the one of them an older app is offered; `asked`: the changes the person asked
+    # to start in the newest answer; `drafting`: a Build this draft is being written.
     repos = [{"name": r.get("name"), "repo": r.get("repo"), "github": r.get("github"), "branch": r.get("branch"),
               "pr": pull_public(r.get("pr"))}
              for r in c.get("repos") or [] if isinstance(r, dict)]
-    proposal = c.get("proposal") if isinstance(c.get("proposal"), dict) else None
+    have = changes(c)
+    proposal, asked = proposal_of(c), c.get("asked")
     return {"id": c["id"], "title": c.get("title") or ", ".join(r["name"] or "" for r in repos) or "New chat",
             "repos": repos, "created": c.get("created"), "updated": c.get("updated"),
             "turns": int(c.get("turns") or 0), "running": repo_running(work, c["id"]),
             "closed": bool(c.get("closed")),
-            "cards": [{"task": x.get("task"), "title": x.get("title")} for x in c.get("cards") or []
-                      if isinstance(x, dict)],
-            "proposal": {"title": proposal.get("title"), "notes": proposal.get("notes")} if proposal else None}
+            "cards": [{"task": x.get("task"), "title": x.get("title"), "change": x.get("change")}
+                      for x in c.get("cards") or [] if isinstance(x, dict)],
+            "proposal": {"title": proposal.get("title"), "notes": proposal.get("notes")} if proposal else None,
+            "changes": [change_public(c, x) for x in have],
+            "asked": {"turn": asked.get("turn"), "ids": list(asked.get("ids") or [])}
+            if isinstance(asked, dict) and asked.get("ids") else None,
+            "drafting": mark_held(c.get("drafting"))}
 
 
 def repo_list(work):
@@ -410,11 +835,29 @@ def repo_list(work):
         if not REPO_ID.match(name):
             continue
         try:
-            out.append(repo_public(work, repo_load(work, name)))
+            out.append(repo_public(work, repo_current(work, name)))
         except ChatError:
             continue
     out.sort(key=lambda c: c.get("updated") or c.get("created") or "", reverse=True)
     return out
+
+
+REPO_LOCK = ".chat.lock"
+
+
+@contextlib.contextmanager
+def repo_locked(work, cid):
+    """The chat's lock. A chat removed meanwhile (repo_remove) is no chat, never an error of the file system."""
+    folder = repo_folder(work, cid)
+    try:
+        lock = locked(folder, REPO_LOCK)
+        lock.__enter__()
+    except FileNotFoundError:
+        raise ChatError("no chat %s" % cid, 404, "no_chat")
+    try:
+        yield folder
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def repo_update(work, cid, change):
@@ -422,11 +865,23 @@ def repo_update(work, cid, change):
     folder = repo_folder(work, cid)
     if not folder.is_dir():
         raise ChatError("no chat %s" % cid, 404, "no_chat")
-    with locked(folder, ".chat.lock"):
+    with repo_locked(work, cid):
         chat = repo_load(work, cid)
         change(chat)
         write_json(folder / REPO_FILE, chat)
     return chat
+
+
+def repo_remove(work, cid):
+    """Removes a repository chat's folder, under its lock: whoever changes the chat at that moment (a card being
+    saved from one of its changes, a pass's answer landing) finishes first, and whoever comes after finds no chat. The
+    folder leaves its place in one step, so nothing is ever written into a chat half removed and the chat never comes
+    back."""
+    folder = repo_folder(work, cid)
+    gone = repo_root(work) / (".gone-%s-%s" % (cid, uuid.uuid4().hex[:8]))
+    with repo_locked(work, cid):
+        os.rename(str(folder), str(gone))
+    shutil.rmtree(str(gone), ignore_errors=True)
 
 
 def repo_new(work, repos, title=None):
@@ -445,7 +900,7 @@ def repo_new(work, repos, title=None):
             continue
         chat = {"id": cid, "title": clean_title(title) if title else None, "titled": bool(title),
                 "repos": repos, "created": now(), "updated": None, "turns": 0, "closed": False,
-                "session_id": None, "cards": [], "proposal": None}
+                "session_id": None, "cards": [], "changes": [], "change_seq": 0}
         write_json(folder / REPO_FILE, chat)
         return chat
     raise ChatError("could not pick a free id for the chat", 500)

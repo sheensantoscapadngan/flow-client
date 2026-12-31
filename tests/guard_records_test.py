@@ -108,7 +108,7 @@ def every_name_test():
 FLOWS_OWN = """plan approve change run walk doc link unlink followup discuss decide plan-answer revise-plan stack-init
 comment-draft thread merge-check update-base finish pr review triage comments findings ui address replies before test
 connect home pages update autoupdate machine machines sync fix repo-chat title next early-tests dismiss done merge reopen
-delete replay session-rollover later""".split()
+delete replay later""".split()
 
 
 def every_command_test():

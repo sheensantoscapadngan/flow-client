@@ -19,6 +19,10 @@ calc.js (FAKE_ADDRESS_EDIT=first only in the first session that sees it, tracked
 FAKE_DISCUSS_EDIT=1 makes a discussion of someone else's PR edit calc.js, as when the user asks for the change.
 FAKE_GH_API names a JSON file of {"<api path prefix>": answer} that `gh api <path>` answers from (GitHub's listings
 for New card's repository picker), before anything else answers it.
+FAKE_PRIVATE and FAKE_PRIVATE_SWAPS steer the check for private details before a post (fake_private).
+FAKE_PR_TITLE_SAYS and FAKE_PR_SAYS add words to the title and description the PR's writer drafts, FAKE_PR_LINKED_SAYS
+to a linked repository's draft for Open the PR now (pr_says); FAKE_PR_CREATE_FAIL=1 makes GitHub refuse a pull request
+in a repository that keeps its own (own_pr).
 FAKE_REFUSE=<skill> makes Codex refuse that skill review the way OpenAI's cybersecurity filter does.
 FAKE_LANE_FAIL=<skill>[,<skill>] makes those skill reviews end with no report, printing FAKE_LANE_FAIL_SAYS on stderr.
 FAKE_MALFORMED=<skill> makes that skill review end its report without the JSON block, the first time it runs in a test
@@ -134,8 +138,10 @@ def fake_live():
     running, answered by a control_response and an error_during_execution result. stdin closing ends it.
 
     For the tests: every start is counted (live-start) with its arguments (live-argv), every message's arrival time
-    kept (live-arrivals, seconds since the epoch). A file `live-crash` (before | after, used once) ends the process
-    at the next message before or after its first answer; `live-hang` makes it take the next message and say nothing.
+    kept (live-arrivals, seconds since the epoch). A file `live-crash` (before | after | summarising, used once) ends
+    the process at the next message before or after its first answer, or the moment it says it is summarising the
+    earlier messages (fake_turn's turn-compact, which is then removed: the process that replaces it does not
+    summarise); `live-hang` makes it take the next message and say nothing.
     With CLAUDE_CONFIG_DIR set, Claude's own file of the session is written there as Claude Code writes it, so Flow
     can see a session exists (never in the real ~/.claude)."""
     import queue
@@ -229,6 +235,13 @@ def fake_live():
                 ev = json.loads(line) if line.strip().startswith("{") else None
                 if crash == "after" and isinstance(ev, dict) and ev.get("type") in ("assistant", "stream_event"):
                     stream_out(ev)
+                    os._exit(1)
+                if crash == "summarising" and isinstance(ev, dict) and ev.get("status") == "compacting":
+                    # The agent that replaces this one does not summarise.
+                    if os.path.exists(os.path.join(C, "turn-compact")):
+                        os.unlink(os.path.join(C, "turn-compact"))
+                    stream_out(ev)
+                    proc.kill()
                     os._exit(1)
                 if isinstance(ev, dict) and ev.get("type") == "result":
                     said = ev  # the turn's own result, sent once the turn ends, as the live process's
@@ -497,6 +510,10 @@ def own_pr():
     if not full or full in ("acme/app", "acme/sdk"):
         return None
     if args[1] == "create":
+        if os.environ.get("FAKE_PR_CREATE_FAIL"):
+            # GitHub refuses the pull request, after the branch was pushed.
+            print("pull request create failed: GraphQL: was submitted too quickly (createPullRequest)", file=sys.stderr)
+            return 1
         body = open(flag("--body-file")).read() if flag("--body-file") else flag("--body") or ""
         number = 11 + sum(len(v) for v in prs.values())
         prs.setdefault(full, {})[str(number)] = {"title": flag("--title") or "", "body": body, "base": flag("--base") or "main",
@@ -524,7 +541,8 @@ def own_pr():
             "headRefName": pr["branch"], "headRefOid": "0" * 40, "baseRefName": pr["base"], "comments": [],
             "updatedAt": "2026-12-12T10:00:00Z", "mergeCommit": None}
     if flag("-q") or flag("--jq"):
-        print(view["url"] if "url" in (flag("-q") or flag("--jq")) else "")
+        q = flag("-q") or flag("--jq")
+        print(view["url"] if "url" in q else view["body"] if q == ".body" else "")
     else:
         print(json.dumps(view))
     return 0
@@ -901,7 +919,13 @@ def fake_turn():
     started = os.path.join(C, "confirm-findings")
     open(os.path.join(C, "turn-confirms"), "a").write("%s\n" % (open(started).read().strip() if os.path.exists(started)
                                                                  else "0"))
-    if os.environ.get("FAKE_TURN_FAIL"):
+    # A turn held back for as long as <kind>-turn-hold is there (planning that has not answered yet), and one that
+    # fails while <kind>-turn-fail is.
+    held = 0
+    while os.path.exists(os.path.join(C, "%s-turn-hold" % kind)) and held < 120:
+        time.sleep(0.1)
+        held += 0.1
+    if os.environ.get("FAKE_TURN_FAIL") or os.path.exists(os.path.join(C, "%s-turn-fail" % kind)):
         print("API error", file=sys.stderr)
         sys.exit(1)
     open(os.path.join(C, "%s-turn-args" % kind), "w").write(" ".join(args[:-1]))
@@ -1113,6 +1137,7 @@ def fake_turn():
                            "line": 2, "note": "name this better", "summary": "renamed in calc.js"})
         open(notes, "w").write("# Discussion\n\n```json\n%s\n```\n" % json.dumps({"discuss": "notes", "points": points}))
     print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "stand-in"}))
+    fake_compact(sid)
     if os.environ.get("FAKE_TURN_TOOLS") or os.path.exists(os.path.join(C, "turn-tools")):
         for line in TOOL_EVENTS:
             print(json.dumps(dict(line, session_id=sid)))
@@ -1128,7 +1153,8 @@ def fake_turn():
         not carried or os.environ.get("FAKE_TURN_SAYS_AGAIN")) else ""
     print(json.dumps({"type": "stream_event", "session_id": sid, "event": {"type": "content_block_delta",
                       "delta": {"type": "text_delta", "text": reply[:10]}}}))
-    # FAKE_TURN_CONTEXT: how large the session's context is (its last request's input), for the rollover.
+    # FAKE_TURN_CONTEXT: how large the session's context is (its last request's input). Flow has no limit on it: the
+    # tests report a large one to see that nothing moves the conversation.
     size = os.environ.get("FAKE_TURN_CONTEXT") or (open(os.path.join(C, "turn-context")).read().strip()
                                                     if os.path.exists(os.path.join(C, "turn-context")) else "")
     print(json.dumps({"type": "assistant", "session_id": sid, "message": dict({"role": "assistant", "content": [
@@ -1136,6 +1162,42 @@ def fake_turn():
     print(json.dumps({"type": "result", "subtype": "success", "session_id": sid, "result": reply, "duration_ms": 10,
                       "duration_api_ms": 8, "num_turns": 1, "total_cost_usd": 0.0123,
                       "usage": {"input_tokens": 120, "output_tokens": 45, "cache_read_input_tokens": 30}}))
+
+
+def fake_compact(sid):
+    """FAKE_TURN_COMPACT (or a turn-compact file in the counter dir): in this reply the tool summarises the session's
+    earlier messages by itself, in the events Claude Code 2.1 sends when run the way Flow runs it. "ok": before the
+    reply's first words; "failed": an attempt that fails within milliseconds, the reply going on; "mid": after the
+    reply's first words. A number after the word is how many seconds the summarising takes (SIGINT ends it, as Stop
+    does). The start (`compacting`) and the end (`compact_result`) are `status` events; only a summary that worked is
+    followed by the mark that the earlier messages were replaced (`compact_boundary`) and the summary itself, as a
+    message of the tool's own."""
+    how = os.environ.get("FAKE_TURN_COMPACT") or (open(os.path.join(C, "turn-compact")).read().strip()
+                                                  if os.path.exists(os.path.join(C, "turn-compact")) else "")
+    if not how:
+        return
+    word, _, secs = how.partition(" ")
+    say = lambda ev: print(json.dumps(dict(ev, session_id=sid)), flush=True)  # noqa: E731
+    bump("turn-compact-said")
+    say({"type": "system", "subtype": "status", "status": "requesting"})
+    if word == "mid":
+        say({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Looking."}]}})
+        say({"type": "system", "subtype": "status", "status": "requesting"})
+    say({"type": "system", "subtype": "status", "status": "compacting", "compact_output_chars": 0})
+    if word == "failed":
+        say({"type": "system", "subtype": "status", "status": None, "compact_result": "failed",
+             "compact_error": "too_few_groups"})
+        return
+    if secs:
+        import signal
+        signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+        time.sleep(float(secs))
+    say({"type": "system", "subtype": "status", "status": None, "compact_result": "success"})
+    say({"type": "system", "subtype": "compact_boundary", "compact_metadata": {
+        "trigger": "auto", "pre_tokens": 150000, "post_tokens": 12000}})
+    say({"type": "user", "isSynthetic": True, "message": {"role": "user", "content": [{"type": "text", "text": (
+        "This session is being continued from a previous conversation that ran out of context. The summary below "
+        "covers the earlier portion of the conversation.")}]}})
 
 
 # FAKE_TURN_TOOLS=1: a turn that thinks, then reads a file and runs a command that fails, as claude reports them.
@@ -1206,19 +1268,65 @@ def fake_draft():
 
 
 def fake_draft_build():
-    """skills/draft-build: a repository chat's build card, from its turns. In propose mode it proposes only when the
-    person said "build it" in a turn; asked for the brief, it always drafts one."""
+    """skills/draft-build: the list of changes a repository chat settled, from its turns and the list as it stands.
+
+    Scripted by files in the counter folder: `draft-build-answer.json` is answered as it is (a test's exact list);
+    `draft-build-fail` fails the pass; `draft-build-hold` holds it back for as long as the file is there (a pass that
+    overlaps a start). Otherwise, in propose mode: the offered changes stay as they are; a list in Flow's newest
+    reply after a line "Changes to build:" ("1. Title: one line", with "(after N)" for one that waits) adds each
+    change the list does not have yet; "build it" in a turn settles the one change the stand-in always knew; and
+    "start 1 and 2" in the newest message marks those rows as asked for. In brief mode it drafts that one change,
+    with the newest message in its notes, or nothing when a started change already has its title."""
     bump("draft-build")
     given = json.load(open(re.search(r"The conversation and the repositories: (\S+?)\. ", prompt).group(1)))
     open(os.path.join(C, "draft-build-given.json"), "w").write(json.dumps(given))
     open(os.path.join(C, "draft-build-args"), "w").write(" ".join(args[:-1]))
+    hold, waited = os.path.join(C, "draft-build-hold"), 0
+    while os.path.exists(hold) and waited < 120:
+        time.sleep(0.1)
+        waited += 0.1
+    if os.path.exists(os.path.join(C, "draft-build-fail")):
+        print("API error", file=sys.stderr)
+        sys.exit(1)
+    scripted = os.path.join(C, "draft-build-answer.json")
+    if os.path.exists(scripted):
+        print("Drafted.\n\n```json\n%s\n```" % open(scripted).read())
+        return
     said = [t["person"] for t in given["turns"]]
-    if given["mode"] == "brief" or any("build it" in x.lower() for x in said):
-        build = {"title": "Average of an empty list is 0", "notes": "Make average return 0 for an empty list.\n\n"
-                 "Decided:\n- " + said[-1]}
-    else:
-        build = None
-    print("Drafted.\n\n```json\n%s\n```" % json.dumps({"build": build}))
+    have = given.get("changes") or []
+    names = [r["name"] for r in given["repos"]]
+    known = "Average of an empty list is 0"
+    if given["mode"] == "brief":
+        started = any(c["title"] == known for c in have if c["state"] in ("starting", "started"))
+        draft = None if started else {"title": known, "line": "An empty list averages to 0.", "repos": names[:1],
+                                      "notes": "Make average return 0 for an empty list.\n\nDecided:\n- " + said[-1]}
+        print("Drafted.\n\n```json\n%s\n```" % json.dumps({"draft": draft}))
+        return
+    offered = [dict(c) for c in have if c["state"] == "offered"]
+    titles = {c["title"] for c in have}
+    listed = re.search(r"Changes to build:\n((?:\d+\. .+\n?)+)", given["turns"][-1]["flow"] + "\n")
+    fresh = []
+    for n, row in enumerate(re.findall(r"\d+\. (.+)", listed.group(1)) if listed else [], 1):
+        waits = re.search(r"\s*\(after (\d+)\)\s*$", row)
+        title, _, line = (row[:waits.start()] if waits else row).partition(": ")
+        if title not in titles:
+            fresh.append({"id": "new-%d" % n, "title": title, "line": line, "repos": names[:1],
+                          "notes": "%s\n\nDecided:\n- as listed in the chat." % (line or title),
+                          "after": "new-%s" % waits.group(1) if waits else None,
+                          "waits": "After change %s" % waits.group(1) if waits else None})
+    if any("build it" in x.lower() for x in said) and known not in titles and not listed:
+        fresh.append({"id": "new-0", "title": known, "line": "An empty list averages to 0.", "repos": names[:1],
+                      "notes": "Make average return 0 for an empty list.\n\nDecided:\n- " + said[-1]})
+    out = offered + fresh
+    asked = re.match(r"start ([\d, and]+)$", said[-1].strip().lower())
+    for n in [int(x) for x in re.findall(r"\d+", asked.group(1))] if asked else []:
+        if 0 < n <= len(out):
+            out[n - 1]["start"] = True
+    # The one change the person set aside comes back once they ask for it.
+    again = next((dict(c) for c in have if c["state"] == "aside"), None)
+    if again and "build it now" in said[-1].lower():
+        out.append(again)
+    print("Drafted.\n\n```json\n%s\n```" % json.dumps({"changes": out, "dropped": []}))
 
 
 def fake_scenario():
@@ -1452,6 +1560,51 @@ def plan_review_says():
         {"review": "plan-review", "round": n, "verdict": "revise" if revise else "approve", "findings": findings})
 
 
+# What the stand-in for the private details check takes for an email address and a phone number.
+PRIVATE_EMAIL = re.compile(r"[\w.+-]+@(?!example\.(?:com|org|net)\b)[\w-]+(?:\.[\w-]+)+")
+PRIVATE_PHONE = re.compile(r"\+\d[\d ()-]{8,}\d")
+
+
+def pr_says():
+    """What a test has the PR's writer put in its draft: FAKE_PR_TITLE_SAYS after the title, FAKE_PR_SAYS after the
+    description (a private detail the check before posting should find)."""
+    title, body = os.environ.get("FAKE_PR_TITLE_SAYS", ""), os.environ.get("FAKE_PR_SAYS", "")
+    return (" " + title if title else "", "\n" + body if body else "")
+
+
+def fake_private():
+    """The check for private details before a post (bin/flow private_checked): by default it names every email
+    address outside the example domains (to user@example.com) and every phone number written with a leading plus (to
+    555-0100) in the texts it was given. FAKE_PRIVATE_SWAPS (a JSON list of {find, replace, kind}) is its fixed answer
+    instead; FAKE_PRIVATE=fail makes it fail, =hang keeps it running (its pid is kept in private-pid), =junk answers
+    without JSON, =nolist answers JSON with no list. What it was given is kept (private-given.jsonl, private-prompt),
+    and each run is counted (private-details)."""
+    bump("private-details")
+    open(os.path.join(C, "private-prompt"), "w").write(prompt)
+    given = json.load(open(re.search(r"The texts: (\S+?)\. ", prompt).group(1)))
+    open(os.path.join(C, "private-given.jsonl"), "a").write(json.dumps([x["text"] for x in given["texts"]]) + "\n")
+    how = os.environ.get("FAKE_PRIVATE")
+    if how == "fail":
+        sys.exit(1)
+    if how == "hang":
+        open(os.path.join(C, "private-pid"), "w").write(str(os.getpid()))
+        time.sleep(600)
+        return
+    if how == "junk":
+        print("I read the texts and they look fine to me.")
+        return
+    if how == "nolist":
+        print("Checked.\n\n```json\n%s\n```" % json.dumps({"swaps": "none"}))
+        return
+    if os.environ.get("FAKE_PRIVATE_SWAPS"):
+        swaps = json.loads(os.environ["FAKE_PRIVATE_SWAPS"])
+    else:
+        said = "\n".join(x["text"] for x in given["texts"])
+        swaps = [{"find": m, "replace": "user@example.com", "kind": "contact"} for m in sorted(set(PRIVATE_EMAIL.findall(said)))] \
+            + [{"find": m, "replace": "555-0100", "kind": "contact"} for m in sorted(set(PRIVATE_PHONE.findall(said)))]
+    print("Checked.\n\n```json\n%s\n```" % json.dumps({"swaps": swaps}))
+
+
 def fake_claude():
     task = os.environ.get("FLOW_TASK_DIR")
     if "--include-partial-messages" in args:
@@ -1564,6 +1717,9 @@ def fake_claude():
             matches.append({"key": x["key"], "same_as": to[0] if to else None})
         print("Matched.\n\n```json\n%s\n```" % json.dumps({"matches": matches}))
         return
+    if "-p" in args and "skills/private-details/SKILL.md" in prompt:
+        fake_private()
+        return
     if "-p" in args and "skills/same-meaning/SKILL.md" in prompt:
         # The read marks' meaning check (flow record --meaning): words that are the same once case, punctuation and
         # "code" are left out mean the same; anything else changed. FAKE_MEANING=fail makes the pass fail.
@@ -1589,16 +1745,6 @@ def fake_claude():
             {"id": p["id"], "same": True} if flat(p["then"]) == flat(p["now"]) else
             {"id": p["id"], "same": False, "change": "Says something new: " + (p["now"].get("words") or "")[:40]}
             for p in given["pairs"]]}))
-        return
-    if "-p" in args and "skills/summarise-chat/SKILL.md" in prompt:
-        # A conversation rolled over (bin/flow session_rollover): its summary, from the exchanges it was given (their
-        # count, and the person's last words), with the model it ran on kept for the test.
-        bump("summarise-chat")
-        given = json.load(open(re.search(r"The conversation and the card's record: (\S+?)\. ", prompt).group(1)))
-        open(os.path.join(C, "summarise-chat-args"), "w").write(json.dumps(args[:-1]))
-        said = [x["user"] for x in given["exchanges"]]
-        print("```json\n%s\n```" % json.dumps({"summary": "The person asked %d things, last: %s" % (
-            len(said), said[-1] if said else ""), "preferences": ["plain numbers please"]}))
         return
     if "-p" in args and ("skills/check-decision/SKILL.md" in prompt or "skills/link-behaviours/SKILL.md" in prompt):
         # The record's cheap passes (tests/record_test.py answers them with its own stand-in): nothing conflicts or
@@ -2022,7 +2168,11 @@ def fake_claude():
         open(os.path.join(C, "pr-now-last-prompt"), "w").write(prompt)
         if not os.environ.get("FAKE_PR_NOW_FAIL"):
             open(after("Write the PR draft to:"), "w").write(
-                "# feat(orders): export orders as CSV\n\n## Context\nAdds a CSV export of the orders list.\n")
+                "# feat(orders): export orders as CSV%s\n\n## Context\nAdds a CSV export of the orders list.%s\n" % pr_says())
+            for name, path in re.findall(r"Write the PR draft for the linked repository (\S+) to: (\S+) ", prompt):
+                if os.environ.get("FAKE_PR_LINKED_SAYS"):
+                    open(path, "w").write("# feat(%s): the client side\n\n## Context\n%s\n"
+                                          % (name, os.environ["FAKE_PR_LINKED_SAYS"]))
         return
     if "Mode: verify" in prompt:
         bump("finish")
@@ -2045,7 +2195,7 @@ def fake_claude():
             scenarios = [dict(x, apps=apps if n == 0 else apps[:1]) for n, x in enumerate(scenarios)]
         write(after("- Write test-report.md, holding only the scenarios you reran, to:"), "Tests", {"report": "test-report", "scenarios": scenarios + [
             {"id": x, "name": "parallel run", "file": "tests/Makefile", "line": 66, "result": "fail"} for x in failing]})
-        open(after("Write the PR draft to:"), "w").write("# fix(calc): correct average\n\n## Context\nx\n")
+        open(after("Write the PR draft to:"), "w").write("# fix(calc): correct average%s\n\n## Context\nx%s\n" % pr_says())
         for name, path in re.findall(r"Write the PR draft for the linked repository (\S+) to: (\S+) ", prompt):
             open(path, "w").write("# feat(%s): the client side\n\n## Context\ny\n" % name)
         return
@@ -2137,7 +2287,7 @@ def codex_says(cwd):
 
 
 SMALL_JOBS = {"check-decision", "draft-build", "draft-record", "draft-scenario", "explain-failure", "glance-pr",
-              "link-behaviours", "plain-words", "same-finding", "same-meaning", "second-look"}
+              "link-behaviours", "plain-words", "private-details", "same-finding", "same-meaning", "second-look"}
 
 
 def fake_codex():

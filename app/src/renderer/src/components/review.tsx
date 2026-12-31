@@ -39,6 +39,7 @@ import { Confirm } from '../ui/confirm'
 import { cn } from '../ui/cn'
 import { Banner, EmptyState } from '../ui/feedback'
 import { openGithub } from './PrChip'
+import { privateNote } from '../../../shared/private'
 import { LiveLine, ProgressBar, useNow } from './Progress'
 import { active, latestAction, whenWords } from '../../../shared/progress'
 
@@ -537,6 +538,8 @@ function DraftCard({ task, s, d, v, editable, canPost, posting, why, error, post
       ) : (
         <div className="min-w-0 text-[13px] [&_p:last-child]:mb-0" onDoubleClick={() => editable && edit()}><Markdown text={fillBlobLinks(d.body, v.pr)} /></div>
       )}
+      {/* What Flow replaced in it before it went up (design.md section 54): the text above is the comment as posted. */}
+      {posted && !editing && privateNote(d.private) && <p className="m-0 mt-1.5 text-[12px] text-muted" data-testid="draft-private">{privateNote(d.private)}</p>}
       {/* Where it goes up, once the author pushed past the commit it was found on: a quiet line, never a hold. One whose
           commit is gone (a force-push) says why it can't, and what to do. */}
       {!editing && draftAnchorLine(d, v.pr?.author ?? undefined) && (

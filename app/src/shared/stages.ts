@@ -28,6 +28,7 @@ import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from 
 import { engineLine } from './display'
 import { refusedModelStop, type RefusedModel, type SwitchModelAct, type ToolId } from './models'
 import { reviewsOwed, testsOnly, testsOnlyNote } from './owes'
+import { privateNote } from './private'
 
 // ------------------------------------------------------------------------------------------------ stages
 
@@ -657,9 +658,16 @@ function closedView<A, V extends { state: NextState; says: string; notes: NextNo
   return { ...v, says, notes: [...asked, ...v.notes], primary: { kind: 'clean', label: 'Mark done' }, secondary: v.state === 'running' ? v.secondary ?? v.primary : v.primary ?? v.secondary }
 }
 
+/** An open pull request whose title or description went up with private details replaced (design.md section 54)
+ * says so, as a note: the person wrote or read a draft that named them. */
+function withPrivate<V extends { notes: NextNote[] }>(v: V, s: TaskStatus): V {
+  const text = s.pr?.url && s.pr.state !== 'merged' && s.pr.state !== 'closed' ? privateNote(s.pr.private) : null
+  return text ? { ...v, notes: [...v.notes, { text }] } : v
+}
+
 function openNextView(s: TaskStatus, ctx: NextContext, ended: string | null): NextView {
   if (ended) return changeNextView(s, ctx, ended)
-  const v = withLast(changeNextView(s, ctx, ended), s, ctx.plainError)
+  const v = withPrivate(withLast(changeNextView(s, ctx, ended), s, ctx.plainError), s)
   const pr = runs(s).find((r) => r.command === 'pr')
   const prWaits = pr && waitingRun(s, pr)
   // Its row says what it waits for; from an engine that lists none, a note does.

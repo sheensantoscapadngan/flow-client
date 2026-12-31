@@ -14,6 +14,7 @@ import type { TestingSettings } from '../shared/unblock'
 import type { SavedLogin } from '../shared/test-logins'
 import type { ModelsPatch, ToolId } from '../shared/models'
 import type { ChatRepoRequest } from '../shared/chats'
+import { cleanStart } from '../shared/chatchanges'
 import { validHost } from '../shared/link'
 import { installWebviewRules, LocalResolver, paneFavicon, Previews, registerPreviewIpc } from './preview'
 import { chatFileRequest, chatFileResponse, lockDownFiles } from './chat-files'
@@ -694,15 +695,11 @@ app.whenReady().then(() => {
   ipcMain.handle('repo-chat-upload', (_e, id: string, file: { name?: unknown; type?: unknown; bytes?: unknown }) =>
     result(async () => (await repoChats()).repoChatUpload(String(id), toUpload(file))))
   ipcMain.handle('repo-chat-brief', (_e, id: string) => result(async () => (await repoChats()).repoChatBrief(String(id))))
-  ipcMain.handle('repo-chat-dismiss', (_e, id: string) => result(async () => (await repoChats()).repoChatDismiss(String(id))))
-  ipcMain.handle('repo-chat-build', (e, sid: string, id: string, body: { title?: unknown; notes?: unknown; base?: unknown }) =>
-    streamed(e.sender, sid, async (onLine) => {
-      const title = chatTitle(body?.title) ?? ''
-      if (!title) throw new Error('Give the change a title.')
-      const notes = typeof body?.notes === 'string' ? body.notes.slice(0, 20_000) : ''
-      const base = typeof body?.base === 'string' && body.base.trim() ? body.base.trim() : undefined
-      return { task: await (await repoChats()).repoChatBuild(String(id), { title, notes, ...(base ? { base } : {}) }, onLine) }
-    }))
+  ipcMain.handle('repo-chat-dismiss', (_e, id: string, change?: unknown) =>
+    result(async () => (await repoChats()).repoChatDismiss(String(id), typeof change === 'string' && change ? change : undefined)))
+  // Every picked change in one request (shared/chatchanges.ts): the starts go on in Flow whatever the window does.
+  ipcMain.handle('repo-chat-build', (e, sid: string, id: string, body: unknown) =>
+    streamed(e.sender, sid, async (onLine) => ({ task: await (await repoChats()).repoChatBuild(String(id), cleanStart(body), onLine) })))
   ipcMain.handle('repo-chat-set', (_e, id: string, op: unknown, title?: unknown) => result(async () =>
     (await repoChats()).repoChatSet(String(id), op === 'delete' ? 'delete' : chatOp(op), chatTitle(title))))
   ipcMain.handle('fix', (e, id: string, name: string, key: string | null, opts?: FixOptions) => {

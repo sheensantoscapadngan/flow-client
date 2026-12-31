@@ -1,11 +1,14 @@
 // The demo's chats (design.md section 37), as the engine keeps them: a card's extra chats (each a session
 // `chat:<id>` whose lines live with the card's other transcripts), whether the card's own conversation shown as a chat
 // (Plan, a review's own chat) is closed, and the chats about a repository before there is a card. Turns stream the way
-// the stand-in agent streams: a look at the code, then the answer word by word. A repo chat proposes what to build once
-// the talk lands on something ("let's build it", or by its third turn), and Build this makes the card through New
-// change's own stand-in (fixtures.ts createCard).
+// the stand-in agent streams: a look at the code, then the answer word by word. A repo chat keeps the list of changes
+// the talk settled on (shared/chatchanges.ts), as the engine does: one once the talk lands on something ("let's build
+// it", or by its third turn), several in the chats FLOW_APP_DEMO_CHANGES=1 adds, changed by what is said ("start 1 and
+// 2", call 2 "…", drop 3, add "…"), and Build this makes each picked change's card through New change's own stand-in
+// (fixtures.ts repoChatBuild).
 import type { CardChat, ChatBranches, ChatBrief, ChatPr, ChatRepo, ChatRepoRequest, NewerCommits, PullLookup, RepoChat } from '../shared/chats'
 import { chatLink, NEW_CHAT_TITLE, titleFrom, toNewer, toPullLookup } from '../shared/chats'
+import { MAX_CHANGES, offeredAtTop, OLD_CHANGE, repoKey, type ChatChange, type ChatStart, type StartChange, type TopOffer } from '../shared/chatchanges'
 import type { StreamLine } from '../shared/types'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -23,6 +26,30 @@ const API: ChatRepo = { name: 'api', repo: null, github: 'acme/api', branch: nul
 /** FLOW_APP_DEMO_OLD_CHATS=1: the demo's engine is one from before chats read a chosen branch (no `branch` on a
  * chat's repositories, no GET /api/chats/branches), so the app offers no branch. */
 const oldChats = () => process.env.FLOW_APP_DEMO_OLD_CHATS === '1'
+
+/** FLOW_APP_DEMO_OLD_CHANGES=1: the demo's engine is one from before a chat kept a list of changes: one proposal,
+ * one draft, one card per request, as shared/chatchanges.ts reads an older Flow. */
+const oldChanges = () => process.env.FLOW_APP_DEMO_OLD_CHANGES === '1'
+
+/**
+ * What an e2e spec sets in the main process (`globalThis.__flowChatDemo`) to hold back or break a start, and where
+ * the demo notes each request to start as it took it (`starts`), for the spec to read: no card made yet
+ * (`holdCards`), planning not answering yet (`holdPlan`), planning failing once the card exists (`planFails`), a
+ * repository no longer on this machine (`goneRepo`, its owner/name), a base branch that is gone (`goneBase`), a
+ * request that never reaches Flow (`unreached`, the error it fails with), and a draft that cannot be written
+ * (`draftFails`).
+ */
+export interface ChatDemoKnobs {
+  holdCards?: boolean
+  holdPlan?: boolean
+  planFails?: boolean
+  goneRepo?: string
+  goneBase?: string
+  unreached?: string
+  draftFails?: boolean
+  starts?: { chat: string; changes: { change: string; title: string; notes: string; repos: string[]; bases: Record<string, string | undefined> }[] }[]
+}
+export const chatDemo = (): ChatDemoKnobs => ((globalThis as { __flowChatDemo?: ChatDemoKnobs }).__flowChatDemo ??= {})
 
 /** A repository as the demo's engine keeps it on a chat, from the app's request: /fixture/repo is acme/app. */
 export function demoChatRepo(r: ChatRepoRequest): ChatRepo {
@@ -151,10 +178,47 @@ function madeFiles(question: string, at: string, made: Made[], answer: string): 
   ]
 }
 
-interface RepoChatRec extends Omit<RepoChat, 'branches' | 'prs'> {
+/** A change as the demo's engine keeps it: the turn a draft was made from beside what the app is given. */
+interface DemoChange extends ChatChange {
+  turn?: number
+  /** The bases its last start named, kept until it has started or is set aside (lib/flowchats.py start_take). */
+  bases?: Record<string, string>
+}
+
+interface RepoChatRec extends Omit<RepoChat, 'branches' | 'prs' | 'changes' | 'proposal' | 'drafting' | 'cards'> {
   lines: StreamLine[]
-  /** Proposals Not yet set aside: the next turn may propose again. */
+  /** The turn something was last set aside or started at: the talk proposes again only after it. */
   dismissed: number
+  /** Where the conversation was then: a draft made later is of what was said since. */
+  since: number
+  cards: { task: string; title: string; change: string | null }[]
+  changes: DemoChange[]
+  nextChange: number
+  /** The draft Build this at the top is writing now: a second press waits for the same one. */
+  drafting?: Promise<void> | null
+}
+
+/** One change of a demo chat, offered unless said otherwise. */
+function change(n: number, title: string, line: string, repos: ChatRepo[], more: Partial<DemoChange> = {}): DemoChange {
+  return { id: `ch${n}`, title, line, notes: `${line}\n\nDecided in the chat:\n- Keep it to what was asked.\n\nLeave alone: everything else.`,
+    repos: repos.map(repoKey), state: 'offered', draft: false, row: true, waits: null, card: null, failed: null, ...more }
+}
+
+/** How a request to start is refused before anything starts: an HTTP error for the whole request, as the engine's. */
+export class StartRefused extends Error {}
+
+/** One change of a start the demo's engine took: what it makes the card from. */
+export interface DemoStart {
+  change: string
+  title: string
+  notes: string
+  repos: ChatRepo[]
+  /** Each repository's base branch, as picked or as the chat read it. */
+  bases: Record<string, string | undefined>
+  /** The bases the start names, which the change keeps until it has started. */
+  picked?: Record<string, string>
+  /** It made nothing: the change has started, or is starting, already. */
+  refused?: { reason: 'already_started' | 'starting'; error: string; card: { task: string; title: string } | null }
 }
 
 export class DemoChats {
@@ -183,8 +247,8 @@ export class DemoChats {
     const pdf = 'Download invoices as PDF'
     this.repos.set('rc-7f3a2c', {
       id: 'rc-7f3a2c', title: 'Could people download their invoices as PDFs?', repos: [APP], created: ago(48), updated: ago(22), turns: 2,
-      running: false, closed: false, cards: [], dismissed: 0,
-      proposal: { title: pdf, notes: pdfNotes },
+      running: false, closed: false, cards: [], dismissed: 0, since: 0, nextChange: 2,
+      changes: [change(1, pdf, 'A Download PDF button on each row of the invoices page.', [APP], { notes: pdfNotes })],
       lines: [
         ...exchange('Could people download their invoices as PDFs?', 'Yes. The invoices page already renders each invoice as HTML in `src/billing/invoice.tsx`, so a PDF can come from the same markup. There is no PDF library in the app yet; the API has one for receipts (`acme/api`, `receipts/pdf.ts`).', ago(48), 'src/billing/invoice.tsx'),
         ...exchange('Keep it to the app, one button per invoice. Same layout as the page.', 'Then the smallest change is a **Download PDF** button on each invoice row that prints the invoice view to PDF in the browser, with the page’s own print styles. Nothing on the server changes, and the layout stays the page’s.', ago(22)),
@@ -193,8 +257,10 @@ export class DemoChats {
     })
     this.repos.set('rc-91b0de', {
       id: 'rc-91b0de', title: 'Empty states across the billing pages', repos: [APP, API], created: ago(60 * 26), updated: ago(60 * 20), turns: 2,
-      running: false, closed: false, dismissed: 0, proposal: null,
-      cards: [{ task: 'invoices-empty-state', title: 'Show an empty state on the invoices page' }],
+      running: false, closed: false, dismissed: 2, since: 0, nextChange: 2,
+      // Started before the chat kept a list: its card, with no line or notes, and no row.
+      changes: [change(1, 'Show an empty state on the invoices page', '', [APP, API], { notes: '', state: 'started', row: false, card: { task: 'invoices-empty-state', title: 'Show an empty state on the invoices page' } })],
+      cards: [{ task: 'invoices-empty-state', title: 'Show an empty state on the invoices page', change: 'ch1' }],
       lines: [
         ...exchange('Which billing pages show nothing at all when there is no data?', 'Three: invoices, payment methods and the usage chart. Invoices renders an empty table with its headers; the other two show a blank card. The API answers an empty list for each, so this is all in the app.', ago(60 * 26), 'src/billing/routes.ts'),
         ...exchange('Start with invoices, the others later.', 'Invoices first, then. Payment methods and usage can follow the same pattern once it is in.', ago(60 * 20))
@@ -205,7 +271,7 @@ export class DemoChats {
     const made = `${DEMO_WORK}/.chats/rc-5ee0a1/files`
     if (process.env.FLOW_APP_DEMO_FILES === '1') this.repos.set('rc-5ee0a1', {
       id: 'rc-5ee0a1', title: 'How do invoice totals add up?', repos: [APP], created: ago(12), updated: ago(4), turns: 1,
-      running: false, closed: false, dismissed: 0, proposal: null, cards: [],
+      running: false, closed: false, dismissed: 0, since: 0, nextChange: 1, changes: [], cards: [],
       lines: madeFiles('How do invoice totals add up? Show me.', ago(4), [
         { tool: 'Write', path: `${made}/demo.html`, content: '<!doctype html>\n<title>Invoice totals</title>\n…' },
         { tool: 'Bash', command: `python3 ${made}/chart.py`, description: 'Drew the chart' }
@@ -219,9 +285,13 @@ export class DemoChats {
     })
     this.repos.set('rc-4c2e11', {
       id: 'rc-4c2e11', title: 'A weekly digest email?', repos: [API], created: ago(60 * 24 * 3), updated: ago(60 * 24 * 3), turns: 1,
-      running: false, closed: true, dismissed: 0, proposal: null, cards: [],
+      running: false, closed: true, dismissed: 0, since: 0, nextChange: 1, changes: [], cards: [],
       lines: exchange('A weekly digest email?', 'The API sends only one-off emails today (`mail/send.ts`); a digest would need a scheduled job, which it has none of yet.', ago(60 * 24 * 3))
     })
+    // Everything that chat settled has started, and nothing was said since.
+    const built = this.repos.get('rc-91b0de')!
+    built.since = built.lines.length
+    if (process.env.FLOW_APP_DEMO_CHANGES === '1') for (const c of severalChanges()) this.repos.set(c.id, c)
   }
 
   // ---------------------------------------------------------------------------------------------- a card's chats
@@ -345,7 +415,7 @@ export class DemoChats {
     const own = `rc-${(Date.now() % 0xffffff).toString(16).padStart(6, '0')}${this.next++}`
     const id = machine ? `${machine}:${own}` : own
     const c: RepoChatRec = { id, title: NEW_CHAT_TITLE, repos, created: now(), updated: null, turns: 0, running: false, closed: false, cards: [],
-      proposal: null, lines: [], dismissed: 0, ...(machine ? { machine } : {}) }
+      changes: [], nextChange: 1, lines: [], dismissed: 0, since: 0, ...(machine ? { machine } : {}) }
     this.repos.set(id, c)
     this.getReady(c, repos)
     return publicChat(c)
@@ -420,21 +490,121 @@ export class DemoChats {
     return publicChat(c)
   }
 
-  dismiss(id: string): RepoChat {
+  // ---------------------------------------------------------------------------------------------- a chat's changes
+
+  /** Not yet: one change set aside (`changeId`), or an older Flow's one proposal; the others stay. */
+  dismiss(id: string, changeId?: string): RepoChat {
     const c = this.repo(id)
-    c.proposal = null
+    const x = changeId && changeId !== OLD_CHANGE ? c.changes.find((y) => y.id === changeId) : proposed(c)
+    if (changeId && changeId !== OLD_CHANGE && !x) throw new Error(`this chat has no change ${changeId}`)
+    if (x?.state === 'started') throw new Error('this change has already started')
+    if (x?.state === 'starting') throw new Error('this change is already starting')
+    if (x) Object.assign(x, { state: 'aside', row: false, failed: null, bases: undefined })
     c.dismissed = c.turns
     return publicChat(c)
   }
 
-  /** What to build from what was said, drafted now. */
-  async brief(id: string): Promise<ChatBrief> {
+  /**
+   * What Build this at the top offers: the ready changes, else the waiting ones, else the ones set aside, else the
+   * chat's kept draft, made or rewritten from the conversation first (a pass; a second press meanwhile waits for the
+   * same draft). Everything settled started, and nothing said since: nothing to offer.
+   */
+  async top(id: string): Promise<TopOffer> {
     const c = this.repo(id)
-    await sleep(700 / this.speed)
-    return c.proposal ?? briefOf(c)
+    const offer = (list: DemoChange[]): TopOffer => ({ changes: list.map(shown), allStarted: false, cards: c.cards.map((x) => ({ task: x.task, title: x.title })) })
+    if (oldChanges()) {
+      await sleep(700 / this.speed)
+      const words = proposed(c) ?? briefOf(c)
+      return offer([change(0, words.title, '', c.repos, { id: OLD_CHANGE, notes: words.notes, draft: true, row: false })])
+    }
+    const listed = offeredAtTop(c.changes) as DemoChange[]
+    if (listed.length) return offer(listed)
+    if (!c.turns) throw new Error('nothing has been said in this chat yet, so there is nothing to build from')
+    const draft = () => c.changes.find((x) => x.draft && x.state === 'offered')
+    if (draft()?.turn === c.turns) return offer([draft()!])
+    if (!draft() && c.changes.some((x) => x.state === 'started' || x.state === 'starting') && c.turns <= c.dismissed) return { ...offer([]), allStarted: true }
+    c.drafting ??= (async () => {
+      await sleep(700 / this.speed)
+      if (chatDemo().draftFails) throw new Error('Flow could not write what to build this time')
+      const words = briefOf(c)
+      const kept = draft()
+      if (kept) Object.assign(kept, words, { line: lineOf(words), turn: c.turns })
+      else c.changes.push(change(c.nextChange++, words.title, lineOf(words), c.repos, { notes: words.notes, draft: true, row: false, turn: c.turns }))
+    })().finally(() => (c.drafting = null))
+    await c.drafting
+    return offer([draft()!])
   }
 
-  /** The chat's turn, streamed; the stream ends with a proposal when the talk has landed on something to build. */
+  /**
+   * A request to start changes, taken: each is marked starting under the chat's lock before any branch is made, so a
+   * second start of one is refused while the first holds it. A request that could not start anything at all (no such
+   * change, no title, no repository) is refused whole, with nothing marked.
+   */
+  starting(id: string, start: ChatStart): DemoStart[] {
+    const c = this.repo(id)
+    const old = start.changes[0]?.id === OLD_CHANGE
+    if (!start.changes.length || start.changes.length > MAX_CHANGES) throw new StartRefused('changes lists 1 to 12 changes to start, each {id, title, notes}')
+    if (new Set(start.changes.map((x) => x.id)).size !== start.changes.length) throw new StartRefused('a change is named once')
+    if (!c.repos.length) throw new StartRefused('pick the repository to build in first')
+    const key = (r: ChatRepo) => repoKey(r)
+    const taken = start.changes.map((asked: StartChange): DemoStart => {
+      // An older Flow's one request: the change its proposal shows, else its draft, else the words given.
+      const x = old ? proposed(c) ?? c.changes.find((y) => y.draft && y.state === 'offered') ?? this.own(c, asked) : c.changes.find((y) => y.id === asked.id)
+      if (!x) throw new StartRefused(`this chat has no change ${asked.id}`)
+      if (!asked.title.trim()) throw new StartRefused('title is text of 1 to 120 characters')
+      if (!asked.notes.trim()) throw new StartRefused('notes say what to build')
+      const named = asked.repos?.length ? asked.repos : x.repos.length ? x.repos : c.repos.map(key)
+      const gone = named.find((k) => !c.repos.some((r) => key(r) === k))
+      if (gone) throw new StartRefused(`${gone} is not one of this chat's repositories`)
+      const repos = c.repos.filter((r) => named.includes(key(r)))
+      // The bases the request names, kept with the change; none named at all (Try again): the ones its last start named.
+      const picked = start.bases ?? x.bases ?? {}
+      const bases = Object.fromEntries(repos.map((r, i) => [key(r), picked[key(r)] ?? (old && i === 0 ? start.base : undefined) ?? r.pr?.build?.base ?? r.branch ?? undefined]))
+      return { change: x.id, title: asked.title.trim(), notes: asked.notes, repos, bases, picked }
+    })
+    for (const t of taken) {
+      const x = c.changes.find((y) => y.id === t.change)!
+      if (x.state === 'started') t.refused = { reason: 'already_started', error: 'this change has already started', card: x.card }
+      else if (x.state === 'starting') t.refused = { reason: 'starting', error: 'this change is already starting', card: null }
+      // Its words are the ones it is started with, and a draft is an ordinary change from here.
+      else Object.assign(x, { state: 'starting', row: true, draft: false, failed: null, title: t.title, notes: t.notes, repos: t.repos.map(key), bases: t.picked })
+    }
+    c.dismissed = c.turns
+    c.since = c.lines.length
+    ;(chatDemo().starts ??= []).push({ chat: id, changes: taken.filter((t) => !t.refused).map((t) => ({ change: t.change, title: t.title, notes: t.notes, repos: t.repos.map(repoKey), bases: t.bases })) })
+    return taken
+  }
+
+  /** Words given with no change to start (an older app, with nothing proposed): a change of their own. */
+  private own(c: RepoChatRec, asked: StartChange): DemoChange {
+    const x = change(c.nextChange++, asked.title, '', c.repos, { notes: asked.notes, row: false })
+    c.changes.push(x)
+    return x
+  }
+
+  /** The card exists: the chat links it at once, before planning answers. A chat deleted meanwhile is left gone. */
+  started(id: string, changeId: string, task: string, title: string) {
+    const c = this.repos.get(id)
+    const x = c?.changes.find((y) => y.id === changeId)
+    if (!c || !x) return
+    Object.assign(x, { state: 'started', row: true, card: { task, title }, failed: null, bases: undefined })
+    c.cards = [...c.cards, { task, title, change: changeId }]
+    c.updated = now()
+  }
+
+  /** The start made no card: the change is offered again, with why, until the next try or Not yet. */
+  failedStart(id: string, changeId: string, message: string, reason: string | null) {
+    const x = this.repos.get(id)?.changes.find((y) => y.id === changeId)
+    if (x?.state === 'starting') Object.assign(x, { state: 'offered', failed: { message, reason } })
+  }
+
+  /** The chat as the app is given it now, for a line of a start's stream; null once it is deleted. */
+  snapshot(id: string): RepoChat | null {
+    const c = this.repos.get(id)
+    return c ? publicChat(c) : null
+  }
+
+  /** The chat's turn, streamed; the pass after the answer then says what it left of the chat's changes. */
   async repoTurn(id: string, message: string, push: (l: StreamLine) => void, stopped: () => boolean): Promise<void> {
     const c = this.repo(id)
     // Sending to a closed chat reopens it (bin/flow repo_chat_turn).
@@ -442,6 +612,8 @@ export class DemoChats {
     const keep = (l: StreamLine) => (c.lines.push(l), push(l))
     if (!c.turns && c.title === NEW_CHAT_TITLE) c.title = titleFrom(message)
     c.running = true
+    // The person's next message: with no change offered or starting, the started ones leave the rows for good.
+    if (!c.changes.some((x) => (x.state === 'offered' && !x.draft) || x.state === 'starting')) for (const x of c.changes) if (x.state === 'started') x.row = false
     // A message sent before the chat's code is here waits for it and says so (bin/flow repo_chat_checkout).
     const getting = this.getting.get(id)
     let here = !getting
@@ -481,10 +653,13 @@ export class DemoChats {
       c.updated = now()
       if (c.turns === 1) this.pushed.add(id)
       else this.pushed.delete(id)
-      // A cheap pass reads the conversation: buildable once it is asked for, or by the third turn.
-      if (c.turns > c.dismissed && (BUILD_WORDS.test(message) || c.turns >= 3)) {
-        c.proposal = briefOf(c)
-        keep({ type: 'flow', event: 'proposal', ...c.proposal })
+      // A cheap pass reads the conversation and gives the list back, updated; one that fails changes nothing.
+      const before = JSON.stringify(proposed(c) ?? null)
+      const asked = this.pass(c, message)
+      if (asked) {
+        const p = proposed(c)
+        if (p && JSON.stringify(p) !== before) keep({ type: 'flow', event: 'proposal', title: p.title, notes: p.notes, chat: id })
+        if (!oldChanges()) keep({ type: 'flow', event: 'changes', chat: id, changes: c.changes.map(shown), asked: asked.length ? { turn: c.turns, ids: asked } : null })
       }
       keep({ type: 'flow', event: 'result', code: 0 })
     } finally {
@@ -492,14 +667,122 @@ export class DemoChats {
     }
   }
 
-  /** The card Build this made: listed on the chat, and what was proposed is done. */
-  built(id: string, task: string, title: string) {
-    const c = this.repo(id)
-    c.cards = [...c.cards, { task, title }]
-    c.proposal = null
-    c.dismissed = c.turns
-    c.updated = now()
+  /**
+   * The pass after an answer, as the stand-in plays it: what the message did to the list, and the changes it asked
+   * to start. It changes only changes that are still offered; a started, starting or set-aside change keeps its
+   * words and its state. Null: the pass failed ("Demo: the pass fails").
+   */
+  private pass(c: RepoChatRec, message: string): string[] | null {
+    if (/\bthe pass fails\b/i.test(message)) return null
+    // What the person numbers: the rows, in the chat's order. Only one still offered is the pass's to change.
+    const rows = c.changes.filter((x) => x.row)
+    const nth = (n: string): DemoChange | undefined => [rows[Number(n) - 1]].find((x) => x?.state === 'offered' && !x.draft)
+    const quoted = '[“"]([^”"]+)[”"]'
+    let said = false
+    const start = /\bstart (?:changes? |numbers? )?(\d+(?:(?:,| and|, and)? \d+)*)\b/i.exec(message)
+    const asked = start ? [...start[1].matchAll(/\d+/g)].flatMap((m) => (nth(m[0]) ? [nth(m[0])!.id] : [])) : []
+    for (const m of message.matchAll(new RegExp(`\\b(?:rename|call) (\\d+) (?:to )?${quoted}`, 'gi'))) {
+      const x = nth(m[1])
+      if (x) (said = true, Object.assign(x, { title: m[2], notes: x.notes.replace(x.line, `${m[2]}.`), line: `${m[2]}.` }))
+    }
+    for (const m of message.matchAll(/\bdrop (\d+)\b/gi)) {
+      const x = nth(m[1])
+      if (x) (said = true, c.changes.splice(c.changes.indexOf(x), 1))
+    }
+    for (const m of message.matchAll(new RegExp(`\\badd ${quoted}`, 'gi'))) {
+      said = true
+      this.offer(c, { title: m[1], notes: `${m[1]}.\n\nFrom the chat:\n- ${message.split('\n')[0]}` })
+    }
+    // A change set aside comes back once the talk asks for it by name.
+    for (const x of c.changes) if (x.state === 'aside' && message.toLowerCase().includes(x.title.toLowerCase())) (said = true, Object.assign(x, { state: 'offered', row: true }))
+    // The talk landed on something: buildable once it is asked for, or by a chat's third turn when it has no change yet.
+    if (!said && !start && c.turns > c.dismissed && (BUILD_WORDS.test(message) || (c.turns >= 3 && !c.changes.length))) {
+      const words = briefOf(c)
+      const draft = c.changes.find((x) => x.draft && x.state === 'offered')
+      // A draft the talk settles becomes its row, under the same id.
+      if (draft) Object.assign(draft, words, { line: lineOf(words), draft: false, row: true })
+      else if (!c.changes.some((x) => x.state === 'offered' && !x.draft)) this.offer(c, words)
+    }
+    return asked
   }
+
+  /** A new offered change, unless it repeats a started one (the same title) or the chat offers twelve already. */
+  private offer(c: RepoChatRec, words: ChatBrief) {
+    const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+    if (c.changes.some((x) => (x.state === 'started' || x.state === 'starting') && same(x.title, words.title))) return
+    if (c.changes.filter((x) => x.row && (x.state === 'offered' || x.state === 'starting')).length >= MAX_CHANGES) return
+    c.changes.push(change(c.nextChange++, words.title, lineOf(words), c.repos, { notes: words.notes }))
+  }
+}
+
+/** The one proposal an older app is given: the first ready change, else the first offered one. */
+function proposed(c: RepoChatRec): DemoChange | undefined {
+  const offered = c.changes.filter((x) => x.state === 'offered' && !x.draft)
+  return offered.find((x) => !x.waits) ?? offered[0]
+}
+
+/** A change as the app is given it. */
+function shown(x: DemoChange): ChatChange {
+  const { turn: _turn, ...rest } = x
+  return { ...rest, repos: [...rest.repos] }
+}
+
+/** One line on what a change does, from its notes' first sentence. */
+const lineOf = (words: ChatBrief) => words.notes.split('\n')[0].trim() || `${words.title}.`
+
+
+/**
+ * The chats FLOW_APP_DEMO_CHANGES=1 adds, each having settled on more than one change (design.md section 37,
+ * "Several changes from one chat"): three about acme/app, one of them waiting for another; two across acme/app and
+ * acme/api, each at a branch the chat read; seven, and twelve, for a long list; two that both wait; two in a chat
+ * with no repository yet; and one whose start Flow stopped before it made the card.
+ */
+function severalChanges(): RepoChatRec[] {
+  const chat = (id: string, title: string, repos: ChatRepo[], minutes: number, asked: string, answer: string, changes: DemoChange[]): RepoChatRec => ({
+    id, title, repos, created: ago(minutes + 6), updated: ago(minutes), turns: 2, running: false, closed: false, cards: [], dismissed: 0, since: 0,
+    changes, nextChange: changes.length + 1,
+    lines: [
+      ...exchange(title, 'I read the pages and the routes they use. Each of these is small enough to be its own change.', ago(minutes + 6), repos[0] ? 'src/billing/routes.ts' : undefined),
+      ...exchange(asked, answer, ago(minutes))
+    ]
+  })
+  const app = { ...APP, branch: 'release/2.4' }
+  const api = { ...API, branch: 'feature/refunds' }
+  const ideas = ['Sort orders by any column', 'Filter orders by status', 'Search orders by customer', 'Show an order’s history', 'Export the filtered orders', 'Remember the last filter',
+    'Bulk-select orders', 'Print an order', 'Copy an order’s link', 'Show totals under the table', 'Keyboard shortcuts for the table', 'Group orders by day']
+  return [
+    chat('rc-c30001', 'Invoices, exports and a weekly summary', [APP], 6, 'Split it into three: PDFs, the export, then the summary.',
+      'Three changes, then:\n\n1. **Invoice PDFs**: a download on each invoice.\n2. **Export orders as CSV**: the orders page gets an export.\n3. **Weekly summary email**: built on the export, so it comes after it.', [
+        change(1, 'Invoice PDFs', 'Each invoice can be downloaded as a PDF.', [APP]),
+        change(2, 'Export orders as CSV', 'People download their orders as a CSV file.', [APP]),
+        change(3, 'Weekly summary email', 'A weekly email sums up the exports.', [APP], { waits: { id: 'ch2', words: 'After the export' } })
+      ]),
+    chat('rc-c30002', 'Refunds across the app and the API', [app, api], 14, 'A button in the app, and the API does the refund.',
+      'Three changes: the button is the app’s alone, the refund itself touches both, and the log is the API’s.', [
+        change(1, 'Show a refund button on an order', 'An order’s page gets a Refund button.', [app]),
+        change(2, 'Refund an order through the API', 'The API refunds an order and the app shows the result.', [app, api]),
+        change(3, 'Log each refund', 'The API keeps a line for every refund it makes.', [api])
+      ]),
+    chat('rc-c30007', 'Tidy up the billing pages', [APP], 20, 'List everything worth doing, smallest first.',
+      'Seven small changes, in the order I would do them.', [
+        'Empty state on payment methods', 'Empty state on the usage chart', 'Loading rows on the invoices table', 'One date format across billing', 'A retry on a failed card',
+        'Show the next invoice date', 'Link each invoice to its order'
+      ].map((t, i) => change(i + 1, t, `${t}, on the billing pages.`, [APP], i === 6 ? { waits: { id: 'ch3', words: 'After the loading rows' } } : {}))),
+    chat('rc-c30012', 'Ideas for the orders page', [APP], 30, 'All twelve are worth having.', 'Twelve changes, then, each on its own.',
+      ideas.map((t, i) => change(i + 1, t, `${t}, on the orders page.`, [APP]))),
+    chat('rc-c300a8', 'A digest and its settings', [API], 40, 'Both wait for the scheduler.', 'Both wait: the digest for the scheduler, and its settings for the digest.', [
+      change(1, 'Send a weekly digest', 'A scheduled job sends each person a digest.', [API], { waits: { id: null, words: 'After the scheduler' } }),
+      change(2, 'Let people turn the digest off', 'A setting stops the digest for one person.', [API], { waits: { id: 'ch1', words: 'After the digest' } })
+    ]),
+    chat('rc-c30000', 'Two small ideas', [], 50, 'Both, each on its own.', 'Two changes. Neither has a repository yet: Build this asks where.', [
+      change(1, 'Add a changelog page', 'A page lists what changed in each release.', []),
+      change(2, 'Add a status badge', 'The header shows whether everything is up.', [])
+    ]),
+    chat('rc-c300f1', 'Archive old projects', [APP], 60, 'Let’s build it.', 'One change: an Archive action in the sidebar.', [
+      change(1, 'Archive old projects from the sidebar', 'A project can be archived from its row in the sidebar.', [APP],
+        { failed: { message: 'Flow stopped before it made the card.', reason: 'stopped' } })
+    ])
+  ]
 }
 
 const BUILD_WORDS = /\b(build|let'?s (do|make|go)|go ahead|do it|ship it|make it|sounds good)\b/i
@@ -517,10 +800,15 @@ const pdfNotes = [
 ].join('\n')
 
 function publicChat(c: RepoChatRec): RepoChat {
-  const { lines: _lines, dismissed: _dismissed, ...rest } = c
+  const { lines: _lines, dismissed: _dismissed, since: _since, nextChange: _next, drafting, changes, ...rest } = c
   const old = oldChats()
   const has = !old && rest.repos.length > 0
-  return { ...rest, repos: rest.repos.map((r) => ({ ...r, branch: old ? null : r.branch, pr: old ? null : r.pr })), cards: [...rest.cards], branches: has, prs: has }
+  // An older Flow has one proposal, gone once it is built or set aside until the talk lands on something again.
+  const p = oldChanges() && c.turns <= c.dismissed ? undefined : proposed(c)
+  return { ...rest, repos: rest.repos.map((r) => ({ ...r, branch: old ? null : r.branch, pr: old ? null : r.pr })),
+    cards: rest.cards.map((x) => (oldChanges() ? { task: x.task, title: x.title } : { ...x })),
+    proposal: p ? { title: p.title, notes: p.notes } : null, changes: oldChanges() ? null : changes.map(shown),
+    ...(drafting ? { drafting: true } : {}), branches: has, prs: has }
 }
 
 /** What a chat reads of a repository, from one asked for again. */
@@ -528,7 +816,8 @@ const pick = (r: ChatRepo | undefined) => (r ? { branch: r.branch, pr: r.pr } : 
 
 /** The brief from what the person said: the first message as the title, every message as what was asked. */
 function briefOf(c: RepoChatRec): ChatBrief {
-  const said = c.lines.filter((l) => l.type === 'flow' && l.event === 'turn_start' && typeof l.text === 'string').map((l) => String(l.text).trim())
+  // Of what was said since the chat last started something: the rest is on its cards already.
+  const said = c.lines.slice(c.since).filter((l) => l.type === 'flow' && l.event === 'turn_start' && typeof l.text === 'string').map((l) => String(l.text).trim())
   const first = said[0] ?? c.title
   const title = titleFrom(first.replace(/^(idea:|could (we|people)|can (we|people)|should we|let'?s( build)?:?|what if we)\s*/i, '').replace(/\?+$/, ''))
   const t = title.charAt(0).toUpperCase() + title.slice(1)

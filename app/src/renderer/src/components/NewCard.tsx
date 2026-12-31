@@ -424,10 +424,13 @@ function pendingView(error: string | null, queued: Queued | undefined, says: str
 type Queued = { id: string; reason?: string }
 type PendingView = Omit<NextView, 'primary' | 'secondary'> & { primary: NextAct | CancelAct | null; secondary: NextAct | CancelAct | null }
 
-export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
+export function NewCardProgress({ req, title, onReady, onBack, run, onMade, onFailed }: {
   req: CardRequest
   title: string
   onReady: (task: string) => void
+  /** No card was made, and somewhere else says why and offers to try again (the chat a change was started from):
+   * the person is taken there in place of a page that could only say it failed. */
+  onFailed?: (error: string) => void
   /** Once the card exists (or waits in a machine's queue): Start a new card's change leaves the card it came from. */
   onMade?: () => void
   onBack: () => void
@@ -456,6 +459,8 @@ export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
   // The person may go elsewhere while Claude takes the first turn; then the card is not opened over what they are doing.
   const here = useRef(true)
   useEffect(() => () => void (here.current = false), [])
+  const failed = useRef(onFailed)
+  failed.current = onFailed
   useEffect(() => {
     if (started.current) return
     started.current = true
@@ -474,7 +479,8 @@ export function NewCardProgress({ req, title, onReady, onBack, run, onMade }: {
         if (r.ok && r.task) onReady(r.task)
         else if (!(r.ok && buf.some((l) => l.type === 'flow' && l.event === 'queued'))) {
           if (!run) saved ??= sent
-          setError(r.error ?? 'Flow did not make it.')
+          if (failed.current) failed.current(r.error ?? 'Flow did not make it.')
+          else setError(r.error ?? 'Flow did not make it.')
         }
       })
   }, [req, onReady, run, onMade])

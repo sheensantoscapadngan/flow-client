@@ -58,6 +58,7 @@ function TurnRow({ t }: { t: Turn }) {
         <div className={cn('min-w-0 text-[13px] [&_p]:my-0.5', !all && long && 'line-clamp-3')}><Markdown text={t.text} /></div>
       )}
       {long && <button type="button" className="w-fit cursor-pointer text-[12px] text-muted hover:text-text" onClick={() => setAll((v) => !v)}>{all ? 'Show less' : 'Show all'}</button>}
+      {t.note && <p className="m-0 text-[12px] text-muted" data-testid="turn-private">{t.note}</p>}
     </div>
   )
 }

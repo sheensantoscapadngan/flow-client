@@ -64,7 +64,12 @@ session it started, and says when the tool refused the content. A new tool (say 
   asked; probe_command(model) -> the smallest real run that shows whether it accepts a model
 - command(run) -> Command: the argv, stdin and environment for one run (see Run for what a run asks for)
 - events(line, state) -> [event]: one line of its output as Claude-shaped events ({"type": "system"|"assistant"|
-  "user"|"result", ...}); `state` is a dict the adapter keeps across one run's lines
+  "user"|"result", ...}); `state` is a dict the adapter keeps across one run's lines. A tool that says when it
+  summarises a long session by itself is reported as Claude Code reports it, and the chat then says so (design.md
+  section 45, "The tool summarises"): {"type": "system", "subtype": "status", "status": "compacting"} when it starts,
+  {"type": "system", "subtype": "status", "status": None, "compact_result": "success"|"failed"} when it ends, and
+  {"type": "system", "subtype": "compact_boundary"} once the earlier messages were replaced. Flow never summarises a
+  session itself and has no token limit for any tool: each continues its own session on every message.
 - session(text) -> its own id for the session a run started, from what it printed (None when it has none)
 - refused(text) -> whether the tool's provider refused the content (another tool may take it)
 - signin patterns live in lib/flowsignin.py AUTH_FAILURES under the same name

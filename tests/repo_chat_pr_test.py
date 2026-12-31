@@ -311,7 +311,7 @@ def kinds_test():
 
     print("== Build this: another repository of the chat starts where its PR's changes go, as GitHub has it now")
     asked = []
-    api.create_card = lambda body: asked.append(body) or iter(())
+    api.create_card = lambda body, **start: asked.append(body) or iter(())
     hub.pull(60, "feature/tax", "Tax", start="main")
     trio = api.route("POST", "/api/chats", {}, {"repos": [{"repo": other}, {"github": "acme/shop", "pr": 60}]})[1]
     ready_repo = lambda: list(api.repo_chat_build(trio["id"], None, {"title": "Tax", "notes": "x"}))  # noqa: E731
