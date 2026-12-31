@@ -8,7 +8,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, us
 import { chatKey, fileStamps, turnFiles } from '../../../shared/chat-files'
 import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
 import { MediaViewer, type Zoomed } from './Media'
-import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, workSummary, type Attachment, type ChatRef, type ChatTurn, type Note, type Step } from '../../../shared/chat'
+import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, turnSignature, workSummary, type Attachment, type ChatRef, type ChatTurn, type Note, type Step } from '../../../shared/chat'
 import { chatRefs } from '../../../shared/chatrefs'
 import { withoutLines } from '../../../shared/choose'
 import { ChooseContext, SuggestedChoices, suggestedIn, threadOf, usePublishedChoose, type ChooseHost } from './SuggestedChoice'
@@ -477,9 +477,7 @@ function useTurns(lines: StreamLine[]): ChatTurn[] {
   return useMemo(() => {
     const next = new Map<string, { sig: string; turn: ChatTurn }>()
     const turns = toChat(lines).map((t) => {
-      const last = t.steps[t.steps.length - 1]
-      const sig = [t.state, t.steps.length, last?.type === 'tool' ? last.call.status + (last.call.output?.length ?? 0) : last ? last.text.length + String(last.streaming) : '',
-        t.notes.length, t.error, t.getting, t.durationMs, t.user?.attachments.length, t.steps.filter((x) => x.type === 'tool' && x.call.status === 'running').length].join('|')
+      const sig = turnSignature(t)
       const hit = cache.current.get(t.id)
       const kept = hit && hit.sig === sig ? hit.turn : t
       next.set(t.id, { sig, turn: kept })
@@ -900,7 +898,8 @@ const Turn = memo(function Turn({ t, index, task, links, onLink, last, onView, f
 }) {
   const { work, answer } = splitTurn(t)
   const running = t.state === 'running'
-  const showWork = work.length > 0 || (running && !answer.length)
+  // While the AI tool summarises, the status line shows even when the reply so far is only its words.
+  const showWork = work.length > 0 || (running && (!answer.length || !!t.summarising))
   const failed = t.state === 'failed' && failure !== 'stale'
   const chat = useContext(ChatFilesContext)?.chat ?? null
   const made = useMemo(() => turnFiles(chat, t), [chat, t])
@@ -1153,8 +1152,9 @@ function WaitingNote({ text, behind, task }: { text: string; behind?: string; ta
   )
 }
 
-/** Where Flow summarised the earlier messages for the agent (the conversation had grown long): what it gave the agent
- * instead opens under it. Every message stays in the transcript. */
+/** Where the earlier messages were summarised for the agent (the conversation had grown long). The AI tool does this
+ * itself and keeps its summary, so the line opens to nothing; on a conversation an earlier Flow moved to a fresh
+ * session, what Flow gave the agent instead opens under it. Every message stays in the transcript. */
 function SummaryNote({ summary }: { summary?: string }) {
   const [open, setOpen] = useState(false)
   return (

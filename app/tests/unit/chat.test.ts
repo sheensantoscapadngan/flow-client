@@ -301,7 +301,7 @@ describe('flow\'s own lines', () => {
     const [other] = toChat([{ type: 'user_message', text: 'hi' }, { ...waiting, terminal: undefined, behind: undefined }])
     expect(other.notes).toEqual([{ id: expect.any(String), kind: 'waiting', text: 'Waiting for the discussion to end.' }])
   })
-  it('marks where Flow summarised the earlier messages for the agent, with what it was given', () => {
+  it('marks where an earlier Flow summarised the earlier messages for the agent, with what it was given', () => {
     const [t] = toChat([
       { type: 'user_message', text: 'what does tax do here?' },
       { type: 'assistant', message: { id: 'm', content: [{ type: 'text', text: 'It is charged first.' }] } },

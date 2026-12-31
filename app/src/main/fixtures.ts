@@ -59,7 +59,7 @@ import type { ModelsPatch, ToolId } from '../shared/models'
 import { DemoProgress } from './fixtures-progress'
 import { forwardDemo, withReached } from './fixtures-forward'
 import { ChatDemo, DemoPending } from './fixtures-chat'
-import { BOOKKEEPING_MS, liveDemo, liveOpening } from './fixtures-live'
+import { BOOKKEEPING_MS, liveDemo, liveOpening, summarisingDemo, summarisingTurn } from './fixtures-live'
 import { DemoBase } from './fixtures-base'
 import type { TryAsk } from '../shared/tryit'
 import type { Attachment } from '../shared/chat'
@@ -1165,6 +1165,14 @@ export class FixtureSource implements DataSource {
         push(l)
       }
       return true
+    }
+    // A reply during which the AI tool summarises the earlier messages by itself (fixtures-live.ts): Stop works all
+    // along, as in any reply.
+    const summarising = session === 'discuss' || session.startsWith('chat:') ? summarisingDemo(message) : null
+    if (summarising) {
+      const turn = summarisingTurn(summarising, lines.length)
+      if ((await play(turn.lines, 8)) && !turn.ended) end()
+      return
     }
     if (session.startsWith('thread:step:')) return this.setupTurn(c, session.slice('thread:step:'.length), message, lines.length, push, play, end)
     if (session.startsWith('thread:')) {
