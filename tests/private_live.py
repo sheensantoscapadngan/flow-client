@@ -33,7 +33,8 @@ RUNS = int(argv[argv.index("--runs") + 1]) if "--runs" in argv else 3
 KEEP = "--keep" in argv
 WANTED = [a for a in argv if a in ("finds", "stays", "told", "drafts")] or ["finds", "stays", "told", "drafts"]
 TMP = os.path.realpath(tempfile.mkdtemp(prefix="flow-private-live-"))
-BIN, STANDIN, CONFIG, WORK, COUNT, CACHE = (os.path.join(TMP, d) for d in ("bin", "standin", "config", "work", "count", "cache"))
+BIN, STANDIN, CONFIG, WORK, COUNT, CACHE, STATE = (os.path.join(TMP, d) for d in ("bin", "standin", "config", "work", "count",
+                                                                                   "cache", "state"))
 failures = []
 
 # ---- Invented details, each one a kind the skill names.
@@ -66,12 +67,15 @@ def check(cond, msg):
 
 def setup():
     """A throwaway work folder and settings, with stand-ins for everything but Claude Code itself."""
-    for d in (BIN, STANDIN, CONFIG, WORK, COUNT, CACHE):
+    for d in (BIN, STANDIN, CONFIG, WORK, COUNT, CACHE, STATE):
         os.makedirs(d)
-    # Flow's cache too: the settings it writes there for its agents name this checkout, and this machine's own Flow
-    # reads the same file from its own cache folder.
+    # This script keeps the real home folder, so that Claude Code stays signed in. Everything Flow itself keeps there
+    # is pointed at the throwaway folder instead: its cache (the settings it writes for its agents name this
+    # checkout, and this machine's own Flow reads the same file) and its state (which model each step ran on, how
+    # long steps take, where Flow's service is), which the stand-in agent's runs would otherwise write into.
     config = json.load(open(os.path.join(HERE, "fixtures", "config.json")))
-    json.dump(dict(config, cache_dir=CACHE, stack_cache_dir=os.path.join(CACHE, "stack")),
+    json.dump(dict(config, cache_dir=CACHE, stack_cache_dir=os.path.join(CACHE, "stack"),
+                   stack_state_dir=os.path.join(STATE, "stack")),
               open(os.path.join(CONFIG, "config.json"), "w"), indent=1)
     json.dump({"agent_tools": ["claude"], "run_doc": False}, open(os.path.join(CONFIG, "machine.json"), "w"))
     fake = os.path.join(HERE, "fake_agent.py")
@@ -83,7 +87,8 @@ def setup():
     for var in ("FLOW_CLAUDE_BIN", "FLOW_APP_TASK", "GIT_DIR", "GIT_WORK_TREE", "FLOW_PRIVATE_CHECK_S"):
         os.environ.pop(var, None)
     os.environ.update(
-        FLOW_CONFIG_DIR=CONFIG, FLOW_WORK_DIR=WORK, FLOW_CACHE_DIR=CACHE, FLOW_SETUP="0", FLOW_NO_MERGE_HOOK="1",
+        FLOW_CONFIG_DIR=CONFIG, FLOW_WORK_DIR=WORK, FLOW_CACHE_DIR=CACHE, FLOW_STATE_DIR=STATE, FLOW_SETUP="0",
+        FLOW_NO_MERGE_HOOK="1",
         FLOW_LINEAR_API="http://127.0.0.1:9/graphql", FLOW_CODEX_BIN=os.path.join(BIN, "codex"),
         FLOW_STACK_BIN=os.path.join(BIN, "flow-stack"), FLOW_AGENT_CHROME=os.path.join(BIN, "chrome"),
         FAKE_COUNTER_DIR=COUNT, FAKE_AUTOFIX="none", PATH=BIN + os.pathsep + os.environ["PATH"],

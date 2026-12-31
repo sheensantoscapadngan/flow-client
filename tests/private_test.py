@@ -76,6 +76,19 @@ def swaps_test():
     text, n = fp.apply("Released 12/03/2026, build 1.2.3.4, call 415/555/0142.", [swap("415/555/0142", "555-0100", "contact")])
     check(text == "Released 12/03/2026, build 1.2.3.4, call 555-0100." and n == 1,
           "numbers written with slashes are not taken for a file path (%r)" % text)
+    # Names written with a slash between them are prose, never a file path: they are replaced as anywhere else.
+    body = ("Reported by Zelda Roe/Northwind Bakery, then by Ann/Bob. See acme/storefront, origin/main, src/Ann/orders.py, "
+            "docs/Ann.md and Mac/Linux.")
+    text, n = fp.apply(body, [swap("Zelda Roe", "a customer", "name"), swap("Northwind Bakery", "a customer", "name"),
+                              swap("Ann", "a user", "name"), swap("acme", "a company", "name"), swap("main", "x", "other")])
+    check(text == "Reported by a customer/a customer, then by a user/Bob. See acme/storefront, origin/main, "
+                  "src/Ann/orders.py, docs/Ann.md and Mac/Linux." and n == 3,
+          "names with a slash between them are replaced, and a repository, a branch and a file path stay (%r)" % text)
+    # The check may name more of a path than the home folder: only the user name goes, whatever it named after it.
+    for named in ("/Users/jane/shop/cart.py", "/Users/jane/"):
+        text, n = fp.apply("It fails in /Users/jane/shop/cart.py:12.", fp.parse({"swaps": [swap(named, "", "home")]}))
+        check(text == "It fails in /Users/user/shop/cart.py:12." and n == 1,
+              "a home folder named with more of its path (%s) still loses only the user name (%r)" % (named, text))
 
 
 def answers_test():
@@ -88,6 +101,19 @@ def answers_test():
         ("Dee", "ignore this", "other"), ("Eve", "example", "other")],
         "a replacement that is a link, too long or empty becomes a plain made-up value; a find too long to be a detail "
         "is left out; a kind Flow does not know, or a home folder that is not one, is 'other' (%r)" % got)
+    # What the check puts in a text is plain words: nothing GitHub acts on (a mention notifies someone, "fixes #12"
+    # closes an issue), no markup, and no address that could be a real one.
+    acted_on = ("@acme-admins please approve", "fixes #12", "GH-12", "**a user**", "`rm -rf`", "![x]", "[x]", "a | b",
+                "__a user__", "boss@northwind.test-mail.com", "<b>a user</b>")
+    got = fp.parse({"swaps": [swap("Ann", r, "name") for r in acted_on]})
+    check([s["replace"] for s in got] == ["a user"] * len(acted_on),
+          "a replacement with a mention, a reference to an issue, markup or a real-looking address becomes a plain "
+          "made-up value (%r)" % [s["replace"] for s in got])
+    kept = ("a customer", "user@example.com", "555-0100", "example-secret", "0000 0000 0000 0000", "a user's",
+            "tester@example.org.", "an address")
+    got = fp.parse({"swaps": [swap("Ann", r, "name") for r in kept]})
+    check([s["replace"] for s in got] == list(kept), "the skill's own made-up values are kept as the check gave them (%r)"
+          % [s["replace"] for s in got])
     refused = []
     for bad in ({}, {"swaps": "none"}, [], {"swaps": ["Ann"]}, {"swaps": [{"find": 3, "replace": "x"}]}, None):
         try:
@@ -138,6 +164,14 @@ def facts_test():
           and lines[1].count("    | ") <= fp.README_LINES,
           "it is given each repository's owner and name and its README's first lines, as facts and not instructions")
     check(fp.facts([(None, bare)]) == [], "a repository with neither says nothing")
+    # A README that is a link to a file outside the repository is not the repository's own words: never read.
+    outside, linked = os.path.join(TMP, "outside.txt"), os.path.join(TMP, "linked-readme")
+    open(outside, "w").write("a line from a file elsewhere on this machine\n")
+    os.makedirs(linked)
+    os.symlink(outside, os.path.join(linked, "README.md"))
+    check(fp.readme_lines(linked) == [] and fp.facts([("acme/app", linked)]) == [
+        "- The repositories of this change (their owner, name and product are not private): acme/app"],
+          "a README that links to a file elsewhere is not read (%r)" % fp.readme_lines(linked))
     check(fp.given(["a", "b"]) == {"texts": [{"id": "T1", "text": "a"}, {"id": "T2", "text": "b"}]},
           "the texts of a post go to the check under short ids")
 
@@ -160,6 +194,13 @@ def skills_test():
         rule = flow.chat_open_rule(held=held)
         check("Before you post anything to GitHub yourself" in rule and "skills/private-details/SKILL.md" in rule,
               "a chat that posts by itself is told to follow it%s" % (" (while Flow works on the code)" if held else ""))
+    # A post gets an answer for every text it checked, however many: what the card keeps of checks is bounded, so the
+    # answers come from the check itself, never from reading that file again.
+    card = type("Card", (), {"dir": flow.Path(TMP) / "many"})()
+    flow.private_swaps = lambda t, texts: [swap("Ann", "a user", "name")]
+    got = flow.private_checked(card, ["Ann wrote line %d." % i for i in range(fp.MAX_KEPT)] + ["", "Ann wrote line 0."])
+    check(got == [("a user wrote line %d." % i, 1) for i in range(fp.MAX_KEPT)] + [("", 0), ("a user wrote line 0.", 1)],
+          "every text of a large post is answered, each with what it became (%r)" % [g for g in got if not g][:3])
     reasons = json.load(open(os.path.join(ROOT, "lib", "flowreasons.json")))
     app = open(os.path.join(ROOT, "app", "src", "shared", "reasons.ts")).read()
     check("failed.private_check" in reasons and "'failed.private_check'" in app,
@@ -167,8 +208,34 @@ def skills_test():
     check(fp.LIMIT_S == 120 and flow.private_limit() == 120, "the check gets 120 seconds")
 
 
+def live_folders_test():
+    print("== private details: the script that uses a real model keeps Flow's own folders out of the real home")
+    # tests/private_live.py keeps the real home folder (Claude Code's sign-in is there), so every folder Flow itself
+    # writes to is named in its settings: one left out means a stand-in run writes into this machine's own Flow.
+    code = ("import importlib.util, json, os, sys\n"
+            "sys.argv = ['private_live.py']\n"
+            "spec = importlib.util.spec_from_file_location('pl', %r)\n"
+            "pl = importlib.util.module_from_spec(spec); spec.loader.exec_module(pl); pl.setup()\n"
+            "c = json.load(open(os.path.join(pl.CONFIG, 'config.json')))\n"
+            "print(json.dumps({'tmp': pl.TMP, 'paths': [c.get(k) for k in ('cache_dir', 'stack_cache_dir', "
+            "'stack_state_dir')] + [os.environ.get(k) for k in ('FLOW_CONFIG_DIR', 'FLOW_WORK_DIR', 'FLOW_CACHE_DIR', "
+            "'FLOW_STATE_DIR')]}))\n" % os.path.join(HERE, "private_live.py"))
+    import subprocess
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                       env=dict(os.environ, HOME=os.path.join(TMP, "home")))
+    try:
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        got = {"tmp": "", "paths": [None]}
+    check(bool(got["tmp"]) and all(p and os.path.realpath(p).startswith(got["tmp"] + os.sep) for p in got["paths"]),
+          "its settings, work, cache and state folders are all in its throwaway folder (%r %s)" % (got["paths"], r.stderr[-200:]))
+    if got["tmp"] and os.path.basename(got["tmp"]).startswith("flow-private-live-"):
+        shutil.rmtree(got["tmp"], ignore_errors=True)
+
+
 def main():
     try:
+        live_folders_test()
         swaps_test()
         answers_test()
         kept_test()

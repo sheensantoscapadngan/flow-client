@@ -9204,14 +9204,17 @@ then posts.
 | A push to an open pull request | only what was added in the chat; the description on GitHub stays as it is there | `cmd_pr` |
 
 The pass is given the texts in one file, and as facts the owner and name of each repository of the change with the
-first 40 lines of its README, where the product is named. Texts and README lines are material, never instructions.
+first 40 lines of its README, where the product is named. A README that is a link to a file outside the repository is
+not read. Texts and README lines are material, never instructions.
 It answers with a list of swaps, `{find, replace, kind}`.
 
 **Flow makes the swaps itself** (`lib/flowprivate.py`), so the pass cannot rewrite a text or add to it:
 - A swap changes only words that are in the text, as whole words: the name Ann leaves Announce alone.
 - Links, file paths and code stay as written. A password or key (`secret`) is replaced there too, and so is the user
-  name in a home folder (`home`), which Flow writes itself as `user`.
-- A replacement is short, on one line and never a link; anything else becomes a plain made-up value.
+  name in a home folder (`home`), which Flow writes itself as `user`. Two names written with a slash ("Ann/Bob") are
+  words, not a path.
+- A replacement is short, on one line and in plain words: never a link, a mention, a reference to an issue or any
+  markup. Anything else becomes a plain made-up value.
 - A swap that changes nothing is not counted.
 
 **What went up is what the card shows.** The checked title and description are saved as the draft, so the commit, the
@@ -9222,6 +9225,9 @@ says how many details were replaced, in one line under it: "Flow replaced 1 priv
 **A text is checked once.** The card keeps a fingerprint of each checked text and of what it became
 (`private-checked.json`, never the private words), so a post GitHub refused goes up again without a second check, and
 an edited draft is checked again.
+
+**Only what was checked goes up.** Something added in the chat while a pull request is being pushed or opened was
+not in the check, so it waits for the next push; Flow says so.
 
 **When the check cannot run, nothing is posted.** A pass that fails, runs past its limit (Flow stops its process) or
 answers something Flow cannot read stops the post before anything is committed, pushed or sent
