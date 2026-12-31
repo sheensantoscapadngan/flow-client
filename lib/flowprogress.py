@@ -3,7 +3,8 @@
 A `progress` event (in a task's events.jsonl, or a line of a streamed route) is
   {command, phase, step, of, label, steps, count, detail, started, command_started, estimate_s, eta_s, later_s, took,
    last_output, pid, state, skipped}
-`step` is 1-based and the steps are fixed per command (STEPS); `count` is a step's inner count ({done, of, unit}) when
+`step` is 1-based and the steps are fixed per command (STEPS), but for a build, which lists only the steps its review
+lanes make it run (steps_for); `count` is a step's inner count ({done, of, unit}) when
 it has one, and `detail` what is going on inside the step, when the command knows: each review with its state and how
 long it took (review_detail), or each scenario of a test pass with its result so far and the one being tried
 (lib/flowscenarios.py tried). `estimate_s` is the step's usual length, `later_s` the steps after it, `eta_s` what is
@@ -685,6 +686,11 @@ def _parts(s):
     return (sum(1 for j in jobs if j.get("end")), len(jobs), "parts") if jobs else None
 
 
+def _confirming(s):
+    """Whether the findings of a build's checks are being checked against the code (the confirm-findings agent)."""
+    return any(p.get("label") == "confirm-findings" for p in s.procs)
+
+
 # Each command's steps: (phase, label, default seconds, reached(snap), count(snap) -> (done, of, unit) | None[,
 # stages]). The first step is where a command starts; a later one is current once reached() holds, and the command
 # never goes back. `stages`, when given, are the stages that are the step's work: it took as long as they ran
@@ -700,12 +706,14 @@ STEPS = {
     "approve": [("writing", "Tidy the plan's wording", 300, None, None),
                 ("plan-review", "Review the plan", 300,
                  lambda s: bool(s.agents("plan-review")) or s.reached("plan-review"), None)],
+    # A build lists only the steps its lanes make it run (steps_for): the simplicity step with the gate on, the
+    # reviews step with a review lane on.
     "run": [("implement", "Build it", 1200, None, None),
-            ("simplicity", "Check it is as simple as it can be", 300, lambda s: s.reached("gate"), None, ("gate",)),
-            # A run resumed after its reviews (only their findings checked against the code, confirm-findings) is
-            # there too, never still "Build it".
-            ("reviews", "Review it", 600,
-             lambda s: s.reached("review-") or any(p.get("label") == "confirm-findings" for p in s.procs),
+            # A run resumed after its checks (only their findings checked against the code, confirm-findings) is at
+            # the last of them it lists, never still "Build it".
+            ("simplicity", "Check it is as simple as it can be", 300,
+             lambda s: s.reached("gate") or _confirming(s), None, ("gate",)),
+            ("reviews", "Review it", 600, lambda s: s.reached("review-") or _confirming(s),
              _reviews("review-"), ("review-",)),
             ("autofix", "Fix what the reviews found", 900, lambda s: s.reached("autofix"), None),
             ("test", "Try it end to end", 900, lambda s: s.reached("test"), None)],
@@ -791,8 +799,20 @@ STEPS = {
     "review-start": [("clone", "Get the code", 120, None, None),
                      ("card", "Make the review card", 20, None, None)],
 }
-def steps_for(command):
-    return STEPS.get(command)
+
+
+def steps_for(command, lanes=None):
+    """A command's steps (STEPS), or None when it has none. A build (`run`) told its review `lanes` (bin/flow
+    report_stages) lists only the steps it will run: no simplicity step without the gate, no reviews step without a
+    review lane. A step left out is not in the list at all, so the count, the positions and the time left follow;
+    it is never one shown as skipped. Without lanes, and for every other command, the full list."""
+    steps = STEPS.get(command)
+    if command != "run" or lanes is None:
+        return steps
+    lanes = [str(n).split("@", 1)[0] for n in lanes]
+    off = ([] if "gate" in lanes else ["simplicity"]) + \
+        ([] if any(n.startswith("review-") for n in lanes) else ["reviews"])
+    return [s for s in steps if s[0] not in off]
 
 
 class Ticker:
@@ -802,8 +822,10 @@ class Ticker:
 
     def __init__(self, command, task_dir, logs, pending, stages, procs, emit, repo=None, clock=time.time, name=FILE,
                  names=None, rework=None, lanes=None, also=(), wrote=None, helped=None, resumed=None, log=None,
-                 waits=None):
-        self.rules = steps_for(command)
+                 waits=None, steps=None):
+        # `steps`: the command's steps when they are not all of STEPS' (a build's, steps_for with its lanes). One
+        # list for the rules and for the Progress, so a step's place is the same in both.
+        self.rules = steps or steps_for(command)
         # waits() -> what the command waits its turn for now ({res, what, eta_s, behind}), or None (bin/flow
         # command_waits). With it, no step starts until the command holds what its first one needs (turn), or its
         # work shows.

@@ -901,6 +901,128 @@ def lanes_detail_test():
     check(len(fp.review_detail(s, ("review-",))["items"]) == 12, "without lanes known, every review stage, as before")
 
 
+def lane_steps_test():
+    print("== a build lists only the steps its lanes make it run: the count, the places and the time left follow")
+    fp.TICK_S = 3600
+    full = ["Build it", "Check it is as simple as it can be", "Review it", "Fix what the reviews found",
+            "Try it end to end"]
+    labels = lambda lanes: [s[1] for s in fp.steps_for("run", lanes)]  # noqa: E731
+    quick, simple, standard = ["review-bugs"], ["gate"], ["gate", "review-bugs", "review-security"]
+    check(labels(quick) == [full[0]] + full[2:], "without the simplicity lane: no simplicity step (%r)" % labels(quick))
+    check(labels(simple) == full[:2] + full[3:], "with simplicity as the only lane: no reviews step")
+    check(labels(standard) == full and labels(["gate", "review-lane-flags"]) == full,
+          "with simplicity and any review lane, a person's own too: the same five steps as before")
+    check(labels([]) == [full[0]] + full[3:], "with no lane at all: building, fixing and trying it stay")
+    check(labels(None) == full and fp.steps_for("run") is fp.STEPS["run"], "lanes not known: every step, as before")
+    check(all(fp.steps_for(c, quick) is fp.STEPS[c] for c in fp.STEPS if c != "run")
+          and fp.steps_for("nothing", quick) is None, "every other command keeps its own steps, whatever the lanes")
+
+    # A build under Quick, from its first event to its end.
+    history()
+    d = card("lane-steps")
+    clock, events, procs = Clock(), [], []
+    at = lambda s: fp.stamp(clock.t + s)  # noqa: E731
+    stages = {"gate": {"status": "pending"}, "review-bugs": {"status": "pending"}}
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append, clock=clock,
+                  lanes=lambda: quick, steps=fp.steps_for("run", quick))
+    check(events[0]["step"] == 1 and events[0]["of"] == 4 and events[0]["steps"] == [full[0]] + full[2:],
+          "Quick: four steps from the first event, 1 of 4")
+    clock.t += 600
+    stages.update({"implement": {"status": "done", "started": at(-600), "finished": at(0)},
+                   "review-bugs": {"status": "running", "started": at(0)}})
+    t.poke()
+    check((events[-1]["step"], events[-1]["phase"]) == (2, "reviews"), "the reviews are step 2 of its four")
+    clock.t += 300
+    stages.update({"review-bugs": {"status": "done", "started": at(-300), "finished": at(0)},
+                   "autofix": {"status": "running", "started": at(0)}})
+    t.poke()
+    t.progress.set_round("fix", 1, "autofix", "fixing", of=3, count=2)
+    check((events[-1]["step"], events[-1]["phase"], events[-1]["round"]["n"]) == (3, "autofix", 1)
+          and events[-1]["took"] == [600, 300],
+          "the fixes are step 3, their round inside it, and each step before took what it did (%r)" % events[-1]["took"])
+    clock.t += 200
+    stages.update({"autofix": {"status": "done", "started": at(-200), "finished": at(0)},
+                   "test": {"status": "running", "started": at(0)}})
+    t.poke()
+    check((events[-1]["step"], events[-1]["phase"]) == (4, "test"), "trying it end to end is step 4")
+    t.end("done")
+    check(events[-1]["state"] == "done" and all(e["of"] == 4 and len(e["steps"]) == 4 and not e["skipped"]
+                                                 and "simple" not in " ".join(e["steps"]) for e in events),
+          "no event names the simplicity step or lists it as skipped, and each counts four")
+
+    # A build resumed at the fixes: the reviews passed over took what their stages did, found by their place of four.
+    events.clear()
+    old = lambda s: fp.stamp(clock.t + s)  # noqa: E731
+    stages = {"implement": {"status": "done", "started": old(-5000), "finished": old(-4000)},
+              "review-bugs": {"status": "done", "started": old(-3800), "finished": old(-3200)}}
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append, clock=clock,
+                  steps=fp.steps_for("run", quick))
+    clock.t += 10
+    stages["autofix"] = {"status": "running", "started": at(0)}
+    t.poke()
+    check(events[-1]["phase"] == "autofix" and events[-1]["step"] == 3 and events[-1]["took"][1:] == [600],
+          "resumed at the fixes under Quick: Review it took its 600 s, read at its own place (%r)" % events[-1]["took"])
+    t.end("stopped")
+
+    # Simplicity as the only lane: the check sending the build back is attempt 2 inside step 2 of 4.
+    history()
+    events.clear()
+    stages = {"implement": {"status": "done", "started": at(-60), "finished": at(0)},
+              "gate": {"status": "running", "started": at(0)}}
+    t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append, clock=clock,
+                  lanes=lambda: simple, steps=fp.steps_for("run", simple))
+    t.poke()
+    check((events[-1]["step"], events[-1]["of"], events[-1]["phase"]) == (2, 4, "simplicity")
+          and events[-1]["steps"] == full[:2] + full[3:], "Simplicity alone: the check is step 2 of 4, no Review it")
+    t.progress.set_round("build", 2, "simplicity", "building", of=3, why="simplicity")
+    stages["implement"] = {"status": "running", "started": at(0)}
+    t.poke()
+    built = events[-1]
+    t.progress.set_round("build", 2, "simplicity", "checking", of=3, why="simplicity")
+    check((built["step"], built["round"]["n"], built["round"]["doing"]) == (2, 2, "building")
+          and (events[-1]["step"], events[-1]["round"]["doing"]) == (2, "checking"),
+          "sent back, it is attempt 2 inside step 2, first building then checking, never Build it again")
+    clock.t += 50
+    stages.update({"gate": {"status": "done", "started": at(-50), "finished": at(0)},
+                   "autofix": {"status": "running", "started": at(0)}})
+    t.poke()
+    check((events[-1]["step"], events[-1]["phase"]) == (3, "autofix"), "and the fixes come straight after it")
+    t.end("done")
+
+    # A build resumed while its findings are checked against the code: the last check it lists, never Build it.
+    long_ago = fp.stamp(clock.t - 3600)
+    for lanes, phase in ((simple, "simplicity"), (standard, "reviews"), (quick, "reviews")):
+        events.clear()
+        procs = []
+        stages = {n: {"status": "done", "started": long_ago, "finished": long_ago}
+                  for n in ["implement", "autofix", "test"] + lanes}
+        t = fp.Ticker("run", d, d / "logs", d / "pending", lambda: stages, lambda: procs, emit=events.append,
+                      clock=clock, lanes=lambda: lanes, steps=fp.steps_for("run", lanes))
+        clock.t += 2
+        procs.append(agent(d, "confirm-findings", clock.t))
+        t.poke()
+        check(events[-1]["phase"] == phase and events[-1]["label"] != "Build it",
+              "findings checked against the code with %s on: the %s step (%s)"
+              % (", ".join(fp.lane_name(n) for n in lanes), phase, events[-1]["phase"]))
+        t.end("done")
+
+    # The time left adds up the listed steps only.
+    took = {"implement": 1000, "simplicity": 300, "reviews": 500, "autofix": 700, "test": 800}
+    rows = [{"command": "run", "phase": k, "repo": "acme/shop", "s": v} for k, v in took.items()]
+    history(*rows)
+    start = lambda lanes: fp.Progress("run", fp.steps_for("run", lanes), emit=None, repo="acme/shop",  # noqa: E731
+                                      clock=clock).event()
+    q, st = start(quick), start(standard)
+    check(q["later_s"] == 500 + 700 + 800 and q["eta_s"] == 1000 + q["later_s"] and q["later_known"],
+          "Quick: the later steps are its three, without the simplicity check's 5 minutes (%r)" % q["later_s"])
+    check(st["later_s"] == 300 + 500 + 700 + 800, "Standard: the simplicity check's time is in (%r)" % st["later_s"])
+    history(*[r for r in rows if r["phase"] != "simplicity"])
+    q, st = start(quick), start(standard)
+    check(q["later_known"] and q["later_s"] == 2000 and not st["later_known"],
+          "no earlier run of the simplicity check: Quick's later times are still known, Standard's are a guess")
+    history()
+
+
 def resumed_run_test():
     print("== a resumed run shows the step that runs: checking the review findings is not building it")
     fp.TICK_S = 3600
@@ -1279,6 +1401,7 @@ def every_wait_test():
 try:
     for suite in (waits_test, fix_turn_test, every_wait_test, entries_test, estimate_test, progress_test, judge_test, zone_test, ticker_test, review_span_test, detail_test, drafting_beside_test, test_gap_test, round_test,
                   activity_test, stall_test, detail_activity_test, newest_action_test, lanes_detail_test,
+                  lane_steps_test,
                   resumed_run_test, command_steps_test, light_read_test, latest_shown_test, busy_beside_test,
                   fix_check_steps_test, chosen_stop_test, skipped_step_test):
         suite()
