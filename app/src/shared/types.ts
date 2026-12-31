@@ -982,6 +982,9 @@ export interface PrInfo {
   repo?: string | null
   base?: string | null
   head?: string | null
+  /** How many private details Flow replaced in the title and description before it opened the pull request
+   * (shared/private.ts); absent when none, and from an engine before the check. */
+  private?: number
   /** flow's PR details (lib/flowgithub.py pr_details()), when it has them; read with toPrDetails(). */
   checks?: unknown
   review_decision?: string | null
@@ -1072,6 +1075,9 @@ export interface Draft {
   commit?: string
   behind?: boolean
   gone?: string
+  /** On a posted one: how many private details Flow replaced in it before posting (shared/private.ts). Its `body`
+   * is then the text as it went up. */
+  private?: number
 }
 
 /** The browser pane's "Comment on this screen" as a comment draft (POST /api/tasks/<id>/comment-drafts): the
@@ -1105,6 +1111,8 @@ export interface PostedComment {
   link?: string | null
   /** The round it went up in: 1 is your first review. */
   round?: number
+  /** How many private details Flow replaced in it before posting. */
+  private?: number
 }
 
 export interface ReviewComments {
@@ -1155,7 +1163,7 @@ export interface FollowupPoint {
   link?: string | null
   history: PointRound[]
   /** What you replied on its thread after a round. */
-  replied?: { round: number; text: string; url: string | null; resolved: boolean }[]
+  replied?: { round: number; text: string; url: string | null; resolved: boolean; private?: number }[]
   /** Its thread as GitHub has it now; `new`: the author's comments no round has read yet. */
   thread?: { id?: string | null; resolved: boolean; outdated: boolean; comments: ThreadReply[]; new: number } | null
 }

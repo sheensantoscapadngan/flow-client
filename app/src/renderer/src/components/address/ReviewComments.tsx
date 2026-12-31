@@ -37,6 +37,7 @@ import { useCodePlaces, type CodePlace } from '../CodePlaces'
 import { refreshInbox, useMinePr } from './mine'
 import { addressConversation, reviewerRound } from '../../../../shared/rounds'
 import { toPrDetails } from '../../../../shared/github'
+import { privateNote } from '../../../../shared/private'
 import { ThreadStateBadge, Turns } from '../Conversation'
 import { A_TERMINAL } from '../../os'
 
@@ -313,7 +314,7 @@ export function ReviewComments({ task, s }: { task: string; s: TaskStatus }) {
               )
             })}
             {answered.map((a) => <CommentRow key={a.key} state={answeredState(a)} who={a.author ?? 'someone'} where={placeOf(a)} url={a.url}
-              what={a.about || firstLine(a.said ?? '') || 'A review comment'} also={0} reply={a.text} posted objection={null} progress={null} pick={null} made={null} missing={null} />)}
+              what={a.about || firstLine(a.said ?? '') || 'A review comment'} also={0} reply={a.text} posted note={privateNote(a.private)} objection={null} progress={null} pick={null} made={null} missing={null} />)}
           </ul>
         )}
         <PostWaiting request={postRequest} />
@@ -366,7 +367,7 @@ const placeOf = (t: { repo: string | null; path: string | null; line: number | n
 /** A comment the person chose on, folded to one row: its state, who, what they asked, the reply (drafted or posted),
  * and what is left to do on it: Post (or its box, to post several with one confirm), Keep or Take it out for a fix an
  * earlier Flow made, Try the fix again. Where it is in the code waits behind its `</>` control, opening on GitHub. */
-export function CommentRow({ state, who: by, where, url, what, also, reply, posted, objection, progress, pick, onPost, made, missing, onFix }: {
+export function CommentRow({ state, who: by, where, url, what, also, reply, posted, note, objection, progress, pick, onPost, made, missing, onFix }: {
   state: CommentState
   who: string
   where: CodePlace | null
@@ -375,6 +376,8 @@ export function CommentRow({ state, who: by, where, url, what, also, reply, post
   also: number
   reply: string | null
   posted: boolean
+  /** Under a posted reply: what Flow replaced in it before posting (shared/private.ts). */
+  note?: string | null
   objection: string | null
   progress: Working | null
   pick: { on: boolean; set: (on: boolean) => void } | null
@@ -399,6 +402,7 @@ export function CommentRow({ state, who: by, where, url, what, also, reply, post
             <span className="font-medium text-text">{posted ? 'Posted: ' : 'Reply: '}</span>“{reply}”
           </div>
         )}
+        {reply && posted && note && <div className="mt-0.5 text-[12px] text-muted" data-testid="comment-private">{note}</div>}
         {objection && <div className="mt-0.5 text-[12px] text-needs" data-testid="comment-objection">The code says otherwise: {objection}</div>}
         {progress && <ProgressLine w={progress} className="mt-1 max-w-[420px]" />}
         {missing}

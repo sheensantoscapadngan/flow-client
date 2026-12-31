@@ -5,6 +5,7 @@
 // Push back, Answer or Skip, one comment at a time; fixes are made by the card's discussion, which checks its own
 // edits; replies go to GitHub only when the person posts them. No Node, no DOM: unit-tested.
 import { isReason, reasonLine } from './reasons'
+import { privateCount } from './private'
 
 export type AddressAction = 'fix' | 'reply' | 'skip'
 
@@ -110,6 +111,9 @@ export interface Answered {
   about: string | null
   decision: AddressAction | null
   status: string | null
+  /** How many private details Flow replaced in the reply before posting it (shared/private.ts); `text` is the reply
+   * as it went up. */
+  private: number
 }
 
 /** One PR on the card whose comments are listed: the card's own first, then each linked repository's. */
@@ -165,7 +169,8 @@ function toPushBack(v: unknown): PushBack | null {
 function toAnswered(a: Raw): Answered {
   return { key: str(a.key), url: str(a.url) || null, text: str(a.text), by: a.by === 'github' ? 'github' : 'flow',
     author: str(a.author) || null, repo: str(a.repo) || null, path: str(a.path) || null, line: typeof a.line === 'number' ? a.line : null,
-    said: str(a.said) || null, about: str(a.about) || null, decision: action(a.decision), status: str(a.status) || null }
+    said: str(a.said) || null, about: str(a.about) || null, decision: action(a.decision), status: str(a.status) || null,
+    private: privateCount(a.private) }
 }
 
 const CHOICES: ThreadDecided['choice'][] = ['fix', 'drop', 'note', 'defer']
