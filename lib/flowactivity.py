@@ -544,6 +544,7 @@ INTERNAL = re.compile(r"\b(?:npm|npx|pnpm|yarn|node|git|pytest|vitest|jest|grep|
                       r"skills?|origin|HEAD|candidates?|stages?|lanes?|subagents?|prompts?|codex|claude|antigravity|gemini|"
                       r"flow|autofix|worktrees?|\.pending|repo-?root)\b|[`${}<>|]|\s--?\w|\w\.\.\.?\w|"
                       r"\b[\w-]+\.(?:md|json|jsonl)\b", re.I)
+# (summarise-chat is a skill Flow no longer has: logs and messages from before still name it.)
 SKILL_NAMES = re.compile(r"\b(?:walkthrough-doc|raise-pr|triage-findings|draft-[a-z]+|plain-words|explain-failure|"
                          r"glance-pr|address-comments|check-decision|confirm-findings|implement-plan|plan-task|"
                          r"simplicity-gate|same-finding|same-meaning|second-look|summarise-chat|link-behaviours|"

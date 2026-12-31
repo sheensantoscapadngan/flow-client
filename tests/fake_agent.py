@@ -134,8 +134,10 @@ def fake_live():
     running, answered by a control_response and an error_during_execution result. stdin closing ends it.
 
     For the tests: every start is counted (live-start) with its arguments (live-argv), every message's arrival time
-    kept (live-arrivals, seconds since the epoch). A file `live-crash` (before | after, used once) ends the process
-    at the next message before or after its first answer; `live-hang` makes it take the next message and say nothing.
+    kept (live-arrivals, seconds since the epoch). A file `live-crash` (before | after | summarising, used once) ends
+    the process at the next message before or after its first answer, or the moment it says it is summarising the
+    earlier messages (fake_turn's turn-compact, which is then removed: the process that replaces it does not
+    summarise); `live-hang` makes it take the next message and say nothing.
     With CLAUDE_CONFIG_DIR set, Claude's own file of the session is written there as Claude Code writes it, so Flow
     can see a session exists (never in the real ~/.claude)."""
     import queue
@@ -229,6 +231,13 @@ def fake_live():
                 ev = json.loads(line) if line.strip().startswith("{") else None
                 if crash == "after" and isinstance(ev, dict) and ev.get("type") in ("assistant", "stream_event"):
                     stream_out(ev)
+                    os._exit(1)
+                if crash == "summarising" and isinstance(ev, dict) and ev.get("status") == "compacting":
+                    # The agent that replaces this one does not summarise.
+                    if os.path.exists(os.path.join(C, "turn-compact")):
+                        os.unlink(os.path.join(C, "turn-compact"))
+                    stream_out(ev)
+                    proc.kill()
                     os._exit(1)
                 if isinstance(ev, dict) and ev.get("type") == "result":
                     said = ev  # the turn's own result, sent once the turn ends, as the live process's
@@ -1113,6 +1122,7 @@ def fake_turn():
                            "line": 2, "note": "name this better", "summary": "renamed in calc.js"})
         open(notes, "w").write("# Discussion\n\n```json\n%s\n```\n" % json.dumps({"discuss": "notes", "points": points}))
     print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "stand-in"}))
+    fake_compact(sid)
     if os.environ.get("FAKE_TURN_TOOLS") or os.path.exists(os.path.join(C, "turn-tools")):
         for line in TOOL_EVENTS:
             print(json.dumps(dict(line, session_id=sid)))
@@ -1128,7 +1138,8 @@ def fake_turn():
         not carried or os.environ.get("FAKE_TURN_SAYS_AGAIN")) else ""
     print(json.dumps({"type": "stream_event", "session_id": sid, "event": {"type": "content_block_delta",
                       "delta": {"type": "text_delta", "text": reply[:10]}}}))
-    # FAKE_TURN_CONTEXT: how large the session's context is (its last request's input), for the rollover.
+    # FAKE_TURN_CONTEXT: how large the session's context is (its last request's input). Flow has no limit on it: the
+    # tests report a large one to see that nothing moves the conversation.
     size = os.environ.get("FAKE_TURN_CONTEXT") or (open(os.path.join(C, "turn-context")).read().strip()
                                                     if os.path.exists(os.path.join(C, "turn-context")) else "")
     print(json.dumps({"type": "assistant", "session_id": sid, "message": dict({"role": "assistant", "content": [
@@ -1136,6 +1147,42 @@ def fake_turn():
     print(json.dumps({"type": "result", "subtype": "success", "session_id": sid, "result": reply, "duration_ms": 10,
                       "duration_api_ms": 8, "num_turns": 1, "total_cost_usd": 0.0123,
                       "usage": {"input_tokens": 120, "output_tokens": 45, "cache_read_input_tokens": 30}}))
+
+
+def fake_compact(sid):
+    """FAKE_TURN_COMPACT (or a turn-compact file in the counter dir): in this reply the tool summarises the session's
+    earlier messages by itself, in the events Claude Code 2.1 sends when run the way Flow runs it. "ok": before the
+    reply's first words; "failed": an attempt that fails within milliseconds, the reply going on; "mid": after the
+    reply's first words. A number after the word is how many seconds the summarising takes (SIGINT ends it, as Stop
+    does). The start (`compacting`) and the end (`compact_result`) are `status` events; only a summary that worked is
+    followed by the mark that the earlier messages were replaced (`compact_boundary`) and the summary itself, as a
+    message of the tool's own."""
+    how = os.environ.get("FAKE_TURN_COMPACT") or (open(os.path.join(C, "turn-compact")).read().strip()
+                                                  if os.path.exists(os.path.join(C, "turn-compact")) else "")
+    if not how:
+        return
+    word, _, secs = how.partition(" ")
+    say = lambda ev: print(json.dumps(dict(ev, session_id=sid)), flush=True)  # noqa: E731
+    bump("turn-compact-said")
+    say({"type": "system", "subtype": "status", "status": "requesting"})
+    if word == "mid":
+        say({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Looking."}]}})
+        say({"type": "system", "subtype": "status", "status": "requesting"})
+    say({"type": "system", "subtype": "status", "status": "compacting", "compact_output_chars": 0})
+    if word == "failed":
+        say({"type": "system", "subtype": "status", "status": None, "compact_result": "failed",
+             "compact_error": "too_few_groups"})
+        return
+    if secs:
+        import signal
+        signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+        time.sleep(float(secs))
+    say({"type": "system", "subtype": "status", "status": None, "compact_result": "success"})
+    say({"type": "system", "subtype": "compact_boundary", "compact_metadata": {
+        "trigger": "auto", "pre_tokens": 150000, "post_tokens": 12000}})
+    say({"type": "user", "isSynthetic": True, "message": {"role": "user", "content": [{"type": "text", "text": (
+        "This session is being continued from a previous conversation that ran out of context. The summary below "
+        "covers the earlier portion of the conversation.")}]}})
 
 
 # FAKE_TURN_TOOLS=1: a turn that thinks, then reads a file and runs a command that fails, as claude reports them.
@@ -1589,16 +1636,6 @@ def fake_claude():
             {"id": p["id"], "same": True} if flat(p["then"]) == flat(p["now"]) else
             {"id": p["id"], "same": False, "change": "Says something new: " + (p["now"].get("words") or "")[:40]}
             for p in given["pairs"]]}))
-        return
-    if "-p" in args and "skills/summarise-chat/SKILL.md" in prompt:
-        # A conversation rolled over (bin/flow session_rollover): its summary, from the exchanges it was given (their
-        # count, and the person's last words), with the model it ran on kept for the test.
-        bump("summarise-chat")
-        given = json.load(open(re.search(r"The conversation and the card's record: (\S+?)\. ", prompt).group(1)))
-        open(os.path.join(C, "summarise-chat-args"), "w").write(json.dumps(args[:-1]))
-        said = [x["user"] for x in given["exchanges"]]
-        print("```json\n%s\n```" % json.dumps({"summary": "The person asked %d things, last: %s" % (
-            len(said), said[-1] if said else ""), "preferences": ["plain numbers please"]}))
         return
     if "-p" in args and ("skills/check-decision/SKILL.md" in prompt or "skills/link-behaviours/SKILL.md" in prompt):
         # The record's cheap passes (tests/record_test.py answers them with its own stand-in): nothing conflicts or

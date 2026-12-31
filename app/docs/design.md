@@ -8182,7 +8182,7 @@ was closed, and its libraries loaded; a branch it reads is still fetched when th
 newest commit.
 
 The box frees the moment the answer is whole. A turn's command still has its own bookkeeping after the agent's last
-word (the turn's timing, the conversation's record, a rollover check, a proposal pass): 0.05–1 s that used to hold the
+word (the turn's timing, the conversation's record, a proposal pass): 0.05–1 s that used to hold the
 box. The stream now says `{"type": "flow", "event": "answered"}` right after the agent's result (never after an answer
 that only asks for the browser, which carries on), and the app shows Send again then (`Chat.tsx`, `answered` in the
 session store). A message sent before the command ends waits in the box's queue for it, and goes out next.
@@ -8241,28 +8241,63 @@ person reads. The main chat gets a finding's brief, once, when the person names 
 Briefs are not cached: one takes about 0.2 ms to build. What a pass's first turn reads (the items, the manifest, the
 diff: 230–250 ms on the test card) is read ahead by the prepared turn, so Send never waits for it.
 
-### Rollover
+### The tool summarises
 
-Past `rollover_tokens` of context (or half the model's window, whichever is lower, so Claude's own compaction never
-comes first), `flow session-rollover` writes a summary on the model Flow's cheap unattended checks use (the
-`summarise-chat` skill) and the conversation, with every one sharing its session, moves to a new one. Its first message
-starts with how the conversation began, what the card's record says, the summary, the preferences the person stated,
-and the last exchanges word for word. The transcript stays whole; the chat marks the place, "Earlier messages
-summarised for Flow", which opens to the summary. A later message about something from before it brings that exchange
-back (`earlier_note`).
+A chat stays in one session of its AI tool however long it gets, and the tool summarises its earlier messages when it
+needs to. Flow has no token limit of its own, for any tool: Claude Code, Codex, Antigravity and Gemini each compact a
+long session by themselves, and Flow continues the tool's session on every message. A fresh session starts only for a
+new chat, when the person asks to start over, or when the chat's tool is no longer on the machine (`carry_over`, which
+tells the new tool how the chat began, what was decided and the last exchanges).
+
+The chat says so when the tool reports it. Claude Code does, in events of its own that pass through the engine
+unchanged, like every other event of a turn:
+
+- `{"type": "system", "subtype": "status", "status": "compacting"}` when summarising starts;
+- `{"type": "system", "subtype": "status", "status": null, "compact_result": "success" | "failed"}` when it ends (a
+  failed attempt can end within milliseconds, with `compact_error`, while the reply still arrives);
+- `{"type": "system", "subtype": "compact_boundary", "compact_metadata": {...}}`, only after a summary that worked: the
+  mark that the earlier messages were replaced. The summary itself follows as a message of the tool's own
+  (`"isSynthetic": true`), which the chat never shows.
+
+The chat model (`shared/chat.ts`) keeps a state on the running reply, `summarising`, as it keeps what a message waits
+for (`getting`). The status line reads it before anything else and says "Summarising earlier messages…", also when the
+reply so far is only words (`liveStatus`; `Chat.tsx` shows the status line then). Four things clear it: the event that
+summarising ended, the agent starting again (a new `init`: the session manager replaces an agent that ends before its
+first words and the chat is not told, `lib/flowsessions.py` `_retry`), any later words or tool call in the reply, and
+the end of the reply (its result, a stop, a failure). The state is part of what decides whether a reply is drawn again
+(`turnSignature`, read by `useTurns`): it starts and ends with no new step, so without it the line would never change.
+Stop works while the tool summarises as at any other time, and the next message goes to the same session. When the
+tool cannot summarise, the line stops saying so and the reply carries on or fails like any other, with Try again.
+
+Afterwards one quiet line stays under that reply, "Earlier messages summarised for Flow", once however many times the
+tool summarised in it, live and when the chat is opened again. It comes only from the mark that the messages were
+replaced, never from an attempt that failed, and it has nothing to open: the tool keeps its summary. A tool that does
+not report its summarising (Codex today) shows the chat's usual working line meanwhile; its adapter in
+`lib/flowrunners.py` can report it with the same events once the tool says so. Flow's opening instructions to the
+agent become part of the tool's summary, as in a terminal session.
+
+Before this, Flow moved a Claude Code chat past 100,000 tokens to a fresh session with a summary it wrote
+(`rollover_tokens`, `flow session-rollover`, the `summarise-chat` skill, all gone). What such a move left is still
+read. A session that was prepared and not yet used starts with its handover note on the chat's next message, from the
+app or a terminal (`agent_of`, `terminal_session`: `seed`), and is continued without it from then on. A later message
+about something from before the summary brings that exchange along (`earlier_note`, through the old session kept as
+`rolled`). The transcript's `summarised` line still shows as the same quiet line, which there opens to the summary Flow
+wrote. A leftover `rollover_tokens` in a person's settings is skipped without a word (`lib/flowsessions.py`
+`settings`).
 
 ### Settings and versions
 
 `live_sessions` in Flow's settings: `enabled`, `idle_minutes` (20), `max_live` (6), `warm_on_focus`,
-`rollover_tokens` (100000), `pass_group_items` (6), `max_prepared` (4). API level 23 (`shared/fleet.ts`
+`pass_group_items` (6), `max_prepared` (4). API level 23 (`shared/fleet.ts`
 `liveSessions`): an older Flow gets no warm calls and no Take it over, and its turns run as before. Without `flow home`
 (a terminal's `flow thread --turn`) a turn spawns Claude as before.
 
 Shapes, in a turn's stream: the timing event says how it ran, `live` (to a running agent), `prepared` (read ahead),
 `fallback`; `answered` when the answer is whole (above); a wait behind a terminal session is `{"type": "flow", "event": "waiting", "reason": {code, fields},
-"message", "terminal": true, "behind": <the entry's id>}` (`shared/chat.ts` note `waiting`, gone at `turn_start`); a
-rollover appends `{"type": "flow", "event": "summarised", "kind", "kept": {summary, preferences, record_items,
-verbatim_turns}}` to each transcript it moved (note `summary`). Warm: POST `/api/tasks/<id>/sessions/<plan|discuss>/
+"message", "terminal": true, "behind": <the entry's id>}` (`shared/chat.ts` note `waiting`, gone at `turn_start`); the
+tool's own summarising is Claude Code's `status` and `compact_boundary` events (above; note `summary` with nothing to
+open); a transcript an earlier Flow moved holds `{"type": "flow", "event": "summarised", "kind", "kept": {summary,
+preferences, record_items, verbatim_turns}}` (note `summary`, which opens to it). Warm: POST `/api/tasks/<id>/sessions/<plan|discuss>/
 warm`, `.../threads/<key>/warm`, `.../chats/<id>/warm`, and a repository chat's POST `/api/chats/<id>/warm`,
 answering `{"warmed": bool}`.
 
@@ -8295,15 +8330,22 @@ ran while the machine was busy.
 
 Tests: `tests/sessions_test.py` (the manager with the stand-in agent: messages, Stop, a crash before and after the
 first word, a hang, idle and cap closing, the terminal claim, a stale session file, two senders, the copy, starting
-early, and starting again after a restart from `sessions/live.json`; briefs; on an invented card through the API: the
-pass, the briefs, `answered` before the bookkeeping, the overhead guard, the code-changed line, Decided since, rollover,
-the main chat's briefs, the terminal wait and Take it over; the reviewers' comments on an invented PR and a review's
-findings as passes; a follow-up round's findings joining the pass open then, each asked through it; the terminal
-picking a conversation up after a rollover; a repository chat's prepared turn), `tests/runners_test.py`,
-`app/tests/unit/chat.test.ts`, and `app/tests/e2e/live-notes.spec.mts` on the demo data (`src/main/fixtures-live.ts`),
-whose views are `docs/ux/live-terminal-*.png` (a message waiting behind the terminal, with Take it over),
-`docs/ux/live-summary-*.png` (the summary note open) and `docs/ux/live-answered-*.png` (Send back while Flow finishes
-after the answer). The code-changed line goes to the agent only; the chat shows nothing for it.
+early, and starting again after a restart from `sessions/live.json`; a reply during which the tool summarises, one
+where it cannot, Stop meanwhile, and an agent that ends while summarising before and after its first words; a token
+limit left in the settings; briefs; on an invented card through the API: the pass, the briefs, `answered` before the
+bookkeeping, the overhead guard, the code-changed line, Decided since, a thread, the main chat, a side chat and the
+plan chat staying in their sessions past 150,000 tokens with an old limit of 1,000 in the settings, a conversation an
+earlier Flow moved carrying on from the app, the main chat's briefs, the terminal wait and Take it over; the
+reviewers' comments on an invented PR and a review's findings as passes; a follow-up round's findings joining the pass
+open then, each asked through it; the terminal picking up a conversation an earlier Flow moved; a repository chat's
+prepared turn), `tests/run.py` `session_kept_test` (Codex, Antigravity, Gemini and Claude Code each continuing their
+own session on every message; what starts a fresh one; a chat with an older summary carried to another tool),
+`tests/runners_test.py`, `app/tests/unit/chat.test.ts`, `app/tests/unit/chat-summarising.test.ts`, and
+`app/tests/e2e/live-notes.spec.mts` on the demo data (`src/main/fixtures-live.ts`), whose views are
+`docs/ux/live-terminal-*.png` (a message waiting behind the terminal, with Take it over), `docs/ux/live-summary-*.png`
+(an older chat's summary note open), `docs/ux/live-summarising-*.png` (the status line while the tool summarises),
+`docs/ux/live-summarised-*.png` (the quiet line under that reply) and `docs/ux/live-answered-*.png` (Send back while
+Flow finishes after the answer). The code-changed line goes to the agent only; the chat shows nothing for it.
 
 ## 46. Changes reach you at once; reads never wait on a command (0.4.3)
 

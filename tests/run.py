@@ -13127,35 +13127,52 @@ def one_tool_test():
         check(not bad, "%s alone: nothing reached for a tool that isn't there, and nothing failed (%r)" % (tool, bad[:3]))
 
 
+TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "gemini": "Gemini CLI"}
+
+
+def tool_chat(name):
+    """A change whose chats the tests talk in, on a machine whose AI tools they choose: (the environment, on, turn).
+    on(chosen, *also): the tool chosen in Settings, and which others are installed beside it. turn(words, *args, **env):
+    one message through `flow <args> --turn` (the plan chat by default); returns (the run, the newest log of an
+    agent's turn on the card, which is this one's)."""
+    e = Env(name)
+    config = os.path.join(os.path.dirname(e.repo), "config")
+    os.makedirs(config)
+    open(os.path.join(config, "config.json"), "w").write("{}\n")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-93")
+    bins = AI_TOOLS
+
+    def on(chosen, *also):
+        json.dump({"agent_tools": [chosen]}, open(os.path.join(config, "machine.json"), "w"))
+        e.env.update({"FLOW_%s_BIN" % t.upper(): bins[t] if t in (chosen,) + also else "/nonexistent/" + t for t in bins},
+                     FLOW_CONFIG_DIR=config)
+
+    def turn(words, *args, **env):
+        args = args or ("plan", "TEST-93")
+        r = subprocess.run([FLOW] + list(args) + ["--turn", "--message", words], cwd=e.repo, env=dict(e.env, **env),
+                           capture_output=True, text=True)
+        logs = os.path.join(e.work, "TEST-93", "logs")
+        last = max((os.path.join(logs, f) for f in os.listdir(logs) if re.match(r"(plan-turn|chat-c\d+)-", f)),
+                   key=os.path.getmtime)
+        time.sleep(1.1)  # each turn's log is named by its second
+        return r, open(last).read()
+
+    return e, on, turn
+
+
 def tool_gone_test():
     print("== Models: a conversation whose tool is no longer on the machine carries on with the one there is")
-    names = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "gemini": "Gemini CLI"}
+    names = TOOL_NAMES
 
     def moves(was, now):
-        e = Env("gone-%s-%s" % (was, now))
-        config = os.path.join(os.path.dirname(e.repo), "config")
-        os.makedirs(config)
-        open(os.path.join(config, "config.json"), "w").write("{}\n")
-        e.git("init", "-q", "-b", "main")
-        open(e.repo + "/calc.js", "w").write("orig\n")
-        e.git("add", ".")
-        e.commit("init")
-        e.git("checkout", "-qb", "TEST-93")
+        e, on, turn = tool_chat("gone-%s-%s" % (was, now))
         bins = AI_TOOLS
-
-        def on(tool):
-            json.dump({"agent_tools": [tool]}, open(os.path.join(config, "machine.json"), "w"))
-            e.env.update({"FLOW_%s_BIN" % t.upper(): bins[t] if t == tool else "/nonexistent/" + t for t in bins}, FLOW_CONFIG_DIR=config)
-
-        def turn(words):
-            r = subprocess.run([FLOW, "plan", "TEST-93", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
-            logs = os.path.join(e.work, "TEST-93", "logs")
-            last = max((os.path.join(logs, f) for f in os.listdir(logs) if f.startswith("plan-turn")), key=os.path.getmtime)
-            return r, open(last).read()
-
         on(was)
         turn("Round the average to a whole number")
-        time.sleep(1.1)  # each turn's log is named by its second
         on(now)
         r, log = turn("And what about an empty list?")
         told = log.partition("--- prompt ---")[2]
@@ -13168,7 +13185,6 @@ def tool_gone_test():
               "from %s to %s: it is told how it began and what was said (%s)" % (was, now, told[:300]))
         check([l["text"] for l in flows if l["event"] == "turn_start"] == ["And what about an empty list?"],
               "from %s to %s: the person sees their own words, not the note" % (was, now))
-        time.sleep(1.1)
         r, log = turn("Thanks, go on")
         check(r.returncode == 0 and re.search("resume|--conversation", log.splitlines()[0]) and "is no longer on this machine" not in log,
               "from %s to %s: from then on it is one conversation there (%s)" % (was, now, log.splitlines()[0][:300]))
@@ -13181,6 +13197,123 @@ def tool_gone_test():
     for x in both:
         x.start()
     for x in both:
+        x.join()
+
+
+def session_kept_test():
+    print("== Sessions: a chat stays in one session of its tool however long it gets; only a new chat, a start over or "
+          "a tool that is gone starts a fresh one")
+    names, bins = TOOL_NAMES, AI_TOOLS
+
+    def program(log):
+        """The tool a turn ran on, from the command its log starts with (Antigravity and Gemini run through Flow's
+        own wrapper, which names them)."""
+        line = log.splitlines()[0]
+        wrapped = re.search(r"flowrunners\.py (antigravity|gemini) ", line)
+        return bins[wrapped.group(1)] if wrapped else re.match(r"\$ (\S+)", line).group(1)
+
+    def resumed(log, own):
+        """Whether a turn continued the tool's session `own`: its command names it, in the tool's way to resume."""
+        line = log.splitlines()[0]
+        return bool(own) and own in line and bool(re.search(r"resume|--conversation", line))
+    note = ("this conversation grew long", "Summary of what was said", "which is no longer on this machine")
+
+    def card(e):
+        return os.path.join(e.work, "TEST-93")
+
+    def session(e, kind="plan"):
+        """(the id Flow names the chat's session by, what agent-sessions.json keeps of it)."""
+        state = json.load(open(os.path.join(card(e), "state.json")))
+        sid = state["stages"][kind]["session_id"]
+        return sid, (json.load(open(os.path.join(card(e), "agent-sessions.json"))).get(sid) or {})
+
+    def transcripts(e):
+        folder = os.path.join(card(e), "conversations")
+        return "".join(open(os.path.join(folder, f)).read() for f in os.listdir(folder))
+
+    def long_chat(tool):
+        """Three messages with a large context reported: each continues the tool's own session, and Flow adds nothing."""
+        e, on, turn = tool_chat("kept-%s" % tool)
+        on(tool)
+        big = {"FAKE_TURN_CONTEXT": "150000"}
+        turn("Round the average to a whole number", **big)
+        sid, first = session(e)
+        own = sid if tool == "claude" else first.get("native")
+        later = [turn(words, **big) for words in ("And what about an empty list?", "And negative numbers?")]
+        ok = all(r.returncode == 0 and program(log) == bins[tool] and resumed(log, own) for r, log in later)
+        check(ok, "%s: every later message continues the session its first one started (%s: %s)" % (
+            names[tool], own, [log.splitlines()[0][-300:] for _, log in later]))
+        _, entry = session(e)
+        check((tool == "claude" or entry.get("native") == own) and entry.get("runner", "claude") == tool
+              and not entry.get("seed") and "rolled" not in entry,
+              "%s: Flow keeps the chat with that session (%s)" % (names[tool], {k: v for k, v in entry.items() if k != "code"}))
+        told = "".join(log.partition("--- prompt ---")[2].partition("--- stderr ---")[0] for _, log in later)
+        check(not any(n in told for n in note) and '"summarised"' not in transcripts(e)
+              and "session_rollover" not in open(os.path.join(card(e), "events.jsonl")).read(),
+              "%s: Flow writes no summary and puts no note in front of a message" % names[tool])
+
+    def starts_fresh():
+        """What starts a fresh session: a new chat, a start over, a tool that is gone. Choosing another tool does not."""
+        e, on, turn = tool_chat("kept-fresh")
+        on("claude", "codex")
+        turn("Round the average to a whole number")
+        sid, _ = session(e)
+        on("codex", "claude")
+        r, log = turn("And what about an empty list?")
+        check(r.returncode == 0 and program(log) == bins["claude"] and resumed(log, sid)
+              and not any(n in log for n in note),
+              "after another tool is chosen in Settings, the chat stays with its tool and its session (%s)" % log.splitlines()[0][:200])
+        r, log = turn("How should this be rounded?", "chat", "--new")
+        check(r.returncode == 0 and program(log) == bins["codex"] and "resume" not in log.splitlines()[0],
+              "a new chat starts its own session, with the tool chosen now (%s)" % (log.splitlines()[0][:200] + r.stderr[-300:]))
+        r, log = turn("And what about negative numbers?")
+        check(program(log) == bins["claude"] and resumed(log, sid), "the first chat is still in its own session")
+        on("codex")
+        r, log = turn("Thanks. And an empty list again?")
+        told = log.partition("--- prompt ---")[2]
+        check(r.returncode == 0 and program(log) == bins["codex"] and "resume" not in log.splitlines()[0]
+              and "this conversation was with another tool, Claude Code, which is no longer on this machine" in told
+              and "The user: And what about negative numbers?" in told,
+              "once its tool is gone, the chat starts a session with another, told what was said before")
+        r, log = turn("Start again: only whole numbers", "plan", "TEST-93", "--new")
+        new, entry = session(e)
+        check(r.returncode == 0 and new != sid and "resume" not in log.splitlines()[0] and not any(n in log for n in note),
+              "asked to start over, the chat begins a fresh session with nothing carried over (%s)" % log.splitlines()[0][:200])
+
+    def moved_then_gone():
+        """A chat an earlier Flow moved to a fresh session with a summary, whose tool is then removed."""
+        e, on, turn = tool_chat("kept-moved")
+        on("claude")
+        # Claude Code's own file of the session, which says how it began (the stand-in writes none for a turn).
+        home = os.path.join(os.path.dirname(e.repo), "claude-home")
+        e.env["CLAUDE_CONFIG_DIR"] = home
+        turn("Round the average to a whole number")
+        turn("And what about an empty list?")
+        sid, _ = session(e)
+        os.makedirs(os.path.join(home, "projects", "stand-in"))
+        with open(os.path.join(home, "projects", "stand-in", "%s.jsonl" % sid), "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "Plan this change: round the average."}}) + "\n")
+        folder = os.path.join(card(e), "conversations")
+        path = os.path.join(folder, next(f for f in os.listdir(folder) if f.endswith("-%s.jsonl" % sid)))
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "flow", "event": "summarised", "at": "2026-12-01T10:00:00", "kind": "plan", "kept": {
+                "summary": "The average is rounded to a whole number; an empty list gives 0."}}) + "\n")
+        turn("And negative numbers?")
+        on("codex")
+        r, log = turn("And very large ones?")
+        told = log.partition("--- prompt ---")[2]
+        check(r.returncode == 0 and program(log) == bins["codex"]
+              and "which is no longer on this machine" in told and "How it began:\n\nPlan this change: round the average." in told
+              and "Summary of what was said before:\nThe average is rounded to a whole number; an empty list gives 0." in told
+              and "The user: And negative numbers?" in told and "The user: Round the average" not in told.partition("The last exchanges")[2],
+              "a chat with an older summary of Flow's, carried to another tool: how it began, that summary, and the "
+              "exchanges since it (%s)" % told[:3000])
+
+    work = [threading.Thread(target=long_chat, args=(t,)) for t in ("codex", "antigravity", "gemini", "claude")] + [
+        threading.Thread(target=starts_fresh), threading.Thread(target=moved_then_gone)]
+    for x in work:
+        x.start()
+    for x in work:
         x.join()
 
 
@@ -20494,7 +20627,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, stages_forward_test, lane_steps_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, session_kept_test, stages_forward_test, lane_steps_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, nothing_said_how_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test)
 selected = set(sys.argv[1:])

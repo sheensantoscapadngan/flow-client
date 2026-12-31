@@ -213,8 +213,11 @@ notification).
   to the conversation's agent, kept running between messages by `flow home` (`lib/flowsessions.py` `Manager`, a
   Unix socket named by `FLOW_SESSIONS_SOCK`): `claude -p ... --input-format stream-json --replay-user-messages`, one
   message per turn on its stdin (`flowrunners` mode `kept`). Without `flow home`, or when it can't take the turn, the
-  turn spawns `claude -p --resume` as before. A conversation past `live_sessions.rollover_tokens` (or half its
-  window) goes on in a new session started from a summary (`flow session-rollover`, the `summarise-chat` skill).
+  turn spawns `claude -p --resume` as before. A conversation stays in its session however long it gets: Flow has no
+  token limit, and the tool summarises its earlier messages when it needs to (Claude Code says so in its `status` and
+  `compact_boundary` events, which the chat shows; design.md section 45, "The tool summarises"). What an earlier Flow
+  left when it moved a long conversation to a fresh session (a prepared session's handover note, the old session, a
+  transcript's `summarised` line) is still read.
   The manager keeps how to start each conversation's agent again in the card's `sessions/live.json` (no secrets), so
   the first warm after `flow home` restarts works. A turn's stream says `answered` right after the agent's result,
   before the command's own bookkeeping, and the app frees its box then. The items a person goes through one by one

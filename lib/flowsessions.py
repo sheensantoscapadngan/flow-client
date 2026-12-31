@@ -36,8 +36,8 @@ import flowres
 
 # What config.defaults.json says when nothing overrides it; an Api made without settings (tests, bin/flow's own uses)
 # keeps live sessions off.
-DEFAULTS = {"enabled": False, "idle_minutes": 20, "max_live": 6, "warm_on_focus": True, "rollover_tokens": 100000,
-            "pass_group_items": 6, "max_prepared": 4}
+DEFAULTS = {"enabled": False, "idle_minutes": 20, "max_live": 6, "warm_on_focus": True, "pass_group_items": 6,
+            "max_prepared": 4}
 # A message the process never started on within this long: the process is taken as hung, and a fresh one gets it.
 HANG_S = 20.0
 # How long a closing process gets to end by itself before it is stopped.
@@ -56,7 +56,9 @@ SECRET_NAME = re.compile(r"^(?!FLOW_).*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUT
 
 
 def settings(cfg):
-    """The live session settings from Flow's settings (`live_sessions`); off when there are none."""
+    """The live session settings from Flow's settings (`live_sessions`); off when there are none. A key it does not
+    know is skipped without a word, so a setting an earlier Flow had (its token limit, `rollover_tokens`) does
+    nothing."""
     given = (cfg or {}).get("live_sessions")
     if not isinstance(given, dict):
         return dict(DEFAULTS)
@@ -142,14 +144,6 @@ def file_stamp(path):
         return None
 
 
-def context_of(usage):
-    """How many tokens a request's context held, from one assistant message's usage."""
-    if not isinstance(usage, dict):
-        return 0
-    return sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
-                                                 "cache_creation_input_tokens"))
-
-
 class LiveProcess:
     """One running `claude -p --input-format stream-json`: its events read on a thread into a queue."""
 
@@ -164,8 +158,6 @@ class LiveProcess:
         self.used = clock()
         self.started_at = None
         self.stamp = None       # the session file's (size, mtime) after this process's last turn
-        self.context = 0
-        self.window = None
         self.turns = 0
         self.ended = False
 
@@ -428,7 +420,7 @@ class Manager:
     def turn(self, req, out, state=None):
         """Sends one message and passes the turn's events to `out` (raw stream-json lines, as {"line": ...}), until
         its result. A process that fails before it answered anything is replaced once, and the message goes to the
-        new one. Returns {code, context, window, live, fell_back, session, stopped}."""
+        new one. Returns {code, live, fell_back, session, stopped}."""
         state = state if state is not None else {"lp": None, "gone": False}
         self.stats["turns"] += 1
         message = req["message"]
@@ -520,8 +512,8 @@ class Manager:
                 lp.ended = True
                 if not answered:
                     return self._retry(lp, req, message, out, state, retried, "the process ended")
-                return {"code": 1, "context": lp.context, "window": lp.window, "live": True, "fell_back": retried,
-                        "session": lp.session, "stopped": False, "error": "the agent ended before it finished"}
+                return {"code": 1, "live": True, "fell_back": retried, "session": lp.session, "stopped": False,
+                        "error": "the agent ended before it finished"}
             try:
                 ev = json.loads(raw)
             except ValueError:
@@ -542,23 +534,15 @@ class Manager:
             began = True
             if kind in ("assistant", "stream_event"):
                 answered = True
-            if kind == "assistant":
-                usage = (ev.get("message") or {}).get("usage")
-                if context_of(usage):
-                    lp.context = context_of(usage)
             out({"line": raw})
             if kind == "result":
                 result = ev
                 break
         lp.turns += 1
-        for model in (result.get("modelUsage") or {}).values():
-            if isinstance(model, dict) and model.get("contextWindow"):
-                lp.window = int(model["contextWindow"])
         threading.Thread(target=self._settle, args=(lp, lp.turns), daemon=True).start()
         interrupted = stopped and result.get("subtype") == "error_during_execution"
         code = EXIT_STOPPED if interrupted else (1 if result.get("is_error") else 0)
-        return {"code": code, "context": lp.context, "window": lp.window, "live": True, "fell_back": retried,
-                "session": lp.session, "stopped": interrupted}
+        return {"code": code, "live": True, "fell_back": retried, "session": lp.session, "stopped": interrupted}
 
     def _retry(self, lp, req, message, out, state, retried, why):
         """The process failed before it answered: once, a fresh process resumes the session and gets the message
@@ -569,11 +553,10 @@ class Manager:
         lp.kill()
         if lp.card and flowres.ending(lp.card):
             # Stopped with the rest of its card's work (a merge, Mark done, a delete): it never starts again.
-            return {"code": EXIT_STOPPED, "context": lp.context, "window": lp.window, "live": True, "fell_back": retried,
-                    "session": lp.session, "stopped": True}
+            return {"code": EXIT_STOPPED, "live": True, "fell_back": retried, "session": lp.session, "stopped": True}
         if retried:
-            return {"code": 1, "context": 0, "window": None, "live": True, "fell_back": True, "session": lp.session,
-                    "stopped": False, "error": "the agent could not start: %s" % why}
+            return {"code": 1, "live": True, "fell_back": True, "session": lp.session, "stopped": False,
+                    "error": "the agent could not start: %s" % why}
         self.stats["fallbacks"] += 1
         out({"type": "flow_live", "event": "fallback", "why": why})
         argv = lp.argv
@@ -656,7 +639,7 @@ class Manager:
 
     def status(self):
         with self.lock:
-            return [{"session": s, "busy": lp.busy, "alive": lp.alive(), "turns": lp.turns, "context": lp.context,
+            return [{"session": s, "busy": lp.busy, "alive": lp.alive(), "turns": lp.turns,
                      "idle_s": int(self.clock() - lp.used), "conversation": lp.conversation}
                     for s, lp in self.procs.items()]
 

@@ -62,8 +62,9 @@ export type Note =
   /** The message waits for something else to finish first, said once; gone when its turn starts. `behind`: the session
    * in a terminal it waits for, which the person may take over (that entry's stop, confirmed first). */
   | { id: string; kind: 'waiting'; text: string; behind?: string }
-  /** Flow summarised the conversation's earlier messages for the agent (its context grew long); the transcript keeps
-   * them all. `summary`: what the agent was given instead, when known. */
+  /** The conversation's earlier messages were summarised for the agent (its context grew long); the transcript keeps
+   * them all. The AI tool does this itself and keeps its summary to itself (no `summary`: the line has nothing to
+   * open). `summary`: what an earlier Flow, which moved a long conversation to a fresh session, gave the agent. */
   | { id: string; kind: 'summary'; summary?: string }
   /** The person's choice in this conversation, recorded on the card as their decision (bin/flow thread_decided):
    * `entity`, its row on Decisions (a plan question's key, else the decision's id), where Change opens it. */
@@ -77,6 +78,10 @@ export interface ChatTurn {
   notes: Note[]
   /** What the message waits for before its reply starts: a chat's code coming from GitHub. */
   getting?: string
+  /** The AI tool is summarising the conversation's earlier messages now, as it reports it (Claude Code's `compacting`
+   * status). The status line says so before anything else (liveStatus). Gone when the tool says it ended, when its
+   * agent starts again, at the reply's next words or tool call, and when the reply ends. */
+  summarising?: boolean
   state: 'running' | 'done' | 'stopped' | 'failed'
   /** Why the turn failed, in the app's words (failedWords): never flow's or the agent's own text. */
   error?: string
@@ -408,6 +413,7 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
   const end = (t: ChatTurn, at: number | null, state?: ChatTurn['state']) => {
     if (state) t.state = state
     else if (t.state === 'running') t.state = 'done'
+    delete t.summarising
     if (at != null) t.endedAt = at
     if (t.durationMs == null && t.startedAt != null && t.endedAt != null) t.durationMs = Math.max(0, t.endedAt - t.startedAt)
     for (const c of tools.values()) if (c.status === 'running') c.status = t.state === 'done' ? 'done' : 'error'
@@ -480,6 +486,7 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
           const signin = isTool(line.signin) ? line.signin : undefined
           if (signin) Object.assign(t, { signin, error: String(line.message ?? '') })
           else failed(t, failedWords(line.reason))
+          delete t.summarising
           if (t === turn) t.state = 'failed'
           else t.notes.push({ id: id('n'), kind: 'status', text: t.error!, tone: 'bad' })
         } else if (line.event === 'browser_continue') {
@@ -527,10 +534,34 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
 
   // Claude's stream-json: partial messages while live, whole messages always, tool results, and the result.
   function claudeLine(line: Raw) {
+    if (line.type === 'system') {
+      // The AI tool summarising the conversation's earlier messages by itself (Claude Code's own compaction; another
+      // tool's adapter reports it with the same events, lib/flowrunners.py). Flow has no part in it: the reply carries
+      // on in the same session. The reply it happens in is the one running, never a new one.
+      const t = turn ?? turns[turns.length - 1]
+      if (!t) return
+      if (line.subtype === 'status') {
+        // It started (`compacting`); any other status ends it, the one that says how it went (`compact_result`)
+        // included, whether it worked or not.
+        if (line.status === 'compacting' && t.state === 'running') t.summarising = true
+        else delete t.summarising
+      } else if (line.subtype === 'init') {
+        // The agent started (again): one that ended while summarising is replaced without the chat being told
+        // (lib/flowsessions.py _retry), and the new one is not summarising.
+        delete t.summarising
+      } else if (line.subtype === 'compact_boundary') {
+        // The earlier messages were replaced by the tool's summary: said once under the reply, however many times it
+        // happened in it. An attempt that failed leaves no such mark, and so no line.
+        if (!t.notes.some((x) => x.kind === 'summary' && !x.summary)) t.notes.push({ id: id('n'), kind: 'summary' })
+      }
+      return
+    }
     if (line.type === 'stream_event') {
       const ev: Raw = line.event ?? {}
       if (ev.type === 'message_start') message = ev.message?.id ?? line.api_message_id ?? ''
       const key = `${message}:${ev.index}`
+      // The reply's next words or tool call: whatever the tool said of its summarising, it is over.
+      if (turn && (ev.type === 'content_block_start' || ev.type === 'content_block_delta')) delete turn.summarising
       if (ev.type === 'content_block_start') {
         const b: Raw = ev.content_block ?? {}
         const t = current()
@@ -564,6 +595,7 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
       const msg: Raw = line.message ?? {}
       const content: Raw[] = Array.isArray(msg.content) ? msg.content : []
       const t = current()
+      if (content.length) delete t.summarising
       for (const c of content) {
         // The whole block replaces the one that streamed for it: same message, same kind, still streaming.
         const streamed = [...streaming.entries()].find(([k, s]) =>
@@ -610,6 +642,7 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
     }
     if (line.type === 'result') {
       const t = current()
+      delete t.summarising
       if (line.duration_ms != null) t.durationMs = (carried.get(t) ?? 0) + Number(line.duration_ms)
       if (line.subtype !== 'success' || line.is_error) {
         // The agent's own words (an API's error, its CLI's hint) are the turn's log's; the person reads the app's.
@@ -627,6 +660,18 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
       }
     }
   }
+}
+
+/**
+ * What a turn shows, as one string: the chat draws a turn again only when this changes (Chat.tsx useTurns), so a long
+ * transcript redraws only the turn that is streaming. Everything the turn's drawing reads that can change while its
+ * steps stay the same belongs here: what it waits for (`getting`) and the tool's summarising (`summarising`), which
+ * start and end without a new step, would otherwise never reach the status line.
+ */
+export function turnSignature(t: ChatTurn): string {
+  const last = t.steps[t.steps.length - 1]
+  return [t.state, t.steps.length, last?.type === 'tool' ? last.call.status + (last.call.output?.length ?? 0) : last ? last.text.length + String(last.streaming) : '',
+    t.notes.length, t.error, t.getting, t.summarising, t.durationMs, t.user?.attachments.length, t.steps.filter((x) => x.type === 'tool' && x.call.status === 'running').length].join('|')
 }
 
 /** Whether the last turn is still going. */
@@ -699,8 +744,10 @@ function gettingLine(line: Raw): string {
   return typeof line.pr === 'number' ? `Getting ${repo} #${line.pr} first…` : `Getting ${String(line.branch ?? 'the branch')} of ${repo} first…`
 }
 
-/** One line while the agent works: what it is doing now. */
+/** One line while the agent works: what it is doing now. The AI tool summarising the earlier messages comes before
+ * anything else, whatever the reply already holds: nothing else happens meanwhile, and it can take a minute. */
 export function liveStatus(t: ChatTurn): string {
+  if (t.summarising) return 'Summarising earlier messages…'
   const last = t.steps[t.steps.length - 1]
   if (!last) return t.getting ?? 'Starting…'
   if (last.type === 'reasoning') return last.streaming ? 'Thinking…' : 'Working…'

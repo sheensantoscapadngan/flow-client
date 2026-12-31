@@ -20,7 +20,7 @@ failures = []
 READ_BY_PEOPLE = ("plan-task", "confirm-findings", "triage-findings", "draft-record", "glance-pr", "address-comments",
                   "raise-pr", "walk-review", "discuss-change", "link-behaviours", "draft-build",
                   "same-meaning", "explain-failure", "walkthrough-doc", "implement-plan", "draft-scenario", "plain-words",
-                  "summarise-chat", "second-look", "same-finding")
+                  "second-look", "same-finding")
 # Every skill that writes a line the app shows a reviewer on its own (a behaviour, its before and after, a test's name,
 # check or what it saw, a link's why), which must name the rules' "Lines that stand alone" (issue 46).
 STANDS_ALONE = ("walkthrough-doc", "implement-plan", "plan-task", "draft-record", "draft-scenario", "link-behaviours",

@@ -1,14 +1,16 @@
 #!/usr/bin/python3
 """Tests live sessions (lib/flowsessions.py, lib/flowbriefs.py, app/docs/design.md section 45):
-python3 tests/sessions_test.py [unit|card|passes]
+python3 tests/sessions_test.py [unit|card|passes|plan]
 
 flow home keeps each conversation's agent running between messages, and starts a conversation's next turn command
 before the person sends. The unit part drives the session manager over the stand-in's live mode (tests/fake_agent.py
 fake_live): messages into one process, Stop, the way back when a process fails, its lifecycle, living with a terminal
 and another writer, a copy for a second item asked at once, and starting early. The card part runs flow itself and
 the API's routes on an invented card with five findings: the overhead guard (Send to the agent under 100 ms on a
-thread's prepared path), passes and briefs, the code-changed note, rollover to a summary, the main chat's briefs, and
-a message that waits behind a terminal session with the way to take it over. The passes part goes through the reviewers'
+thread's prepared path), passes and briefs, the code-changed note, a long conversation staying in its session (a
+thread's, the main chat's, a side chat's; the plan chat's in the plan part) with a token limit left in the settings
+doing nothing, a conversation an earlier Flow moved to a fresh session carrying on from there, the main chat's briefs,
+and a message that waits behind a terminal session with the way to take it over. The passes part goes through the reviewers'
 comments on the person's own PR and the findings of a review of someone else's PR the same way, a follow-up round's
 findings joining the pass open then. Never a real agent or the real ~/.claude.
 """
@@ -33,8 +35,10 @@ import flowsessions as fs  # noqa: E402
 
 check = rt.check
 FAKE = os.path.join(HERE, "fake_agent.py")
-LIVE = {"enabled": True, "idle_minutes": 20, "max_live": 6, "warm_on_focus": True, "rollover_tokens": 100000,
-        "pass_group_items": 6, "max_prepared": 4}
+LIVE = {"enabled": True, "idle_minutes": 20, "max_live": 6, "warm_on_focus": True, "pass_group_items": 6,
+        "max_prepared": 4}
+# What an earlier Flow's settings may still hold: its token limit, which Flow no longer has.
+OLD_LIMIT = {"rollover_tokens": 1000}
 
 
 def lines_of(text):
@@ -166,6 +170,8 @@ def unit_test():
     check(end["code"] == 0 and end["fell_back"], "a process that takes a message and says nothing is replaced")
     hung.close()
 
+    summarising_unit(folder, count, env)
+
     print("== lifecycle: idle timeout, the cap, and a turn that needs other arguments")
     clock = Clock()
     lm = fs.Manager(lambda: {"live_sessions": dict(LIVE, max_live=2, idle_minutes=1)}, logs=folder / "logs",
@@ -284,6 +290,111 @@ def unit_test():
           "the socket's path is short, in a folder named for the user")
 
 
+def summarising_unit(folder, count, env):
+    """The tool summarises a long conversation by itself, in the middle of a reply (the stand-in's turn-compact, in
+    Claude Code's own events): the manager passes it on like anything else the agent says."""
+    print("== the tool summarises by itself: the same reply carries on in the same process, and Flow's hang watch waits")
+    sid = "77777777-7777-4777-8777-777777777777"
+    m = fs.Manager(lambda: {"live_sessions": dict(LIVE, **OLD_LIMIT)}, logs=folder / "logs", hang_s=1.0)
+    events = lambda got: [json.loads(x["line"]) for x in got if "line" in x]  # noqa: E731
+    status = lambda evs: [(e.get("status"), e.get("compact_result")) for e in evs  # noqa: E731
+                          if e.get("type") == "system" and e.get("subtype") == "status" and (
+                              e.get("status") == "compacting" or e.get("compact_result"))]
+    try:
+        turn(m, live_argv(sid), env, folder, "start it")
+        starts = counter(count, "live-start")
+        # Longer than the hang watch: the reply opened with its own events, so the watch is over when it summarises.
+        open(count / "turn-compact", "w").write("ok 1.6")
+        end, got = turn(m, live_argv(sid), env, folder, "a long one")
+        evs = events(got)
+        kinds = [(e.get("type"), e.get("subtype")) for e in evs]
+        check(end["code"] == 0 and not end["fell_back"] and counter(count, "live-start") == starts,
+              "a reply during which the tool summarises ends well in the same process, never taken as hung (%s)" % end)
+        check(status(evs) == [("compacting", None), (None, "success")] and ("system", "compact_boundary") in kinds
+              and kinds.index(("system", "compact_boundary")) < kinds.index(("assistant", None))
+              and evs[-1].get("type") == "result",
+              "its start, its end and the mark that the earlier messages were replaced reach the stream, before the "
+              "reply's words (%s)" % kinds)
+        check("context" not in end and "window" not in end, "a turn's end says nothing of how large the context is")
+
+        print("== the tool cannot summarise: the reply goes on")
+        open(count / "turn-compact", "w").write("failed")
+        end, got = turn(m, live_argv(sid), env, folder, "and now")
+        evs = events(got)
+        check(end["code"] == 0 and status(evs) == [("compacting", None), (None, "failed")]
+              and not any(e.get("subtype") == "compact_boundary" for e in evs)
+              and any(e.get("type") == "assistant" for e in evs),
+              "a failed attempt says so in its end, leaves no mark, and the reply still arrives")
+
+        print("== Stop while the tool summarises ends the turn as stopped, and the same process takes the next message")
+        open(count / "turn-compact", "w").write("ok 20")
+        said = counter(count, "turn-compact-said")
+        sock = folder / "sum.sock"
+        m.serve(sock)
+        os.environ["FLOW_SESSIONS_SOCK"] = str(sock)
+        try:
+            lt = fs.live_turn(live_argv(sid), env, folder, message("summarise, then I stop you"))
+            wait_for(lambda: counter(count, "turn-compact-said") == said + 1, 10)
+            time.sleep(0.3)
+            lt.send_signal(2)
+            code = lt.wait()
+        finally:
+            os.environ.pop("FLOW_SESSIONS_SOCK", None)
+        os.unlink(count / "turn-compact")
+        check(code == fs.EXIT_STOPPED and lt.end.get("stopped") is True, "Stop during the summarising: stopped (exit 130)")
+        end, _ = turn(m, live_argv(sid), env, folder, "after the stop")
+        check(end["code"] == 0 and counter(count, "live-start") == starts, "the next message is answered by the same process")
+
+        print("== the agent ends while it summarises: before its first words another answers, after them the turn fails")
+        open(count / "turn-compact", "w").write("ok 5")
+        open(count / "live-crash", "w").write("summarising")
+        end, got = turn(m, live_argv(sid), env, folder, "ends before its first words")
+        evs = events(got)
+        inits = [i for i, e in enumerate(evs) if e.get("subtype") == "init"]
+        gone = next((i for i, e in enumerate(evs) if e.get("status") == "compacting"), None)
+        check(end["code"] == 0 and end["fell_back"] and counter(count, "live-start") == starts + 1,
+              "an agent that ends while summarising before its first words is replaced, and the message answered")
+        check(gone is not None and any(i > gone for i in inits) and status(evs) == [("compacting", None)]
+              and not any(e.get("subtype") == "compact_boundary" for e in evs),
+              "the new agent's own start follows the summarising in the stream, with no end of it and no mark: what the "
+              "chat clears its line on (%s)" % [(e.get("type"), e.get("subtype"), e.get("status")) for e in evs])
+        open(count / "turn-compact", "w").write("mid 5")
+        open(count / "live-crash", "w").write("summarising")
+        end, got = turn(m, live_argv(sid), env, folder, "ends after its first words")
+        check(end["code"] == 1 and not end["fell_back"] and counter(count, "live-start") == starts + 1
+              and "ended before it finished" in (end.get("error") or ""),
+              "one that ends while summarising after its first words fails the turn, the message never sent twice (%s)" % end)
+        end, _ = turn(m, live_argv(sid), env, folder, "next")
+        check(end["code"] == 0, "and the next message starts a new process")
+    finally:
+        if os.path.exists(count / "turn-compact"):
+            os.unlink(count / "turn-compact")
+        m.close()
+
+    print("== a token limit left in the settings does nothing, and the settings beside it still apply")
+    got = fs.settings({"live_sessions": dict(OLD_LIMIT, idle_minutes=7, max_live="many")})
+    check(got == dict(fs.DEFAULTS, enabled=True, idle_minutes=7) and "rollover_tokens" not in got,
+          "the limit an earlier Flow had is skipped without an error; idle_minutes beside it is taken (%s)" % got)
+    check(not hasattr(fs, "context_of") and "rollover_tokens" not in json.load(open(os.path.join(
+        rt.ROOT, "config.defaults.json")))["live_sessions"], "Flow's own settings hold no token limit")
+    clock = Clock()
+    lm = fs.Manager(lambda: {"live_sessions": dict(LIVE, idle_minutes=1, **OLD_LIMIT)}, logs=folder / "logs", clock=clock)
+    try:
+        open(count / "turn-context", "w").write("150000")
+        before = counter(count, "live-start")
+        big = "88888888-8888-4888-8888-888888888888"
+        ends = [turn(lm, live_argv(big), env, folder, w)[0] for w in ("one", "two", "three")]
+        check([e["code"] for e in ends] == [0, 0, 0] and counter(count, "live-start") == before + 1
+              and set(lm.procs) == {big},
+              "with the old limit set to 1,000 and 150,000 tokens reported, every message goes to the same process")
+        clock.now += 61
+        lm.tick()
+        check(not lm.procs, "and the idle timeout set beside it still closes the process")
+    finally:
+        os.unlink(count / "turn-context")
+        lm.close()
+
+
 def briefs_unit_test():
     print("== briefs: the finding, its code now, what that code calls, and the decisions that touch it")
     wt = Path(rt.TMP) / "briefs-unit"
@@ -360,10 +471,51 @@ def built_card(e):
     return os.path.join(e.work, "ABC-123")
 
 
-def card_api(e, live=True):
+def card_api(e, live=True, more=None):
+    """The API over this environment's cards, with live sessions on; `more`: live session settings over LIVE."""
     env = {k: v for k, v in e.env.items() if k.startswith(("FLOW_", "FAKE_", "CLAUDE_")) or k == "PATH"}
     return flowapi.Api([sys.executable, rt.FLOW], e.work, "t", "test", env=env,
-                       settings=(lambda: {"live_sessions": LIVE}) if live else None)
+                       settings=(lambda: {"live_sessions": dict(LIVE, **(more or {}))}) if live else None)
+
+
+def old_settings(e, name, **more):
+    """Gives this environment Flow's settings as an earlier Flow may have left them: its token limit under
+    live_sessions (OLD_LIMIT), with `more` live session settings beside it. Returns those settings."""
+    import shutil
+    config = os.path.join(rt.TMP, name, "config")
+    shutil.copytree(rt.CONFIG, config)
+    path = os.path.join(config, "config.json")
+    settings = json.load(open(path))
+    settings["live_sessions"] = dict(OLD_LIMIT, **more)
+    json.dump(settings, open(path, "w"))
+    e.env["FLOW_CONFIG_DIR"] = config
+    return settings["live_sessions"]
+
+
+def transcript_of(task, kind, sid):
+    return os.path.join(task, "conversations", "%s-%s.jsonl" % (kind, sid))
+
+
+def never_moved(e, task, kind, sid, lines, what):
+    """A long conversation's reply and the message after it: nothing of what an earlier Flow did past its token limit
+    (a summary in the background, a fresh session with a handover note, a `summarised` line) happened."""
+    entry = sessions_file(task).get(sid) or {}
+    said = prompts(e, kind)[-1]
+    check(flow_events(lines, "exit")[-1]["code"] == 0 and not flow_events(lines, "error"),
+          "%s: the message after a reply with 150,000 tokens of context is answered, with no error" % what)
+    check(not entry.get("seed") and entry.get("started", True) is not False and "rolled" not in entry
+          and said["resume"] is True,
+          "%s: it goes to the same session, which Flow resumes (%s)" % (what, {k: v for k, v in entry.items() if k != "code"}))
+    check(not said["prompt"].startswith("Flow: this conversation grew long") and "Summary of what was said" not in said["prompt"],
+          "%s: with no handover note in front of it" % what)
+    text = open(transcript_of(task, kind, sid)).read()
+    logs = [f for f in os.listdir(os.path.join(task, "logs")) if "rollover" in f or "summar" in f]
+    kept = os.path.join(task, "sessions")
+    left = [f for f in os.listdir(kept) if f.endswith((".seed.md", ".summary.md", ".rollover.json"))] \
+        if os.path.isdir(kept) else []
+    check('"summarised"' not in text and not logs and not left,
+          "%s: no summary was started in the background, and the transcript has no summary line (%s)"
+          % (what, logs + left))
 
 
 def prompts(e, kind):
@@ -385,13 +537,16 @@ def card_test():
     e = rt.Env("sessions-card")
     e.env["CLAUDE_CONFIG_DIR"] = os.path.join(rt.TMP, "sessions-card", "claude-home")
     os.makedirs(e.env["CLAUDE_CONFIG_DIR"])
+    # Flow's settings still hold a token limit of 1,000 from an earlier Flow, with another live session setting
+    # changed beside it (a pass's groups of two findings at most).
+    left = old_settings(e, "sessions-card", pass_group_items=2)
     task = built_card(e)
     status = e.json("status", "--json", cwd=e.repo)
     keys = {f["id"]: f["key"] for f in status["findings"]["open"]}
     check(sorted(keys) == ["BUG-1", "BUG-2", "BUG-3"], "the card has three findings to decide (%s)" % sorted(keys))
     if sorted(keys) != ["BUG-1", "BUG-2", "BUG-3"]:
         return
-    api = card_api(e)
+    api = card_api(e, more=left)
     try:
         card_live(e, api, task, keys)
     finally:
@@ -411,6 +566,8 @@ def card_live(e, api, task, keys):
           and "“Free shipping kept after the discount”; “Tax charged before the discount”" in first
           and "The change's whole diff:" in first and "+def shipping(sub):" in first,
           "the pass's opening names its group's findings and carries the change's diff once")
+    check("WELCOME20" not in first.split("The change's whole diff:")[0],
+          "the live session setting beside the old token limit applies: a pass's group holds two findings at most")
     check("Brief for the finding “Free shipping kept after the discount”" in first
           and first.rstrip().endswith("The user, about “Free shipping kept after the discount”: Is this real?"),
           "the first question about a finding comes with its brief and says which finding it is about")
@@ -490,31 +647,18 @@ def card_live(e, api, task, keys):
           and counter(e.count, "live-start") == starts,
           "the finding asked about is decided through its row's path, in the same running agent (%s)" % rec)
 
-    print("== rollover: past the budget, a summary on the cheap model, and the next message starts a fresh session")
+    print("== a long conversation stays in its session: 150,000 tokens of context, and an old limit of 1,000, move nothing")
     open(os.path.join(e.count, "turn-context"), "w").write("150000")
+    starts = counter(e.count, "live-start")
     turn_lines(api, name, keys["BUG-3"], "remind me what tax does here")
-    os.unlink(os.path.join(e.count, "turn-context"))
-    # The summarised line goes into the transcripts just after the new session is noted: wait for both.
-    rolled = wait_for(lambda: sessions_file(task)[s3].get("seed") and '"summarised"' in open(os.path.join(
-        task, "conversations", "thread-%s.jsonl" % s3)).read(), 60)
-    check(rolled and counter(e.count, "summarise-chat") == 1, "the conversation was summarised in the background")
-    model = json.loads(open(os.path.join(e.count, "summarise-chat-args")).read())
-    check("--model" in model and model[model.index("--model") + 1] == "sonnet",
-          "the summary runs on the model Flow's cheap unattended checks use (%s)" % model)
-    entry = sessions_file(task)[s3]
-    check(entry["native"] != group and entry.get("started") is False and entry.get("rolled") == group,
-          "the conversation, and the finding sharing its session, move to a new session")
-    transcript = os.path.join(task, "conversations", "thread-%s.jsonl" % s3)
-    marks = [json.loads(l) for l in open(transcript) if '"summarised"' in l]
-    check(marks and marks[-1]["kept"]["summary"].startswith("The person asked")
-          and marks[-1]["kept"]["preferences"] == ["plain numbers please"],
-          "the transcript stays whole, with a summarised line saying what was kept")
-    turn_lines(api, name, keys["BUG-3"], "So what about tax on discounted orders?")
-    said = prompts(e, "thread")[-1]["prompt"]
-    argv = json.loads(open(os.path.join(e.count, "live-argv")).read().splitlines()[-1])
-    check(said.startswith("Flow: this conversation grew long") and "Summary of what was said:" in said
-          and "The last exchanges, word for word:" in said and argv[argv.index("--session-id") + 1] == entry["native"],
-          "the next message starts the new session with the seed: how it began, the record, the summary, the tail")
+    time.sleep(2)  # an earlier Flow started its summary in the background right after such a reply
+    lines = turn_lines(api, name, keys["BUG-3"], "So what about tax on discounted orders?")
+    never_moved(e, task, "thread", s3, lines, "a thread")
+    check(sessions_file(task)[s3]["native"] == group and counter(e.count, "live-start") == starts,
+          "a thread: the same running agent answers, in the session its pass shares")
+    r = e.run("session-rollover", "--kind", "thread", "--session", s3, expect=None)
+    check(r.returncode != 0 and '"summarised"' not in open(transcript_of(task, "thread", s3)).read(),
+          "Flow has no command that moves a conversation to a fresh session")
 
     print("== the main chat: a finding named by its title comes with its brief, once")
     e.run("discuss", "--turn", "--message", "hello", expect=None)
@@ -524,6 +668,25 @@ def card_live(e, api, task, keys):
     list(api.session_turn(name, "discuss", {"message": "WELCOME20 can never be used: and the fix?"}))
     said = prompts(e, "discuss")[-1]["prompt"]
     check("Brief for the finding" not in said, "never twice in one session")
+
+    print("== the main chat and a side chat stay in their sessions too")
+    dsid = json.load(open(os.path.join(task, "state.json")))["stages"]["discuss"]["session_id"]
+    list(api.session_turn(name, "discuss", {"message": "how is shipping worked out?"}))
+    time.sleep(2)
+    lines = list(api.session_turn(name, "discuss", {"message": "and for an order of exactly 50?"}))
+    never_moved(e, task, "discuss", dsid, lines, "the main chat")
+    made = api.card_chats_route("POST", name, [], {"title": "Rounding"})[1]
+    cid = (made.get("chat") or made)["id"]
+    list(api.card_chats_route("POST", name, [cid, "turn"], {"message": "how are totals rounded?"})[1])
+    time.sleep(2)
+    lines = list(api.card_chats_route("POST", name, [cid, "turn"], {"message": "to how many places?"})[1])
+    csid = api.card_chat(Path(task), cid)["session_id"]
+    never_moved(e, task, "chat", csid, lines, "a side chat")
+    os.unlink(os.path.join(e.count, "turn-context"))
+    check("session_rollover" not in open(os.path.join(task, "events.jsonl")).read(),
+          "the card's log has no move of a conversation")
+
+    moved_earlier(e, api, task, name, keys, s3, group)
 
     print("== a message while a terminal session holds the conversation waits, says so once, and can take it over")
     holder = subprocess.Popen([sys.executable, "-c", (
@@ -549,6 +712,83 @@ def card_live(e, api, task, keys):
     check(done.wait(30) and flow_events(got, "exit")[-1]["code"] == 0,
           "taking it over (that entry's stop, confirmed) lets the message through")
     holder.kill()
+
+
+def moved_earlier(e, api, task, name, keys, s3, group):
+    """A conversation an earlier Flow moved to a fresh session it prepared but never used: saved as that Flow left it
+    (agent-sessions.json: the new session not started, its handover note `seed`, the old session `rolled`; a
+    `summarised` line in the transcript)."""
+    print("== a conversation an earlier Flow moved to a fresh session carries on from there, from the app")
+    new = "99999999-9999-4999-8999-999999999999"
+    seed = os.path.join(task, "sessions", "%s.seed.md" % new)
+    os.makedirs(os.path.dirname(seed), exist_ok=True)
+    open(seed, "w").write(
+        "Flow: this conversation grew long, so it carries on in a fresh session. Below are how it began, what was "
+        "decided on the change, a summary of what was said, and the last exchanges word for word.\n\n"
+        "How it began:\n\nFindings pass: the findings of this change, one at a time.\n\n"
+        "Summary of what was said:\nThe person asked how tax is worked out on discounted orders.\n\n"
+        "The last exchanges, word for word:\n\nThe user: So what about tax on discounted orders?\n\nYou: On the "
+        "discounted amount.\n")
+    transcript = transcript_of(task, "thread", s3)
+    with open(transcript, "a") as f:
+        f.write(json.dumps({"type": "flow", "event": "summarised", "at": "2026-12-01T10:00:00", "kind": "thread", "kept": {
+            "summary": "The person asked how tax is worked out on discounted orders.", "preferences": [],
+            "record_items": 1, "verbatim_turns": 3}}) + "\n")
+    entries = sessions_file(task)
+    for sid, entry in entries.items():
+        if entry.get("native") == group:
+            entries[sid] = dict(entry, native=new, started=False, seed=seed, rolled=group)
+    json.dump(entries, open(os.path.join(task, "agent-sessions.json"), "w"))
+    lines = turn_lines(api, name, keys["BUG-3"], "And for an order with two codes?")
+    said = prompts(e, "thread")[-1]
+    argv = json.loads(open(os.path.join(e.count, "live-argv")).read().splitlines()[-1])
+    entry = sessions_file(task)[s3]
+    check(flow_events(lines, "exit")[-1]["code"] == 0 and said["prompt"].startswith("Flow: this conversation grew long")
+          and "Summary of what was said:" in said["prompt"] and "The last exchanges, word for word:" in said["prompt"]
+          and said["prompt"].rstrip().endswith("And for an order with two codes?")
+          and argv[argv.index("--session-id") + 1] == new,
+          "the first message starts the prepared session with its handover note, then the person's words")
+    check(entry["native"] == new and entry.get("started") is True and not entry.get("seed") and entry.get("rolled") == group,
+          "the session is noted as started, the note used up, the link to the old session kept (%s)"
+          % {k: v for k, v in entry.items() if k != "code"})
+    starts = counter(e.count, "live-start")
+    turn_lines(api, name, keys["BUG-3"], "Thanks, and with free shipping?")
+    said = prompts(e, "thread")[-1]
+    check(said["resume"] is True and "grew long" not in said["prompt"] and counter(e.count, "live-start") == starts
+          and sessions_file(task)[s3]["native"] == new,
+          "the next message continues that session, without the note")
+    turn_lines(api, name, keys["BUG-3"], "How big is the fix again?")
+    said = prompts(e, "thread")[-1]["prompt"]
+    check("From earlier in this conversation (Flow found it in the full record, from before the summary):" in said
+          and "The user: How big is the fix?" in said and sessions_file(task)[s3]["native"] == new,
+          "a message about something said before the summary brings that exchange along (%s)" % said[:200])
+    marks = [l for l in open(transcript) if '"summarised"' in l]
+    check(len(marks) == 1, "and no new summary line is written")
+
+
+def plan_chat_test():
+    print("== the plan chat stays in its session however long it gets")
+    e = pass_env("sessions-plan")
+    left = old_settings(e, "sessions-plan", idle_minutes=7)
+    open(e.repo + "/shop/cart.py", "w").write("def total(items):\n    return sum(items)\n")
+    commit_all(e, "init")
+    e.git("checkout", "-qb", "feature")
+    e.run("plan", "feature", "--turn", "--message", "Round the totals", env={"FAKE_PLAN_ANSWER": "yes"}, expect=None)
+    task = os.path.join(e.work, "feature")
+    sid = json.load(open(os.path.join(task, "state.json")))["stages"]["plan"]["session_id"]
+    api = card_api(e, more=left)
+    try:
+        check(api.live_settings()["idle_minutes"] == 7 and "rollover_tokens" not in api.live_settings(),
+              "the service reads the settings beside the old token limit, and no limit")
+        open(os.path.join(e.count, "turn-context"), "w").write("150000")
+        list(api.session_turn("feature", "plan", {"message": "And the receipts?"}))
+        time.sleep(2)
+        lines = list(api.session_turn("feature", "plan", {"message": "To two places?"}))
+        never_moved(e, task, "plan", sid, lines, "the plan chat")
+    finally:
+        if os.path.exists(os.path.join(e.count, "turn-context")):
+            os.unlink(os.path.join(e.count, "turn-context"))
+        api.live_close()
 
 
 # ---------------------------------------------------------------------------------------------------- other passes
@@ -626,11 +866,11 @@ def comments_test():
               "with the decision made since in one line, and its own brief (%s)" % (r.stdout + r.stderr).strip()[-200:])
     finally:
         api.live_close()
-    terminal_after_rollover(e, os.path.join(e.work, "feature"))
+    terminal_after_move(e, os.path.join(e.work, "feature"))
 
 
-def terminal_after_rollover(e, task):
-    print("== the terminal picks the conversation up after a rollover: the new session, started with its seed")
+def terminal_after_move(e, task):
+    print("== the terminal picks up a conversation an earlier Flow moved: the session it prepared, started with its note")
     sid = json.load(open(os.path.join(task, "state.json")))["stages"]["plan"]["session_id"]
     new, seed = "66666666-6666-4666-8666-666666666666", os.path.join(task, "sessions", "plan.seed.md")
     os.makedirs(os.path.dirname(seed), exist_ok=True)
@@ -848,12 +1088,12 @@ def repo_chat_test():
 
 
 def main():
-    which = sys.argv[1:] or ["unit", "card", "passes"]
+    which = sys.argv[1:] or ["unit", "card", "passes", "plan"]
     try:
         if "unit" in which:
             unit_test()
             briefs_unit_test()
-        if "card" in which or "passes" in which:
+        if {"card", "passes", "plan"} & set(which):
             rt.setup_home()
             os.environ["FLOW_AGENT_CHROME"] = os.path.join(rt.BIN, "chrome")
         if "card" in which:
@@ -863,6 +1103,8 @@ def main():
             review_findings_test()
             review_round_test()
             repo_chat_test()
+        if "plan" in which:
+            plan_chat_test()
     finally:
         import shutil
         shutil.rmtree(rt.TMP, ignore_errors=True)
