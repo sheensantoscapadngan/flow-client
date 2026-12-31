@@ -227,6 +227,8 @@ def test_waits_proof_test():
         check(waits and (mine.get("waits") or {}).get("res") == "app" and test.poll() is None,
               "the test waits for the card's app, on the card's registry, instead of being refused (%r)"
               % mine.get("waits"))
+        # The entry is written before the words are: wait for the words, never read the log in between.
+        wait_until(lambda: "Ctrl+C" in open(log).read(), what="what the test says it waits for")
         said = open(log).read()
         check(said.count("review's test pass") == 1 and "Ctrl+C" in said,
               "it says once what it waits for and how to cancel (%r)" % said.strip()[-200:])

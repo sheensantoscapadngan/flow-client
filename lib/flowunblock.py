@@ -357,14 +357,20 @@ def board_stops(status):
 def set_setting(config_dir, on, key="auto_setup"):
     """Turns Flow setting blocked tests up by itself on or off for this machine (machine.json `auto_setup`), or another
     on-or-off setting of its (`key`), keeping the file's other settings. Returns the setting."""
+    return set_value(config_dir, key, bool(on))
+
+
+def set_value(config_dir, key, value):
+    """Sets one of this machine's settings (machine.json `key`) to `value`, keeping the file's other settings.
+    Returns the setting."""
     path = Path(config_dir) / "machine.json"
     data = read_json(path) if path.exists() else {}
     if data is None:
         raise UnblockError("%s is not a JSON object; fix it first (flow fix)" % path)
-    data[key] = bool(on)
+    data[key] = value
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.%d.tmp" % os.getpid())
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.chmod(str(tmp), 0o600)
     os.replace(str(tmp), str(path))
-    return {key: bool(on)}
+    return {key: value}

@@ -8,6 +8,7 @@ import type { FlowUpdate, MachineEntry, Placement, PlacedMachine, QueuedCard } f
 import type { CardRequest, StreamLine, TaskSummary } from '../shared/types'
 import { placementRepos } from '../shared/machines'
 import type { Disk, MachineStorage } from '../shared/storage'
+import type { LineCard, MachineLine } from '../shared/line'
 import { NEEDS_API, workOn } from '../shared/fleet'
 import { runsNow } from '../shared/running'
 import { thisMachine } from '../shared/platform'
@@ -54,8 +55,13 @@ const DISKS: Record<string, { disk: Disk; storage: MachineStorage }> = {
   }
 }
 
+/** How many changes a demo machine works on at a time until its page says otherwise (lib/flowcapacity.py AT_A_TIME). */
+const AT_A_TIME = 3
+
 export class DemoMachines implements MachinesApi {
   private machines: MachineEntry[]
+  /** Each machine's own number of changes at a time, where its page changed it (design.md section 55). */
+  private limits = new Map<string, number>()
   private queued: (QueuedCard & { req: CardRequest; at: number })[] = []
   /** The machines whose Flow is being updated now. */
   private updating = new Set<string>()
@@ -103,6 +109,29 @@ export class DemoMachines implements MachinesApi {
     return s ? { ...s } : null
   }
 
+  /** A machine's line (design.md section 55), from the demo's own cards so its page and the boards agree: the ones
+   * Flow runs there now work, and the ones whose tile says they wait their turn wait, in the order of their places.
+   * `limit` is a new number for it, kept for the session. Null for a machine that can't be reached, as from one that
+   * does not answer. */
+  async line(id: string | null, limit?: number): Promise<MachineLine | null> {
+    const m = this.machines.find((x) => x.id === (id ?? 'local'))
+    if (!m?.reachable || !m.capacity) return null
+    if (limit !== undefined) this.limits.set(m.id, limit)
+    return this.lineOf(m, await this.cards())
+  }
+
+  private lineOf(m: MachineEntry, cards: TaskSummary[]): MachineLine {
+    const work = workOn(m, cards)
+    const here = [...work.builds, ...work.reviews]
+    const card = (t: TaskSummary): LineCard => ({ name: t.name, title: t.title || t.name, kind: t.kind === 'review' ? 'review' : 'build' })
+    const place = (t: TaskSummary) => t.line?.n ?? Infinity
+    return {
+      limit: this.limits.get(m.id) ?? AT_A_TIME,
+      working: here.filter((t) => !t.line && runsNow(t)).map(card),
+      waiting: here.filter((t) => t.line).sort((a, b) => place(a) - place(b)).map(card)
+    }
+  }
+
   /** The demo board's cards that run elsewhere (labels on tiles). */
   label(name: string): string | null | undefined {
     if (this.mode === 'one') return undefined
@@ -118,7 +147,14 @@ export class DemoMachines implements MachinesApi {
   async list(_fresh: boolean) {
     // Only this Mac: the Machines page lists it alone, and nothing asks where a change runs.
     const cards = await this.cards()
-    return this.machines.map((m) => (m.this ? { ...m } : { ...m, update: this.updateOf(m, this.runningOn(m, cards).length) }))
+    return this.machines.map((m) => this.withLine(m, cards)).map((m) => (m.this ? m : { ...m, update: this.updateOf(m, this.runningOn(m, cards).length) }))
+  }
+
+  /** A machine as listed, its report carrying its line as the engine's does: the cards by folder name. */
+  private withLine(m: MachineEntry, cards: TaskSummary[]): MachineEntry {
+    if (!m.reachable || !m.capacity) return { ...m }
+    const l = this.lineOf(m, cards)
+    return { ...m, capacity: { ...m.capacity, line: { limit: l.limit, working: l.working.map((c) => c.name), waiting: l.waiting.map((c) => c.name) } } }
   }
 
   /** The names of the demo's cards Flow runs on a machine now, as the engine finds them there (bin/flow FLOW_THERE):

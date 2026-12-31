@@ -24,6 +24,8 @@ import type { AddressView } from '../../shared/address'
 import { withRecordedChange } from '../../shared/change'
 import type { MarkSet } from '../../shared/readmarks'
 import { actionOfKind, asked, caughtUp, doingWords, ownerSays, sameRequest, savedLine, startsWork, withPending, withSaved, withStopping, withoutRequest, type Asked, type IntentAnswer, type IntentKind, type IntentPhase, type Waits } from '../../shared/intent'
+import type { LineAct } from '../../shared/stages'
+import { withTurnFirst } from '../../shared/turn'
 import { reasonLine, type Reason } from '../../shared/reasons'
 import type { Overlay } from '../../shared/resource'
 import { arrived, runs } from '../../shared/running'
@@ -143,7 +145,7 @@ function lineOf(r: Rec): string | null {
     case 'saved':
       return savedLine(r.kind, r.waits)
     case 'failed': {
-      // Work that did not start says what did not happen and why: "Couldn't approve the plan: …". Flow's generic
+      // Work that did not start says what did not happen and why: "Couldn't start the build: …". Flow's generic
       // failure on a start names the start ("Couldn't open the pull request."), never "Flow couldn't do that".
       const start = r.kind.startsWith('start.') || r.kind === 'stop'
       if (r.reason) return start && r.reason.code === 'failed.engine' ? `${couldnt(actionVerb(actionOfKind(r.kind)), null)} Try again.` : reasonLine(r.reason)
@@ -539,6 +541,15 @@ export function stopWork(card: string, entry: string | null, toast: Toast | null
     return taskStatus.refresh(card).then(() => taskStatus.drop(card, id))
   })
   return null
+}
+
+/** A click on a card that waits its turn (shared/stages.ts LineAct; design.md section 55). Build next: it is next in
+ * line from the click, and nothing that works is stopped for it. Take out of line: its saved request is taken back,
+ * or the work that waits in place is stopped; either way it no longer starts by itself. */
+export function lineAct(card: string, a: LineAct, toast: Toast | null) {
+  if (a.go === 'first') return void runIntent(card, 'line.first', {}, { status: withTurnFirst }, toast)
+  if (a.intent) return cancelRequest(card, a.intent)
+  if (a.entry) return void stopWork(card, a.entry, toast)
 }
 
 // ------------------------------------------------------------------------------------------------ the hook

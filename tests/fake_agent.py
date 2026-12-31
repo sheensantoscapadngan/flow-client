@@ -693,6 +693,8 @@ def fake_gh():
 def fake_flow_stack():
     top = git("rev-parse", "--show-toplevel")
     busy = os.environ.get("FAKE_SLOT_BUSY") == "1"
+    # The app cannot start (its container exits): what stops a pass, where every slot in use is only a wait.
+    broken = os.environ.get("FAKE_SLOT_BROKEN") == "1"
     built = os.path.join(C, "slot-built")
     no_image = os.environ.get("FAKE_SLOT_NO_IMAGE") == "1" and not os.path.exists(built)
     revived = os.path.join(C, "slot-revived")
@@ -703,7 +705,7 @@ def fake_flow_stack():
         open(revived, "w").write(" ".join(args))
     elif args[:1] == ["ls"]:
         print("SLOT  URL                          STATUS     WORKTREE")
-        stopped = no_image or os.environ.get("FAKE_SLOT_MISSING") == "1"
+        stopped = no_image or broken or os.environ.get("FAKE_SLOT_MISSING") == "1"
         print("1     http://slot1.localhost:8201  %s    %s" % ("stopped" if stopped else "running", "/elsewhere" if busy else top))
     elif args[:1] == ["up"] and no_image:
         if "--build" not in args:
@@ -712,6 +714,9 @@ def fake_flow_stack():
         open(built, "w").write("built")
     elif args[:1] == ["up"] and busy:
         print("every slot is in use", file=sys.stderr)
+        sys.exit(1)
+    elif args[:1] == ["up"] and broken:
+        print("flow stack: slot 1: the app's container exited", file=sys.stderr)
         sys.exit(1)
     elif args[:1] == ["up"] and os.environ.get("FAKE_SLOT_MISSING") == "1":
         # The backend stops on a package the branch adds, even after flow stack built its image again.

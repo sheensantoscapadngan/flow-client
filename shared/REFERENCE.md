@@ -96,6 +96,7 @@ Machine-only (`machine.json`):
 | `flow_origin` | The repository `flow machine add` clones flow from when this copy does not say: a checkout with no origin remote, or a Flow app copy packaged without one. |
 | `stack_state_dir`, `stack_cache_dir`, `cache_dir` | Override the state and cache folders. |
 | `stack_port_offset` | Added to every stack's `web_port_base` and `db_port_base` on this machine (for example 100: slot 1 serves on 8301 instead of 8201). Use it when another machine runs the same stacks and an editor forwards that machine's slot ports to this one, which would otherwise take the same local ports. |
+| `changes_at_a_time` | How many changes this machine works on at a time (3). A build, a review of a pull request or a round asked for beyond that waits its turn and starts by itself when one of the others is done or needs its person. Changed under **Machines** in the app. |
 | `trim_build_cache` | `true` (default): Docker's build cache not used for a week is removed while there is more than 20 GB of it (`flow storage`). It is shared with builds outside flow; `false` leaves it alone on this machine. |
 | `tunnel_host_name` | The host name `flow doctor --tunnel` uses in the SSH config it prints. |
 

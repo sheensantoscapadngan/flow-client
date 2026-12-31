@@ -97,7 +97,7 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   await expect(page.getByTestId('work-row').last()).toBeVisible()
   await expect(page.locator('[data-testid=turn][data-state=done]').last()).toBeVisible({ timeout: 15000 })
   await screenshot(page, join(shots, '5-conversation.png'))
-  await expect(page.getByTestId('primary')).toContainText('Approve plan', { timeout: 5000 })
+  await expect(page.getByTestId('primary')).toContainText('Build', { timeout: 5000 })
   await page.getByTestId('read-plan').click()
   await expect(page.getByTestId('plan-review')).toContainText('Misses the empty list')
   // A settled question is a decision: it lives in Decisions, and the plan links there.
@@ -117,7 +117,7 @@ test('planning: answer the open decision, the turn streams, the plan panel shows
   })
   await page.getByTestId('primary').click()
   const line = page.getByTestId('next').getByTestId('starting-line')
-  await expect(line.getByTestId('starting-words')).toHaveText("Couldn't approve the plan: the worktree has uncommitted changes.")
+  await expect(line.getByTestId('starting-words')).toHaveText("Couldn't start the build: the worktree has uncommitted changes.")
   for (const theme of ['dark', 'light'] as const) {
     await page.emulateMedia({ colorScheme: theme })
     await app.evaluate(({ nativeTheme }, t) => { nativeTheme.themeSource = t }, theme)

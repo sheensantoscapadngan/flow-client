@@ -73,6 +73,7 @@ beforeAll(async () => {
       return json({ base: 'main', files: [{ path: 'x.js', patch: 'diff --git a/x.js b/x.js\n+1\n' }, { path: 'gen.lock', patch: null, skim: true }] })
     if (req.url === '/api/tasks/a/events?after=3') return json({ events: [{ seq: 4, at: 'now', type: 'stage' }], last: 4 })
     if (req.url === '/api/machine/storage') return json({ trim: (b as { trim?: boolean } | null)?.trim ?? true, limit: 20e9, checked: null, cleaned: null, using: null })
+    if (req.url === '/api/machine/line') return json({ limit: (b as { limit?: number } | null)?.limit ?? 3, working: [{ name: 'a', title: 'Do a', kind: 'build' }], waiting: [] })
     if (req.url === '/api/machine/repair') return json({ kind: 'repair', session: 's1', backup: '20261213-093000-fix', lines: [{ type: 'flow', event: 'backup', backup: '20261213-093000-fix' }] })
     if (req.url === '/api/machine/repair/undo') return json({ restored: '20261213-093000-fix' })
     if (req.url === '/api/machine/repair/stop') return json({ stopped: false })
@@ -119,6 +120,12 @@ describe('service client', () => {
     expect(seen.at(-1)).toMatchObject({ method: 'GET', url: '/api/machine/storage' })
     expect(await svc.setStorage(null, { trim: false })).toMatchObject({ trim: false })
     expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/api/machine/storage', body: { trim: false } })
+  })
+  it('reads and changes how many changes a machine works on at a time', async () => {
+    expect(await svc.line(null)).toEqual({ limit: 3, working: [{ name: 'a', title: 'Do a', kind: 'build' }], waiting: [] })
+    expect(seen.at(-1)).toMatchObject({ method: 'GET', url: '/api/machine/line' })
+    expect(await svc.setLine(null, 5)).toMatchObject({ limit: 5 })
+    expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/api/machine/line', body: { limit: 5 } })
   })
   it('starts Check the merge as flow merge-check', async () => {
     await svc.action('a', 'merge-check')

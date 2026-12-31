@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -214,6 +215,46 @@ def slots_test():
         check(False, "--slot outside the profile's range is refused")
     except flowstack.StackError:
         check(True, "--slot outside the profile's range is refused")
+
+    # A stopped worktree keeps its slot, and with it its data, while a slot nobody holds is there.
+    s = new_stack(make_profile("slots-held"))
+    here = [git_repo("held-%s" % n, {"a.txt": "x\n"}) for n in ("a", "b", "c")]
+    a, b, c = here
+    fake.running = set()
+    s.set_holder(1, a)
+    check(flowstack.choose_slot(s, "/w/new", None) == 2,
+          "a new worktree gets a slot nobody holds before a stopped worktree's")
+    check(flowstack.choose_slot(s, "/w/new", None, prefer=1) == 1 and flowstack.choose_slot(s, a, None) == 1,
+          "after the worktree's own slot and --prefer-slot, as before")
+    s.set_holder(2, b)
+    fake.running = {"flow-app-slot2"}
+    check(flowstack.choose_slot(s, "/w/new", None) == 3, "a running slot is never the one, held or not")
+    s.set_holder(3, c)
+    fake.running = set()
+    for slot in (2, 3, 1):
+        fake.running = {"flow-app-slot%d" % slot}
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            flowstack.cmd_down(s, here[slot - 1], None, [])
+        fake.running = set()
+        time.sleep(0.01)
+    check(s.stopped_at(2) < s.stopped_at(3) < s.stopped_at(1) and s.holders() == {1: a, 2: b, 3: c},
+          "`down` notes when it stopped a slot, and the worktree goes on holding it")
+    check(flowstack.choose_slot(s, "/w/new", None) == 2,
+          "with every slot held, a new worktree takes the one stopped longest ago")
+    before = s.stopped_at(2)
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        flowstack.cmd_down(s, b, None, [])
+    check(s.stopped_at(2) == before, "`down` on a slot already stopped leaves when it stopped as it was")
+    s.set_holder(3, "/w/removed")
+    check(flowstack.choose_slot(s, "/w/new", None) == 3, "a slot whose worktree is gone goes before any other held one")
+    s.set_holder(3, c)
+    s.stopped_file().write_text(json.dumps({"1": s.stopped_at(1), "2": s.stopped_at(2)}))
+    check(s.stopped_at(3) == 0 and flowstack.choose_slot(s, "/w/new", None) == 3,
+          "a slot stopped before stops were noted counts as stopped longest ago")
+    s.stopped_file().write_text("not json")
+    check(flowstack.choose_slot(s, "/w/new", None) == 1, "a note that cannot be read is no stop time: the lowest slot")
+    fake.running = {"flow-app-slot1", "flow-app-slot3"}
+    check(flowstack.choose_slot(s, "/w/new", None) == 2, "the only slot not running, whoever holds it")
     flowstack.run = REAL_RUN
 
 

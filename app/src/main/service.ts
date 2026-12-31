@@ -3,6 +3,7 @@
 import { toMarkSet, toMeaningAnswer, type MeaningAsk, type ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { MachineStorage } from '../shared/storage'
+import { toLine } from '../shared/line'
 import type { TestingSettings } from '../shared/unblock'
 import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import { runs, settleStops, summarize } from '../shared/logic'
@@ -526,6 +527,16 @@ export class ServiceSource implements DataSource {
     return this.maybe<MachineStorage | null>('/api/machine/storage', { method: 'POST', body: JSON.stringify(patch) })
   }
 
+  /** How many changes this machine works on at a time, with the ones working and waiting (design.md section 55);
+   * null from a Flow without the route, and for an answer that is not a line. */
+  async line(_machine: string | null) {
+    return toLine(await this.maybe<unknown>('/api/machine/line'))
+  }
+
+  async setLine(_machine: string | null, limit: number) {
+    return toLine(await this.maybe<unknown>('/api/machine/line', { method: 'POST', body: JSON.stringify({ limit }) }))
+  }
+
   async setLanes(_machine: string | null, patch: LanesPatch, repos: string[]) {
     return this.json<LanesView>(`/api/machine/lanes?${new URLSearchParams(repos.map((r) => ['repo', r]))}`, { method: 'POST', body: JSON.stringify(patch) })
   }
@@ -622,6 +633,10 @@ export class ServiceSource implements DataSource {
 
   async rename(name: string, title: string) {
     await this.json(`${this.t(name)}/title`, { method: 'POST', body: JSON.stringify({ title }) })
+  }
+
+  async lineFirst(name: string) {
+    await this.json(`${this.t(name)}/line/first`, { method: 'POST', body: '{}' })
   }
 
   async dismissStop(name: string, code: string) {
@@ -1258,6 +1273,9 @@ export function boardItem(x: Record<string, unknown>): TaskSummary {
   const r = x.reached as { stage?: unknown } | null | undefined
   const reached: Reached | null = !review && r && typeof r.stage === 'string' ? { stage: r.stage } : null
   const first = toFirstSeen(x.first_tests)
+  // Its work waits for one of its machine's turns (lib/flowapi.py card_line): its place, and the machine's number.
+  const l = x.line as { n?: unknown; of?: unknown } | null | undefined
+  const place = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : null)
   return {
     name: String(x.name),
     kind: x.kind === 'review' ? 'review' : 'build',
@@ -1276,6 +1294,7 @@ export function boardItem(x: Record<string, unknown>): TaskSummary {
     repos: toCardRepos(x.repos),
     working: review ? toWorking(x.working) : asRework(toWorking(x.working), reached?.stage),
     ...(reached ? { reached } : {}),
-    ...(first ? { firstTests: first } : {})
+    ...(first ? { firstTests: first } : {}),
+    ...(l && typeof l === 'object' ? { line: { n: place(l.n), of: place(l.of) } } : {})
   }
 }

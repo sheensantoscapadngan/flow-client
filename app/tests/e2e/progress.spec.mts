@@ -128,11 +128,11 @@ test.describe('progress that moves', () => {
     await expect(page.getByTestId('progress')).toHaveCount(0, { timeout: 20_000 })
   })
 
-  test('Send plan for review shows its steps in place of the button, so it never starts twice, then the change builds', async () => {
+  test('Build on a plan not reviewed yet shows its steps in place of the button, so it never starts twice, then the change builds', async () => {
     await page.getByTestId('nav-build').click()
     await tile(page, 'Add retries to webhook delivery').click()
     const next = page.getByTestId('next')
-    await expect(next.getByTestId('primary')).toHaveText(/^Send plan for review/)
+    await expect(next.getByTestId('primary')).toHaveText(/^Build/)
     await next.getByTestId('primary').click()
     // Running: no button to send it again, only Stop, and approve's steps with the time left.
     await expect(next).toHaveAttribute('data-state', 'running', { timeout: 5000 })

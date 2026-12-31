@@ -42,6 +42,15 @@ export interface AppState {
   /** The running stack's pages beyond the app (shared/pane-tabs.ts): its other web apps, the mail inbox, its tools.
    * Each loads in the card's own session (main/preview.ts Previews.page); absent from an older flow. */
   pages?: StackPage[]
+  /** It is not running because Flow stopped it to make room for another change's app (design.md section 16): `to`,
+   * that change's title when the engine says it. The pane says so where it offers to start it again. */
+  gaveWay?: { to: string | null }
+}
+
+/** What the pane says of an app that gave way, in place of "Starts this change on …": why it is not running, above
+ * the button that starts it again. */
+export function gaveWayLine(g: { to: string | null }): string {
+  return `Flow stopped it to make room for ${g.to ? `“${g.to}”` : 'another change'}. Start it again whenever you need it.`
 }
 
 export type SoftwareKind = 'web' | 'cli' | 'service' | 'agent' | 'job'
@@ -104,6 +113,9 @@ export interface EngineSlot {
   machine?: string | null
   /** A running slot's pages beyond the app (lib/flowstack.py Stack.pages), read by toStackPages. */
   pages?: unknown[]
+  /** Not running because Flow stopped it to make room for another change's app (lib/flowpreview.py gave_way): when,
+   * and that change's title. Gone once it is started again. */
+  gave_way?: { at?: string | null; to?: string | null } | null
 }
 
 const STATES: AppStateName[] = ['none', 'no_setup', 'starting', 'running', 'failed', 'stopped', 'busy']
@@ -135,7 +147,10 @@ export function toAppState(raw: EngineSlot | null | undefined): AppState {
     kind: SOFTWARE_KINDS.includes(r.kind as SoftwareKind) ? (r.kind as SoftwareKind) : 'web',
     tryCommands: Array.isArray(r.try_commands) ? r.try_commands.filter((c): c is string => typeof c === 'string' && c.trim() !== '').slice(0, 12) : [],
     ...(Array.isArray(r.apps) ? { apps: toAppTabs(r) } : {}),
-    ...(Array.isArray(r.pages) ? { pages: toStackPages(r.pages) } : {})
+    ...(Array.isArray(r.pages) ? { pages: toStackPages(r.pages) } : {}),
+    // Only of an app that is down: one started again says nothing of an earlier stop.
+    ...(r.gave_way && typeof r.gave_way === 'object' && state !== 'running' && state !== 'starting'
+      ? { gaveWay: { to: typeof r.gave_way.to === 'string' && r.gave_way.to.trim() ? r.gave_way.to.trim() : null } } : {})
   }
 }
 

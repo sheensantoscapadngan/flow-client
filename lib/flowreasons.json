@@ -52,8 +52,10 @@
   "wait.walkthrough": {"fields": ["what", "eta_s"], "terminal": "Waiting for {what} to finish{eta}. Press Ctrl+C to cancel."},
   "wait.merge_check": {"fields": ["what", "eta_s"], "terminal": "Waiting for {what} to finish{eta}. Press Ctrl+C to cancel."},
   "wait.entry": {"fields": ["what", "eta_s"], "terminal": "Waiting for {what} to finish first{eta}. Press Ctrl+C to cancel."},
+  "wait.turn": {"fields": ["what", "eta_s", "n", "of"], "terminal": "Waiting its turn on this machine{place}. Press Ctrl+C to cancel."},
   "wait.fixes": {"fields": ["n"], "terminal": "Waiting for the fixes the replies describe to be made. Press Ctrl+C to cancel."},
   "wait.check": {"fields": [], "terminal": "Checking your edits first, then posting. Press Ctrl+C to cancel."},
+  "wait.slot": {"fields": [], "terminal": "Waiting for a free slot to start the app. Press Ctrl+C to cancel."},
 
   "not_needed.test_ran": {"fields": ["scenario"], "terminal": "Not needed any more: the test pass already ran it."},
   "not_needed.not_waiting": {"fields": [], "terminal": "Not needed any more: the test no longer waits on you."},

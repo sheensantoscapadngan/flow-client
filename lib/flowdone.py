@@ -60,8 +60,8 @@ STEP_S = {"record": 20, "app": 40, "scratch": 5, "worktrees": 10}
 # given/: the keys and logins the person gave a test pass (lib/flowscenarios.py unblock), which outlive no card.
 SCRATCH_DIRS = ("logs", "browser-output", "test-results", "playwright-report", "traces", "given", ".http-sessions")
 # .http-*: the cookies and values `flow http` kept for the card's requests (lib/flowhttp.py), credentials among them.
-SCRATCH_FILES = (".tree-index", ".snapshot-index", ".fix-base-index", ".app-slot.json", ".http-cookies.txt",
-                 ".http-values.json")
+SCRATCH_FILES = (".tree-index", ".snapshot-index", ".fix-base-index", ".app-slot.json", ".app-used.json",
+                 ".http-cookies.txt", ".http-values.json")
 # The card's other chats (lib/flowchats.py CARD_FILE and its lock): they go on Done, their transcripts stay.
 CHATS, CHATS_LOCK = "chats.json", ".chats.lock"
 VIDEO = (".webm", ".mp4", ".mov")

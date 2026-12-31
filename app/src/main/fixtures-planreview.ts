@@ -3,7 +3,7 @@
 // open findings: two serious, one low. Each is a row on Decisions, answered there (Change the plan, Keep the plan);
 // the answers are kept as the engine keeps them (bin/flow plan_review_answers), and once both serious ones have one,
 // Flow revises the plan with them (`flow revise-plan`, running for a few seconds), then the plan review checks it
-// again and approves it, with the answers recorded in the plan. Approve plan ends it. All of it invented demo data.
+// again and approves it, with the answers recorded in the plan. Build ends it. All of it invented demo data.
 import { SYNC_WORDS } from '../shared/planreview'
 import type { PlanAnswerResult, PlanEarlierAnswer, PlanFindingAnswer, PlanReviewFinding, PlanSynced, TaskStatus } from '../shared/types'
 
@@ -125,7 +125,7 @@ export class DemoPlanReview {
     return this.cards.has(name)
   }
 
-  /** Approve plan: the demo's own approve goes on. */
+  /** Build: the demo's own approve goes on. */
   done(name: string) {
     this.cards.delete(name)
   }

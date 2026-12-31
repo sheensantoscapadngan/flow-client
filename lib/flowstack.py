@@ -987,6 +987,30 @@ class Stack:
         rows = {s: r for s, r in self.holders().items() if s != slot}
         self.slots_file.write_text("".join("%d\t%s\n" % (s, r) for s, r in sorted(rows.items())))
 
+    # when each slot was last stopped by `down`: {"<slot>": seconds}, for choose_slot
+    def stopped_file(self):
+        return self.p.state / "stopped.json"
+
+    def stopped_at(self, slot):
+        """When `down` last stopped the slot, in seconds; 0 when that was never noted (stopped by a flow from before
+        the note was kept, or by Docker itself), which reads as stopped longest ago."""
+        try:
+            at = json.loads(self.stopped_file().read_text()).get(str(slot))
+        except (OSError, ValueError, AttributeError):
+            return 0
+        return at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
+
+    def note_stopped(self, slot):
+        try:
+            rows = json.loads(self.stopped_file().read_text())
+        except (OSError, ValueError):
+            rows = {}
+        rows = dict(rows if isinstance(rows, dict) else {}, **{str(slot): time.time()})
+        try:
+            self.stopped_file().write_text(json.dumps(rows) + "\n")
+        except OSError:
+            pass  # the slot is stopped all the same; it then reads as stopped longest ago
+
     def valid(self, slot):
         return isinstance(slot, int) and 1 <= slot <= self.p.slots
 
@@ -2142,7 +2166,9 @@ def worktree_root(stack, path):
 def choose_slot(stack, root, opt_slot, prefer=None, if_free=False):
     """The slot `up` starts in: `opt_slot` when given (taken over from whoever runs it, unless `if_free`); else the
     worktree's own; else `prefer` when it isn't running (a card taking back the slot its Before pass's old app used,
-    bin/flow ensure_slot); else the first slot not running."""
+    bin/flow ensure_slot); else the first slot that is not running and that no worktree holds; and only then a slot
+    not running that another worktree still holds, whose data that worktree then loses: one whose worktree is gone
+    first, then the one stopped longest ago (Stack.stopped_at)."""
     if opt_slot is not None:
         if not stack.valid(opt_slot):
             raise StackError("no such slot: %s (1-%d)" % (opt_slot, stack.p.slots))
@@ -2154,9 +2180,13 @@ def choose_slot(stack, root, opt_slot, prefer=None, if_free=False):
         return s
     if prefer is not None and stack.valid(prefer) and not stack.running(prefer):
         return prefer
-    for s in range(1, stack.p.slots + 1):
-        if not stack.running(s):
-            return s
+    holders = stack.holders()
+    idle = [s for s in range(1, stack.p.slots + 1) if not stack.running(s)]
+    free = next((s for s in idle if not holders.get(s)), None)
+    if free is not None:
+        return free
+    if idle:
+        return min(idle, key=lambda s: (Path(holders[s]).is_dir(), stack.stopped_at(s), s))
     raise StackError("all %d slots are running:\n%s\nStop one (flow stack down --slot N) or take one over "
                      "(flow stack up --slot N)." % (stack.p.slots, "\n".join(
                          "  slot %d: %s" % (s, stack.holder(s)) for s in range(1, stack.p.slots + 1))))
@@ -2420,10 +2450,14 @@ def cmd_restart(stack, path, opt_slot, args):
 
 
 def cmd_down(stack, path, opt_slot, args):
-    """Stops the slot. `--release` gives it back too: the worktree holds no slot, so its app starts from the baseline
-    next time, as on its first start."""
+    """Stops the slot, and notes when (Stack.note_stopped: of the slots other worktrees hold, choose_slot gives a
+    new worktree the one stopped longest ago). `--release` gives it back too: the worktree holds no slot, so its app
+    starts from the baseline next time, as on its first start."""
     resolve_existing(stack, path, opt_slot)
+    was_running = stack.running(stack.slot)
     stack.compose_down(capture=False)
+    if was_running:
+        stack.note_stopped(stack.slot)
     stack.release_https()
     if "--release" in args:
         stack.drop_holder(stack.slot)

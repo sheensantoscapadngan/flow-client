@@ -26,8 +26,10 @@ export type IntentPhase = 'pending' | 'saved' | 'started' | 'running' | 'done' |
 /** What a saved request waits for: the resource, the entry it waits behind, what that is, and roughly how long. */
 export interface Waits {
   res?: string
-  /** How many (a post waiting for its fixes to be made). */
+  /** How many (a post waiting for its fixes to be made), or its place in the machine's line (`res` turn). */
   n?: number | null
+  /** How many changes its machine works on at a time (`res` turn; design.md section 55). */
+  of?: number | null
   behind?: string | null
   what?: { code?: string } | string | null
   eta_s?: number | null
@@ -161,7 +163,7 @@ const DOING: Partial<Record<IntentKind, string>> = {
   'address.undo': 'Undoing', 'address.redraft': 'Writing it again', 'address.push_back': 'Drafting your reply', 'check.edits': 'Checking the edits',
   'chat.card_done': 'Checking the edits', 'chat.edit': 'Making the edit you asked for in the chat', 'replay.start': 'Starting the replay', 'replay.stop': 'Stopping the replay',
   'done.mark': 'Marking it done', 'done.merge': 'Merging', 'done.reopen': 'Reopening', 'intent.cancel': 'Cancelling',
-  'card.title': 'Renaming', 'stop.dismiss': 'Setting it aside', 'inbox.hide': 'Hiding it', 'inbox.start': 'Starting the review',
+  'card.title': 'Renaming', 'line.first': 'Moving it first', 'stop.dismiss': 'Setting it aside', 'inbox.hide': 'Hiding it', 'inbox.start': 'Starting the review',
   'inbox.cancel': 'Cancelling'
 }
 

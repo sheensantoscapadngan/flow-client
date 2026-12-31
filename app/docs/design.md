@@ -1205,7 +1205,7 @@ list, and the Dock's bar. `underWay`: work is under way on the card, as the card
 for is starting or saved behind other work (the engine's `next.state` once the card's owner holds the request, the
 card's own click before that; section 43). It is behind the card's state on the boards: its tile's Running, a
 review's column, the sidebar's mark on Build and Review, and what the sidebar and the tiles count as needing the
-person (`shared/stages.ts` `waitsOnYou`: a stop, a run that stopped, a plan ready to approve, or a review in Your turn,
+person (`shared/stages.ts` `waitsOnYou`: a stop, a run that stopped, a plan ready to build, or a review in Your turn,
 while nothing is under way on it; the whole of what needs the person is `whatNeedsYou`, section 48). So the
 sidebar's mark counts the tiles that say Running, and a machine counts the cards that hold a place there; a request
 not started yet is under way on its card and running on no machine. A card whose machine isn't answering, or whose
@@ -1785,8 +1785,43 @@ pane).
 - **All slots in use:** the pane says "All 3 slots are in use", lists the cards holding them, and gives a Stop
   button on each.
 
-The app starts with Start app or with a test pass, never just by opening a card, except a review's (below). It keeps
-running until the card finishes or the user stops it.
+The app starts with Start app or with a test pass, never just by opening a card, except a review's (below). It runs
+while something uses it, and otherwise gives way. One check says whether anything uses it (lib/flowapi.py `app_idle`):
+work that holds the card's `app`, any command of the card (lib/flowres.py `holding`, `running`), the service
+starting or stopping it, or a Flow window that has the card open (a follower on `GET /api/feed`): an app is never
+stopped under the person looking at its card. Cards that run from the same worktree share its app, so the check
+covers each of them (`app_sharers`).
+- **A card that waits on someone else stops its app, every time.** That is a build card whose PR is open and a review
+  whose comments are posted (`retire_app`, `WAITS_ON_OTHERS`). Whenever the app runs there and nothing uses it, flow
+  home stops it, also after a later round or a retest started it again. The look is part of the card's upkeep
+  (`app_upkeep`, lib/flowowner.py `UPKEEP_S`): after each status its owner builds and once a minute, with no window
+  open, never because the board was read. Only an app that may be running is looked at, so a machine's many resting
+  cards cost no listing: one started through Flow, from that start (the newest of the card's `.app-slot.json` and
+  `.app-used.json`) until it is seen not running (`_app_seen`); an app started some other way (`flow stack up` in a
+  terminal) is the person's own and is left alone. It reads the last listing made since that start
+  (lib/flowpreview.py `listed_since`) and never waits on `flow stack ls`, so an app stops within about two minutes of
+  its card coming to rest. An app the person started there themselves
+  (Start app, Try it, Run this PR) stays up. The two are told apart by who started it last: the person's start is in
+  the card's `.app-slot.json`, Flow's own in `.app-used.json`, which bin/flow `ensure_slot` writes (`app_used`,
+  lib/flowpreview.py `app_use`).
+- **A card at rest keeps its app until another card's app needs the room.** Room is made when an app is about to
+  start (`app_room`): Flow's own start asks flow home for it (`POST /api/apps/room {card}`, bin/flow `slot_room`), and
+  the service's start for the person calls it (lib/flowpreview.py `start_change_app`). Room is needed in two cases
+  only. Every slot of that stack runs: one idle app of the stack is stopped. Or the machine has less memory free than
+  one app needs (lib/flowcapacity.py `slot_room`): idle apps of any stack are stopped, one at a time, until there is
+  enough or none is left, and the app then starts with the memory there is. Any app nothing uses gives way, whoever
+  started it. The one unused longest goes first (`app_last_used`). The card whose app was stopped says so: its slot
+  has `gave_way: {at, to}`, `to` being the title of the change that needed the room, until its app starts again, and
+  its pane reads "Flow stopped it to make room for “Coupon codes”. Start it again whenever you need it." above the
+  button that starts it (`shared/browser.ts` `gaveWayLine`).
+- **A test pass waits for a slot.** While every slot is still in use, by cards at work or by apps their people have
+  open, the pass waits and asks again every few seconds (`slot_room`, the reason `wait.slot`). It is a wait like any
+  other (section 43): Cancel or Ctrl+C ends it, and it has no time limit.
+
+Either stop is `flow stack down`: the slot and its data stay with the card, and Try it or a replay starts the app
+again with them. A worktree that starts for the first time takes a slot nobody holds before one a stopped card
+holds, and of those the one stopped longest ago (lib/flowstack.py `choose_slot`). Tests: `tests/app_retire_test.py`,
+`tests/stack_test.py`.
 
 **Build cards.** The pane is available as soon as the worktree has code.
 - If the stack reloads code on its own, changes show up after each agent edit. If not, the pane shows a quiet
@@ -4523,7 +4558,7 @@ Next panel. There is no count line and no "Can I approve it" (the tabs say the d
 
 A tile says **Needs you** whenever its page does: a stop that holds it, or what its record waits on (open decisions,
 decisions that conflict with earlier ones or are not followed: the engine's `record_needs` on GET /api/tasks), and on
-the Review board every tile in Your turn. A run that stopped and a plan ready to approve count too: the engine lists no
+the Review board every tile in Your turn. A run that stopped and a plan ready to build count too: the engine lists no
 stop for them, and their Next panel asks all the same (0.5.12; their tiles and the sidebar said nothing before). Not
 while Flow is running something on it (QA fresh P3).
 
@@ -4559,15 +4594,16 @@ the PR now, below) show as skipped, a dashed circle with a dash.
 `flow status --json`, section 1); an older engine's status gets the same rules in the app:
 - **running:** what Flow is doing, "Nothing needed from you.", how far along it is, and **Stop** (the only Stop on
   the page). What came early in a build is under it in quiet lines that ask nothing: its first tests (section
-  51) and what Flow chose (section 50). **Send plan for review** (and **Approve plan**) runs `flow approve`, which holds the card's lock like a
+  51) and what Flow chose (section 50). **Build** on a plan (section 56) runs `flow approve`, which holds the card's lock like a
   run: while it works the panel says "Reviewing the plan." with its steps, "Tidy the plan's wording" (the writing
   pass on plan.md, when the plan needs one) then "Review the plan", and the time left, in place of the button, so a
   second click cannot start it again; the engine refuses a second `flow approve` too ("another `flow approve` (pid
   N) is running for this task"). Its Stop asks "Stop the plan review?"; stopped part-way, Try again sends it again.
   Once approved it goes on to the run in the same process: approve's steps end, the run's start from "Build it", and
   the panel says "Building." (docs/ux/progress-approve-*.png).
-- **needs you:** the stop in one sentence and the button that settles it (Approve plan, Decide, Answer, See what
-  failed, Make the fixes…). A plan waiting for approval offers **Read the plan** beside **Approve plan** (⌘↵).
+- **needs you:** the stop in one sentence and the button that settles it (Build, Decide, Answer, See what
+  failed, Make the fixes…). A plan ready to build offers **Build** (⌘↵) and nothing beside it: the plan is one click
+  away in the card's header, and nothing asks the person to read it or to approve it (section 56).
   **See the conflict** opens Decisions at the conflicting decision. A decision the built change doesn't follow
   says which, with what a test saw instead, and **Fix the code** (Fix it's path, told what to make true) or
   **Change the decision** (Record a decision, open on that row to replace it).
@@ -4708,7 +4744,7 @@ left out, as given), and the plan review checks the plan again. While it runs th
 your answers." and the rows take no answers. A finding kept with a reason counts as answered: for the next round
 (the review withdraws it, or keeps it open saying what the reason misses) and for approving. When what the review
 still raises is only findings the person kept, there is no stop: "You kept the plan on what the plan review still
-raises. Read it, then approve it to start the build." with **Approve plan** (`flow approve` records
+raises. It is ready to build." with **Build** (`flow approve` records
 `plan_review: answered`; never `--skip-plan-review`). A finding answered Change that the next round keeps open
 needs an answer again.
 The Next panel's stop: "The plan review asked for changes to the plan." (with "N findings still need your answer"
@@ -4718,7 +4754,7 @@ revise could not start (Flow was busy on the card) "Every finding from the plan 
 The chat answers questions about the findings and walks nothing (bin/flow `plan_review_told`: once per round the
 conversation hears that the answers are the rows'); a terminal's `flow plan` still walks them one at a time.
 Once plan.md changes another way the review is no longer of the current plan: "1 of 3 findings from the plan
-review answered." with **Answer the rest** and Send plan for review; with every one answered, Send plan for review
+review answered." with **Answer the rest** and Build; with every one answered, Build has it reviewed
 again (or, when Flow revised it and the review after did not finish, it says so). A question the revise raises is
 an open decision, asked first. While the plan is being changed (section 25) the banner does the same, with
 Answer them where Done changing stands. The demo (`FLOW_APP_DEMO_PLAN_REVIEW=<card>`,
@@ -4896,7 +4932,7 @@ plan_turn_test), `tests/failure_test.py`, `app/tests/unit/stages.test.ts`, `app/
 The plan is written in the **Plan** chat while the plan is open (not approved yet, or reopened). There is no
 Planning | Discussion switch and, since 0.4.3, no "Main" chat that is both (section 37): once the plan is approved
 the Plan chat closes, still readable, and the person talks in their own chats; Flow's own fix turns are a read-only
-log, What Flow did. A quiet divider in the Plan chat marks where the plan was approved, "Plan approved · 18h ago",
+log, What Flow did. A quiet divider in the Plan chat marks where the plan was settled, "Plan settled · 18h ago",
 and where it was reopened, "Changing the plan · just now" (shared/timeline.ts `planTimeline`).
 
 **Once a change is built, nobody changes the plan** (2026-12-18). Before the build, the plan is the thing to change:
@@ -5066,7 +5102,7 @@ by itself: the plan's conversation refuses it (`flow plan` says to reopen first;
     only when its own code changed (section 32, "Confirmed findings are never hidden").
   Tests: `tests/run.py plan_edit_built_test`, `app/tests/unit/stages.test.ts`.
 - **The buttons Claude names are real.** A conversation's first turn names the app's own button for ending it
-  (bin/flow `app_session_line`): Send plan for review (or Approve plan) for the plan, Done discussing for the
+  (bin/flow `app_session_line`): Build for the plan, Done discussing for the
   discussion, Done for a repair, none for the stack setup; the replan prompt names Done changing and Cancel. Done
   discussing now also shows while a stop waits (it was hidden then, so "click Done" pointed at nothing).
 
@@ -9499,3 +9535,157 @@ post with a stand-in for the check and for GitHub; `one_tool_test`: the chat's r
 `app/tests/unit/private.test.ts`, `app/tests/e2e/private-details.spec.mts`. With a real model:
 `python3 tests/private_live.py` (the check finds each kind of detail and leaves ordinary review text exactly as it
 was; the drafts leave a customer's name out).
+
+## 55. A machine works on so many changes at a time (0.7.8)
+
+A build takes much of a machine's memory and processors for half an hour or more, and a machine carries only a few at
+once. Every build asked for used to start at once, so someone with more plans approved than their machine could carry
+had to watch the board and start the next build by hand each time one finished. The rule: **a machine works on so many
+changes at a time; what is asked for beyond that waits its turn and starts by itself.** Nothing that works is ever
+stopped to make room, and the line is never a wall: the person can change the order of what waits, and take anything
+out of it.
+
+**The number.** 3 on every machine, whatever its size, until its page under Machines says otherwise
+(`changes_at_a_time` in that machine's `machine.json`, 1 to 12; `GET` and `POST /api/machine/line`). The page shows the
+number between a − and a +, how many changes the machine works on now, how many wait, and who goes next
+(`components/Line.tsx`, `shared/line.ts`). A new number shows at once and is saved behind the click. A bigger number
+lets the first in line start at once. A smaller one stops nothing: the changes at work go on, and no new one starts
+until the machine is under its number. It is not a hidden setting and there is no way to turn the line off.
+
+**What takes a turn.** The long runs nobody watches: a build (`flow run`: the code, its reviews, their fixes, the test
+pass, the write-up; a re-check after edits is one too), a review of a pull request (`flow review`) and a round on new
+commits (`flow followup`). The turn is the card's, not the command's: a card that holds one never waits for another,
+and counts once whatever runs on it. What a person asks for on the card in front of them takes no turn and starts at
+once: a chat, the plan and its review, a single test pass, the fixes they decided, the final checks, opening the pull
+request.
+
+**A turn lasts until the card rests.** The command holds it while it runs and gives it back when it ends: built and
+tested, or stopped on something only the person can settle. So a machine never sits idle on a question nobody is
+there to answer. When the person answers and the build carries on, it goes ahead of the changes that never started:
+work begun is finished first.
+
+**The line.** `turn` is a resource like the code or the browser (section 43, `lib/flowres.py`), with two differences.
+It is the machine's (`<cache>/res/turn`, one place for every card of every repository). And it is counted, not
+exclusive: a claim that wants it stands in the way of nothing until as many other cards hold one as the machine's
+number. Who goes first among the ones that wait (`_turn_rank`):
+
+1. a card the person put first (**Build next**; the last one put first before the ones before it), until it has its
+   turn;
+2. a card that held a turn before (`<card>/.res/turn-had`);
+3. the person's work before Flow's own, then first come, first served.
+
+A claim that waits says where it stands: `waits {res: "turn", n, of}`, its place in line and the machine's number. One
+held up by something else as well (the code, the app) is not ahead of anyone until that is free.
+
+**From the app, a build that waits is saved.** `flow approve` and `flow next`, started by the card's owner while no
+turn is free, approve the plan, leave `.build-asked.json` in the card and end (`run_or_wait_in_line`). The card's
+status says so (`line.asked`, and `next.state` is `running`: work is under way from the moment it is asked for), and
+the owner's due work (`lib/flowintent.py` `Due("build", "start.run")`) saves a `start.run` request, which keeps the
+card's place in line and starts when a turn is free. A saved request is kept across a restart of Flow or of the
+machine. Build, Review and Check the new commits clicked on a card are saved the same way by their own request
+(`ACTION_WANTS`). A build or a review started in a terminal, and a review started from the inbox, wait where they
+were started: the command says "Waiting its turn on this machine, number 2 in line (it works on 3 changes at a
+time)" once and goes on when it has one, with no step and no clock meanwhile (section 43, "A wait is not a step").
+
+**What the card says** (`shared/turn.ts`, the one reading of a card that waits, for its page and its tile):
+
+| Where | What |
+| --- | --- |
+| The Next panel's sentence | "Waiting its turn: 2nd in line." ("next in line" for the first) |
+| Under it | "Its machine works on 3 changes at a time. The build starts by itself when one of them is done or needs you." |
+| **Build next** (Review next, Check next) | First among the ones that wait, shown from the click (`line.first`, `POST /api/tasks/<card>/line/first`, `first_in_line`). Not offered to the one that is next already. |
+| **Take out of line** | The saved request is taken back: the plan stays approved, the card offers its build again, nothing starts by itself. For work waiting where it was started, that command is stopped. |
+| Its tile | "2nd in line" where it would say Running. It is not counted among the cards at work, and never says Needs you for the wait. |
+
+The panel's two buttons are the ways out of the wait, so the saved request is not listed a second time under it, and
+its dot does not pulse: nothing runs. What needs the person meanwhile (a decision still open) is the panel's sentence
+as on any card, and the build keeps its own row under it with Cancel. There is no button that starts a change over the
+machine's number: to make room now, the person stops one that runs, and the first in line starts.
+
+**The machine's report.** `flow capacity --json` and each machine in the Machines list carry
+`line {limit, working, waiting}`, the cards by folder name, so the page shows the line before its own read is in. A
+Flow older than the line has no such part, and its page shows no number.
+
+Code: `lib/flowres.py` (`turn`, `turn_scope`, `limit_now`, `_turn_rank`, `_turns`, `line`, `place_in_line`,
+`first_in_line`, `had_turn`), bin/flow (`TURN`, `changes_at_a_time`, `run_or_wait_in_line`, `build_asked`, `cmd_run`,
+`cmd_review`, `cmd_followup`), `lib/flowintent.py` (`ACTION_WANTS`, `_build_due`, `line.first`), `lib/flowowner.py`
+(`_build_unasked`, `_outside`), `lib/flowapi.py` (`line`, `line_view`, `card_line`, `line_first`),
+`lib/flowcapacity.py` (`line`), `lib/flowreasons.json` (`wait.turn`), `app/src/shared/turn.ts`, `shared/line.ts`,
+`shared/stages.ts` (`turnView`), `components/Next.tsx`, `views/Board.tsx`, `components/Line.tsx`.
+
+Tests: `tests/res_test.py` (`turns_test`: the count, the order, Build next, work begun first, the number changed while
+cards wait), `tests/owner_test.py` (`line_test`, `due_build_test`: saved, started once at its turn, taken out of the
+line), `tests/line_test.py` (the service's routes; and the real engine on a machine set to one change at a time: an
+approved build waits behind a review and starts by itself when it ends), `app/tests/unit/turn.test.ts`,
+`line.test.ts`, `app/tests/e2e/line.spec.mts` (the card and its tile in `docs/ux/line-*.png`),
+`machine-line.spec.mts`.
+
+## 56. Build, with nothing to approve (0.7.8)
+
+**The problem.** After the person answered Flow's questions, the planning stage asked two more things of them: to send
+the plan for review, and, once the review's findings were answered, to "read it, then approve it". Nobody reads a plan
+they just shaped answer by answer, so the approval was a click that claimed a check nobody made, and a second contact
+for nothing.
+
+**The rule.** What the person gives a plan is their answers. Once every question is answered there is one button,
+**Build**, and it means "that is everything, go". Flow has the plan reviewed and goes on to the build; it comes back
+only with what the person has to settle, and carries on by itself once they have. Nothing asks them to read the plan
+or to approve it. The plan stays one click away (Plan, in the card's header), and the chat answers anything about it.
+
+**What Build does.** It is `flow approve`, as before: the writing pass, the plan review, then the build in the same
+process (or its place in line, section 55). The panel says "Every question is answered. Flow has the plan reviewed,
+then builds it." A plan already reviewed says "The plan is ready to build." A change whose plan is settled and whose
+build is not under way (taken out of the line, or stopped before it began) offers the same **Build**. There is no
+second button beside it and no "Read the plan".
+
+**When the review asks for changes.** `flow approve` stops there, as before, and the person answers each finding on
+its row (section 24). What is new: the ask stands. `flow approve` keeps it on the plan review's stage
+(`build_asked`, the plan's hash; bin/flow `keep_build_ask`), and `flow revise-plan`, which changes the plan with the
+person's answers, carries it onto the revised plan (`carry_build_ask`). The card's status says so
+(`plan.build_asked`), and while approving is the card's next step the build is due work
+(lib/flowintent.py `_plan_build_due`, `Due("plan-build", "start.approve")`): the card's owner starts `flow approve`
+again for the person, once per plan, with no window open. So the person answers the findings and the build follows;
+a later round's findings stop it the same way; a question the revise raises is answered and it goes on. The ask
+does not outlive a plan the person changed themselves (in the chat, or by hand): that plan is a new "that is
+everything" to say, with Build. `flow approve --no-run` and a review that ran without Build (a terminal's
+`flow plan`) leave no ask, and a terminal's `flow revise-plan` never starts a build.
+
+**What reading was for.** Reading the plan was the one place a person could catch a decision Flow made for them. That
+check is now the plan review's (skills/review-plan "Decisions the user never made"): what the plan settles about the
+product beyond the request and the person's answers, when it changes what people see or can do, nothing they said or
+the product already does settles it, and a reasonable person could want the other answer, comes to them as a finding
+to answer (Change the plan, Keep the plan). It is a finding about the plan's own text (`about: plan`), so no check
+against the code can drop it. How the code does it stays the implementer's.
+
+**What Flow settles itself, and what it never does.** The person is in charge of every change in what their
+software does, in the change being built and anywhere else in it; Flow never settles one for them. So the plan review
+marks each serious finding (`behavior`, skills/review-plan): `true` when it is about what the software does for
+anyone, anywhere (the plan as written would change it, or the fix would: "this would break the export for existing
+users" is one, though the export is no part of the change), `false` only when nothing anyone could observe changes
+whichever way it is settled (a caller the plan forgot to update so it keeps working as it does, a scenario missing
+for a criterion). A finding marked `true`, and one not marked at all, is the person's to answer. For the ones marked
+`false` Flow answers Change the plan itself, as the review round ends (bin/flow `flow_settles`): the answer is on
+the row like the person's, marked `by: flow` ("Flow changes the plan. As the review suggests. It changes nothing
+about what your software does, so Flow settles it."), theirs to change or Undo until the plan is revised, and the
+plan's record of it reads "Flow changed the plan" (`plan-review/flow-settled.json`, `plan.responses[].by`). When
+every answer a round waits on is Flow's (`review.flow_due`), `flow approve` revises the plan, has it reviewed again
+and goes on, round after round, with no stop; when the person's answers started the revise, the build they asked
+for is due the same way (`_plan_build_due`). The revise is told which answers are Flow's and that it may change only
+how the plan gets there: anything that would change what anyone sees or can do becomes an open decision for the
+person. Flow answers in three rounds at most (`FLOW_SETTLES_ROUNDS`); a review that still asks after that shows the
+person what it raises.
+
+**Words.** The chat's divider reads "Plan settled". A failed start says "Couldn't start the build: …". The agent in
+the plan's chat names the one button (lib/flowbuttons.json `plan_build`). Changing a plan after it was approved keeps
+its own words (Done changing, section 25): there the person confirms their own change.
+
+Code: bin/flow (`cmd_approve`, `cmd_revise_plan`, `keep_build_ask`, `carry_build_ask`, `build_ask_stands`,
+`flow_settles`, `flow_settled`, `plan_review_answers`, `plan_revise_prompt`, `plan_view`), `lib/flowintent.py` (`_plan_build_due`), `skills/review-plan/SKILL.md`, `app/src/shared/stages.ts`
+(the planning case of `changeNextView`), `shared/logic.ts` (`planReviewed`, `primaryAction`), `shared/chatsteps.ts`,
+`shared/timeline.ts`.
+
+Tests: `tests/run.py` (`build_asked_test`: the ask kept through the findings and the revise, due once, gone with a
+plan the person changed; `flow_settles_test`: Flow's answers, the person's for behavior and for what is not marked,
+theirs to change, the build going on, three rounds at most; `plan_answer_test`: no ask without Build),
+`app/tests/unit/stages.test.ts`, `planreview.test.ts`, `logic.test.ts`, `chatsteps.test.ts`,
+`app/tests/e2e/next.spec.mts`, `plan-review.spec.mts`, `progress.spec.mts`.

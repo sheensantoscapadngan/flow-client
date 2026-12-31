@@ -116,10 +116,11 @@ test('the header is the full name, the repository and branch, the stepper and th
   await expect(page.getByText('Can I approve it')).toHaveCount(0)
   // The tabs, in order.
   await expect(page.locator('[data-testid^=tab-]')).toHaveText([/^Chat/, /^Behavior/, /^Decisions/])
-  // Needs you: the plan waits for approval, with Read the plan beside it.
+  // Needs you: the plan is ready, with one button, Build, and nothing to read or approve first.
   await expect(next()).toHaveAttribute('data-state', 'needs_you')
-  await expect(next().getByTestId('primary')).toHaveText(/^Approve plan/)
-  await expect(next().getByTestId('next-secondary')).toHaveText('Read the plan')
+  await expect(next().getByTestId('next-says')).toHaveText('The plan is ready to build.')
+  await expect(next().getByTestId('primary')).toHaveText(/^Build/)
+  await expect(next().getByTestId('next-secondary')).toHaveCount(0)
   await shot('needs-you-plan')
 })
 

@@ -3835,13 +3835,13 @@ def e2e_test():
           and "NOT TESTED end to end" not in out and e.n("test") == 10,
           "a running slot whose app does not answer is restarted, keeping its data, before the pass runs")
     before_skip = open(task + "/test-report.md").read()
-    out = e.flow("test", env={"FAKE_SLOT_BUSY": "1"})
+    out = e.flow("test", env={"FAKE_SLOT_BROKEN": "1"})
     report = open(task + "/test-report.md").read()
     check(e.n("test") == 10 and "NOT TESTED end to end" in out and report == before_skip
           and "stay on the card" in out and os.path.exists(task + "/test-report.html")
           and json.loads(e.flow("status", "--json"))["test"]["skipped_code"] == "slot_failed",
-          "without a free slot, the pass is skipped and says so on the test step, and the last pass's report stays "
-          "as it was (results_kept_test covers what the card then shows)")
+          "when the app does not start, the pass is skipped and says so on the test step, and the last pass's report "
+          "stays as it was (results_kept_test covers what the card then shows)")
 
     b = Env("e2e-build")
     b.env["FAKE_AUTOFIX"] = "none"
@@ -3863,9 +3863,10 @@ def e2e_test():
           "the test pass gets its tools from the slot's own environment, never by installing into the worktree")
     check("walk" in b.flow("status"), "a failing scenario goes to the walk instead of stopping the run")
 
-    # The app does not start (a broken profile, every slot taken): the card stops on it instead of ending ready.
+    # The app does not start (a broken profile): the card stops on it instead of ending ready. Every slot taken is
+    # no such stop: the pass waits for one (tests/app_retire_test.py).
     ready_events = lambda: [x for x in events(b, "TEST-1") if x["type"] == "ready" and x.get("code") == "ready_to_test"]
-    out = b.flow("test", env={"FAKE_SLOT_BUSY": "1"})
+    out = b.flow("test", env={"FAKE_SLOT_BROKEN": "1"})
     d = json.loads(b.flow("status", "--json"))
     stop = [x for x in d["needs_you"] if x["code"] == "app_not_started"]
     check("NOT TESTED end to end" in out and stop and stop[0]["title"] == "It didn't start"
@@ -4626,7 +4627,7 @@ def owner_asked_test():
     c = ask(d, "start.approve")
     d = status_json(e)
     check(d["next"]["state"] == "running" and d["running"] == [],
-          "Approve plan is under way while the owner starts it, before its command holds the card (got %s, %s)"
+          "Build on a plan is under way while the owner starts it, before its command holds the card (got %s, %s)"
           % (d["next"]["state"], d["running"]))
     c.release()
     check(status_json(e)["next"]["state"] == "needs_you", "once the owner lets go of it, the step is the person's again")
@@ -6391,7 +6392,9 @@ def plan_answer_test():
     d = json.loads(e.flow("status", "--json"))
     check(e.n("plan-review") == reviews + 1 and d["plan"]["review"]["verdict"] == "approve" and d["plan"]["ready"]
           and d["next"]["action"] == "approve" and not [x for x in d["needs_you"] if x["code"] == "plan_revise"],
-          "then the plan review checks the revised plan again, and it is ready to approve")
+          "then the plan review checks the revised plan again, and it is ready to build")
+    check(d["plan"]["build_asked"] is None, "a review that ran without Build leaves no build asked for: a terminal's "
+          "revise never goes on to one")
     ev = events(e, "TEST-70")
     check([x for x in ev if x["type"] == "command" and x.get("command") == "revise-plan" and x.get("status") == "exit"
            and x.get("code") == 0] and [x for x in ev if x["type"] == "ready" and x.get("code") == "plan_ready"],
@@ -6403,6 +6406,7 @@ def plan_answer_test():
     d = json.loads(e.flow("status", "--json"))
     check("The plan review has not approved" in out and "flow plan-answer" in out and d["plan"]["review"]["needed"] == ["PLAN-1"],
           "a finding answered Change that the next round keeps open needs an answer again")
+    check(d["plan"]["build_asked"] is None, "`flow approve --no-run` asked for no build, so none is kept")
     r = subprocess.run([FLOW, "thread", "plan-review:PLAN-1", "--turn", "--message", "Is this real?"], cwd=e.repo,
                        env=dict(e.env, FAKE_THREAD_REPLY="It holds.\n\nHow to change the plan: reject an empty list before the "
                                 "export"),
@@ -6446,7 +6450,7 @@ def plan_answer_test():
     check(e.n("plan-review") == reviews + 1 and review["verdict"] == "revise" and review["answered"]
           and review["kept"] == ["PLAN-1"] and review["needed"] == [] and d["plan"]["ready"]
           and d["next"]["action"] == "approve" and not [x for x in d["needs_you"] if x["code"] == "plan_revise"],
-          "the review still raising only what the person kept is answered: no stop, and the plan is ready to approve")
+          "the review still raising only what the person kept is answered: no stop, and the plan is ready to build")
     reviews = e.n("plan-review")
     e.flow("approve", "--no-run", env={"FAKE_PLAN_REVIEW": "revise"})
     check(e.state("TEST-70")["stages"]["approve"]["plan_review"] == "answered" and e.n("plan-review") == reviews,
@@ -10071,7 +10075,7 @@ def plan_turn_test():
     check(st["request"] == "add retries to webhook delivery" and st["stages"]["plan"]["session_id"],
           "the task starts from the description, with its planning session saved")
     prompts = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")]
-    check("plan-task/SKILL.md" in prompts[0]["prompt"] and "click Send plan for review, at the top" in prompts[0]["prompt"]
+    check("plan-task/SKILL.md" in prompts[0]["prompt"] and "click Build, at the top" in prompts[0]["prompt"]
           and not prompts[0]["resume"], "the first turn gets flow's planning prompt, told the user is in the app")
     sid = st["stages"]["plan"]["session_id"]
     transcript = os.path.join(e.work, "TEST-60", "conversations", "plan-%s.jsonl" % sid)
@@ -12333,7 +12337,7 @@ def retest_test():
     check(retest(["T4"])[1] == {"queued": {"all": True, "scenarios": []}},
           "with everything waiting to run again, a single Test again adds nothing")
     time.sleep(0.4)
-    check(len(lines()) == 1, "nothing starts while the app is held")
+    check(len(lines()) == 1, "nothing starts while the app is held (%r)" % lines())
     finish(then=2)
     check(lines()[1] == "test --again" and api.retest_queue("B-1") == {"all": False, "scenarios": []}
           and not os.path.exists(os.path.join(task, "show-queue.json")),
@@ -20042,7 +20046,7 @@ def results_kept_test():
     # The author pushes, and the pass cannot run on the new commit.
     open(e.repo + "/calc.js", "w").write("three\n")
     e.commit("author pushes")
-    out = e.flow("review", "--yes", "--no-triage", env={"FAKE_SLOT_BUSY": "1"}, expect=None)
+    out = e.flow("review", "--yes", "--no-triage", env={"FAKE_SLOT_BROKEN": "1"}, expect=None)
     d = status()
     got = rows(d)
     check(e.n("test") == 1 and "NOT TESTED end to end" in out and "stay on the card" in out
@@ -20094,7 +20098,7 @@ def results_kept_test():
     e.flow("test")
     full = e.git("rev-parse", "HEAD")[:12]
     report = open(task + "/test-report.md").read()
-    e.flow("test", env={"FAKE_SLOT_BUSY": "1"}, expect=None)
+    e.flow("test", env={"FAKE_SLOT_BROKEN": "1"}, expect=None)
     got = rows(status())
     check(open(task + "/test-report.md").read() == report and all(x["fresh"] and "commit" not in x for x in got.values()),
           "a pass skipped on the very code the last one ran on leaves its results current")
@@ -20338,7 +20342,7 @@ def tests_alone_test():
 
     # The pass could not start its app: reviews current, tests only.
     e = pr_env("tests-alone-busy")
-    e.flow("review", "--yes", "--no-triage", env={"FAKE_SLOT_BUSY": "1"}, expect=None)
+    e.flow("review", "--yes", "--no-triage", env={"FAKE_SLOT_BROKEN": "1"}, expect=None)
     d = status(e)
     check(owed(d) == ([], "not_started", None) and d["owes"]["test"]["said"] and d["phase"] != "reviewing",
           "a review whose pass could not start its app owes the tests only, with why (%r)" % (d["owes"],))
@@ -20507,7 +20511,7 @@ def tests_alone_test():
     d = json.loads(b.flow("status", "--json"))
     check(d["owes"]["reviews"] == [] and d["owes"]["test"] is None, "a change not built yet owes no review and no pass here")
     b.flow("approve")
-    b.flow("run", env={"FAKE_SLOT_BUSY": "1"}, expect=None)
+    b.flow("run", env={"FAKE_SLOT_BROKEN": "1"}, expect=None)
     d = json.loads(b.flow("status", "--json"))
     check(owed(d) == ([], "not_started", None),
           "a build whose pass could not start its app owes the tests only (%r)" % (owed(d),))
@@ -21089,6 +21093,159 @@ def private_replies_test():
           "the round's record of what was said holds the text that went up, with how many details were replaced")
 
 
+def build_asked_test():
+    print("== Build stands through the plan review: its findings answered, the build is due, with nothing to approve")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowintent
+    due = next(x for x in flowintent.DUE if x.name == "plan-build")
+    e = Env("build-asked")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-71")
+    plan_md = os.path.join(e.work, "TEST-71", "plan.md")
+    for words in ("export orders as CSV for shop acme", "Q1: yes"):
+        subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
+
+    def status():
+        return json.loads(e.flow("status", "--json"))
+
+    def ready_events():
+        return len([x for x in events(e, "TEST-71") if x["type"] == "ready" and x.get("code") == "plan_ready"])
+    # The build follows approval on this machine, as everywhere outside the tests.
+    with machine_settings({"autopilot": True, "run_doc": False}):
+        d = status()
+        check(d["next"]["action"] == "approve" and d["plan"]["build_asked"] is None and due.key(d) is None,
+              "a plan nobody asked to build has nothing due: Build is the person's to press")
+        out = e.flow("approve", env={"FAKE_PLAN_REVIEW": "revise"}, expect=1)
+        d = status()
+        check("The plan review has not approved" in out and d["plan"]["build_asked"] and d["next"]["action"] == "plan"
+              and due.key(d) is None,
+              "Build stopped by the plan review keeps the ask, and nothing starts while its finding waits on the person "
+              "(%r, %r)" % (d["plan"]["build_asked"], d["next"]["action"]))
+        e.flow("plan-answer", "PLAN-1", "change", "--text", "Reject an empty list")
+        d = status()
+        check(d["plan"]["build_asked"] and d["plan"]["review"]["due"] and due.key(d) is None,
+              "answered, the plan is first revised with the answer: still nothing due")
+        told = ready_events()
+        out = e.flow("revise-plan")
+        d = status()
+        key = due.key(d)
+        check(d["plan"]["review"]["verdict"] == "approve" and d["next"]["action"] == "approve" and not d["plan"]["approved"]
+              and d["plan"]["build_asked"] and key == "plan:%s" % d["plan"]["build_asked"],
+              "the revise carries the ask onto the revised plan: once the review passes it, the build is due (%r)" % key)
+        check("you asked for its build" in out and ready_events() == told,
+              "it says the build follows, and tells nobody the plan is ready for them to act on")
+        check(due.key(status()) == key and due.kind == "start.approve" and due.by == "you",
+              "the same plan is due under the same key, so it starts once, as the person's own Build")
+        open(plan_md, "a").write("\nhand edit\n")
+        d = status()
+        check(d["plan"]["build_asked"] is None and due.key(d) is None,
+              "a plan the person changed themselves is a new plan: its build is theirs to ask for")
+        out = e.flow("approve", "--no-run")
+        d = status()
+        check("Plan approved" in out and d["plan"]["approved"] and d["plan"]["build_asked"] is None and due.key(d) is None
+              and "build_asked" not in e.state("TEST-71")["stages"]["plan-review"],
+              "once the build's plan is settled nothing is left asked")
+
+
+def flow_settles_test():
+    print("== plan review: Flow changes the plan itself for what changes no behavior, and asks the person the rest")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowintent
+    due = next(x for x in flowintent.DUE if x.name == "plan-build")
+
+    def finding(n, behavior=None, severity="medium", status="open"):
+        f = {"id": "PLAN-%d" % n, "severity": severity, "status": status, "about": "plan",
+             "title": "finding %d" % n, "problem": "...", "consequence": "...", "suggestion": "handle case %d" % n}
+        return f if behavior is None else dict(f, behavior=behavior)
+
+    def start(name, branch):
+        e = Env(name)
+        e.git("init", "-q", "-b", "main")
+        open(e.repo + "/orders.js", "w").write("orig\n")
+        e.git("add", ".")
+        e.commit("init")
+        e.git("checkout", "-qb", branch)
+        for words in ("export orders as CSV for shop acme", "Q1: yes"):
+            subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env, capture_output=True, text=True)
+        return e
+
+    with machine_settings({"autopilot": True, "run_doc": False}):
+        # Only how it is built: Flow answers, revises, has it reviewed again, and the plan is settled, with no stop.
+        e = start("flow-settles", "TEST-72")
+        reviews = e.n("plan-review")
+        out = e.flow("approve", "--no-run", env={"FAKE_PLAN_REVIEW": "revise_once",
+                                                 "FAKE_PLAN_FINDINGS": json.dumps([finding(1, False)])}, expect=1)
+        d = json.loads(e.flow("status", "--json"))
+        review = d["plan"]["review"]
+        check(review["answers"].get("PLAN-1", {}).get("by") == "flow" and review["answers"]["PLAN-1"]["answer"] == "change"
+              and review["needed"] == [] and review["due"] and review["flow_due"]
+              and "changes nothing about what the software does" in out,
+              "a finding that changes no behavior is answered by Flow: Change the plan, nothing needed from the person "
+              "(%r)" % review["answers"])
+        check(d["plan"]["build_asked"] is None and due.key(d) is None,
+              "`--no-run` asked for no build, so Flow does not go on by itself")
+        # The build that follows is the stand-in's; how it ends is other tests' business.
+        out = e.flow("approve", env={"FAKE_PLAN_REVIEW": "revise_once"}, expect=None)
+        d = json.loads(e.flow("status", "--json"))
+        told = [json.loads(l) for l in open(e.count + "/plan-turn-prompts")][-1]["prompt"]
+        check("Plan approved" in out and "changes nothing about what the software does: Flow revises the plan" in out
+              and d["plan"]["approved"] and e.n("plan-review") == reviews + 2,
+              "approving revises the plan with Flow's answers, has it reviewed again and goes on, with no stop")
+        check("Flow settled them because they change nothing" in told and "add an open decision" in told
+              and "The user answered" not in told,
+              "the revise is told these are Flow's, and to ask the person rather than change any behavior")
+        mine = [r for r in d["plan"]["responses"] if r.get("id") == "PLAN-1"]
+        check(mine and mine[-1].get("by") == "flow" and mine[-1]["outcome"] == "changed",
+              "the plan's record of the answer says it was Flow's (%r)" % mine)
+
+        # A behavior change, in the change or outside it, or a finding the review did not mark: the person's.
+        e = start("flow-settles-mixed", "TEST-73")
+        mixed = json.dumps([finding(1, False), finding(2, True), finding(3)])
+        out = e.flow("approve", env={"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": mixed}, expect=1)
+        d = json.loads(e.flow("status", "--json"))
+        review = d["plan"]["review"]
+        check(sorted(review["answers"]) == ["PLAN-1"] and review["needed"] == ["PLAN-2", "PLAN-3"] and not review["due"]
+              and not review["flow_due"] and d["plan"]["build_asked"] and due.key(d) is None,
+              "a finding that changes behavior, and one the review did not mark, wait on the person; the build asked "
+              "for stands (%r, %r)" % (sorted(review["answers"]), review["needed"]))
+        e.flow("plan-answer", "PLAN-1", "keep", "--text", "the old way is fine")
+        review = json.loads(e.flow("status", "--json"))["plan"]["review"]
+        check(review["answers"]["PLAN-1"].get("by") != "flow" and review["answers"]["PLAN-1"]["answer"] == "keep",
+              "Flow's answer is the person's to change until the plan is revised")
+        for n in (2, 3):
+            e.flow("plan-answer", "PLAN-%d" % n, "change")
+        # The revise the person's last answer starts; the review after it asks only what changes no behavior.
+        out = e.flow("revise-plan", env={"FAKE_PLAN_REVIEW": "revise",
+                                         "FAKE_PLAN_FINDINGS": json.dumps([finding(4, False)])})
+        d = json.loads(e.flow("status", "--json"))
+        review = d["plan"]["review"]
+        key = due.key(d)
+        check(review["flow_due"] and review["needed"] == [] and d["plan"]["build_asked"] and key,
+              "a later round that asks only what Flow answers leaves nothing for the person: the build they asked for "
+              "is due (%r)" % key)
+        seen = e.n("plan-review")
+        out = e.flow("approve", env={"FAKE_PLAN_REVIEW": "approve"}, expect=None)
+        d = json.loads(e.flow("status", "--json"))
+        check("Plan approved" in out and d["plan"]["approved"] and e.n("plan-review") == seen + 1
+              and d["plan"]["build_asked"] is None,
+              "and `flow approve`, as the card's owner starts it, revises, reviews and goes on to the build")
+
+        # A review that keeps asking: Flow answers only so many rounds, then the person sees it.
+        e = start("flow-settles-rounds", "TEST-74")
+        again = {"FAKE_PLAN_REVIEW": "revise", "FAKE_PLAN_FINDINGS": json.dumps([finding(1, False)])}
+        reviews = e.n("plan-review")
+        out = e.flow("approve", env=again, expect=1)
+        d = json.loads(e.flow("status", "--json"))
+        review = d["plan"]["review"]
+        check(e.n("plan-review") == reviews + 4 and review["round"] == 4 and review["needed"] == ["PLAN-1"]
+              and review["answers"] == {} and not review["flow_due"] and due.key(d) is None,
+              "after three rounds answered by Flow, the fourth asks the person (%d reviews, round %r, needed %r)"
+              % (e.n("plan-review") - reviews, review["round"], review["needed"]))
+
+
 def latest(folder, suffix=""):
     """The newest entry of a folder (ending in `suffix`), by when it was written."""
     found = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(suffix)]
@@ -21103,7 +21260,7 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, session_kept_test, stages_forward_test, lane_steps_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, build_asked_test, flow_settles_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, session_kept_test, stages_forward_test, lane_steps_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
           address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, nothing_said_how_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test, private_comments_test, private_swaps_test, private_replies_test, private_pr_test)
 selected = set(sys.argv[1:])

@@ -111,7 +111,7 @@ export function Severity({ s }: { s?: string }) {
  */
 export function PlanReviewFindings({ findings, answers, className }: {
   findings: PlanReviewFinding[]
-  answers: Record<string, { outcome: string; text: string }>
+  answers: Record<string, { outcome: string; text: string; by?: 'flow' }>
   className?: string
 }) {
   const [open, setOpen] = useState<string | null>(null)
@@ -119,7 +119,8 @@ export function PlanReviewFindings({ findings, answers, className }: {
     <Rows className={className}>
       {findings.map((f) => {
         const said = answers[f.id]
-        const outcome = said ? OUTCOME_WORDS[said.outcome] ?? 'Answered' : f.status === 'resolved' ? 'Resolved' : f.status === 'open' ? 'Open' : ''
+        // One Flow settled itself, because it changes nothing about what the software does, says so (bin/flow flow_settles).
+        const outcome = said ? said.by === 'flow' && OUTCOME_WORDS[said.outcome] === 'Changed the plan' ? 'Flow changed the plan' : OUTCOME_WORDS[said.outcome] ?? 'Answered' : f.status === 'resolved' ? 'Resolved' : f.status === 'open' ? 'Open' : ''
         const shown = open === f.id
         const parts = [['The problem', f.problem], ['What goes wrong', f.consequence], ['What it suggests', f.suggestion],
           [outcome === 'Kept' ? 'Why the plan stays' : 'What changed', said?.text]] as const
@@ -175,7 +176,7 @@ export function PlanPanel({ s, onAnswer, answerAbove, ticket, decisions = 0, onD
     <div data-testid="plan-panel">
       {ticket}
       {!plan.valid && <Banner tone="needs" className="mb-4">The plan doesn't check out yet{plan.error ? `: ${plainError(plan.error).replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}` : '.'}</Banner>}
-      <Section label="Summary" right={plan.approved ? <Badge tone="ready">Approved</Badge> : plan.ready ? <Badge tone="running">Ready to approve</Badge> : <Badge>Draft</Badge>}>
+      <Section label="Summary" right={plan.approved ? <Badge tone="ready">Nothing to change</Badge> : plan.ready ? <Badge tone="running">Ready to approve</Badge> : <Badge>Draft</Badge>}>
         {/* The sheet's title already says "The plan": a heading that only says Plan goes. */}
         {plan.title && !/^(the )?plan$/i.test(plan.title.trim()) && <h2 className="m-0 mb-1 text-[15px] font-semibold">{plan.title}</h2>}
         {request && <p className="m-0 mb-2 line-clamp-3 text-[13px] text-muted">{request}</p>}
@@ -230,9 +231,9 @@ export function PlanPanel({ s, onAnswer, answerAbove, ticket, decisions = 0, onD
 
       {plan.plan_review_enabled !== false && (
         <Section label="Plan review" testid="plan-review"
-          right={review?.verdict === 'approve' ? <Badge tone="ready">Approved</Badge> : review?.verdict === 'revise' ? <Badge tone="needs">Asks for changes</Badge> : undefined}>
+          right={review?.verdict === 'approve' ? <Badge tone="ready">Nothing to change</Badge> : review?.verdict === 'revise' ? <Badge tone="needs">Asks for changes</Badge> : undefined}>
           {!review ? (
-            <p className="m-0 text-[13px] text-muted">Runs when you send the plan for review.</p>
+            <p className="m-0 text-[13px] text-muted">Runs when you press Build.</p>
           ) : (
             <>
               {review.current === false && <p className="m-0 mb-2 text-[12px] text-muted">The plan changed after this review.</p>}

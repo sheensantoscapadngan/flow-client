@@ -67,7 +67,7 @@ export function plainError(e: unknown): string {
   return sshProblem(m.startsWith('{') ? out : m) ?? out
 }
 
-/** A failed action as a toast says it: "Couldn't approve the plan: the worktree has uncommitted changes." */
+/** A failed action as a toast says it: "Couldn't start the build: the worktree has uncommitted changes." */
 export function couldnt(verb: string, e: unknown): string {
   // "Flow approve stopped: <why>" says the verb twice; the reason is what is left.
   const why = (e == null || e === '' ? '' : plainError(e)).replace(/^Flow \w+ (?:stopped|failed|refused)(?::\s*|\.$)/, '')
@@ -78,7 +78,7 @@ export function couldnt(verb: string, e: unknown): string {
 }
 
 const VERBS: Record<string, string> = {
-  approve: 'approve the plan',
+  approve: 'start the build',
   run: 'start building',
   finish: 'finish',
   stop: 'stop',

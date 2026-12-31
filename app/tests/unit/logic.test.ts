@@ -45,14 +45,14 @@ describe('the one primary button', () => {
   const label = (name: string) => primaryAction(status(name)).label
   it('follows the build from plan to PR: the action itself, or none when the page asks or flow works', () => {
     expect(label('1-planning-open-decision')).toBe('')
-    expect(label('2-plan-ready')).toBe('Approve plan')
-    expect(label('3-approved')).toBe('Start building')
+    expect(label('2-plan-ready')).toBe('Build')
+    expect(label('3-approved')).toBe('Build')
     expect(label('4-building')).toBe('')
     expect(label('5-needs-you')).toBe('')
     expect(label('6-ready-to-test')).toBe('Finish')
     expect(primaryAction(status('7-finished'))).toEqual({ kind: 'wait', label: '' })
   })
-  it('offers no Approve plan until a plan is written', () => {
+  it('offers no Build until a plan is written', () => {
     const s = status('2-plan-ready')
     expect(primaryAction({ ...s, plan: { ...s.plan!, exists: false } }).label).toBe('')
   })
@@ -68,7 +68,7 @@ describe('the one primary button', () => {
   })
   it("is not a run while a chat turn holds the lock: the chat shows that turn and stops it itself", () => {
     const chatting = (name: string, command: string) => ({ ...status(name), running: [{ lock: '.lock', command, pid: 1 }] })
-    expect(primaryAction(chatting('2-plan-ready', 'plan')).label).toBe('Approve plan')
+    expect(primaryAction(chatting('2-plan-ready', 'plan')).label).toBe('Build')
     expect(primaryAction(chatting('6-ready-to-test', 'discuss')).label).toBe('Finish')
     expect(summarize(chatting('2-plan-ready', 'thread'))!.running).toBe(false)
     // A real run still is one.
@@ -86,11 +86,11 @@ describe('the one primary button', () => {
     const testing = { ...status('4-building'), running: [{ lock: 'run', command: 'test', pid: 1 }] }
     expect(secondaryAction(testing)).toMatchObject({ label: 'Stop', title: 'Stop testing?' })
   })
-  it('sends an answered plan to review, and shows Finish busy while it runs', () => {
+  it('builds an answered plan, reviewed first, and shows Finish busy while it runs', () => {
     const s = status('1-planning-open-decision')
     s.needs_you = []
     s.plan = { ...s.plan!, open_decisions: (s.plan!.open_decisions ?? []).map((d) => ({ ...d, answer: 'yes' })), unanswered: [], ready: false }
-    expect(primaryAction(s)).toEqual({ kind: 'action', label: 'Send plan for review', action: 'approve' })
+    expect(primaryAction(s)).toEqual({ kind: 'action', label: 'Build', action: 'approve' })
     const f = status('7-finished')
     expect(primaryAction({ ...f, phase: 'finishing', pr: null, next: { action: 'pr', why: 'commit the change, then `flow pr`' } }).label).toBe('')
     expect(primaryAction({ ...f, phase: 'finishing', running: [{ lock: '.lock', command: 'finish', pid: 1 }] })).toEqual({ kind: 'wait', label: 'Finish' })

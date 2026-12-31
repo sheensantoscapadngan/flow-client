@@ -147,8 +147,9 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
   const button = (a: A | null, primary: boolean, own?: { title: string; testid: string }) =>
     a && (
       <Button key={a.label} variant={primary ? 'default' : 'outline'} size="sm" loading={busy === actKey(a)} disabled={disabled}
-        onClick={() => onAct(a)} data-testid={own?.testid ?? (primary ? 'primary' : a.kind === 'stop' ? 'stop-run' : 'next-secondary')} title={own?.title}
-        data-intent={a.kind === 'action' ? startKind(a.action) : a.kind === 'tests' ? 'test.again' : a.kind === 'keep' ? 'start.keep-plan' : a.kind === 'stop' ? 'stop' : undefined}
+        onClick={() => onAct(a)} data-testid={own?.testid ?? (a.kind === 'line' ? `line-${a.go}` : primary ? 'primary' : a.kind === 'stop' ? 'stop-run' : 'next-secondary')} title={own?.title}
+        data-intent={a.kind === 'action' ? startKind(a.action) : a.kind === 'tests' ? 'test.again' : a.kind === 'keep' ? 'start.keep-plan' : a.kind === 'stop' ? 'stop'
+          : a.kind === 'line' ? (a.go === 'first' ? 'line.first' : a.intent ? 'intent.cancel' : 'stop') : undefined}
         // ⌘K offers what the page offers (design.md section 22): Check the merge, from wherever it shows.
         data-palette={actKey(a) === 'merge-check' ? a.label : undefined}
         kbd={primary && actKey(a) === 'approve' ? '⌘↵' : undefined}>
@@ -162,7 +163,8 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
       <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2.5">
         <div className="flex min-w-0 flex-1 basis-[280px] items-start gap-2.5">
           <span aria-hidden className={cn('mt-[7px] size-2 flex-none rounded-full',
-            view.state === 'running' ? 'animate-pulse bg-running' : view.state === 'needs_you' ? 'bg-needs' : view.state === 'stopped' ? 'bg-failed' : 'bg-ready')} />
+            // One that only waits its turn runs nothing: a quiet ring, as its row has (design.md section 55).
+            view.turn ? 'border border-border-strong' : view.state === 'running' ? 'animate-pulse bg-running' : view.state === 'needs_you' ? 'bg-needs' : view.state === 'stopped' ? 'bg-failed' : 'bg-ready')} />
           <div className="min-w-0 flex-1">
             <p ref={room.says.ref} className={cn('m-0 text-[14px] leading-snug text-text [overflow-wrap:anywhere]', room.says.className)} style={room.says.style} data-testid="next-says">{view.says}</p>
             {!compact && notes}
@@ -182,7 +184,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
         {compact && row(working)}
         {compact && notes}
         {!compact && working}
-        {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running' && (view.leads ?? true)} compact={compact}
+        {card && s && <WorkList card={card} s={s} toast={toast ?? null} lead={view.state === 'running' && (view.leads ?? true)} compact={compact} turn={view.turn}
           starting={line && startingCancels({ ...line, late: gaveUp }) ? line.id : undefined} />}
         {row(flowLine && !view.working && (
           <button type="button" onClick={flowLine.onOpen} data-testid="flow-log-line" data-palette="What Flow did"
@@ -199,7 +201,7 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
 }
 
 /** The name an act starts under (startsOf's `busy`), to show its button busy. */
-export const actKey = (a: Act): string => (a.kind === 'action' ? a.action : a.kind === 'keep' ? 'keep-plan' : a.kind)
+export const actKey = (a: Act): string => (a.kind === 'action' ? a.action : a.kind === 'keep' ? 'keep-plan' : a.kind === 'line' ? `line-${a.go}` : a.kind)
 
 /**
  * What runs on the card and what waits its turn (design.md section 43, "One list of what needs you"), under the
@@ -208,8 +210,12 @@ export const actKey = (a: Act): string => (a.kind === 'action' ? a.action : a.ki
  * waits its turn, and each saved request, with what it waits for and Cancel, never a step or a clock; a request not
  * picked up yet with Cancel (shared/intent.ts workRows): one row per request.
  */
-export function WorkList({ card, s, toast, lead, compact, starting }: { card: string; s: TaskStatus; toast: Toast | null; lead: boolean | string; compact?: boolean; starting?: string }) {
-  const { entries: shown, saved } = workRows(s, lead, starting)
+export function WorkList({ card, s, toast, lead, compact, starting, turn }: { card: string; s: TaskStatus; toast: Toast | null; lead: boolean | string; compact?: boolean; starting?: string
+  /** The panel says the card waits its turn, with the ways out as its buttons: that request or entry is not listed again. */
+  turn?: { intent: string | null; entry: string | null } }) {
+  const rows = workRows(s, lead, starting)
+  const shown = rows.entries.filter((e) => !(turn?.entry && e.id === turn.entry))
+  const saved = rows.saved.filter((i) => !(turn?.intent && i.id === turn.intent))
   if (!shown.length && !saved.length) return null
   return (
     <ul className={cn('m-0 flex list-none flex-col gap-1 p-0 text-[12px]', compact && 'gap-0.5')} data-testid="work-list" data-intent-region="">

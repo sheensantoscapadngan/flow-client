@@ -39,6 +39,7 @@ export const INTENT_COVERAGE: Record<IntentKind, 'button' | { why: string }> = {
   'inbox.hide': 'button',
   'inbox.start': 'button',
   'intent.cancel': 'button',
+  'line.first': { why: 'Build next, on a card that waits its turn: the tour has none; line.spec.mts clicks it and times its answer' },
   'plan.answer': 'button',
   'post.comments': 'button',
   'post.replies': 'button',

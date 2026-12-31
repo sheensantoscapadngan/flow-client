@@ -87,8 +87,18 @@ def terminal(code, fields=None):
     what = fields.get("what")
     what_code = what.get("code") if isinstance(what, dict) else what
     return spec["terminal"].format(what=words(what_code) if what_code else words("running.other"),
-                                   eta=eta_words(fields.get("eta_s")), **{k: v for k, v in fields.items()
-                                                                         if k not in ("what", "eta_s")})
+                                   eta=eta_words(fields.get("eta_s")), place=place_words(fields.get("n"), fields.get("of")),
+                                   **{k: v for k, v in fields.items() if k not in ("what", "eta_s")})
+
+
+def place_words(n, of):
+    """A place in the machine's line, for the terminal: ", number 2 in line (it works on 3 changes at a time)", or
+    nothing when it is not known."""
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        return ""
+    known = isinstance(of, int) and not isinstance(of, bool) and of >= 1
+    return ", number %d in line%s" % (n, " (it works on %d change%s at a time)" % (of, "" if of == 1 else "s")
+                                      if known else "")
 
 
 def wait_code(res):

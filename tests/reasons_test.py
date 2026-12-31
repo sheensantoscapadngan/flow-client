@@ -221,6 +221,9 @@ def terminal_test():
     for code, spec in sorted(CODES.items()):
         used = {f for _, f, _, _ in string.Formatter().parse(spec.get("terminal") or "") if f}
         allowed = set(spec.get("fields") or []) | {"eta"} - {"eta_s"}
+        if {"n", "of"} <= set(spec.get("fields") or []):
+            # A place in the machine's line is said from its two fields, as "eta" is from eta_s (place_words).
+            allowed |= {"place"}
         if not used <= allowed:
             stray.append((code, sorted(used - allowed)))
     check(not stray, "a terminal text uses only its code's own fields: %s" % stray)

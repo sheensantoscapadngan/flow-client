@@ -10,7 +10,7 @@ import type { TaskStatus, TaskSummary } from '@shared/types'
 const fixture = (name: string): TaskStatus =>
   JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'fixtures', 'status', `${name}.json`), 'utf8'))
 
-// The plan is ready to approve: the person's step, as the engine says it.
+// The plan is ready to build: the person's step, as the engine says it.
 const ready = (): TaskStatus => ({ ...fixture('2-plan-ready'), next: { action: 'approve', why: 'plan ready', state: 'needs_you' } })
 // The place the card's owner keeps for a request while its command starts (lib/flowowner.py), as the status lists it.
 const reserve = (code: string, intent = 'c-1', by: 'you' | 'flow' = 'you') => ({ id: `r-${intent}`, what: { code }, intent, reserve: true, by })

@@ -501,7 +501,7 @@ export interface Pending {
 
 const sentNonces = new Set<number>()
 
-/** Where the plan was approved, or reopened: a quiet rule with "Plan approved · 18h ago" (shared/timeline.ts). */
+/** Where the plan was approved, or reopened: a quiet rule with "Plan settled · 18h ago" (shared/timeline.ts). */
 function Divider({ label, at }: { label: string; at: number | null }) {
   return (
     <div className="flex items-center gap-3 py-1 text-[12px] text-muted" role="separator" data-testid="chat-divider" data-label={label}>

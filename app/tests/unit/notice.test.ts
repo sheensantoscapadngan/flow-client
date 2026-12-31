@@ -37,7 +37,7 @@ describe('what a card asks', () => {
       expect(ask.asks.length, t.name).toBeGreaterThan(0)
     }
     expect(said).toMatchObject({
-      'webhook-retries': 'The plan is ready. Read it, then approve it to start the build.',
+      'webhook-retries': 'The plan is ready to build.',
       'members-csv': 'Built and tested by Flow. Try it, ask about it, then open the pull request.',
       'review-billing-retries': '3 drafted comments to look at.',
       // Building, waiting on its author, its pull request open: nothing is asked.

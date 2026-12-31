@@ -186,7 +186,7 @@ test.describe('a click that answers at once', () => {
   let page: Page
   let userData: string
   test.beforeAll(async () => {
-    // The engine takes Send plan for review and never starts it.
+    // The engine takes Build and never starts it.
     ({ app, page, userData } = await launch({ FLOW_APP_DEMO_PROGRESS: 'activity', FLOW_APP_DEMO_SLOW_START: 'approve' }))
   })
   test.afterAll(async () => {
@@ -199,7 +199,7 @@ test.describe('a click that answers at once', () => {
     const next = page.getByTestId('next')
     const says = next.getByTestId('next-says')
     const primary = next.getByTestId('primary')
-    await expect(primary).toHaveText(/^Approve plan/)
+    await expect(primary).toHaveText(/^Build/)
     await primary.click()
     // Under way from the click (design.md section 43): the panel says what was asked for, and its own line spins.
     await expect(says).toHaveText('Reviewing the plan. Nothing needed from you.')
@@ -222,7 +222,7 @@ test.describe('a click that answers at once', () => {
     await expect(line.getByTestId('starting-words')).toHaveText('The plan review didn’t start within a minute.')
     // Nothing is under way any more: the panel offers its button again, and Try again presses it once more.
     await expect(says).not.toHaveText(/Reviewing the plan/)
-    await expect(primary).toHaveText(/^Approve plan/)
+    await expect(primary).toHaveText(/^Build/)
     await expect(primary).toBeEnabled()
     await shot(app, page, 'starting-late')
     await line.getByTestId('starting-retry').click()

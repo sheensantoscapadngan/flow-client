@@ -6,6 +6,7 @@ import { linkProblem, linkSentence } from './link'
 import { HERE, THIS_MACHINE, thisMachine } from './platform'
 import { homePath, TERMINAL } from './checks'
 import type { Disk, MachineStorage } from './storage'
+import type { LineReport } from './line'
 import { updateWaitLine, updateWaitThen } from './waiting'
 
 export interface Capacity {
@@ -24,6 +25,9 @@ export interface Capacity {
   disk?: Disk | null
   /** What the clean-up of Docker's storage there last did (shared/storage.ts); null where no app was ever set up. */
   storage?: MachineStorage | null
+  /** Its line (shared/line.ts; design.md section 55): how many changes it works on at a time, and the cards working
+   * and waiting there by folder name. Missing from a Flow older than the line. */
+  line?: LineReport | null
 }
 
 export interface MachineEntry {

@@ -34,6 +34,8 @@ FOLLOW_S = 0.05
 # A card nothing has happened on for this long is forgotten (its owner is made again when asked).
 IDLE_S = 600
 APPLIED_KEEP = 200
+# The build asked for while the machine had no turn free (bin/flow BUILD_ASKED), in the card's folder.
+BUILD_ASKED = ".build-asked.json"
 # A status is built again after this long whatever its stamp says (lib/flowapi.py STATUS_TRUST: what a stamp cannot
 # see, such as time passing).
 STATUS_TRUST = 30
@@ -295,10 +297,12 @@ class Owner:
     def _waits(self, c, intent, claim):
         waits = dict(claim.entry.get("waits") or {})
         what = waits.get("what") or {}
-        intent["waits"] = {k: v for k, v in waits.items() if k in ("res", "behind", "what", "eta_s", "n")}
+        intent["waits"] = {k: v for k, v in waits.items() if k in ("res", "behind", "what", "eta_s", "n", "of")}
+        # A wait for one of the machine's turns says its place in line (`n`) and how many cards the machine works on
+        # at a time (`of`).
         intent["reason"] = flowreasons.public(flowreasons.wait_code(waits.get("res")),
                                               dict({"what": what.get("code"), "eta_s": waits.get("eta_s")},
-                                                   **({"n": waits["n"]} if waits.get("n") else {})))
+                                                   **{k: waits[k] for k in ("n", "of") if waits.get(k)}))
 
     def _held(self, c, k, intent, claim):
         """Whether a request waits for something besides its resources (flowintent Kind held): then it stays saved,
@@ -343,11 +347,22 @@ class Owner:
                 claim = c.waiting.pop(intent_id, None)
                 if claim is not None:
                     claim.release()
+                self._build_unasked(c, i)
                 self._changed(c)
                 self.drain(name)
             elif i.get("state") in ("starting", "running"):
                 return dict(self.answer(c, i), stopping=self._stop_intent(c, intent_id))
             return self.answer(c, i)
+
+    def _build_unasked(self, c, intent):
+        """The ask a build in line came from (bin/flow BUILD_ASKED) goes once that build starts or the person takes
+        it out of the line, so it is never asked for again by itself: the plan stays approved, and Build puts it
+        back."""
+        if intent.get("due") == "build":
+            try:
+                (c.dir / BUILD_ASKED).unlink()
+            except OSError:
+                pass
 
     def _stop_intent(self, c, intent_id):
         """Stops what a running intent started: the command carrying it out (its registry entry), else its process
@@ -372,6 +387,7 @@ class Owner:
         now (starting a command takes a moment), and what it started is followed to its end in the background. A
         kind whose route itself takes long (posting to GitHub) is called in the background too."""
         c.waiting.pop(intent["id"], None)
+        self._build_unasked(c, intent)
         intent.update(state="running", waits=None, reason=None, entry=claim.id, started=time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         claim.update(what={"code": what_of(intent["kind"])})
@@ -1202,6 +1218,12 @@ class Owner:
                 continue
             out += [(kind, h.get("id"), repr(sorted((h.get("holds") or {}).items())))
                     for h in flowres._read_claims(Path(scope))]
+            if kind == flowres.TURN:
+                # The machine's line moves on more than a turn given back: the number it works on at a time changed,
+                # a card was put first, or one ahead stopped waiting for a turn.
+                out += [(kind, "line", flowres.limit_now(), flowres.order_stamp(scope))]
+                out += [(kind, h.get("id"), (h.get("waits") or {}).get("res"))
+                        for h in flowres._read_claims(Path(scope)) if not h.get("holds")]
         return tuple(out)
 
     def _forget_idle(self):

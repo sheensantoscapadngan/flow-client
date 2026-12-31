@@ -108,8 +108,10 @@ describe('the Next panel', () => {
     const plan = nextView(status('1-planning-open-decision'))
     expect(plan.says).toMatch(/^Flow needs your answer to 1 question/)
     const approve = nextView(status('2-plan-ready'))
-    expect(approve.primary).toMatchObject({ kind: 'action', action: 'approve', label: 'Approve plan' })
-    expect(approve.secondary).toMatchObject({ kind: 'plan', label: 'Read the plan' })
+    // One button, Build: nothing asks the person to read the plan or to approve it (design.md section 56).
+    expect(approve.says).toBe('The plan is ready to build.')
+    expect(approve.primary).toEqual({ kind: 'action', action: 'approve', label: 'Build' })
+    expect(approve.secondary ?? null).toBeNull()
   })
 
   it('ready: opens the pull request, says only what needs the person, and offers Prove it for what is not proven', () => {
@@ -241,7 +243,7 @@ describe('the Next panel', () => {
     expect(rewritten.says).toMatch(/^The new plan is ready\./)
     expect([rewritten.primary, rewritten.secondary?.label]).toEqual([{ kind: 'action', label: 'Done changing', action: 'approve' }, 'Cancel'])
     // Not reopened: the plan is ready as before.
-    expect(nextView(ready).says).toMatch(/^The plan is ready\./)
+    expect(nextView(ready).says).toBe('The plan is ready to build.')
   })
 
   it("while the plan is being changed, the old build's stops wait, and a stopped Done changing keeps its banner", () => {

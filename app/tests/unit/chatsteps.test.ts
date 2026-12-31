@@ -49,10 +49,10 @@ describe('a step as its button', () => {
     // What isn't done yet is said, as on the card's own Open the PR now.
     expect(stepButton('open_pr', card({ pr_now: { left: ['tests not run'] } }))).toEqual({ act: 'pr-now', label: 'Open the PR now', says: 'Not done yet: tests not run.' })
   })
-  it('approves the plan as the card’s own button would, or leads to what is left to answer', () => {
+  it('builds the plan as the card’s own button would, or leads to what is left to answer', () => {
     const planning = (plan: Record<string, unknown>) => card({ phase: 'planning', stages: [{ name: 'implement', status: 'pending' }], plan: { exists: true, valid: true, approved: false, ...plan } })
-    expect(stepButton('approve_plan', planning({ review: { verdict: 'approve' } }))).toMatchObject({ act: 'approve', label: 'Approve plan' })
-    expect(stepButton('approve_plan', planning({ ready: true, plan_review_enabled: true }))).toMatchObject({ act: 'approve', label: 'Send plan for review' })
+    expect(stepButton('approve_plan', planning({ review: { verdict: 'approve' } }))).toEqual({ act: 'approve', label: 'Build', says: 'Flow builds, reviews and tests it.' })
+    expect(stepButton('approve_plan', planning({ ready: true, plan_review_enabled: true }))).toEqual({ act: 'approve', label: 'Build', says: 'Flow has the plan reviewed, then builds it.' })
     expect(stepButton('approve_plan', planning({ unanswered: ['Q1', 'Q2'] }))).toEqual({ act: 'questions', label: 'Answer the questions', says: 'The plan has 2 questions to answer first.' })
     expect(stepButton('approve_plan', card())).toBeNull()
   })

@@ -35,6 +35,9 @@ type Answer = 'change' | 'keep'
 const drafts = new Map<string, { answer: Answer; text: string }>()
 
 /** The section's line under its label: where answering stands. */
+/** Why an answer is Flow's own and not asked of the person (design.md section 56). */
+const FLOW_SETTLES = 'As the review suggests. It changes nothing about what your software does, so Flow settles it.'
+
 function sectionLine(p: PlanReviewSection): string {
   if (p.phase === 'settled' && !p.synced.length)
     return "Nothing to answer here: what the plan review raises, the plan's open questions already ask. Answer them and the plan review checks the plan again."
@@ -43,8 +46,8 @@ function sectionLine(p: PlanReviewSection): string {
       : 'Nothing to answer: the plan review raised only what this change already settled. Flow brings the plan in line with it when the plan is next revised.'
   if (p.phase === 'revising') return 'Flow is revising the plan with your answers. The plan review checks it again after.'
   if (p.phase === 'failed') return `Flow couldn't revise the plan with your answers${p.error ? `: ${p.error.replace(/[.\s]+$/, '')}` : ''}. Try again from the panel above.`
-  if (p.phase === 'revised') return "Flow revised the plan with your answers, but the plan review didn't finish. Send the plan for review again from the panel above."
-  if (p.phase === 'answered') return 'What the plan review still raises are findings you kept. You can approve the plan.'
+  if (p.phase === 'revised') return "Flow revised the plan with your answers, but the plan review didn't finish. Build, in the panel above, has it reviewed again."
+  if (p.phase === 'answered') return 'What the plan review still raises are findings you kept. The plan is ready to build.'
   if (p.phase === 'due') return 'Every finding has your answer. Revise the plan from the panel above.'
   if (!p.needed) return 'Every finding that matters has your answer.'
   const one = p.rows.filter((r) => r.serious).length === 1
@@ -283,11 +286,11 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
           {answered && (
             <div data-testid="plan-review-row-said">
               <div className="mb-0.5 text-[12px] font-medium text-muted">
-                {r.state === 'keep' ? (r.from === 'earlier' ? 'You kept the plan in an earlier round' : 'You keep the plan') : 'You change the plan'}
+                {r.by === 'flow' ? 'Flow changes the plan' : r.state === 'keep' ? (r.from === 'earlier' ? 'You kept the plan in an earlier round' : 'You keep the plan') : 'You change the plan'}
               </div>
               <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                 <p className="m-0 min-w-0 text-[13px] [overflow-wrap:anywhere]">
-                  {r.text ? displayText(r.text) : r.state === 'change' ? 'As the review suggests.' : ''}
+                  {r.text ? displayText(r.text) : r.by === 'flow' ? FLOW_SETTLES : r.state === 'change' ? 'As the review suggests.' : ''}
                 </p>
                 {editable && !changing && (
                   <Button variant="link" size="sm" className="h-auto p-0 text-[12px] text-muted" onClick={() => setChanging(true)} data-testid="plan-review-row-change">Change</Button>

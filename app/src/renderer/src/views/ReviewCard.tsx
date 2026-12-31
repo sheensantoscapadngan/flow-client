@@ -36,7 +36,7 @@ import { useDeleteCard } from '../components/DeleteCard'
 import { NextPanel, Stepper } from '../components/Next'
 import { FixHost, FixWithFlowButton } from '../components/Repair'
 import type { Toast } from '../intent'
-import { cancelRequest, startsOf, stopWork, useIntent } from '../intent'
+import { cancelRequest, lineAct, startsOf, stopWork, useIntent } from '../intent'
 import { useCardPush } from '../push'
 import { useToNext, wayToNext } from '../to-next'
 import { useLiveProgress } from '../live'
@@ -364,6 +364,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
     if (a.kind === 'model') return void switchModel(runsOn(name), a, toast).then((ok) => ok && a.then && act(a.then as ActionName))
     if (a.kind === 'tab' && a.tab === 'decisions') return goFindings()
     if (a.kind === 'stop') return setConfirmStop(true)
+    if (a.kind === 'line') return lineAct(name, a, toast)
     if (a.kind === 'merge') return setEnding('merge')
     if (a.kind === 'clean') return setEnding('done')
     if (a.kind === 'action' && a.action === 'test') return act('test')

@@ -4,12 +4,14 @@ Each build or review task can run its worktree in a slot of its repository's sta
 what the pane needs and nothing more:
 
 - `state(task_dir)`: the task's slot as one small object,
-  `{state, url, api, error, log, holders, step, slot, stack, reloads, changed, pages?}`, where `state` is
+  `{state, url, api, error, log, holders, step, slot, stack, reloads, changed, pages?, gave_way?}`, where `state` is
   none | no_setup | starting | running | failed | stopped | busy. `url` is the slot's browser URL (the app's main
   process turns it into what the webview loads; the person never sees it). `holders` lists the tasks holding the
   slots when every slot is in use. `changed` says the worktree's code changed since the app started, for a stack
   whose profile says it does not reload code by itself (`reloads: false`). `pages`, while the slot runs: its pages
   beyond the app ([{id, name, kind: app|mail|tool, url, count?}], app/src/shared/pane-tabs.ts StackPage).
+  `gave_way: {at, to}`, on an app that is not running because Flow stopped it to make room: when, and the title of
+  the change whose app needed the room (lib/flowapi.py app_room); gone once the app is started again.
 - `act(task_dir, action, body)`: start, stop or restart the app, as NDJSON lines: `slot` (the state), `step`
   (building, restoring, starting, waiting), `output` (flow stack's own lines), then one `exit` line with the final
   state. "Run this PR" (`run-pr`) is start on a review task, whose worktree is the PR's head. A stop's `exit` says what
@@ -18,6 +20,11 @@ what the pane needs and nothing more:
 
 Every change of state goes to the task's events.jsonl as a `slot` event. Everything runs through `flow stack`
 (FLOW_STACK_BIN replaces it in tests), in the worktree, so ports and slots stay the engine's business.
+
+An app runs while something uses it. Who used it last is in the task folder: the person, in the record of each start
+they asked for here (RECORD: `started`, `action`); Flow's own work, in the note bin/flow ensure_slot leaves (USED).
+`app_use(task_dir)` reads both, for the service's one check of whether an app may be stopped (lib/flowapi.py
+app_idle).
 """
 import fcntl
 import hashlib
@@ -46,6 +53,8 @@ BUILD_ABOUT = re.compile(r"Building .*?, about (\d+) min")
 MISSING_DEPENDENCY = re.compile(r"^(\S+) is missing (\S+?)(, even after its image was built again[^.]*)?\. Its log says: ",
                                 re.M)
 RECORD = ".app-slot.json"
+# Flow's own use of the card's app (note_flow_use, flow_used): {started, at}, in seconds.
+USED = ".app-used.json"
 EVENT_LOG = "events.jsonl"
 LIST_MAX_AGE = 3.0
 # How long a good listing stands in for listings that fail (Preview.list_now).
@@ -83,6 +92,56 @@ def emit(task_dir, kind, **fields):
 
 # Whether a process runs (a zombie counts as gone): lib/flowpid.py, Flow's one check.
 alive = flowpid.alive
+
+
+def _seconds(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
+def flow_used(task_dir):
+    """When Flow's own work (a test pass, a replay, the first tests) last started the card's app itself (`started`)
+    and when it last used it (`at`: started it, or took it for a pass as it ran), in seconds; 0 where it never did,
+    or the note cannot be read."""
+    try:
+        data = json.loads((Path(task_dir) / USED).read_text())
+    except (OSError, ValueError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    return {"started": _seconds(data.get("started")), "at": _seconds(data.get("at"))}
+
+
+def note_flow_use(task_dir, started):
+    """Notes that Flow's own work uses the card's app from now (bin/flow ensure_slot); `started`: it started the app
+    itself, where otherwise it found it running. A note that cannot be written is dropped."""
+    at = time.time()
+    path = Path(task_dir) / USED
+    try:
+        tmp = path.with_name(USED + ".tmp")
+        tmp.write_text(json.dumps({"started": at if started else flow_used(task_dir)["started"], "at": at}) + "\n")
+        os.replace(str(tmp), str(path))
+    except OSError:
+        pass
+
+
+def app_use(task_dir):
+    """Who used the card's app last, from its folder: `acting`, the service starts or stops it now (a record that is
+    `active` and whose owner lives); `person`, when the person last started it themselves (Start app, Try it, Run
+    this PR, Restart: a record's `started` whose `action` is no stop); `flow_started` and `flow`, when Flow's own
+    work last started it and last used it (flow_used). Every repository's record of the card counts
+    (lib/flowmulti.py RepoPreview). Seconds, 0 where never."""
+    acting, person = False, 0
+    for path in sorted(Path(task_dir).glob(".app-slot*.json")):
+        try:
+            rec = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        acting = acting or bool(rec.get("active") and alive(rec.get("owner")))
+        if rec.get("action") in ("start", "restart", "run-pr"):
+            person = max(person, _seconds(rec.get("started")))
+    used = flow_used(task_dir)
+    return {"acting": acting, "person": person, "flow_started": used["started"], "flow": used["at"]}
 
 
 def step_of(line):
@@ -153,6 +212,9 @@ class Preview:
         self._procs = {}
         self._cancelled = set()
         self._progress = {}
+        # room(task_dir, worktree) -> [titles]: makes room for the task's app as it is about to start, and says whose
+        # apps it stopped for it (flow home sets it: lib/flowapi.py app_room). None: nothing makes room.
+        self.room = None
 
     # ---------------------------------------------------------------------------------------- flow stack
 
@@ -260,6 +322,19 @@ class Preview:
             self.list_later(w)
         return not missing
 
+    def listed_since(self, task_dir, at):
+        """Whether each of the card's worktrees was listed at or after `at` (seconds); one listed before it, or not
+        yet, is listed in the background now. For a look that must not rest on a listing from before the app was
+        started (lib/flowapi.py app_upkeep): the next look has the newer one."""
+        state = self.task(task_dir)
+        trees = [w for w in [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or []
+                                                        if isinstance(l, dict)] if w and Path(w).is_dir()]
+        with self._lock:
+            old = [w for w in trees if str(w) not in self._lists or self._lists[str(w)][0] < at]
+        for w in old:
+            self.list_later(w)
+        return not old
+
     def worktree(self, task_dir, state=None):
         """(worktree that runs in the slot, listing): the task's own, or the first linked worktree with a stack (as
         bin/flow's slot_worktree), so a change to a repository without an app runs the server it spans."""
@@ -298,20 +373,32 @@ class Preview:
             self.save_record(task_dir, rec)
             return rec
 
-    def tasks_by_worktree(self):
+    def cards_listed(self):
+        """Every card whose state can be read, in name order: [{task, title, kind, worktrees}], the worktrees its own
+        and each linked repository's."""
         import flowtickets
-        found = {}
+        out = []
         for card in sorted(flowres.cards(self.work)):
             f = card / "state.json"
             try:
                 st = json.loads(f.read_text())
             except (OSError, ValueError):
                 continue
+            if not isinstance(st, dict):
+                continue  # a state.json that is no task holds no slot, and never hides the cards that do
             title = flowtickets.card_title(st, f.parent) or st.get("ticket") \
                 or ((st.get("review") or {}).get("pr") or {}).get("title") or st.get("branch") or f.parent.name
-            for wt in [st.get("worktree")] + [l.get("worktree") for l in st.get("linked") or [] if isinstance(l, dict)]:
-                if wt and wt not in found:
-                    found[wt] = {"task": f.parent.name, "title": title, "kind": st.get("kind") or "build"}
+            trees = [st.get("worktree")] + [l.get("worktree") for l in st.get("linked") or [] if isinstance(l, dict)]
+            out.append({"task": f.parent.name, "title": title, "kind": st.get("kind") or "build",
+                        "worktrees": [wt for wt in trees if wt]})
+        return out
+
+    def tasks_by_worktree(self):
+        """{worktree: {task, title, kind}}: the card each worktree is of, the first by name where cards share one."""
+        found = {}
+        for c in self.cards_listed():
+            for wt in c["worktrees"]:
+                found.setdefault(wt, {"task": c["task"], "title": c["title"], "kind": c["kind"]})
         return found
 
     def fingerprint(self, worktree):
@@ -392,7 +479,30 @@ class Preview:
             out["state"] = "stopped"
         if out["state"] != "failed":
             out["error"] = None
+        gave = self.gave_way(task_dir, out["state"], rec)
+        if gave:
+            out["gave_way"] = gave
         return self.seen(task_dir, out, emit_changes)
+
+    def gave_way(self, task_dir, state, rec=None):
+        """{at, to} while the card's app is down because Flow stopped it to make room for another change's
+        (set_gave_way): when, and that change's title. None once anyone started it again, the person here or Flow's
+        own work (app_use), and while it runs or starts."""
+        gave = (rec if rec is not None else self.record(task_dir)).get("gave_way")
+        if not isinstance(gave, dict) or state in ("running", "starting"):
+            return None
+        use = app_use(task_dir)
+        if max(use["person"], use["flow_started"]) >= _seconds(gave.get("since")):
+            return None
+        return {"at": gave.get("at"), "to": gave.get("to")}
+
+    def set_gave_way(self, task_dir, to):
+        """The card's app was stopped to make room for the app of the change titled `to`: kept in its record, for
+        state(), and said as a `slot` event."""
+        gave = {"at": now(), "to": to, "since": time.time()}
+        self.update_record(task_dir, gave_way=gave)
+        emit(task_dir, "slot", state="stopped", step=None, error=None, changed=False,
+             gave_way={"at": gave["at"], "to": to})
 
     def seen(self, task_dir, out, emit_changes):
         """Records the state shown, and adds a `slot` event to the task when it differs from the last one."""
@@ -463,6 +573,7 @@ class Preview:
             rec.update(active=True, owner=os.getpid(), action=action, step=None, started=time.time())
             if action != "stop":
                 rec["error"] = None
+                rec.pop("gave_way", None)
             self.save_record(task_dir, rec)
         # The work runs on its own thread, so it finishes (and records how it ended) when the app goes away mid-start.
         out = queue.Queue()
@@ -618,8 +729,8 @@ class Preview:
         ensure_slot does): the slot the worktree holds, with its data kept; else the one the card's Before pass used.
         Decided and started under the card's start lock, so the Before pass never starts its old app beside it; while
         that pass has its old app up, this waits for it (saying so once), and an old app a cut-short pass left
-        running is stopped first. Yields the start's lines; returns (code, output), or None when Stop cancelled the
-        wait."""
+        running is stopped first. Then room is made for it (`room`: an idle app of another card gives way), which it
+        says. Yields the start's lines; returns (code, output), or None when Stop cancelled the wait."""
         import flowbefore
         said = False
         while True:
@@ -631,6 +742,11 @@ class Preview:
                     if not plan["wait"]:
                         for n in plan["stop"]:
                             code, _ = yield from self.stream(task_dir, ["down", "--slot", str(n)], wt, out)
+                        for title in self.make_room(task_dir, wt):
+                            line = "Stopped the app of %s to make room for this one." % title
+                            out.write(line + "\n")
+                            out.flush()
+                            yield {"type": "flow", "event": "output", "text": line}
                         keep = plan["keep"] and not body.get("reset")
                         up = ["up"] + (["--keep-data"] if keep else []) + (
                             ["--prefer-slot", str(plan["prefer"])] if plan["prefer"] else [])
@@ -649,6 +765,18 @@ class Preview:
                 if self.cancelled(task_dir):
                     return None
                 time.sleep(0.2)
+
+    def make_room(self, task_dir, wt):
+        """Asks for room for the task's app (`room`), and returns the titles of the changes whose apps were stopped
+        for it. Whatever goes wrong there, the start goes on as it would without."""
+        if self.room is None:
+            return []
+        try:
+            return [str(t) for t in self.room(task_dir, wt) or []]
+        except Exception as e:  # noqa: BLE001 - making room is never why an app does not start
+            print("flow home: could not make room for the app of %s: %s" % (Path(task_dir).name, e), file=sys.stderr,
+                  flush=True)
+            return []
 
     def set_step(self, task_dir, step):
         self.update_record(task_dir, step=step)

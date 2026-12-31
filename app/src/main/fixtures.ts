@@ -108,6 +108,7 @@ import { reviewingDemo } from './fixtures-reviewing'
 import { DemoReplay } from './fixtures-replay'
 import { DemoCommandReplay } from './fixtures-replay-cli'
 import { DemoDue } from './fixtures-due'
+import { DemoLine } from './fixtures-line'
 import type { RetestAnswer, RetestQueue } from '../shared/retest'
 import { chatDemo, DemoChats, demoChatBranches, demoChatRepo, demoPull, FIX_MESSAGE, flowRound, oldDiscussion, StartRefused, streamText, type DemoStart } from './fixtures-chats'
 import type { ChatStart } from '../shared/chatchanges'
@@ -438,6 +439,8 @@ border:1px solid #ccc;background:#fff;cursor:pointer;margin-bottom:14px}</style>
 export class FixtureSource implements DataSource {
   readonly kind = 'fixtures' as const
   private cards = new Map<string, Card>()
+  // A machine whose turns are all taken (FLOW_APP_DEMO_LINE, fixtures-line.ts): a build asked for there waits its turn.
+  private lineDemo = new DemoLine()
   // The owner's due work (fixtures-due.ts): drafting, the post together and the fixes, started by themselves.
   private dueDemo = new DemoDue({
     cards: () => [...this.cards.values()].map((c) => ({ name: c.name, kind: c.kind === 'review' ? 'review' as const : 'build' as const })),
@@ -628,7 +631,9 @@ export class FixtureSource implements DataSource {
    * (FLOW_APP_DEMO_NOT_STARTED, fixtures-repair.ts). */
   private status(c: Card): TaskStatus {
     // A Post of review comments' replies waiting for the fix it describes (fixtures-address.ts), as the owner lists it.
-    return this.dueDemo.over(c.name, this.addressDemo.over(c.name, this.busyDemo.over(c.name, this.statusEnded(c))))
+    const s = this.dueDemo.over(c.name, this.addressDemo.over(c.name, this.busyDemo.over(c.name, this.statusEnded(c))))
+    // Its build saved and waiting its turn (fixtures-line.ts), while its plan is approved and nothing was built.
+    return c.kind === 'build' && c.at === AT['3-approved'] ? this.lineDemo.over(c.name, s) : s
   }
 
   private statusEnded(c: Card): TaskStatus {
@@ -756,7 +761,7 @@ export class FixtureSource implements DataSource {
       s.running = [{ lock: 'run', command: c.busy, pid: 1 }]
       s.next = { action: 'wait', why: `${c.busy} is running` }
     }
-    // With demo progress, the plan-ready card's plan is not reviewed yet: Send plan for review runs approve's steps.
+    // With demo progress, the plan-ready card's plan is not reviewed yet: Build runs approve's steps.
     if (this.demoProgress.unreviewed(c.name) && s.plan) s.plan = { ...s.plan, review: null }
     // A repository with no stack: the test pass was skipped, and the card says so once, with the way through.
     if (noSetupCards().has(c.name) && !c.stack && c.at >= AT['6-ready-to-test'] && c.at < AT['7-finished']) {
@@ -964,6 +969,15 @@ export class FixtureSource implements DataSource {
 
   async setStorage(machine: string | null, patch: { trim: boolean }) {
     return this.machinesDemo.storage(machine, patch.trim)
+  }
+
+  /** A machine's line (design.md section 55): its number of changes at a time, kept for the session once changed. */
+  async line(machine: string | null) {
+    return this.machinesDemo.line(machine)
+  }
+
+  async setLine(machine: string | null, limit: number) {
+    return this.machinesDemo.line(machine, limit)
   }
 
   private demoLanes: DemoLanes | null = null
@@ -1513,7 +1527,7 @@ export class FixtureSource implements DataSource {
    * followed to its end, as the card's owner follows it. */
   async intent(name: string, body: IntentBody): Promise<IntentAnswer | null> {
     const c = this.card(name)
-    const held = this.dueDemo.intent(name, body) ?? this.prNowDemo.intent(name, body) ?? this.replayDemo.intent(name, body) ?? this.addressDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
+    const held = this.lineDemo.intent(name, body) ?? this.dueDemo.intent(name, body) ?? this.prNowDemo.intent(name, body) ?? this.replayDemo.intent(name, body) ?? this.addressDemo.intent(name, body) ?? this.busyDemo.intent(name, body)
     if (held || !this.busyDemo.follows(body.kind)) return held
     const answer = await legacyIntent(this, name, body)
     if (answer.state === 'started') this.busyDemo.follow(name, body, () => this.busy(c))
@@ -1527,7 +1541,7 @@ export class FixtureSource implements DataSource {
       await this.stopEntry(name, run)
       return { id, state: 'cancelled' }
     }
-    return this.dueDemo.cancel(name, id) ?? this.prNowDemo.cancel(name, id) ?? this.replayDemo.cancel(name, id) ?? this.addressDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
+    return this.lineDemo.cancel(name, id) ?? this.dueDemo.cancel(name, id) ?? this.prNowDemo.cancel(name, id) ?? this.replayDemo.cancel(name, id) ?? this.addressDemo.cancel(name, id) ?? this.busyDemo.cancel(name, id)
   }
 
   /** Stop on one thing running; or Take it over: the terminal session the demo's message waits behind ends, and the
@@ -1564,12 +1578,17 @@ export class FixtureSource implements DataSource {
     if (this.changeDemo.action(name, action, opts?.decision)) return
     if (this.baseDemo.action(name, action, this.status(c))) return
     if (this.prNowDemo.action(name, action, opts?.anyway)) return
-    // Revise the plan with the answers to the plan review's findings, then Approve plan (fixtures-planreview.ts).
+    // Revise the plan with the answers to the plan review's findings, then Build (fixtures-planreview.ts).
     if (action === 'revise-plan') {
       if (!this.planReview.revise(name)) throw new Error('there are no answers to the plan review to revise the plan with')
       return
     }
     if (action === 'approve') this.planReview.done(name)
+    // On a machine whose turns are all taken (fixtures-line.ts) the plan is approved and its build waits its turn.
+    if ((action === 'approve' || action === 'run') && this.lineDemo.takes(name) && c.at <= AT['3-approved']) {
+      c.at = AT['3-approved']
+      return this.lineDemo.join(name)
+    }
     if (action === 'approve' && this.demoProgress.unreviewed(c.name)) {
       // With demo progress, sending the plan for review takes approve's two steps (running, so the card shows them),
       // then it builds. A second one while it runs is not needed: it is already going.

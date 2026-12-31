@@ -38,7 +38,9 @@ or count change, and at its end. A streamed route (`flow machine add|update --js
   start, are when it holds what that step needs. Waiting inside a step keeps `step` and `label`, with `started` and
   `eta_s` null; when it goes on, `started` leaves out the time it waited. An event is written when it starts to wait
   and when what it waits for changes. The app shows no progress for one (shared/progress.ts `toWorking` is null); what
-  it waits for is said on its line.
+  it waits for is said on its line. A command waiting for a free slot to start its app in has
+  `waits: {res: "slot", what: {}, eta_s: null}`: nothing of the card runs ahead of it (bin/flow `slot_room`, design.md
+  section 16).
 - `step` is 1-based. The steps are fixed per command, and a command never goes back a step. A build is the one
   exception to fixed: it lists only the steps its review lanes make it run (flowprogress `steps_for`, from bin/flow
   `report_stages`, the lanes its status lists), chosen once when its progress starts. A step left out is not in
@@ -98,7 +100,7 @@ The steps, by command:
 | command | steps |
 | --- | --- |
 | plan | Write the plan, Review the plan |
-| approve (Send plan for review) | Tidy the plan's wording (the writing pass on plan.md), Review the plan; it ends done before it goes on to run |
+| approve (Build, on a plan) | Tidy the plan's wording (the writing pass on plan.md), Review the plan; it ends done before it goes on to run |
 | run (also when approve or next goes on to run) | Build it, Check it is as simple as it can be (only with the Simplicity lane on), Review it (count; only with a review lane on), Fix what the reviews found, Try it end to end. So four steps with the Quick preset, or with Simplicity as the only lane. A build that was already reviewed keeps the steps of its first review's lanes; before that it follows the lanes set now. `flow run --only <reviews>` lists the named reviews' step too, though their lane is off. While the findings are checked against the code on a resumed build, the step is the last of the two checks it lists |
 | test | Start the app, Try each scenario |
 | finish | Run the tests again, Check what changed (test-report.md written), Write the PR description (pr.md written) |
@@ -279,7 +281,7 @@ review ending and the pass starting never ticks "Try it end to end" done. A pass
 stopped is not waited for.
 
 Demo data: FLOW_APP_DEMO_PROGRESS=1 makes the building card run through its steps (its reviews and scenarios
-inside them), Finish take its three steps, the plan-ready card's Send plan for review take approve's two before it
+inside them), Finish take its three steps, the plan-ready card's Build take approve's two before it
 builds (docs/ux/progress-approve-*.png),
 and inbox starts and glances take a few seconds (with FLOW_APP_DEMO_INBOX=1); "stalled" shows a stalled card and a
 stopped one; "testing" holds the building card trying its third scenario of four (docs/ux/progress-testing-*.png). The demo app start streams the same progress lines.
