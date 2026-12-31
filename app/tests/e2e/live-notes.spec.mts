@@ -126,11 +126,9 @@ test('the box frees the moment the answer is whole, while Flow finishes after it
 // ------------------------------------------------------------------------------------------------ the tool summarises
 
 const SUMMARISING = 'Summarising earlier messages…'
-/** The last reply's status line (its work row), as it reads on the screen now; '' when the reply shows none. */
-const statusLine = async () => {
-  const row = turns().last().getByTestId('work-row')
-  return (await row.count()) ? ((await row.textContent()) ?? '').trim() : ''
-}
+/** The last reply's status line (its work row), as it reads on the screen now; '' when the reply shows none. Read in
+ * one look: counting the row and then reading it would wait for a row that went away in between. */
+const statusLine = async () => ((await turns().last().getByTestId('work-row').allTextContents())[0] ?? '').trim()
 /** Waits for the status line to read `want`, looking often: a state of the demo's lasts about a second. */
 const statusReads = (want: string | RegExp) =>
   expect.poll(statusLine, { intervals: [40], timeout: 10_000 })[typeof want === 'string' ? 'toBe' : 'toMatch'](want as never)

@@ -8259,6 +8259,9 @@ unchanged, like every other event of a turn:
   mark that the earlier messages were replaced. The summary itself follows as a message of the tool's own
   (`"isSynthetic": true`), which the chat never shows.
 
+Claude Code's other statuses (`requesting`, before each of its requests) say nothing about the summarising: they
+neither start nor end it.
+
 The chat model (`shared/chat.ts`) keeps a state on the running reply, `summarising`, as it keeps what a message waits
 for (`getting`). The status line reads it before anything else and says "Summarising earlier messages…", also when the
 reply so far is only words (`liveStatus`; `Chat.tsx` shows the status line then). Four things clear it: the event that

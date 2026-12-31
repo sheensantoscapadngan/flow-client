@@ -115,7 +115,12 @@ describe('the AI tool summarising the earlier messages', () => {
     expect(last([...base, words('a', 'Yes.')]).summarising).toBeUndefined()
     expect(last([...base, read('t1')]).summarising).toBeUndefined()
     expect(last([...base, { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Y' } } }]).summarising).toBeUndefined()
-    // Its own notes while it works are not words of the reply.
+    // Its own notes while it works are not words of the reply, and a status about something else (one of the tool's
+    // requests starting) does not end it: only the status that says how the summarising went does.
+    expect(last([...base, requesting]).summarising).toBe(true)
+    expect(liveStatus(last([...base, requesting]))).toBe(SAYS)
+    expect(last([...base, requesting, worked]).summarising).toBeUndefined()
+    expect(last([...base, requesting, failed]).summarising).toBeUndefined()
     expect(last([...base, { type: 'system', subtype: 'hook_started' }, { type: 'stream_event', event: { type: 'message_start', message: { id: 'm' } } }]).summarising).toBe(true)
   })
 
