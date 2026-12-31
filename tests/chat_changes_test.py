@@ -119,6 +119,15 @@ def three_rows(e, api, repos=None):
 
 # ---------------------------------------------------------------------------------------------------------------- unit
 
+def refused_chat(call):
+    """Whether `call` is refused as a chat that is not there."""
+    try:
+        call()
+    except fc.ChatError as x:
+        return x.reason == "no_chat"
+    return False
+
+
 def load_flow():
     """bin/flow as a module, for the functions a test calls directly; with a throwaway home, as it reads its settings
     when it loads."""
@@ -244,6 +253,104 @@ def unit_test():
           and not same({"title": "Do not export orders as CSV", "notes": "The opposite."}, started)
           and not same({"title": "Export orders as CSV for admins", "notes": "More words."}, started),
           "a new change repeats a started one only when the titles share all their words or the notes are the same text")
+    ships = {"title": "Email customers before the order ships", "notes": "Before."}
+    check(not same({"title": "Email customers after the order ships", "notes": "After."}, ships)
+          and not same({"title": "Sync orders into the shop", "notes": "In."}, {"title": "Sync orders from the shop", "notes": "Out."})
+          and not same({"title": "Export all orders as CSV", "notes": "Every one."}, started)
+          and same({"title": "Export the orders to a CSV", "notes": "Written anew."}, started),
+          "titles that differ by a word that tells two changes apart (before and after, from and into, all) are two "
+          "changes; only words such as the, a and to may differ")
+
+    # The newest replies are read whole, also in a chat with fewer turns than twice that many.
+    folder = os.path.join(rt.TMP, "turns-whole")
+    os.makedirs(os.path.join(folder, fc.CONVERSATIONS))
+    with open(str(fc.transcript_path(folder, "s")), "w") as f:
+        for n in range(3):
+            f.write(json.dumps({"type": "flow", "event": "turn_start", "text": "q%d" % n, "message": "q%d" % n}) + "\n")
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "x" * 5000}]}}) + "\n")
+    check([len(t["flow"]) for t in fc.turns(folder, "s", limit=fc.TURNS, whole=fc.WHOLE)] == [5000] * 3
+          and [len(t["flow"]) for t in fc.turns(folder, "s", limit=fc.TURNS, whole=1)] == [fc.REPLY + 3] * 2 + [5000],
+          "T27: the newest answers are read whole in a chat of three turns too; older ones are shortened")
+
+    # What the pass names with an id it was not given is a new change, also when a change made meanwhile has that id.
+    late = {"id": "rc-00000005", "repos": repos[:1], "cards": [], "changes": [], "change_seq": 0}
+    fc.changes(late).append(fc.change_new(late, draft=True, title="Refund emails", notes="A draft made while the pass ran."))
+    fc.merge(late, {}, {"changes": [words("Invoice PDFs", id="ch1")]}, 1, same, 120)
+    check([(c["id"], c["title"], bool(c.get("draft"))) for c in fc.changes(late)]
+          == [("ch1", "Refund emails", True), ("ch2", "Invoice PDFs", False)],
+          "a new change the pass names with an id taken meanwhile is still added, and the other change keeps its words")
+
+    # The kept draft, once the talk settles it, is the row under its id, also when the pass wrote it as a new change.
+    kept = {"id": "rc-00000006", "repos": repos[:1], "cards": [], "changes": [], "change_seq": 0}
+    fc.changes(kept).append(fc.change_new(kept, draft=True, title="Export orders as CSV", notes="Open: which columns."))
+    touched = fc.merge(kept, {c["id"]: fc.pass_state(c) for c in fc.changes(kept)},
+                       {"changes": [words("Export the orders as CSV", id="new-1"), words("Export orders as PDF", id="new-2")]},
+                       2, same, 120)
+    check([(c["id"], c["title"], bool(c.get("draft")), fc.is_row(c)) for c in fc.changes(kept)]
+          == [("ch1", "Export the orders as CSV", False, True), ("ch2", "Export orders as PDF", False, True)]
+          and touched == ["ch1", "ch2"],
+          "T44: a new change that says what the kept draft says is that draft, now a row under its id; another change "
+          "beside it is added")
+    fresh = {"id": "rc-00000009", "repos": repos[:1], "cards": [], "changes": [], "change_seq": 0}
+    fc.changes(fresh).append(fc.change_new(fresh, draft=True, title="Export orders as CSV", notes="Drafted while the pass ran."))
+    fc.merge(fresh, {}, {"changes": [words("Export the orders as CSV", id="new-1")]}, 2, same, 120)
+    check([(c["id"], bool(c.get("draft")), fc.is_row(c)) for c in fc.changes(fresh)] == [("ch1", False, True)],
+          "T38: a draft that Build this wrote while the pass ran is the same change too: one row, under the draft's id")
+
+    # A change set aside does not come back past the limit.
+    brim = {"id": "rc-00000007", "repos": repos[:1], "cards": [], "changes": [], "change_seq": 0}
+    fc.merge(brim, {}, {"changes": [words("Change %d" % n, id="new-%d" % n) for n in range(1, 13)]}, 1, never, 120)
+    fc.set_aside(brim, "ch1")
+    fc.merge(brim, {c["id"]: fc.pass_state(c) for c in fc.changes(brim)}, {"changes": [words("Change 13", id="new-13")]}, 2, never, 120)
+    fc.merge(brim, {c["id"]: fc.pass_state(c) for c in fc.changes(brim)}, {"changes": [words("Change 1", id="ch1")]}, 3, never, 120)
+    check(len(fc.to_build(brim)) == 12 and fc.change_get(brim, "ch1")["state"] == "aside",
+          "T43: with 12 rows to build, a change set aside stays set aside when the pass brings it back")
+
+    # A mark is held by the process that made it, not by whichever process has its pid now.
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        before = dict(fc.mark_new(other.pid, "t"), t=time.time() - 600)  # made by an earlier process with this pid
+        stale = {"id": "rc-00000008", "repos": repos[:1], "cards": [], "changes": [], "change_seq": 0}
+        fc.merge(stale, {}, {"changes": [words("One", id="a")]}, 1, never, 120)
+        fc.change_get(stale, "ch1").update(state="starting", mark=before)
+        check(fc.mark_held(fc.mark_new(other.pid, "t")) and fc.mark_held({"pid": other.pid, "token": "t", "at": "x"})
+              and not fc.mark_held(before) and fc.unsettled(stale)
+              and "token" in fc.start_take(stale, [{"id": "ch1", "title": "One", "notes": "n"}], os.getpid())["ch1"],
+              "a mark made before the process that now has its pid was started holds nothing: a pid used again never "
+              "keeps a change starting")
+    finally:
+        other.kill()
+        other.wait()
+
+    # Removing a chat takes its lock: whoever changes it then finishes first or finds no chat, and it never comes back.
+    work = os.path.join(rt.TMP, "remove-work")
+    cid = "rc-0000000a"
+    os.makedirs(os.path.join(work, ".chats", cid))
+    fc.write_json(os.path.join(work, ".chats", cid, fc.REPO_FILE), {"id": cid, "repos": [], "changes": [], "change_seq": 0, "n": 0})
+    odd, wrote, stop = [], [], threading.Event()
+
+    def writer():
+        while not stop.is_set():
+            try:
+                fc.repo_update(work, cid, lambda c: c.update(n=c["n"] + 1))
+                wrote.append(1)
+            except fc.ChatError:
+                return
+            except Exception as x:  # noqa: BLE001 - anything but "no chat" is the fault this guards against
+                odd.append(repr(x))
+                return
+    writers = [threading.Thread(target=writer) for _ in range(6)]
+    for w in writers:
+        w.start()
+    rt.wait_for(lambda: len(wrote) > 20, 30)
+    fc.repo_remove(work, cid)
+    for w in writers:
+        w.join(30)
+    stop.set()
+    check(not odd and wrote and os.listdir(os.path.join(work, ".chats")) == []
+          and refused_chat(lambda: fc.repo_update(work, cid, lambda c: None)),
+          "a chat removed while it is being changed is gone in one step: every writer finished or found no chat (%s), "
+          "and nothing of it is left" % (odd[:1] or "none failed"))
 
     # A chat an older version kept, with one proposal, reads as a list.
     old = {"id": "rc-00000004", "repos": repos[:1], "cards": [{"task": "t1", "title": "Earlier card", "at": "x"}],
@@ -380,8 +487,23 @@ def rows_test():
           and chat["changes"][0]["state"] == "started" and chat["cards"] == [
               {"task": ready[0]["task"], "title": "Expire download links", "change": "ch1"}] and chat["proposal"] is None,
           "T28: the older request {title, notes} starts that one change, with the same stream as before")
-    check(refused(api, "POST", "/api/chats/%s/build" % cid, {"title": "Expire download links", "notes": "After 7 days."})[0]
-          == 200, "the older request with nothing offered builds from the words given, as before")
+    code, why = refused(api, "POST", "/api/chats/%s/build" % cid, {"title": "Expire download links", "notes": "After 7 days."})
+    check(code == 409 and why == "this change has already started" and len(chat_of(api, cid)["cards"]) == 1,
+          "T24: the older request sent again with the words a change has started with makes no second card")
+    code, lines = stream(api, "/api/chats/%s/build" % cid, {"title": "Expire upload links", "notes": "After 30 days."})
+    check(code == 200 and events(lines, "card_ready") and len(chat_of(api, cid)["cards"]) == 2,
+          "the older request with nothing offered and other words builds from the words given, as before")
+    # Two windows of an older app, three changes on offer: the second request is the same change, never the next one.
+    cid = three_rows(e, api)
+    rows = chat_of(api, cid)["changes"]
+    old = {"title": rows[0]["title"], "notes": rows[0]["notes"]}
+    got = together(lambda: post_build(api, cid, old), lambda: post_build(ct.api_for(e), cid, old))
+    chat = chat_of(api, cid)
+    check(sorted(code for code, _ in got) == [200, 409] and len(chat["cards"]) == 1
+          and [(c["state"], c["title"]) for c in chat["changes"]] == [
+              ("started", rows[0]["title"]), ("offered", rows[1]["title"]), ("offered", rows[2]["title"])],
+          "T24: the older request sent twice at the same moment starts that one change once, and leaves the next "
+          "change on offer as it was (%s)" % [x[1][0].get("reason") for x in got if x[0] == 409])
 
 
 # --------------------------------------------------------------------------------------------------------------- start
@@ -832,6 +954,22 @@ def safe_test():
           "T36: deleting the chat while two cards are being made loses nothing: both are made and planned from the "
           "whole conversation, and the chat does not come back")
 
+    # A start that cannot keep its copy of the conversation frees its change: it never stays starting.
+    cid = three_rows(e, api)
+    rows = chat_of(api, cid)["changes"]
+    starts = os.path.join(e.work, ".chats", ".starts")
+    os.rmdir(starts)
+    open(starts, "w").write("in the way\n")
+    code, lines = post_build(api, cid, {"changes": [pick(rows[0])]})
+    c = chat_of(api, cid)["changes"][0]
+    os.unlink(starts)
+    again = start(api, cid, [pick(rows[0])])
+    check(code == 200 and events(lines, "change_failed") and c["state"] == "offered" and c["failed"]
+          and "conversation" in c["failed"]["message"] and len(events(again, "change_card")) == 1
+          and chat_of(api, cid)["changes"][0]["failed"] is None,
+          "T16: a start that cannot write its copy of the conversation says why on its row and can be tried again; "
+          "the change does not stay starting")
+
 
 # --------------------------------------------------------------------------------------------------------------- draft
 
@@ -973,6 +1111,53 @@ def draft_test():
     check(len(brief(api, cid)["changes"]) == 1 and not chat_of(api, cid)["drafting"],
           "a draft whose process is gone no longer holds the chat: the next press drafts")
 
+    # T44: the talk settles the draft and the pass writes it as a new change: still one change, under the draft's id,
+    # so the sheet a second window has open on the draft starts the same change.
+    cid = new_chat(api, [{"repo": repo}])
+    say(e, api, cid, "How is average computed?")
+    open_sheet = pick(brief(api, cid)["changes"][0])
+    say(e, api, cid, "Yes, do that", answer={"changes": [
+        {"id": "new-1", "title": "The average of an empty list is 0", "line": "An empty list averages to 0.",
+         "notes": "Settled.", "repos": ["repo"]}]})
+    chat = chat_of(api, cid)
+    row = pick(chat["changes"][0])
+    got = together(lambda: post_build(api, cid, {"changes": [row]}), lambda: post_build(other, cid, {"changes": [open_sheet]}))
+    cards = [x for _, lines in got for x in events(lines, "change_card")]
+    check([(c["id"], c["draft"], c["row"]) for c in chat["changes"]] == [(open_sheet["id"], False, True)]
+          and len(cards) == 1 and len(chat_of(api, cid)["cards"]) == 1,
+          "T44: a draft the talk settled is one row under the draft's id however the pass names it, and starting it "
+          "from the row and from the sheet left open on the draft makes one card")
+
+    # T37: a draft that only says a started change again is nothing new: Build this says everything has started.
+    say(e, api, cid, "Thanks.", answer={"changes": [], "dropped": []})
+    script(e, {"draft": {"title": "Average of an empty list is 0", "line": "An empty list averages to 0.",
+                         "notes": "The same change, said again.", "repos": ["repo"]}})
+    offer = brief(api, cid)
+    script(e, None)
+    check(offer["changes"] == [] and offer["all_started"] and len(offer["cards"]) == 1
+          and len(chat_of(api, cid)["changes"]) == 1,
+          "T37, T39: a draft that says a started change again in the same words is not offered: Build this says that "
+          "everything settled has started")
+
+    # A change that comes on offer while Build this writes its draft is what the button offers: no draft beside it.
+    cid = new_chat(api, [{"repo": repo}])
+    say(e, api, cid, "How is average computed?")
+    open(os.path.join(e.count, "draft-build-hold"), "w").write("1")
+    box = {}
+    pressing = threading.Thread(target=lambda: box.update(a=brief(api, cid)))
+    pressing.start()
+    rt.wait_for(lambda: chat_of(api, cid)["drafting"], 30)
+    fc.repo_update(e.work, cid, lambda c: fc.merge(c, {}, {"changes": [
+        {"id": "new-1", "title": "Average of an empty list is 0", "line": "L.", "notes": "Settled meanwhile.",
+         "repos": ["repo"]}]}, 2, lambda new, started: False, 120))
+    os.unlink(os.path.join(e.count, "draft-build-hold"))
+    pressing.join(120)
+    chat = chat_of(api, cid)
+    check([(c["id"], c["draft"], c["row"]) for c in chat["changes"]] == [("ch1", False, True)]
+          and [c["id"] for c in box["a"]["changes"]] == ["ch1"] and not chat["drafting"],
+          "T38: a change that came on offer while the draft was being written is what Build this shows, and the "
+          "chat keeps no draft beside it")
+
 
 # ------------------------------------------------------------------------------------------------------------- restart
 
@@ -1065,6 +1250,40 @@ def restart_test():
     check(chat["changes"][0]["state"] == "started" and chat["changes"][0]["card"]["task"] == task
           and chat["cards"] == [{"task": task, "title": "Tidy the sidebar", "change": "ch1"}],
           "a card saved just before Flow stopped is found again by the chat and change it keeps, and linked")
+
+    # T32: the service ends once the branch is made, while the command that saves the card still runs. That command
+    # goes on without the service, so the chat ends linked to one card, and a new start of the change is refused.
+    cid = new_chat(api, [{"repo": repo}])
+    say(e, api, cid, "one", reply="Changes to build:\n1. Sort the sidebar: One.")
+    row = chat_of(api, cid)["changes"][0]
+    had = len(branches_of(repo))
+    path = os.path.join(e.work, ".chats", cid, "chat.json")
+    proc = service(e, "/api/chats/%s/build" % cid, {"changes": [pick(row)]})
+    until = time.time() + 60
+    while time.time() < until and '"starting"' not in open(path).read():
+        time.sleep(0.005)
+    with fc.repo_locked(e.work, cid):
+        # The chat's lock is held here, so the card cannot be saved yet: the service ends in that moment.
+        made = rt.wait_for(lambda: len(branches_of(repo)) == had + 1, 60)
+        time.sleep(2)
+        unsaved = json.load(open(path))["changes"][0]["state"] == "starting"
+        proc.kill()
+        proc.wait()
+    seen = set()
+
+    def linked():
+        c = ct.api_for(e).route("GET", "/api/chats/%s" % cid, {}, None)[1]["chat"]["changes"][0]
+        seen.add((c["state"], (c["failed"] or {}).get("reason")))
+        return c["state"] == "started"
+    done = rt.wait_for(linked, 90)
+    code, lines = post_build(api, cid, {"changes": [pick(row)]})
+    chat = chat_of(api, cid)
+    check(made and done and seen <= {("offered", "stopped"), ("started", None)}
+          and [x["reason"] for x in events(lines, "change_failed")] == ["already_started"]
+          and len(chat["cards"]) == 1 and len(branches_of(repo)) == had + 1
+          and os.path.isfile(os.path.join(e.work, chat["cards"][0]["task"], "state.json")),
+          "T32: when the service ends while the card is being saved, the start goes on by itself: the chat links the "
+          "one card, and a new start is refused (%s; the card was unsaved when the service ended: %s)" % (sorted(seen), unsaved))
 
 
 def main():
