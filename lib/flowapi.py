@@ -1495,7 +1495,9 @@ class Api:
 
         A base belongs to a repository: `bases` names it by the repository's key (its GitHub name, else its path),
         for every change that covers it; without one, the branch the chat read there, or where a change from its
-        pull request goes. The older request {title, notes, base?} starts the one change an older app is shown, with
+        pull request goes. A change keeps the bases its start named until it has started, and a request with no
+        `bases` at all starts each change from the ones its last start named: Try again on a start that failed
+        goes from the branches the person picked, after a reload too (`bases: {}` names none). The older request {title, notes, base?} starts the one change an older app is shown, with
         `base` for the chat's first repository; a change already started answers 409 then."""
         import flowchats
         import flowtickets
@@ -1522,6 +1524,8 @@ class Api:
             return out
 
         bases = {}
+        # No `bases` at all: each change starts from the ones its last start named.
+        again = not legacy and body.get("bases") is None
         if legacy:
             picks = [dict(words(body), id=None)]
             if body.get("base") is not None and entries:
@@ -1564,7 +1568,7 @@ class Api:
                     target = flowchats.change_new(c, title=picks[0]["title"], notes=picks[0]["notes"])
                     flowchats.changes(c).append(target)
                 picks[0]["id"] = target["id"]
-            taken.update(flowchats.start_take(c, picks, os.getpid()))
+            taken.update(flowchats.start_take(c, picks, os.getpid(), None if again else bases))
         try:
             chat = flowchats.repo_update(self.work, cid, take)
         except flowchats.ChatError as e:
@@ -1587,9 +1591,9 @@ class Api:
                 "chat": cid, "change": pick["id"], "part": {"title": pick["title"], "notes": pick["notes"]},
                 "others": [{"title": x.get("title"), "line": x.get("line") or ""} for x in flowchats.changes(chat)
                            if x["id"] != pick["id"] and not x.get("draft")]}) + "\n")
-        return self.background(lambda put: self.chat_starts(cid, chat, picks, taken, bases, put))
+        return self.background(lambda put: self.chat_starts(cid, chat, picks, taken, put))
 
-    def chat_starts(self, cid, chat, picks, taken, bases, put):
+    def chat_starts(self, cid, chat, picks, taken, put):
         """The work of repo_chat_build, after it answered: a card for each pick, their branches made one after another,
         their planning side by side; then the stream's exit line."""
         import flowchats
@@ -1682,7 +1686,7 @@ class Api:
                 state = {}
                 with self._chat_starting:
                     try:
-                        lines = self.chat_start_card(chat, pick, bases)
+                        lines = self.chat_start_card(chat, pick)
                     except ApiError as e:
                         fail(pick, str(e), e.reason)
                         for path in (pick.get("copy"), pick.get("part")):
@@ -1709,12 +1713,14 @@ class Api:
                  **({"failed": [f[0] for f in failed], "error": failed[0][1], "reason": failed[0][2]}
                     if failed else {})))
 
-    def chat_start_card(self, chat, pick, bases):
+    def chat_start_card(self, chat, pick):
         """The card of one picked change (create_card), over the repositories the change covers only: each starts
-        from the base picked for it, else from the branch the chat read there or where a change from its pull request
-        goes (flowchats.build_base), else from its default branch."""
+        from the base picked for it, which the change keeps (flowchats.start_take), else from the branch the chat
+        read there or where a change from its pull request goes (flowchats.build_base), else from its default
+        branch."""
         import flowchats
         c = flowchats.change_get(chat, pick["id"])
+        bases = c.get("bases") if isinstance(c.get("bases"), dict) else {}
         covered = [k.lower() for k in pick.get("repos") or flowchats.change_repos(chat, c)]
         repos = []
         for x in chat.get("repos") or []:

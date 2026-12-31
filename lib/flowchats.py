@@ -641,11 +641,15 @@ def mark_held(mark):
     return isinstance(mark, dict) and flowpid.alive(mark.get("pid"))
 
 
-def start_take(chat, picks, pid):
+def start_take(chat, picks, pid, bases=None):
     """Marks each picked change as starting, under the chat's lock, before any branch is made. `picks` [{id, title,
     notes, repos?}] carry the words the sheet held. Returns {id: {token}} for each change taken and {id: {reason,
     message, card?}} for each refused: one that has started, or that another start still holds. The change keeps
-    the words it is started with, and stops being a draft."""
+    the words it is started with, and stops being a draft.
+
+    It keeps the base branches it is started from as well (`bases`, {repository: branch}, as the request named
+    them), until it has started or is set aside: a start that names none (None: Try again on its row) goes from
+    the ones its last start named, so a start that failed is tried again from the branches the person picked."""
     out = {}
     for pick in picks:
         c = change_get(chat, pick["id"])
@@ -663,6 +667,8 @@ def start_take(chat, picks, pid):
                      mark={"pid": pid, "token": token, "at": now()})
             if pick.get("repos"):
                 c["repos"] = list(pick["repos"])
+            if bases is not None:
+                c["bases"] = dict(bases)
             c.pop("draft", None)
             c.pop("failed", None)
             out[c["id"]] = {"token": token}
@@ -681,7 +687,7 @@ def set_aside(chat, chid):
     if c.get("state") == STARTING and mark_held(c.get("mark")):
         raise ChatError("this change is already starting", 409, "starting")
     c["state"] = ASIDE
-    for gone in ("failed", "mark", "draft"):
+    for gone in ("failed", "mark", "draft", "bases"):
         c.pop(gone, None)
     chat["asked"] = None
 
@@ -706,7 +712,7 @@ def start_done(chat, chid, task, title):
     c = change_get(chat, chid)
     if c is not None:
         c.update(state=STARTED, row=True, title=title, card={"task": task, "title": title, "at": now()})
-        for gone in ("mark", "failed", "draft"):
+        for gone in ("mark", "failed", "draft", "bases"):
             c.pop(gone, None)
 
 
