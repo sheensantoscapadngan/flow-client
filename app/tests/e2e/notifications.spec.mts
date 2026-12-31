@@ -313,10 +313,10 @@ test('a reply in a plan review point’s own thread opens that row at it, though
 test('a card whose Next panel asks for a click, not a place: the panel is brought into view and marked, and nothing is pressed', async () => {
   await settled()
   await page.setViewportSize({ width: 1280, height: 420 })
-  // Its plan is ready to approve, and the person had left the card scrolled down past its panel.
+  // Its plan is ready to build, and the person had left the card scrolled down past its panel.
   await needsDeciding('webhook-retries')
   const one = await told()
-  expect(one.body).toBe('The plan is ready. Read it, then approve it to start the build.')
+  expect(one.body).toBe('The plan is ready to build.')
   await openCard(one.title)
   await page.getByTestId('tab-behaviour').click()
   await page.locator('.content').evaluate((el) => el.scrollTo(0, el.scrollHeight))
@@ -327,7 +327,7 @@ test('a card whose Next panel asks for a click, not a place: the panel is brough
   await expect(next).toHaveAttribute('data-focused', 'true')
   await inView(next)
   // Still waiting for the person's own click.
-  await expect(next.getByTestId('primary')).toHaveText(/Approve/)
+  await expect(next.getByTestId('primary')).toHaveText(/^Build/)
   await expect(next).not.toHaveAttribute('data-focused', 'true')
 })
 

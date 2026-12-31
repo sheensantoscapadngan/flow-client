@@ -4,7 +4,7 @@
 // the first one open with what goes wrong and the suggested change. Each row's buttons show the answer on the row at
 // once, and the next row opens (a toast only once every finding is answered); Keep the plan needs a reason. Once both serious ones are answered Flow revises
 // the plan by itself (the rows take no answers while it does), then the plan review approves it and the card offers
-// Approve plan. Nothing tells the person to run a terminal command. Saved in light and dark to
+// Build. Nothing tells the person to run a terminal command. Saved in light and dark to
 // docs/ux/plan-review-*.png, and checked in a narrow window. After the build, findings the change had already settled
 // are one quiet line with their source, never rows (docs/ux/plan-review-built-*.png).
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -144,9 +144,9 @@ test('each plan review finding is a row on Decisions, answered there; the plan i
   await expect(section().getByTestId('plan-review-row-change')).toHaveCount(0)
   await shoot('settled')
 
-  // The plan review approves the revised plan: the rows go, and the plan is ready to approve.
-  await expect(panel().getByTestId('next-says')).toHaveText('The plan is ready. Read it, then approve it to start the build.', { timeout: 20_000 })
-  await expect(panel().getByTestId('primary')).toHaveText(/^Approve plan/)
+  // The plan review approves the revised plan: the rows go, and the plan is ready to build.
+  await expect(panel().getByTestId('next-says')).toHaveText('The plan is ready to build.', { timeout: 20_000 })
+  await expect(panel().getByTestId('primary')).toHaveText(/^Build/)
   await expect(section()).toHaveCount(0)
   await expect(page.locator('body')).not.toContainText('--skip-plan-review')
 })

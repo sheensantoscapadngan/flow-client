@@ -367,9 +367,127 @@ def scope_test():
         let_go(a)
 
 
+BUILD = {"conversation:build": "turn", "turn": "x"}
+
+
+def waiting(folder, scopes, by="you"):
+    """A claim of this process's that asks for a build's turn on `folder` and takes it or waits (try_take)."""
+    c = fr.Claim(fr.card_of(folder), folder, BUILD, "running.run", by=by, scopes=scopes)
+    c.try_take()
+    return c
+
+
+def turns_test():
+    """The machine's turns (design.md section 55): so many cards work at a time, the rest wait in line, in order."""
+    print("== a machine works on so many cards at a time; the rest wait their turn")
+    scope = fr.turn_scope(TMP / "cache")
+    scopes = {"turn": str(scope)}
+    a, b, c, d = (card("shop-line-%s" % n) for n in "abcd")
+    was = fr.turn_limit
+    try:
+        fr.turn_limit = None
+        check(not fr.conflicts(a, BUILD, scopes=scopes) and fr.turn_free(scope, a.name),
+              "with no number set, nothing ever waits for a turn")
+        fr.turn_limit = lambda: 2
+        one, two = hold(a, BUILD, scopes=scopes), hold(b, BUILD, scopes=scopes)
+        check(fr.line(scope) == {"limit": 2, "working": [a.name, b.name], "waiting": []},
+              "two builds on two cards each hold a turn (%s)" % fr.line(scope))
+        check(not fr.turn_free(scope, c.name) and fr.turn_free(scope, a.name),
+              "a third card has no turn free; a card that holds one does")
+        third = waiting(c, scopes)
+        w = third.entry["waits"] or {}
+        check(w.get("res") == "turn" and w.get("n") == 1 and w.get("of") == 2 and (w.get("what") or {}).get("code"),
+              "the third waits for a turn: first in line, of two at a time, behind a build (%s)" % w)
+        fourth = waiting(d, scopes)
+        check((fourth.entry["waits"] or {}).get("n") == 2 and fr.line(scope)["waiting"] == [c.name, d.name],
+              "the fourth is second in line (%s)" % fr.line(scope)["waiting"])
+        again = fr.acquire(a, {"turn": "x", "walkthrough": "x"}, "running.followup", scopes=scopes, wait=False)
+        check(again.entry["holds"].get("turn") == "x" and fr.line(scope)["working"] == [a.name, b.name],
+              "a second command of a card that holds a turn never waits for one, and the card counts once")
+        again.release()
+        own = fr.Claim(fr.card_of(c), c, {"conversation:build": "turn"}, "running.run", scopes=scopes)
+        check(not own.try_take(), "what wants no turn is never held up by the line")
+        own.release()
+
+        print("== Build next: a waiting card goes first; nothing that works is stopped")
+        got = fr.first_in_line(scope, d.name)
+        check(got["waiting"] == [d.name, c.name] and got["working"] == [a.name, b.name],
+              "the card put first goes before the one that came earlier, and the two at work go on (%s)" % got)
+        third.try_take(), fourth.try_take()
+        check(third.entry["waits"].get("n") == 2 and fourth.entry["waits"].get("n") == 1,
+              "each says its new place")
+        fr.first_in_line(scope, c.name)
+        check(fr.line(scope)["waiting"] == [c.name, d.name], "the last one put first is first")
+        fr.first_in_line(scope, d.name)
+
+        print("== a turn given back goes to the first in line, never to one behind it")
+        let_go(one)
+        check(third.try_take() and not fourth.try_take() and fourth.entry["holds"].get("turn") == "x",
+              "the card behind stays waiting; the first in line takes the turn")
+        check(fr.line(scope) == {"limit": 2, "working": [b.name, d.name], "waiting": [c.name]},
+              "the line says so (%s)" % fr.line(scope))
+        two.kill()
+        two.wait()
+        check(not third.try_take() and set(fr.line(scope)["working"]) == {c.name, d.name},
+              "a killed build frees its turn at once")
+        third.release()
+        fourth.release()
+        check(fr.line(scope) == {"limit": 2, "working": [], "waiting": []}, "and the line is empty when all are done")
+
+        print("== work begun goes before work that never started")
+        e, f = card("shop-line-e"), card("shop-line-f")
+        fr.turn_limit = lambda: 1
+        busy = hold(e, BUILD, scopes=scopes)
+        fresh = waiting(f, scopes)
+        back = waiting(a, scopes)
+        check(fr.had_turn(a) and not fr.had_turn(f) and fr.line(scope)["waiting"] == [a.name, f.name],
+              "a card that held a turn before goes ahead of one asked for earlier that never started (%s)"
+              % fr.line(scope)["waiting"])
+        fr.first_in_line(scope, f.name)
+        check(fr.line(scope)["waiting"] == [f.name, a.name], "unless the person put the other one first")
+        let_go(busy)
+        busy.wait()
+        check(not fresh.try_take() and fr.had_turn(f), "which then takes the turn, and has begun")
+        check(f.name not in fr._order(scope), "being put first is used up once the card has its turn")
+        fresh.release()
+        back.release()
+
+        print("== the number, changed while cards wait")
+        fr.turn_limit = lambda: 1
+        one = hold(a, BUILD, scopes=scopes)
+        second = waiting(b, scopes)
+        check(second.entry["waits"] and second.entry["waits"].get("of") == 1, "one at a time: the second waits")
+        fr.turn_limit = lambda: 2
+        check(not second.try_take(), "raised to two, the one waiting takes its turn at its next look")
+        fr.turn_limit = lambda: "many"
+        check(fr.limit_now() is None, "a number that is no number limits nothing")
+        fr.turn_limit = lambda: 0
+        check(fr.limit_now() == 1, "and never fewer than one works")
+        second.release()
+        let_go(one)
+
+        print("== the person's work before Flow's own, and one held up by something else is not ahead")
+        fr.turn_limit = lambda: 1
+        one = hold(a, BUILD, scopes=scopes)
+        flows = waiting(b, scopes, by="flow")
+        yours = waiting(c, scopes)
+        check(fr.line(scope)["waiting"] == [c.name, b.name], "asked later, the person's build is ahead of Flow's own")
+        busy = hold(d, {"conversation:build": "turn"})
+        held_up = waiting(d, scopes)
+        check((held_up.entry["waits"] or {}).get("res") == "conversation:build"
+              and d.name not in fr.line(scope)["waiting"],
+              "a build waiting for its own card's build waits for no turn yet: it holds up nobody in line")
+        for x in (flows, yours, held_up):
+            x.release()
+        let_go(busy)
+        let_go(one)
+    finally:
+        fr.turn_limit = was
+
+
 try:
     for suite in (compat_test, all_or_nothing_test, wait_turn_test, order_test, killed_test, deadlock_test,
-                  child_test, folders_test, steps_test, yields_test, scope_test):
+                  child_test, folders_test, steps_test, yields_test, scope_test, turns_test):
         suite()
 finally:
     shutil.rmtree(str(TMP), ignore_errors=True)

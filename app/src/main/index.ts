@@ -10,6 +10,7 @@ import { partitionFor } from '../shared/browser'
 import { METHODS, type MergeMethod } from '../shared/done'
 import type { ActionName, ActionOptions, BatchDecision, CardRequest, DecisionChoice, DoctorItem, MachineInfo, OwnFinding, ReviewRequest, StreamLine } from '../shared/types'
 import type { LanesPatch } from '../shared/lanes'
+import { isLimit, LINE_MAX, LINE_MIN } from '../shared/line'
 import type { TestingSettings } from '../shared/unblock'
 import type { SavedLogin } from '../shared/test-logins'
 import type { ModelsPatch, ToolId } from '../shared/models'
@@ -595,6 +596,19 @@ app.whenReady().then(() => {
       if (!s.setStorage) throw new Error("This Flow can't change this yet.")
       if (typeof trim !== 'boolean') throw new Error('trim is true or false')
       return s.setStorage(machine || null, { trim })
+    }))
+  // A machine's line (design.md section 55): how many changes it works on at a time, and a new number for it.
+  ipcMain.handle('line', (_e, machine: string | null) =>
+    result(async () => {
+      const s = await ds()
+      return s.line ? s.line(machine || null) : null
+    }))
+  ipcMain.handle('set-line', (_e, machine: string | null, limit: unknown) =>
+    result(async () => {
+      const s = await ds()
+      if (!s.setLine) throw new Error("This Flow can't change this yet.")
+      if (!isLimit(limit)) throw new Error(`The number is a whole one from ${LINE_MIN} to ${LINE_MAX}`)
+      return s.setLine(machine || null, limit)
     }))
   ipcMain.handle('repair-undo', (_e, name: string) =>
     result(async () => {

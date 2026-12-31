@@ -86,7 +86,7 @@ describe('the stage strip only moves forward', () => {
     expect(progressLine(summarize(older)!.working!, T0 + 60_000)).toMatch(/^Re-checking your edits · /)
     expect(progressLine(summarize(older)!.working!, T0 + 60_000)).not.toMatch(/Building/)
     // A first build still says Building.
-    expect(nextView(card('building', 'run', 'building', { phase: 'approved' })).primary).toMatchObject({ label: 'Start building' })
+    expect(nextView(card('building', 'run', 'building', { phase: 'approved' })).primary).toMatchObject({ label: 'Build' })
   })
 
   it('tests out of date after the build: Discussion, never a test pass by itself; finishing tests it again (design.md section 18)', () => {

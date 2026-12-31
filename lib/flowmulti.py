@@ -693,6 +693,7 @@ class RepoPreview(flowpreview.Preview):
                                      env=lambda: dict(base.env(), **self.extra))
         self._lock, self._lists = base._lock, base._lists
         self.name, self.wt, self.primary, self.extra = name, str(worktree), primary, {}
+        self.room = base.room
 
     def worktree(self, task_dir, state=None):
         if not Path(self.wt).is_dir():
@@ -859,6 +860,10 @@ class Group:
             return out
         primary = next((a for a in apps if a["primary"]), apps[0])
         states = [a["state"] for a in apps]
+        # Stopped to make room for another change's app (flowpreview gave_way), until any of its apps starts again.
+        gave = self.preview.gave_way(task_dir, "starting" if "starting" in states else None)
+        if gave and not all(s == "running" for s in states):
+            out["gave_way"] = gave
         if all(s == "running" for s in states):
             out.update(state="running", url=primary.get("url"), home=primary.get("home"), api=primary.get("api"),
                        slot=primary.get("slot"), stack=primary.get("stack"), reloads=primary.get("reloads", True) is not False,
@@ -950,6 +955,7 @@ class Group:
                 rec.update(active=True, owner=os.getpid(), action=action, step=None, started=time.time())
                 if action != "stop":
                     rec["error"] = None
+                    rec.pop("gave_way", None)
                 m["slot"].save_record(task_dir, rec)
         out = queue.Queue()
 

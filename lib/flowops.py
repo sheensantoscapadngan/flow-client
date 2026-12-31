@@ -899,7 +899,11 @@ def bundled(root):
 # doesn't have: Settings gives it the same choice in the roles it has (shared/models.ts wholeModels).
 # 34: Antigravity is one of the AI tools. An older Flow refuses a setting or a list of tools that names it: Settings
 # leaves it out there (shared/models.ts wholeModels).
-API_LEVEL = 34
+# 35: a machine works on so many changes at a time (GET and POST /api/machine/line, POST /api/tasks/<card>/line/first,
+# a card's `line` on /api/tasks and in its status, `line` in a machine's capacity), and an app gives way for another
+# (POST /api/apps/room, `gave_way` on a card's app). An older Flow starts everything at once and has no number: its
+# machine's page shows none.
+API_LEVEL = 35
 
 
 def version(root):

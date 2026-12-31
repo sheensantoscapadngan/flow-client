@@ -135,6 +135,10 @@
   "records_only": true,
   "card": true
  },
+ "line.first": {
+  "records_only": true,
+  "card": true
+ },
  "plan.answer": {
   "records_only": true,
   "card": true

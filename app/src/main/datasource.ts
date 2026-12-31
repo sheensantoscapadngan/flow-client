@@ -3,6 +3,7 @@
 import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { MachineStorage } from '../shared/storage'
+import type { MachineLine } from '../shared/line'
 import type { TestingSettings } from '../shared/unblock'
 import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
 import type {
@@ -137,6 +138,13 @@ export interface DataSource {
   storage?(machine: string | null): Promise<MachineStorage | null>
   setStorage?(machine: string | null, patch: { trim: boolean }): Promise<MachineStorage | null>
   /**
+   * The machine's line (GET/POST /api/machine/line; design.md section 55): how many changes it works on at a time,
+   * the ones working now and the ones waiting their turn, and a new number for it (1 to 12). null from a Flow too old
+   * to have it. `machine` as for models.
+   */
+  line?(machine: string | null): Promise<MachineLine | null>
+  setLine?(machine: string | null, limit: number): Promise<MachineLine | null>
+  /**
    * "Fix it" in one step: records a finding's fix when `key` is given, has Claude make every fix decided, checks its
    * edits, then resumes the run. Streams each step's lines.
    */
@@ -155,6 +163,9 @@ export interface DataSource {
    * engine is older than that route, so the app keeps the choice itself.
    */
   dismissStop(name: string, code: string): Promise<boolean>
+  /** Build next (POST /api/tasks/<id>/line/first; design.md section 55): the card goes first among the ones waiting
+   * for a turn on its machine; nothing that works is stopped for it. Absent on an engine without the line. */
+  lineFirst?(name: string): Promise<void>
   /** The person's read marks on the card (GET /api/tasks/<id>/read): item key to the hash of what they read, and what
    * they saw on it in words where that was kept. */
   readMarks?(name: string): Promise<MarkSet>

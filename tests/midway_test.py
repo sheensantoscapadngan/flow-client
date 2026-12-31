@@ -356,6 +356,11 @@ def second_run_test():
 
 def main(names):
     rt.setup_home()
+    # Every test here builds a card of its own, all at once, and none is about the machine's line (design.md section 55):
+    # the machine takes them all at a time, so no card waits its turn behind another test's.
+    machine = os.path.join(rt.CONFIG, "machine.json")
+    json.dump(dict(json.load(open(machine)), changes_at_a_time=3 * len([n for n in globals() if n.endswith("_test")])),
+              open(machine, "w"))
     unknown = [n for n in names if not (n.endswith("_test") and n in globals())]
     if unknown:
         sys.exit("Unknown tests: %s" % ", ".join(unknown))

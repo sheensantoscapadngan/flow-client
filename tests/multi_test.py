@@ -577,6 +577,19 @@ def group_test():
     except flowpreview.PreviewError as e:
         refused = e.code == 400
     check(refused, "a group picks its own slots")
+    # Stopped to make room for another change's app (lib/flowapi.py app_room): the card says so until it starts again.
+    drain(G.act(d, "stop", {}))
+    G.preview.set_gave_way(d, "Change the login")
+    gave = G.state(d).get("gave_way") or {}
+    said = [json.loads(l) for l in (d / "events.jsonl").read_text().splitlines()][-1]
+    check(gave.get("to") == "Change the login" and set(gave) == {"at", "to"} and said.get("gave_way") == gave,
+          "a card of several repositories says it gave way, in its state and as a slot event (%r)" % (gave,))
+    drain(G.act(d, "start", {}))
+    s = G.state(d)
+    check(s["state"] == "running" and "gave_way" not in s, "until its apps start again")
+    drain(G.act(d, "stop", {}))
+    check("gave_way" not in G.state(d), "and a stop of the person's own never says it")
+    drain(G.act(d, "start", {}))
     (STACK / "fail").write_text("the server's container exited")
     drain(G.act(d, "stop", {}))
     lines = drain(G.act(d, "start", {}))

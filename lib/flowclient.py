@@ -24,6 +24,8 @@ import urllib.request
 
 REPORT_TIMEOUT_S = 0.3
 CALL_TIMEOUT_S = 10
+# Making room for an app stops other apps, each a `flow stack down` (lib/flowapi.py ROOM_DEADLINE_S, and some to spare).
+ROOM_TIMEOUT_S = 150
 _client = None
 _resolved = False
 _lock = threading.Lock()
@@ -92,6 +94,16 @@ class Client:
             except (OSError, ValueError):
                 answer = {}
             raise Refused(e.code, answer if isinstance(answer, dict) else {})
+        except (OSError, ValueError, urllib.error.URLError):
+            return None
+
+    def room(self, card, timeout=ROOM_TIMEOUT_S):
+        """Asks the service to make room for the card's app, which the command is about to start (POST /api/apps/room,
+        lib/flowapi.py app_room): its answer {stopped, full}, or None when it could not be reached, refused, took
+        longer than `timeout` or is a Flow from before the route. The command starts the app either way. Also from a
+        command the service itself started: nothing of the service waits on this one."""
+        try:
+            return self._request("POST", "/api/apps/room", {"card": card}, timeout=timeout)
         except (OSError, ValueError, urllib.error.URLError):
             return None
 

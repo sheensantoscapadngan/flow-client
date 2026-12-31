@@ -2,6 +2,7 @@
 import type { MarkSet, MeaningAnswer, MeaningAsk, ReadSeen } from '../shared/readmarks'
 import type { LanesPatch, LanesView } from '../shared/lanes'
 import type { MachineStorage } from '../shared/storage'
+import type { MachineLine } from '../shared/line'
 import type { TestingSettings } from '../shared/unblock'
 import type { UpdateView } from '../shared/update'
 import type { LinkView } from '../shared/link'
@@ -161,6 +162,9 @@ const api = {
   /** Docker's storage on a machine: what its clean-up last did (null value: nothing to say, or a Flow without it). */
   storage: (machine: string | null): Promise<Result & { value?: MachineStorage | null }> => ipcRenderer.invoke('storage', machine),
   setStorage: (machine: string | null, trim: boolean): Promise<Result & { value?: MachineStorage | null }> => ipcRenderer.invoke('set-storage', machine, trim),
+  /** A machine's line: how many changes it works on at a time, who works and who waits (null value: a Flow without it). */
+  line: (machine: string | null): Promise<Result & { value?: MachineLine | null }> => ipcRenderer.invoke('line', machine),
+  setLine: (machine: string | null, limit: number): Promise<Result & { value?: MachineLine | null }> => ipcRenderer.invoke('set-line', machine, limit),
   action: (name: string, action: ActionName, opts?: ActionOptions): Promise<Result> => ipcRenderer.invoke('action', name, action, opts),
   /** One click as an intent (main/intents.ts): answered done, started, saved, not needed or failed; never throws. */
   intent: (name: string, body: IntentBody): Promise<IntentAnswer> => ipcRenderer.invoke('intent', name, body),

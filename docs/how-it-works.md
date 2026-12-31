@@ -23,11 +23,11 @@ software. Flow checks the plan against your code: what it would break, who else 
 nobody has mentioned.
 
 Press **Ask** on any line to know more, or **Change** to say what should be different. Flow shows you the line as it
-would be, and it goes into the plan when you agree. The build starts when you press **Approve plan**.
+would be, and it goes into the plan when you agree. The build starts when you press **Build**.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-plan-dark.png">
-  <img src="../app/docs/ux/readme-plan-light.png" alt="The plan for the change, waiting to be approved. Under What will be true it lists seven behaviors, such as: reports they owned move to the admin who removes them, and keep going out on schedule. Each has two buttons, Ask and Change.">
+  <img src="../app/docs/ux/readme-plan-light.png" alt="The plan for the change, ready to build. Under What will be true it lists seven behaviors, such as: reports they owned move to the admin who removes them, and keep going out on schedule. Each has two buttons, Ask and Change.">
 </picture></p>
 
 ## 3. Agents build it
@@ -44,6 +44,10 @@ and then.
 
 Follow along in **Chat**, or get on with something else. When there is something for you to decide or do, the change
 says **Needs you** and you get a notification.
+
+Press **Build** on as many changes as you like. A machine builds three changes at a time, and the rest wait their turn and start by
+themselves. A change that waits says its place in line: **Build next** moves it to the front, and **Take out of line**
+keeps it from starting. To build more or fewer at once, change the number on the machine's page under **Machines**.
 
 ## 4. See how it behaves
 

@@ -32,6 +32,12 @@ import flowpid
 import flowprogress
 import flowreasons
 import flowres
+
+# How many cards a machine works on at a time (machine.json `changes_at_a_time`; bin/flow AT_A_TIME is the same number),
+# and the most the app lets it be set to.
+LINE_SETTING = "changes_at_a_time"
+LINE_DEFAULT = 3
+LINE_MAX = 12
 import flowtrust
 
 # Commands the app starts with a button. Each runs detached in the task's worktree and reports through the task's
@@ -118,8 +124,25 @@ KEPT_STATUS = ".status-kept.json"
 # already given, the base's last comparison, what the walkthrough rests on, the status itself): never a reason to build
 # it again, and never a change the app is told of.
 STATUS_CACHES = (".answers.json", ".base.json", ".rests-on.json", KEPT_STATUS)
-# Why the service last stopped a card's app for the card's sake, and the main checkout of each worktree it saw run.
+# The main checkout of each worktree the service saw a card's app run from (retire_app).
 APP_DONE = ".app-done.json"
+# The cards that wait on someone else, by (kind, phase): a build card whose PR is open, a review whose comments are
+# posted. Their app stops whenever nothing uses it (retire_app).
+WAITS_ON_OTHERS = {("build", "finished"): "its PR is open", ("review", "waiting_on_author"): "its review is done"}
+# Making room for an app about to start (app_room): how long all of it may take before the app starts regardless, how
+# long one app's stop may, and how long the other cards' slots are listed for before only those already listed count.
+ROOM_DEADLINE_S = 120
+ROOM_STOP_S = 90
+ROOM_LIST_S = 20
+
+
+def card_worktrees(state):
+    """The worktrees a card's state.json names: its own and each linked repository's. Empty for a state that is no
+    task."""
+    if not isinstance(state, dict):
+        return []
+    trees = [state.get("worktree")] + [l.get("worktree") for l in state.get("linked") or [] if isinstance(l, dict)]
+    return [wt for wt in trees if isinstance(wt, str) and wt]
 # The conversations the app holds turn by turn, and the name each one's turns go by on the card's registry (an old
 # lock's, lib/flowres.py lock_holders).
 SESSIONS = {"plan": ".lock", "discuss": ".lock-discuss", "stack-init": ".lock-stack-init"}
@@ -540,6 +563,12 @@ class Api:
         # Flow is asked to start a review without ever having read its own inbox.
         self._inbox_starts = {}
         self._retiring = set()
+        # {card: the newest mark of its app's start when the app was last seen not running} (app_upkeep).
+        self._app_seen = {}
+        # Apps give way (app_room): one start makes room at a time, and when a window last followed each card
+        # (feed), kept while the service runs.
+        self._room_lock = threading.Lock()
+        self._followed = {}
         self._lock = threading.Lock()
         self.browser_dir = Path(browser_dir) if browser_dir else None
         self._browser_lock = threading.Lock()
@@ -675,9 +704,9 @@ class Api:
             self._local.intent = None
 
     def res_scopes(self, d):
-        """Where the card's resources outside its folder keep their claims: the machine's browser, the repository's
-        stack profile (lib/flowres.py)."""
-        out = {}
+        """Where the card's resources outside its folder keep their claims: the machine's browser and its turns, the
+        repository's stack profile (lib/flowres.py)."""
+        out = {"turn": self.turn_scope()}
         if self.browser_dir:
             out["browser"] = flowres.browser_scope(self.browser_dir)
         try:
@@ -685,9 +714,77 @@ class Api:
         except ApiError:
             repo = None
         if repo:
-            cache = os.environ.get("FLOW_CACHE_DIR") or (self.settings() or {}).get("cache_dir") or "~/.cache/flow"
-            out["profile"] = flowres.profile_scope(os.path.expanduser(cache), repo)
+            out["profile"] = flowres.profile_scope(self.cache_dir(), repo)
         return out
+
+    def cache_dir(self):
+        """Flow's cache folder on this machine, as the engine reads it (bin/flow res_scopes)."""
+        return os.path.expanduser(os.environ.get("FLOW_CACHE_DIR") or (self.settings() or {}).get("cache_dir")
+                                  or "~/.cache/flow")
+
+    def turn_scope(self):
+        """Where this machine's turns are kept (lib/flowres.py turn_scope): one place for every card on it."""
+        return flowres.turn_scope(self.cache_dir())
+
+    # ---------------------------------------------------------------------------------------- the line
+    # A machine works on so many cards at a time (machine.json `changes_at_a_time`); a build, a review or a round asked
+    # for beyond that waits its turn and starts by itself (design.md section 55). The turns are lib/flowres.py's
+    # `turn`; here is what the app reads and changes of them.
+
+    def line(self, patch=None):
+        """GET /api/machine/line: {limit, working, waiting}: how many cards this machine works on at a time, the cards
+        that hold a turn now and the ones waiting for one in the order they go, each {name, title, kind}. POST {limit:
+        n} (1 to LINE_MAX) changes the number for this machine, and answers the same; the cards waiting start at once
+        when it grew."""
+        if patch is not None:
+            n = patch.get("limit") if isinstance(patch, dict) else None
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= LINE_MAX:
+                raise ApiError(400, "send {\"limit\": a whole number from 1 to %d}" % LINE_MAX)
+            if not self.config_dir:
+                raise ApiError(500, "this Flow has no settings folder to keep it in")
+            import flowunblock
+            try:
+                flowunblock.set_value(self.config_dir, LINE_SETTING, n)
+            except (flowunblock.UnblockError, OSError) as e:
+                raise ApiError(500, str(e))
+            with self._lock:
+                self._cache.pop("machines", None)
+                self._cache.pop("capacity", None)
+        return self.line_view(limit=(patch or {}).get("limit"))
+
+    def line_view(self, limit=None):
+        found = flowres.line(self.turn_scope())
+
+        def card(name):
+            try:
+                state = self.task_state(self.work / name)
+            except ApiError:
+                state = {}
+            import flowtickets
+            title = flowtickets.card_title(state, self.work / name) or state.get("ticket") or state.get("branch") or name
+            return {"name": name, "title": title, "kind": state.get("kind") or "build"}
+        at_a_time = (self.settings() or {}).get(LINE_SETTING)
+        return {"limit": limit or found["limit"] or (at_a_time if isinstance(at_a_time, int) else LINE_DEFAULT),
+                "working": [card(n) for n in found["working"]], "waiting": [card(n) for n in found["waiting"]]}
+
+    def card_line(self, d):
+        """Where a card stands while its work waits for one of the machine's turns: {n: its place in line, of: how many
+        cards the machine works on at a time}, or None when it waits for none."""
+        for h in flowres.holders(d):
+            waits = h.get("waits") or {}
+            if waits.get("res") == flowres.TURN and not h.get("holds"):
+                return {"n": waits.get("n"), "of": waits.get("of")}
+        return None
+
+    def line_first(self, name):
+        """POST /api/tasks/<card>/line/first: Build next. The card goes first among the ones waiting for a turn on this
+        machine; nothing that works is stopped for it. Answers the line (line_view). One that waits for no turn is told
+        so (`not_waiting`)."""
+        d = self.task_dir(name)
+        if self.card_line(d) is None:
+            raise ApiError(409, "it is not waiting for a turn", "not_waiting")
+        flowres.first_in_line(self.turn_scope(), flowres.card_of(d).name)
+        return self.line_view()
 
     def proc_of(self, pid):
         """The process this service started with that pid (Api.start), or None."""
@@ -2191,8 +2288,10 @@ class Api:
         the PR and ticket looked up again (and the card cleaned up after once its PR merged or closed, pr_lookup), its
         base branch fetched, and, once nothing the person asked for waits on the card, Flow's own check of a PR's new
         commits (review_later) and the walkthrough written again once the code settled (doc_later), each with its own
-        rate limits and windows. `s` is the status just built, current for what it was built from."""
+        rate limits and windows. `s` is the status just built, current for what it was built from. And its app, stopped
+        once nothing uses it (app_upkeep)."""
         self.lookups_later(name)
+        self.app_upkeep(name, s)
         if not (isinstance(s, dict) and "task" in s):
             return
         d = self.task_dir(name)
@@ -2624,6 +2723,8 @@ class Api:
                                 **({"phase": "reviewing"} if item["kind"] == "review" and running else {}))
                 else:
                     self.board_item(item, s)
+                    # Waiting for one of the machine's turns: its place in line, for the tile.
+                    item["line"] = self.card_line(d) or ({"n": None, "of": None} if s.get("line") else None)
                 try:
                     # The card's app, as GET /api/tasks/<id>/app has it, for the board and the pane's toggle: once its
                     # stack was listed (in the background: the board never waits for `flow stack ls`).
@@ -2643,7 +2744,6 @@ class Api:
                 import traceback
                 print("flow home: the card %s could not be read:\n%s" % (d.name, traceback.format_exc()),
                       file=sys.stderr, flush=True)
-            self.retire_app(d, item)
             out.append(item)
             return item
 
@@ -2689,20 +2789,54 @@ class Api:
         index.forget({p.parent.name for p in dirs})
         return flowsearch.search(cards, query, limit)
 
+    def app_upkeep(self, name, s):
+        """The card's app looked at as part of its upkeep (upkeep: after each status built and every flowowner.UPKEEP_S,
+        with no window open and never as a side effect of a read): stopped when the card waits on someone else and
+        nothing uses it, and its slot stopped once its worktree is gone (retire_app). `s` is the card's status, None
+        for a card its cleanup took the worktree from.
+        Only an app that may be running is looked at, so a machine's many resting cards cost nothing: one started
+        through Flow (the person's start leaves the card's `.app-slot.json`, Flow's own work `.app-used.json`,
+        lib/flowpreview.py), from that start until it is seen not running (`_app_seen`). The app's state is the last
+        listing made since that start (one not there yet is listed in the background, for the next look), so this
+        never waits on `flow stack ls`. An app started some other way (`flow stack up` in a terminal) is the person's own and is
+        left alone."""
+        import flowpreview
+        d = self.work / name
+        try:
+            kind = self.task_state(d).get("kind") or "build"
+        except Exception:  # noqa: BLE001 - a card that cannot be read has nothing stopped
+            return
+        if kind not in ("build", "review"):
+            return
+        item = {"name": name, "kind": kind, "phase": s.get("phase") if isinstance(s, dict) else None}
+        try:
+            started = max([p.stat().st_mtime for p in list(d.glob(".app-slot*.json")) + [d / flowpreview.USED]
+                           if p.exists()] or [0])
+            # A listing from before that start says nothing of it: the next look has a newer one (listed_since).
+            if started and self._app_seen.get(name) != started and self.apps().preview.listed_since(d, started):
+                item["slot"] = self.apps().state(d)
+                if item["slot"].get("state") in ("stopped", "none", "no_setup", "busy"):
+                    # Not running: nothing to look at until it is started again (a newer mark).
+                    self._app_seen[name] = started
+        except Exception:  # noqa: BLE001 - an app that cannot be read is not known to run: nothing is stopped
+            pass
+        self.retire_app(d, item)
+
     def retire_app(self, d, item):
-        """Stops a card's app once the card is done with it (design.md section 16: it runs "until the card finishes
-        or the user stops it"): when a build card finishes (its PR is open), when a review is done (its comments are
-        posted), and when a worktree it ran from is removed. `item` is the card as /api/tasks has it (phase, slot).
-        A card is stopped once per reason, so an app the person starts again afterwards keeps running. While an app
-        runs, each worktree's main checkout is remembered, to reach its slot once the worktree is gone. The stop
-        runs on its own thread; nothing here ever hides the card."""
+        """Stops the app of a card that waits on someone else, whenever it runs there and nothing uses it (design.md
+        section 16, "Starts on demand": an app runs while something uses it): a build card whose PR is open, a review
+        whose comments are posted (WAITS_ON_OTHERS), every time and not once, so the app a later round or a retest
+        started stops again when that work ends. app_idle says whether anything uses it; an app the person started
+        themselves stays up. And any card's slot stops when the worktree it ran from is removed: while an app runs,
+        each worktree's main checkout is remembered, to reach its slot once the worktree is gone. `item` is the card's
+        kind, phase and slot (app_upkeep). The stop runs on its own thread; nothing here ever holds up the upkeep."""
         try:
             done = d / APP_DONE
             try:
                 rec = json.loads(done.read_text())
             except (OSError, ValueError):
                 rec = {}
-            known, stopped = dict(rec.get("worktrees") or {}), list(rec.get("stopped") or [])
+            known = dict(rec.get("worktrees") or {})
             running = (item.get("slot") or {}).get("state") == "running"
             if running:
                 state = self.task_state(d)
@@ -2710,9 +2844,8 @@ class Api:
                                                      if isinstance(l, dict)]:
                     if isinstance(wt, str) and wt and wt not in known and Path(wt).is_dir():
                         known[wt] = str(self.main_checkout(wt))
-            why = {("build", "finished"): "finished", ("review", "waiting_on_author"): "review_done"}.get(
-                (item.get("kind"), item.get("phase")))
-            why = why if running and why not in stopped else None
+            why = WAITS_ON_OTHERS.get((item.get("kind"), item.get("phase")))
+            why = why if running and why and self.app_idle(d) else None
             gone = {wt: main for wt, main in known.items() if not Path(wt).is_dir()}
             with self._lock:
                 go = bool(why or gone) and d.name not in self._retiring
@@ -2720,31 +2853,38 @@ class Api:
                     self._retiring.add(d.name)
             if not go:
                 why, gone = None, {}
-            if why:
-                stopped.append(why)
             for wt in gone:
                 known.pop(wt)
-            if known != (rec.get("worktrees") or {}) or stopped != (rec.get("stopped") or []):
+            if known != (rec.get("worktrees") or {}) or "stopped" in rec:
                 try:
-                    done.write_text(json.dumps({"worktrees": known, "stopped": stopped}) + "\n")
+                    done.write_text(json.dumps({"worktrees": known}) + "\n")
                 except OSError:
                     pass
             if go:
                 threading.Thread(target=self.stop_retired, args=(d, why, gone), daemon=True).start()
-        except Exception as e:  # the board still shows the card; home.log says why its app was left running
+        except Exception as e:  # home.log says why its app was left running
             print("flow home: could not check whether %s is done with its app: %s" % (d.name, e), file=sys.stderr,
                   flush=True)
 
-    def stop_retired(self, d, why, gone):
-        """The stop itself: the card's group stop (every repository's slot) while its worktrees are there, and for a
-        worktree that is gone, its slot through the stack of the main checkout it came from. Then a queued card may
-        take the room (queue_check)."""
+    def stop_retired(self, d, why, gone, to=None):
+        """The stop itself, for a card held in `_retiring`: the card's group stop (every repository's slot) while
+        its worktrees are there, and for a worktree that is gone, its slot through the stack of the main checkout it
+        came from. Whether anything uses the app is looked at once more as the stop begins (app_idle), so work that
+        started meanwhile keeps it. `to`: it gives way to the app of the change with that title (app_room), which
+        its slot then says (flowpreview set_gave_way). Otherwise a queued card may take the room (queue_check).
+        Returns whether the card's app was stopped."""
+        stopped = False
         try:
-            if why:
-                for _ in self.apps().act(d, "stop", {}):
-                    pass
-                print("flow home: stopped the app of %s (%s)" % (d.name, "its PR is open" if why == "finished"
-                                                                  else "its review is done"), file=sys.stderr, flush=True)
+            if why and self.app_idle(d, room=to is not None):
+                end = {}
+                for line in self.apps().act(d, "stop", {}):
+                    end = line if line.get("event") == "exit" else end
+                stopped = end.get("code") == 0 and end.get("result", "stopped") == "stopped"
+                if stopped and to is not None:
+                    self.apps().preview.set_gave_way(d, to)
+                    self.forget_status(d.name)
+                if stopped:
+                    print("flow home: stopped the app of %s (%s)" % (d.name, why), file=sys.stderr, flush=True)
             preview = self.apps().preview
             for wt, main in gone.items():
                 if not Path(main).is_dir():
@@ -2761,12 +2901,212 @@ class Api:
             print("flow home: could not stop the app of %s: %s" % (d.name, e), file=sys.stderr, flush=True)
         finally:
             self._retiring.discard(d.name)
-        # A freed slot is room for a queued card, as when the person stops an app.
+        # A freed slot is room for a queued card, as when the person stops an app; one freed for another card's app
+        # is that card's.
         try:
-            if self.card_queue().waiting():
+            if to is None and self.card_queue().waiting():
                 self.queue_check()
         except Exception as e:
             print("flow home: the queue check after stopping %s failed: %s" % (d.name, e), file=sys.stderr, flush=True)
+        return stopped
+
+    # ---------------------------------------------------------------------------------------- apps give way
+
+    def app_idle(self, d, room=False):
+        """Whether nothing uses the card's app now, so that Flow may stop it: the one check behind both stops
+        (design.md section 16, "Starts on demand"). The card is at rest: no live entry on its registry holds its
+        `app`, no command of the card runs or waits its turn (lib/flowres.py holding, running), and the service
+        neither starts nor stops the app (flowpreview app_use). Nor is the card open in a Flow window (followed): an
+        app is never stopped under the person looking at its card, so one a retest started stops once they leave the
+        card, not as the retest ends. Beyond that, for a card that waits on someone else (retire_app): the app's
+        last start was Flow's own work, so one the person started themselves since stays up. To make room for
+        another app (`room`, app_room) whoever started it gives way.
+        A card that runs from the same worktree has the same app (app_sharers), so all of this holds for it too.
+        Whatever cannot be read counts as in use."""
+        import flowpreview
+        try:
+            folders = [d]
+            for folder in folders:
+                if flowres.holding(folder, "app", others=False) or flowres.running(folder, others=False):
+                    return False
+                if folder == d:
+                    # Only once the card itself is at rest: the look at the other cards reads each one's state.
+                    folders += self.app_sharers(d)
+            uses = [flowpreview.app_use(f) for f in folders]
+            if any(u["acting"] for u in uses):
+                return False
+            if any(self.followed(f.name) for f in folders):
+                return False
+            return room or max(u["person"] for u in uses) <= max(u["flow_started"] for u in uses)
+        except Exception:  # noqa: BLE001 - an app is never stopped on a guess
+            return False
+
+    def app_sharers(self, d):
+        """The other cards that list one of this card's worktrees, a build card and the review of its own branch for
+        one: the app in that worktree's slot is theirs too."""
+        mine = set(card_worktrees(self.task_state(d)))
+        found = []
+        for f in self.cards():
+            if f.parent == d:
+                continue
+            try:
+                other = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if mine.intersection(card_worktrees(other)):
+                found.append(f.parent)
+        return found
+
+    def followed(self, name):
+        """Whether a Flow window has the card open now: it follows it on GET /api/feed (lib/flowowner.py subscribe)."""
+        c = self.owner.cards.get(name)
+        return bool(c is not None and c.subscribers)
+
+    def followed_now(self, names):
+        """Notes that a window follows these cards now, or just stopped (feed): when each was last open."""
+        at = time.time()
+        with self._lock:
+            for n in names:
+                self._followed[n] = at
+
+    def app_last_used(self, d):
+        """When the card's app was last used, in seconds: the later of when anyone last started it, when Flow's work
+        last used it, and when a window last followed its card. 0 when none of them is known: unused longest."""
+        import flowpreview
+        use = flowpreview.app_use(d)
+        return max(use["person"], use["flow_started"], use["flow"], self._followed.get(d.name) or 0)
+
+    def slot_memory(self, stack):
+        """lib/flowcapacity.py slot_room for the app of `stack` about to start: {need, free, estimates}, or None when
+        it cannot be told. A stand-in for `flow stack` (FLOW_STACK_BIN, the tests') runs no containers, so the
+        machine's memory says nothing of its apps."""
+        if self.command_env().get("FLOW_STACK_BIN"):
+            return None
+        import flowcapacity
+        settings = self.settings() or {}
+        return flowcapacity.slot_room(self.config_dir, self.stack_state(), Path(os.path.expanduser(
+            settings.get("stack_cache_dir", "~/.cache/flow/stack"))), settings.get("stack_port_offset", 0), stack)
+
+    def app_room(self, name, worktree=None):
+        """Makes room for the app of card `name`, about to start in `worktree` (the card's own when not given): POST
+        /api/apps/room {card} from a command of the card (bin/flow ensure_slot), and the service's own start for the
+        person (flowpreview start_change_app). An app that nothing uses gives way (app_idle with `room`), the one
+        unused longest first (app_last_used), in two cases, and only these:
+        - every slot of the card's stack runs: one idle app of that stack is stopped;
+        - the machine has less memory free than one app of that stack needs (slot_memory): idle apps of any stack
+          are stopped, one at a time, until there is enough or none is left. Each one stopped counts as its stack's
+          per-slot estimate given back: a container VM does not hand memory back at once.
+        A stop is `flow stack down`: the slot and its data stay with its card, which says it gave way and to whom.
+        Answers {stopped: [{card, title}], full}: `full`, every slot of the stack still runs, each in use (the caller
+        waits for one; nothing waits on memory). Never raises for what it could not do, and never takes longer than
+        ROOM_DEADLINE_S: the app then starts with the room there is."""
+        import flowbefore
+        result = {"stopped": [], "full": False}
+        d = self.task_dir(name)
+        deadline = time.time() + ROOM_DEADLINE_S
+        if not self._room_lock.acquire(timeout=ROOM_DEADLINE_S):
+            return result
+        try:
+            preview = self.apps().preview
+            wt = str(worktree or preview.worktree(d)[0])
+            listing = preview.list_now(wt, keep=False)
+            slots = [s for s in listing.get("slots") or [] if isinstance(s, dict)]
+            mine = flowbefore.card_slots(slots, wt, d)
+            if not slots or (mine["own"] or {}).get("running"):
+                return result
+            titles = {c["task"]: c["title"] for c in preview.cards_listed()}
+            title = titles.get(name, name)
+            others = {w: c["task"] for w, c in preview.tasks_by_worktree().items() if c["task"] != name}
+            # An old app of the card itself (its Before pass's) is not another card's: the start takes that slot back.
+            result["full"] = all(s.get("running") for s in slots) and not mine["old"]
+            room = self.slot_memory(listing.get("stack"))
+            free = room["free"] if room else None
+
+            late = []
+
+            def stop_for_room(task):
+                """Whether the card's app was stopped; once a stop is still going at the deadline, no other begins."""
+                if late or time.time() >= deadline:
+                    return False
+                stopped = self.give_way(self.work / task, title, deadline)
+                if stopped is None:
+                    late.append(task)
+                if stopped:
+                    result["stopped"].append({"card": task, "title": titles.get(task, task)})
+                return bool(stopped)
+
+            def longest_unused(tasks):
+                idle = [t for t in dict.fromkeys(tasks) if self.app_idle(self.work / t, room=True)]
+                return sorted(idle, key=lambda t: (self.app_last_used(self.work / t), t))
+
+            if result["full"]:
+                here = [others[s.get("worktree")] for s in slots if s.get("worktree") in others]
+                for task in longest_unused(here):
+                    if stop_for_room(task):
+                        result["full"] = False
+                        if free is not None:
+                            free += room["estimates"].get(listing.get("stack"), room["need"])
+                    if not result["full"] or late:
+                        break
+            if free is not None and free < room["need"]:
+                running = self.running_apps(others, listing, min(deadline, time.time() + ROOM_LIST_S))
+                gone = {x["card"] for x in result["stopped"]}
+                for task in longest_unused(t for t in running if t not in gone):
+                    if free >= room["need"] or late:
+                        break
+                    if stop_for_room(task):
+                        free += max(room["estimates"].get(st, room["need"]) for st in running[task])
+        except Exception as e:  # noqa: BLE001 - the app starts all the same, with the room there is
+            print("flow home: could not make room for the app of %s: %s" % (name, e), file=sys.stderr, flush=True)
+        finally:
+            self._room_lock.release()
+        return result
+
+    def running_apps(self, cards, listing, deadline):
+        """{card: [stack, ...]} for the cards (`cards`: worktree -> card) with an app running now: the holders of
+        `listing`'s running slots (the stack just listed), and for every other worktree its own listing, the last
+        one kept or `flow stack ls` now, until `deadline`."""
+        preview = self.apps().preview
+        found, seen = {}, set()
+        for s in listing.get("slots") or []:
+            if isinstance(s, dict) and s.get("worktree") in cards:
+                seen.add(s["worktree"])
+                if s.get("running"):
+                    found.setdefault(cards[s["worktree"]], []).append(listing.get("stack"))
+        for wt, task in cards.items():
+            if wt in seen or not Path(wt).is_dir():
+                continue
+            with preview._lock:
+                kept = str(wt) in preview._lists
+            if not kept and time.time() >= deadline:
+                continue
+            other = preview.listing(wt)
+            if any(s.get("worktree") == wt and s.get("running") for s in other.get("slots") or []
+                   if isinstance(s, dict)):
+                found.setdefault(task, []).append(other.get("stack"))
+        return found
+
+    def give_way(self, d, to, deadline):
+        """Stops the idle app of card `d` for the app of the change titled `to` (stop_retired, on its own thread),
+        waiting for it until `deadline`, ROOM_STOP_S at most. Whether it stopped; None when the stop is still going
+        by then (it ends by itself)."""
+        with self._lock:
+            if d.name in self._retiring:
+                return False
+            self._retiring.add(d.name)
+        done = []
+        thread = threading.Thread(target=lambda: done.append(self.stop_retired(d, "it gave way to %s" % to, {}, to=to)),
+                                  daemon=True)
+        thread.start()
+        thread.join(max(0.0, min(ROOM_STOP_S, deadline - time.time())))
+        return done[0] if done else None
+
+    def app_room_route(self, body):
+        """POST /api/apps/room {card}: app_room for a command of that card whose app is about to start."""
+        name = (body if isinstance(body, dict) else {}).get("card")
+        if not isinstance(name, str):
+            raise ApiError(400, "card is the card's name")
+        return self.app_room(self.card_name(name))
 
     def feed(self, query):
         """GET /api/feed?cards=<name>,<name>&board=1: what changes on those cards, pushed as it happens, as one
@@ -2785,6 +3125,7 @@ class Api:
             except ApiError:
                 continue  # a card deleted meanwhile: nothing to push for it
         q = self.owner.subscribe(cards, board=board)
+        self.followed_now(cards)
 
         def lines():
             try:
@@ -2801,6 +3142,7 @@ class Api:
                     yield line
             finally:
                 self.owner.unsubscribe(cards, q, board=board)
+                self.followed_now(cards)
         return lines()
 
     def report(self, body):
@@ -4830,6 +5172,9 @@ class Api:
             if self._apps is None:
                 self._apps = flowmulti.Group(flowpreview.Preview(self.flow_cmd, self.work, env=self.command_env),
                                              self.config_dir)
+                # An app the service starts for the person gets room made first, as Flow's own start does.
+                self._apps.preview.room = lambda task_dir, wt: [
+                    x["title"] for x in self.app_room(Path(task_dir).name, wt)["stopped"]]
         return self._apps
 
     # ---------------------------------------------------------------------------------------- machines
@@ -6026,6 +6371,8 @@ class Api:
             return 200, self.feed(query)
         if method == "POST" and parts == ["report"]:
             return 200, self.report(body)
+        if method == "POST" and parts == ["apps", "room"]:
+            return 200, self.app_room_route(body)
         if method == "GET" and parts == ["machine"]:
             return 200, self.machine()
         if parts[:2] == ["machine", "repair"]:
@@ -6046,6 +6393,8 @@ class Api:
             return 200, self.testing(body if method == "POST" else None)
         if parts == ["machine", "storage"] and method in ("GET", "POST"):
             return 200, self.storage(body if method == "POST" else None)
+        if parts == ["machine", "line"] and method in ("GET", "POST"):
+            return 200, self.line(body if method == "POST" else None)
         if method == "GET" and parts == ["tasks"]:
             return 200, {"tasks": self.tasks()}
         if method == "GET" and parts == ["search"]:
@@ -6207,6 +6556,8 @@ class Api:
                 return 200, self.decide(name, body)
             if rest == ["plan-review", "answers"] and method == "POST":
                 return 200, self.plan_review_answer(name, body)
+            if rest == ["line", "first"] and method == "POST":
+                return 200, self.line_first(name)
             if rest == ["title"] and method == "POST":
                 return 200, self.rename(name, body)
             if rest == ["record", "draft"] and method == "POST":

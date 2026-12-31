@@ -4,7 +4,7 @@
 // An edit asked for while Flow works on the code is kept as one request on the card (`chat.edit`), which its chat shows
 // waiting, with Cancel, until Flow makes it there. No I/O: unit tested.
 import { asked, savedIntents, type CardIntent, type Waits } from './intent'
-import { primaryAction } from './logic'
+import { planReviewed, primaryAction } from './logic'
 import { PR_NOW_LABEL, prNowLine } from './prnow'
 import { etaWords, runningWhat } from './reasons'
 import { runs } from './running'
@@ -65,10 +65,10 @@ export function stepButton(step: FlowStep, s: TaskStatus): StepButton | null {
       return under('test') ? null : { act: 'test', label: 'Run the tests', says: 'Flow tests the change in the running app.' }
     case 'approve_plan': {
       if (under('approve')) return null
-      // What the card's own button does now: approve it, or send it for review first.
+      // What the card's own button does now: Build, which has the plan reviewed first when it is not yet.
       const p = primaryAction(s)
       if (p.kind === 'action' && p.action === 'approve')
-        return { act: 'approve', label: p.label, says: p.label === 'Approve plan' ? 'Flow starts building once you approve it.' : 'Flow reviews the plan before it is approved.' }
+        return { act: 'approve', label: p.label, says: planReviewed(s) ? 'Flow builds, reviews and tests it.' : 'Flow has the plan reviewed, then builds it.' }
       const open = s.plan?.unanswered?.length ?? (s.plan?.open_decisions ?? []).filter((d) => !d.answer).length
       return open ? { act: 'questions', label: 'Answer the questions', says: `The plan has ${open === 1 ? 'a question' : `${open} questions`} to answer first.` } : null
     }

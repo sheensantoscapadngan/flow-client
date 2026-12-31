@@ -16,6 +16,9 @@ Resources and their modes:
   merge-check       one merge check (exclusive)
   docker            the machine's Docker storage, in no card's folder (lib/flowstack.py storage_in_use): use (a build, a
                     slot made from its images; shared), clean (what no card owns removed, lib/flowstorage.py; exclusive)
+  turn              the machine's room for work that is long and heavy (a build, a review, a round): x, held by a
+                    card, not a command, and counted, not exclusive (TURNS): as many cards hold one together as the
+                    machine works on at a time (turn_limit), and a card that holds one never waits for another
 
 Every holder writes a claim, `<scope>/.res/holders/<pid>-<seq>.json`, which is also its entry in the card's registry
 (who runs what, holding what, started by whom, where, how to stop it), and keeps an exclusive flock on its own
@@ -27,8 +30,8 @@ A step that has to wait writes a waiting claim (its `wants`, no holds) and takes
 before Flow's own, then first come first served, and nothing ever holds one resource while it waits for another, so
 there are no deadlocks. A waiter blocked only by Flow's own work that yields (`yields`) stops that work.
 
-The scope of a resource is the card's own folder, except `profile` (the repository's, profile_scope) and `browser`
-(the machine's, browser_scope), whose claims are mirrored into those folders. The card of a folder is card_of: a round
+The scope of a resource is the card's own folder, except `profile` (the repository's, profile_scope), `browser` and
+`turn` (the machine's, browser_scope and turn_scope), whose claims are mirrored into those folders. The card of a folder is card_of: a round
 in the address folder, a check of fixes in its own folder and a follow-up review all claim under their card.
 
 Every command takes resources; nothing takes a named card lock any more. A live `.lock*` file that a process from
@@ -53,16 +56,23 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flowpid  # noqa: E402
 
-RES_ORDER = ("code", "profile", "app", "browser", "conversation", "post", "walkthrough", "merge-check", "docker")
+RES_ORDER = ("code", "profile", "app", "browser", "conversation", "post", "walkthrough", "merge-check", "docker",
+             "turn")
 MODES = {"code": ("read", "write"), "profile": ("read", "write"), "app": ("drive", "restart"),
          "browser": ("tab", "whole"), "conversation": ("turn",), "post": ("x",), "walkthrough": ("x",),
-         "merge-check": ("x",), "docker": ("use", "clean")}
+         "merge-check": ("x",), "docker": ("use", "clean"), "turn": ("x",)}
 # The pairs of modes two holders of the same resource may hold together; any other pair conflicts.
 COMPAT = {"code": {("read", "read")}, "profile": {("read", "read")}, "app": set(), "browser": {("tab", "tab")},
           "conversation": set(), "post": set(), "walkthrough": set(), "merge-check": set(),
-          "docker": {("use", "use")}}
+          "docker": {("use", "use")}, "turn": {("x", "x")}}
 # Resources outside the card's own folder, and where their claims are mirrored.
-SCOPED = ("code", "profile", "browser")
+SCOPED = ("code", "profile", "browser", "turn")
+# The machine's turns (design.md section 55): no two holders clash (COMPAT), they are counted. As many cards hold one
+# together as the machine works on at a time, and the rest wait in line (_turn_blockers).
+TURN = "turn"
+# How many cards this machine works on at a time, as whoever uses this module says it (bin/flow and the service read
+# the machine's settings): a function answering a whole number, or None for no limit. Unset: no limit.
+turn_limit = None
 
 # The old named locks, each as the resources it stood for: how a live `.lock*` file from before an update is read.
 LEGACY = {"run": {"code": "write", "app": "drive"},
@@ -308,6 +318,11 @@ def browser_scope(browser_dir):
     return Path(browser_dir)
 
 
+def turn_scope(cache_dir):
+    """Where the machine's turns are kept: one place for every card on it."""
+    return Path(cache_dir) / "res" / "turn"
+
+
 # --------------------------------------------------------------------------------------------- claims
 
 def _holders_dir(scope):
@@ -527,6 +542,148 @@ def _before(a, b):
     return _rank(a) < _rank(b)
 
 
+def limit_now():
+    """How many cards this machine works on at a time (turn_limit), or None: no limit. Never below one."""
+    try:
+        n = turn_limit() if callable(turn_limit) else turn_limit
+    except Exception:  # noqa: BLE001 - settings that cannot be read hold no work up
+        return None
+    if isinstance(n, bool) or not isinstance(n, int):
+        return None
+    return max(1, n)
+
+
+ORDER = "order.json"
+
+
+def _order(scope):
+    """The cards the person put first in the machine's line (first_in_line): {card name: when, in ns}."""
+    try:
+        data = json.loads((Path(scope) / ORDER).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, int)} if isinstance(data, dict) else {}
+
+
+HAD_TURN = "turn-had"
+
+
+def had_turn(card):
+    """Whether work on this card ever held one of the machine's turns: what it asks for now carries on something
+    begun (a build that stopped for the person and was answered, a re-check, a round on new commits)."""
+    return (Path(card) / RES_DIR / HAD_TURN).exists()
+
+
+def _note_turn(card, scope=None):
+    """A card took one of the machine's turns: it has begun (had_turn), and being put first (first_in_line) is used
+    up, so a later wait of the same card is in line as any other. Under the registry's lock on `scope`."""
+    try:
+        path = Path(card) / RES_DIR / HAD_TURN
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+        order = _order(scope) if scope is not None else {}
+        if Path(card).name in order:
+            order.pop(Path(card).name)
+            _atomic_write(Path(scope) / ORDER, order)
+    except OSError:
+        pass  # the card only loses its place before the changes that never started
+
+
+def _turn_rank(c, order):
+    """Where a claim waiting for a turn goes in line: a card the person put first before every other (the last one
+    put first before the ones before it); then work begun before work that never started (`resumes`: the card held
+    a turn before, so the machine finishes what it started first); then the person's work before Flow's own, and
+    first come first served."""
+    put = order.get(c.get("card"))
+    return (0, -put) if put is not None else (1, 0 if c.get("resumes") else 1) + _rank(c)
+
+
+def _turns(scope, card, me=None):
+    """The machine's turns as `card` meets them: (held, ahead), each a list of (card name, its earliest claim) in the
+    order they go. `held`: the other cards that hold a turn now. `ahead`: the other cards waiting for one that go
+    before `me`, a claim of `card` (_turn_rank; all of them without `me`). A card with several claims (its
+    reservation and its command, a round beside a build) counts once."""
+    order = _order(scope)
+    mine = _turn_rank(dict(me, card=card), order) if me is not None else None
+    held, ahead = {}, {}
+    for c in sorted(_read_claims(scope), key=lambda c: (c.get("created") or 0, c.get("id") or "")):
+        name = c.get("card")
+        if not name or name == card:
+            continue
+        if TURN in (c.get("holds") or {}):
+            held.setdefault(name, c)
+        elif TURN in (c.get("wants") or {}) and (c.get("waits") or {}).get("res") == TURN \
+                and (mine is None or _turn_rank(c, order) < mine):
+            if name not in ahead or _turn_rank(c, order) < _turn_rank(ahead[name], order):
+                ahead[name] = c
+    ahead = {n: c for n, c in ahead.items() if n not in held}
+    return list(held.items()), sorted(ahead.items(), key=lambda x: _turn_rank(x[1], order))
+
+
+def _turn_blockers(scope, card, me):
+    """Who stands in the way of a turn for `card`: nobody while it holds one already (a card's second command never
+    waits for the first) or while fewer cards than the machine works on at a time hold one or wait ahead; else those
+    cards' claims, the holders first."""
+    limit = limit_now()
+    if limit is None or scope is None:
+        return []
+    if any(c.get("card") == card and TURN in (c.get("holds") or {}) for c in _read_claims(scope)):
+        return []
+    held, ahead = _turns(scope, card, me)
+    if len(held) + len(ahead) < limit:
+        return []
+    return [c for _, c in held] + [c for _, c in ahead]
+
+
+def turn_free(scope, card):
+    """Whether `card` could take one of the machine's turns now (it holds one, or fewer cards than the machine works on
+    at a time hold one or wait for one), for a command that would rather not start than wait in place."""
+    if scope is None or limit_now() is None:
+        return True
+    with _registry([scope]):
+        return not _turn_blockers(Path(scope), card, None)
+
+
+def line(scope):
+    """The machine's line as anyone may read it: {limit, working: [the cards holding a turn, by name], waiting: [the
+    cards waiting for one, in the order they go]}."""
+    if scope is None:
+        return {"limit": limit_now(), "working": [], "waiting": []}
+    held, ahead = _turns(Path(scope), None)
+    return {"limit": limit_now(), "working": [n for n, _ in held], "waiting": [n for n, _ in ahead]}
+
+
+def place_in_line(scope, card, me):
+    """Where `card` stands while it waits for a turn: {n: its place in line, from 1; of: how many cards the machine
+    works on at a time}."""
+    _held, ahead = _turns(Path(scope), card, me)
+    return {"n": len(ahead) + 1, "of": limit_now()}
+
+
+def first_in_line(scope, card):
+    """Puts `card` first among the cards waiting for a turn on this machine (Build next): before every other, the
+    ones put first before it included. Nothing that works is stopped for it: it takes the next turn that frees. The
+    cards no longer waiting are forgotten here. Returns the line (line)."""
+    scope = Path(scope)
+    with _registry([scope]):
+        waiting = {c.get("card") for c in _read_claims(scope)
+                   if TURN in (c.get("wants") or {}) and TURN not in (c.get("holds") or {})}
+        order = {k: v for k, v in _order(scope).items() if k in waiting and k != card}
+        order[card] = time.time_ns()
+        scope.mkdir(parents=True, exist_ok=True)
+        _atomic_write(scope / ORDER, order)
+    return line(scope)
+
+
+def order_stamp(scope):
+    """What changes when the line's order does (first_in_line), for whoever watches the line."""
+    try:
+        return (Path(scope) / ORDER).stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
 def blockers_of(folder, wants, me=None, scopes=None):
     """Who stands in the way of `wants` on the card now (empty: it can start). `me` is the claim being made, when
     there is one (its own earlier waiting claim and its intent's reservation never block it)."""
@@ -538,6 +695,9 @@ def blockers_of(folder, wants, me=None, scopes=None):
             continue
         found += [c for c in _read_claims(scope) if _blocks(c, wants, me)
                   and not any(c.get("id") == f.get("id") for f in found)]
+    if TURN in wants and (scopes or {}).get(TURN) is not None:
+        found += [c for c in _turn_blockers(Path(scopes[TURN]), card_of(folder).name, me)
+                  if not any(c.get("id") == f.get("id") for f in found)]
     return found
 
 
@@ -596,6 +756,8 @@ class Claim:
             self.entry["stop"]["confirm"] = True
         if extra:
             self.entry.update(extra)
+        if TURN in self.wants:
+            self.entry["resumes"] = had_turn(self.card)
 
     def _stem(self):
         return "%d-%d" % (os.getpid(), self.seq)
@@ -640,6 +802,8 @@ class Claim:
             found = blockers_of(self.card, self.wants, self.entry, self.scopes)
             if not found:
                 self.entry.update(holds=dict(self.wants), waits=None)
+                if TURN in self.wants:
+                    _note_turn(self.card, self.scopes.get(TURN))
                 self._write()
                 with _mine_lock:
                     _mine[self.id] = self
@@ -649,14 +813,23 @@ class Claim:
             if not note:
                 return found
             first = found[0]
-            res = blocking_res(first, self.wants)
-            waits = {"res": res, "behind": first.get("id"), "what": first.get("what") or {},
-                     "eta_s": eta_of(self.card, first)}
+            waits = self._waits_for(first, self.wants)
             changed = self.entry.get("waits") != waits
             self.entry.update(holds={}, waits=waits)
             if changed or not self._written():
                 self._write()
             return found
+
+    def _waits_for(self, first, wants):
+        """What this claim waits for behind `first`, the first entry in its way: {res, behind, what, eta_s}, and for a
+        turn its place in line and how many the machine works on at a time ({n, of}: place_in_line). Under the
+        registry's lock."""
+        res = blocking_res(first, wants)
+        waits = {"res": res, "behind": first.get("id"), "what": first.get("what") or {},
+                 "eta_s": eta_of(self.card, first)}
+        if res == TURN and self.scopes.get(TURN) is not None:
+            waits.update(place_in_line(self.scopes[TURN], self.card.name, self.entry))
+        return waits
 
     def wait_on(self, waits):
         """Writes this claim as waiting on `waits` ({res, behind, what}): something its request waits for that is not
@@ -692,6 +865,8 @@ class Claim:
                 self.update(what=what)
             return
         self._open()
+        if TURN in need and "resumes" not in self.entry:
+            self.entry["resumes"] = had_turn(self.card)
         said, stopped = False, set()
         try:
             while True:
@@ -700,6 +875,8 @@ class Claim:
                     if not found:
                         self.wants = need
                         self.entry.update(holds=need, wants=need, waits=None, **({"what": what} if what else {}))
+                        if TURN in need:
+                            _note_turn(self.card, self.scopes.get(TURN))
                         self._write(need)
                         with _mine_lock:
                             _mine[self.id] = self
@@ -709,8 +886,7 @@ class Claim:
                     if not wait:
                         raise Busy(found)
                     first = found[0]
-                    waits = {"res": blocking_res(first, need), "behind": first.get("id"),
-                             "what": first.get("what") or {}, "eta_s": eta_of(self.card, first)}
+                    waits = self._waits_for(first, need)
                     if self.entry.get("waits") != waits or self.entry.get("wants") != need:
                         self.entry.update(waits=waits, wants=need, **({"what": what} if what else {}))
                         self._write(need)

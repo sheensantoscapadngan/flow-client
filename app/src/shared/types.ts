@@ -151,6 +151,9 @@ export interface PlanFindingAnswer {
   answer: 'change' | 'keep'
   text: string
   at?: string
+  /** Flow's own answer, to a finding that changes nothing about what the software does (bin/flow flow_settles): the
+   * person's to change until the plan is revised. Absent: the person's. */
+  by?: 'flow'
 }
 
 /** `flow revise-plan` for a round's answers: running, done, failed (`error`) or stopped part-way; `review_error`: the
@@ -225,6 +228,8 @@ export interface PlanView {
     /** The person's answers to its open findings this round, from the Plan review rows (bin/flow plan_review_answers);
      * absent from an older engine. */
     answers?: Record<string, PlanFindingAnswer>
+    /** Every answer the revise waits on is Flow's own: nothing here waits on the person. */
+    flow_due?: boolean
     /** Open findings the plan keeps from an earlier round's Keep the plan, with its reason (they count as answered). */
     kept?: string[]
     /** The serious open findings with no answer yet. */
@@ -256,8 +261,11 @@ export interface PlanView {
     kept_text?: Record<string, string>
   } | null
   /** The plan's answers to the plan review's findings; `round` is the review round answered (shared/planreview.ts). */
-  responses?: { id: string; outcome: string; text: string; round?: number | null }[]
+  responses?: { id: string; outcome: string; text: string; round?: number | null; by?: 'flow' }[]
   approved?: boolean
+  /** The build the person asked for with Build, kept while the plan review's findings wait on them: the plan it
+   * stands for, or null. Flow goes on to it once nothing waits on them (design.md section 56). */
+  build_asked?: string | null
   plan_review_enabled?: boolean
 }
 
@@ -647,6 +655,9 @@ export interface TaskStatus {
   stale?: boolean
   /** The owner's revision of the card's live state: a push or read older than the one shown is ignored. */
   rev?: number
+  /** Its build was approved while its machine had no turn free (design.md section 55): `asked`, when; the card's
+   * owner saves the build, which starts by itself at its turn (shared/turn.ts). */
+  line?: { asked?: number | null } | null
   events?: number | false
   phase?: Phase
   needs_you?: NeedsYou[]
@@ -855,6 +866,9 @@ export interface TaskSummary {
   stale?: 'carried' | 'unread'
   /** Its machine did not answer: the card as that machine last listed it (main/homes.ts). */
   offline?: boolean
+  /** Its work waits for one of its machine's turns (design.md section 55): its place in line (1: next) and how many
+   * changes the machine works on at a time, each null when not known yet. Its tile says so in place of Running. */
+  line?: { n: number | null; of: number | null } | null
 }
 
 export interface MachineInfo {

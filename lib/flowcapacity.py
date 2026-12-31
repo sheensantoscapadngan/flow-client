@@ -15,6 +15,8 @@ The report:
   doctor       {ok, failing: [ids], terminal?}: the required doctor items that are not ok; `terminal` the `flow` a
                terminal finds when Flow isn't linked into it (null when none)
   headroom     0-100; `reason` says what limits it most, `headroom_parts` the numbers below
+  line         {limit, working, waiting}: how many cards the machine works on at a time, and the cards that hold a
+               turn or wait for one (line)
 
 Headroom. A new card needs room for one more slot, so the slot it would need (the largest per-slot estimate here,
 4 GiB when nothing tells otherwise) is reserved first:
@@ -366,16 +368,42 @@ def doctor(ctx):
 REMOTE_WARNINGS = ("security.root",)
 
 
-def headroom(mem, cpus, load, slot_rows, busy, box=None):
-    need = max([s["per_slot_memory_estimate"] for s in slot_rows] or [DEFAULT_SLOT_MEMORY])
-    heavy = sum(1 for r in busy if r["heavy"])
-    capped = False
+def slot_memory(mem, slot_rows, box=None, repos=None):
+    """The memory one more slot needs and what is free for it, in bytes: {need, free, capped}. `need` is the largest
+    per-slot estimate here (of `repos` only, when given and known: the stack about to start), 4 GiB when nothing tells
+    otherwise. `free` is memory.available, except under Docker Desktop, whose VM has a fixed size: there it is at
+    most that size less the slots already running (`capped` says that limits it). None without a memory reading."""
+    rows = [s for s in slot_rows if repos and s["repo"] in repos] or slot_rows
+    need = max([s["per_slot_memory_estimate"] for s in rows] or [DEFAULT_SLOT_MEMORY])
+    free, capped = None, False
     if mem and mem.get("total"):
         free = mem["available"]
         if box and box.get("runtime") == "Docker Desktop" and box.get("memory_total"):
             in_vm = box["memory_total"] - sum((s["in_use"] or 0) * s["per_slot_memory_estimate"] for s in slot_rows)
             capped = in_vm < free
             free = min(free, in_vm)
+    return {"need": need, "free": free, "capped": capped}
+
+
+def slot_room(config_dir, state_root, cache_root, port_offset=0, stack=None):
+    """slot_memory read now, for the app of `stack` (a profile's name) about to start: what flow home asks before it
+    stops idle apps to make room (lib/flowapi.py app_room). With `estimates`, each stack's own per-slot estimate by
+    name: what stopping one of its slots gives back. Every probe has its timeout; None when memory cannot be read."""
+    found = profiles(config_dir, state_root, cache_root, port_offset) if config_dir else []
+    rows = slots(found) if found else []
+    room = slot_memory(memory(), rows, containers(), {repo for repo, p in found if p.name == stack})
+    if room["free"] is None:
+        return None
+    by_repo = {r["repo"]: r["per_slot_memory_estimate"] for r in rows}
+    return dict(room, estimates={p.name: by_repo[repo] for repo, p in found if repo in by_repo})
+
+
+def headroom(mem, cpus, load, slot_rows, busy, box=None):
+    room = slot_memory(mem, slot_rows, box)
+    need, capped = room["need"], room["capped"]
+    heavy = sum(1 for r in busy if r["heavy"])
+    if mem and mem.get("total"):
+        free = room["free"]
         mem = dict(mem, available=free)
         memory_part = min(max((free - need) / float(mem["total"]), 0.0), 1.0)
     else:
@@ -424,4 +452,24 @@ def report(ctx, with_doctor=True):
         "cpu_percent": cpu(), "containers": box, "slots": slot_rows, "running": busy,
         "repos": repo_rows, "doctor": checks,
         "headroom": room["score"], "reason": room["reason"], "headroom_parts": room["parts"],
+        "line": line(ctx),
     }
+
+
+# How many cards a machine works on at a time when its settings do not say (bin/flow AT_A_TIME).
+AT_A_TIME = 3
+
+
+def line(ctx):
+    """The machine's line (design.md section 55): {limit: how many cards it works on at a time (machine.json
+    `changes_at_a_time`), working: the cards that hold a turn now, waiting: the ones waiting for one, in the order they
+    go}, the cards by folder name."""
+    config = ctx.get("config") or {}
+    n = config.get("changes_at_a_time")
+    cache = os.path.expanduser(os.environ.get("FLOW_CACHE_DIR") or config.get("cache_dir") or "~/.cache/flow")
+    try:
+        found = flowres.line(flowres.turn_scope(cache))
+    except OSError:
+        found = {"working": [], "waiting": []}
+    return {"limit": n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else AT_A_TIME,
+            "working": found["working"], "waiting": found["waiting"]}

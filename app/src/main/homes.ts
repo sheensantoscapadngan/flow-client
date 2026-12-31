@@ -325,7 +325,7 @@ export class Homes {
 
 /** The calls that name a card first: each goes to the card's own home, with its name there. */
 const PER_CARD = new Set<keyof DataSource>([
-  'task', 'progress', 'transcript', 'turn', 'upload', 'stopTurn', 'done', 'action', 'intent', 'cancelIntent', 'stopEntry', 'fix', 'decide', 'decideBatch', 'rename', 'dismissStop', 'readMarks', 'markRead', 'keepChoice', 'readMeaning', 'editDraft', 'refreshPr',
+  'task', 'progress', 'transcript', 'turn', 'upload', 'stopTurn', 'done', 'action', 'intent', 'cancelIntent', 'stopEntry', 'fix', 'decide', 'decideBatch', 'rename', 'dismissStop', 'lineFirst', 'readMarks', 'markRead', 'keepChoice', 'readMeaning', 'editDraft', 'refreshPr',
   'mergeCheck', 'merge', 'markDone', 'reopen', 'doneBrowser', 'deleteCheck', 'deleteCard',
   'relatedPr', 'file', 'chatFile', 'diff', 'appAction', 'appLog', 'appMocks', 'doc', 'commentDraft', 'ownFinding', 'keepPoint', 'fileAt', 'repairUndo',
   'address', 'addressDecide', 'addressRedraft', 'addressPushBack', 'addressUndo', 'logins', 'saveLogins', 'addressPost', 'tryRun', 'tryStop', 'prAdd', 'prDrop', 'postReplies', 'postComments', 'raiseFinding',
@@ -658,6 +658,17 @@ export function mergedSource(homes: Homes, local: DataSource, opts: MergedOption
       const s = machine && homes.machines().includes(machine) ? homes.home(machine) : local
       if (!s.setStorage) throw new Error(`${machine ?? 'This Mac'}'s Flow cannot change this yet. Update Flow there.`)
       return s.setStorage(machine, patch)
+    },
+    // A machine's line is its own home's (design.md section 55): each machine keeps its own number.
+    line: async (machine) => {
+      await fresh()
+      const s = machine && homes.machines().includes(machine) ? homes.home(machine) : local
+      return s.line ? s.line(machine) : null
+    },
+    setLine: async (machine, limit) => {
+      const s = machine && homes.machines().includes(machine) ? homes.home(machine) : local
+      if (!s.setLine) throw new Error(`${machine ?? 'This Mac'}'s Flow cannot change this yet. Update Flow there.`)
+      return s.setLine(machine, limit)
     },
     app: (key: string) => homes.app(key),
     machines: local.machines ? () => queue(machinesOf(local)) : undefined,

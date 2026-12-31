@@ -7,6 +7,7 @@ import type { LanesView } from '../../shared/lanes'
 import type { ModelsView } from '../../shared/models'
 import { createResource } from '../../shared/resource'
 import type { MachineStorage } from '../../shared/storage'
+import type { MachineLine } from '../../shared/line'
 import type { TestingSettings } from '../../shared/unblock'
 import { flow } from './api'
 
@@ -40,6 +41,13 @@ export const testing = createResource<TestingSettings | null>({
 /** Docker's storage there, on a machine's own page (section 13); null from a Flow too old, and where no app was set up. */
 export const storage = createResource<MachineStorage | null>({
   load: async (key) => (await answered(flow().storage(machineOf(key)), true)) ?? null,
+  max: 20
+})
+
+/** A machine's line, on its own page (section 55): how many changes it works on at a time, who works and who waits;
+ * null from a Flow too old to have it. */
+export const line = createResource<MachineLine | null>({
+  load: async (key) => (await answered(flow().line(machineOf(key)), true)) ?? null,
   max: 20
 })
 

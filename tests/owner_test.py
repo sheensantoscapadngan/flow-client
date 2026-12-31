@@ -938,8 +938,148 @@ def due_upkeep_test():
     owner.close()
 
 
+class LineApi(DueApi):
+    """A service on a machine that works on so many cards at a time: Build starts a command that holds the build's
+    conversation and one of the machine's turns, as `flow run` does."""
+
+    def __init__(self, work, scope, hold=0.6):
+        super().__init__(work)
+        self.hold = hold
+        self.scope = scope
+
+    def res_scopes(self, d):
+        return {"turn": self.scope}
+
+    def spawn(self, name, wants):
+        env = dict(os.environ, **(getattr(self._local, "env", None) or {}))
+        p = subprocess.Popen([sys.executable, "-c", LINE_COMMAND, str(self.task_dir(name)), json.dumps(wants),
+                              str(self.work / name / "ran.log"), str(self.hold), str(self.scope)], env=env)
+        self.procs[p.pid] = p
+        return {"started": "run", "pid": p.pid}
+
+    def route(self, method, path, query, body):
+        code, obj = super().route(method, path, query, body)
+        if path.endswith("/actions/run"):
+            return 200, self.spawn(path.split("/")[3], flowintent.action_wants("run"))
+        return code, obj
+
+
+LINE_COMMAND = r"""
+import json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, %r)
+import flowres
+folder, wants, log, hold, scope = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3], float(sys.argv[4]), sys.argv[5]
+flowres.turn_limit = lambda: 1
+with flowres.phase(folder, wants, {"code": "running.run"}, scopes={"turn": Path(scope)}):
+    open(log, "a").write(os.environ.get("FLOW_INTENT", "-") + "\n")
+    time.sleep(hold)
+""" % LIB
+
+
+def build_status(asked=None, action="run"):
+    return {"task": {"kind": "build"}, "next": {"action": action}, "line": {"asked": asked} if asked else None}
+
+
+def line_test():
+    """The machine works on one card at a time here: a second Build is saved with its place in line and starts by
+    itself when the first is done; Build next changes who goes first; one taken out of the line never starts."""
+    print("== builds wait their turn on the machine, and start by themselves")
+    names = ["shop-line-%d" % i for i in range(1, 5)]
+    for n in names:
+        card(n)
+    scope = flowres.turn_scope(TMP / "line-cache")
+    was = flowres.turn_limit
+    flowres.turn_limit = lambda: 1
+    api = LineApi(TMP / "work", scope, hold=1.2)
+    for n in names:
+        api.set_status(n, build_status())
+    owner = flowowner.Owner(api)
+    api.owner = owner
+    owner.start()
+    try:
+        first = owner.intent(names[0], {"id": "c-b1", "kind": "start.run", "args": {}})
+        check(first["state"] == "started", "the first Build starts at once")
+        second = owner.intent(names[1], {"id": "c-b2", "kind": "start.run", "args": {}})
+        check(second["state"] == "saved" and second.get("reason", {}).get("code") == "wait.turn"
+              and second["reason"]["fields"].get("n") == 1 and second["reason"]["fields"].get("of") == 1,
+              "the second is saved, waiting its turn: first in line, one at a time (%s)" % second.get("reason"))
+        third = owner.intent(names[2], {"id": "c-b3", "kind": "start.run", "args": {}})
+        fourth = owner.intent(names[3], {"id": "c-b4", "kind": "start.run", "args": {}})
+        check(third["state"] == "saved" and third["reason"]["fields"].get("n") == 2
+              and fourth["reason"]["fields"].get("n") == 3, "the third and the fourth are second and third in line")
+        check(flowres.line(scope)["waiting"] == names[1:], "the line is in the order they were asked")
+        # Build next on the fourth; the third is taken out of the line.
+        flowres.first_in_line(scope, names[3])
+        gone = owner.cancel(names[2], "c-b3")
+        check(gone["state"] == "cancelled", "one taken out of the line is cancelled, not refused")
+        check(wait_for(lambda: owner.card(names[3]).find("c-b4").get("waits", {}).get("n") == 1
+                       and owner.card(names[1]).find("c-b2").get("waits", {}).get("n") == 2, 3),
+              "the card put first says first in line, and the one before it second, with nothing clicked on either")
+        check(ran(names[1]) == [] and ran(names[3]) == [], "nothing that waits has started while the first works")
+        check(wait_for(lambda: ran(names[3]) == ["c-b4"], 6), "when the first is done, the card put first starts by itself")
+        check(ran(names[1]) == [], "and only that one: the machine works on one at a time")
+        check(wait_for(lambda: ran(names[1]) == ["c-b2"], 6), "then the next in line")
+        check(wait_for(lambda: owner.card(names[1]).find("c-b2")["state"] == "done", 6) and ran(names[2]) == [],
+              "the one taken out of the line never started")
+        check(flowres.line(scope) == {"limit": 1, "working": [], "waiting": []}, "and the line is empty at the end")
+    finally:
+        owner.close()
+        flowres.turn_limit = was
+
+
+def due_build_test():
+    """A plan approved while the machine has no turn free: the build is asked for (bin/flow BUILD_ASKED) and the card's
+    owner keeps its place in line and starts it, once; taken out of the line, it is never asked for again."""
+    print("== a build asked for while the machine was full starts when its turn comes")
+    busy, waits, leaves = card("shop-full"), card("shop-approved"), card("shop-left")
+    scope = flowres.turn_scope(TMP / "due-cache")
+    was = flowres.turn_limit
+    flowres.turn_limit = lambda: 1
+    api = LineApi(TMP / "work", scope, hold=1.0)
+    api.set_status("shop-full", build_status())
+    # The owner looks at every card by itself now and then (its upkeep), as it does after each command it started ends.
+    owner = flowowner.Owner(api, upkeep=0.3)
+    api.owner = owner
+    owner.start()
+    try:
+        owner.intent("shop-full", {"id": "c-full", "kind": "start.run", "args": {}})
+        for d in (waits, leaves):
+            (d / flowowner.BUILD_ASKED).write_text(json.dumps({"at": 1700000000000000000}))
+            api.set_status(d.name, build_status(asked=1700000000000000000))
+            owner.card(d.name)
+
+        def due(name):
+            return [i for i in owner.card(name).items if i.get("due") == "build"]
+        check(wait_for(lambda: len(due("shop-approved")) == 1 and len(due("shop-left")) == 1, 5),
+              "with nobody looking, the owner keeps each asked-for build's place in line")
+        item = due("shop-approved")[0]
+        check(item["kind"] == "start.run" and item["by"] == "you" and item["state"] == "saved"
+              and (item.get("reason") or {}).get("code") == "wait.turn",
+              "as the person's own Build, saved and waiting its turn (%s)" % item.get("reason"))
+        owner.cancel("shop-left", due("shop-left")[0]["id"])
+        check(not (leaves / flowowner.BUILD_ASKED).exists(), "taken out of the line, its ask is gone")
+        api.set_status("shop-left", build_status())
+        check(wait_for(lambda: ran("shop-approved") == [item["id"]], 6), "its build starts by itself when the turn frees")
+        check(not (waits / flowowner.BUILD_ASKED).exists(), "and the ask goes as it starts, so it starts once")
+        api.set_status("shop-approved", build_status())
+        ticks(owner, "shop-approved", 1.5)
+        check(len(ran("shop-approved")) == 1 and ran("shop-left") == [],
+              "exactly once, and the one taken out of the line never")
+        # Building no longer the next step (the plan was opened to change): the ask is not carried out.
+        moved = card("shop-reopened")
+        (moved / flowowner.BUILD_ASKED).write_text(json.dumps({"at": 1700000000000000001}))
+        api.set_status("shop-reopened", build_status(asked=1700000000000000001, action="plan"))
+        ticks(owner, "shop-reopened", 0.8)
+        check(not [i for i in owner.card("shop-reopened").items if i.get("due") == "build"],
+              "an ask on a card whose next step is no longer the build starts nothing")
+    finally:
+        owner.close()
+        flowres.turn_limit = was
+
+
 try:
-    for suite in (serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
+    for suite in (line_test, due_build_test, serial_test, start_test, saved_test, cancel_moot_test, restart_test, order_test, moot_reasons_test,
                   failed_reason_test, cancel_running_test, ended_card_test, post_held_test, kinds_test, due_draft_test,
                   due_failed_test, due_unheld_test, due_fixes_test, due_late_build_test, failing_status_test, restarted_due_test,
                   stream_intent_test,

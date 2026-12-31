@@ -133,6 +133,8 @@ export async function legacyIntent(ds: DataSource, card: string, body: IntentBod
       return done(id)
     case 'stop.dismiss':
       return done(id, await ds.dismissStop(card, str(a.code)))
+    case 'line.first':
+      return done(id, await need('lineFirst')(card))
     case 'read.mark':
       return done(id, await need('markRead')(card, str(a.key), a.hash == null ? null : str(a.hash), (a.seen as never) ?? null))
     case 'try.stop':

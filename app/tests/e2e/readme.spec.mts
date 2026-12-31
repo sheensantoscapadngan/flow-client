@@ -97,7 +97,7 @@ test('the plan: what will be true, waiting to be approved', async () => {
   await open('build', CHANGE)
   await page.getByTestId('tab-behaviour').click()
   await expect(page.getByTestId('q-plan')).toBeVisible()
-  await expect(page.getByTestId('primary')).toContainText('Approve plan')
+  await expect(page.getByTestId('primary')).toContainText('Build')
   await shot('plan', 640)
 })
 

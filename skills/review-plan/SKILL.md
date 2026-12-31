@@ -50,6 +50,18 @@ Work through each question against the code, not against the plan's own reasonin
   expected result. A scenario that cannot tell success from failure is a finding.
 - **Open questions hiding as decisions.** Anything the implementer would have to guess (a default,
   a limit, an error message, what happens to existing data) that the plan leaves unsaid.
+- **Decisions the user never made.** Nothing asks the user to read the plan before it is built. What
+  they gave is their request and their answers: the plan's Problem, the answered "Open decisions", the
+  "Plan review responses", and the earlier decisions the plan cites. Go through the acceptance
+  criteria for what the plan settles about the product beyond those: a behavior, a default, a limit,
+  the words people read, who may do something, what happens to existing data. Raise one only when all
+  of this holds: it changes what people see or can do; nothing the user said settles it, and neither
+  does what the product already does in the nearest similar feature; and a reasonable user could want
+  the other answer, which would take a rebuild to change later. Write it so they can answer from the
+  finding alone: the title says what the plan decides, the problem says the other answer and who would
+  notice the difference, and the suggestion is the other answer in one line. How the code does it is
+  the implementer's choice and never a finding here. A plan whose questions were asked usually has
+  none; do not look for one to raise.
 
 Do not report: style of the plan's prose, file lists, how the implementer should structure code the
 plan rightly leaves to them, or hardening far past what the change needs. A plan that is right and
@@ -70,7 +82,7 @@ When your prompt names an earlier review, this is a later round: the plan was re
   with Keep the plan in the app, which flow writes into the plan as given). Withdraw the finding when
   the reason holds. When it does not, keep it `open` and say in `problem` exactly what the reason
   misses, against the code: the user reads that and decides again. A finding they kept still counts
-  as answered when they approve the plan, so never raise its severity to force a change.
+  as answered when the build starts, so never raise its severity to force a change.
 - Then check the revision itself: changes made to answer a finding can break something else.
 - Do not reopen a point you withdrew or one the user decided, unless the revision changed what it
   rests on. Keep earlier finding IDs; number new findings after the highest earlier one.
@@ -108,7 +120,8 @@ settled. The plan may lag behind it; that is not a question for the user.
 
 Severity: `high` for a plan that would break existing behavior, lose or corrupt data, open a security
 hole, or not solve the problem; `medium` for a missed edge case or consumer that real use will hit, or
-a missing scenario for something the change does; `low` for the rest.
+a missing scenario for something the change does, or a decision the user never made (step 2); `low`
+for the rest.
 
 ## Output
 
@@ -132,16 +145,28 @@ Your final message is the complete review. Never use em dashes.
 - <Each area from step 2 you checked and found handled, in one line each.>
 
 ```json
-{"review": "plan-review", "round": 1, "verdict": "revise", "findings": [{"id": "PLAN-1", "severity": "high", "status": "open", "title": "...", "problem": "...", "consequence": "...", "suggestion": "..."}]}
+{"review": "plan-review", "round": 1, "verdict": "revise", "findings": [{"id": "PLAN-1", "severity": "high", "status": "open", "behavior": true, "title": "...", "problem": "...", "consequence": "...", "suggestion": "..."}]}
 ```
 ~~~
 
 The JSON block comes last and is read by a script. It lists every finding from this and earlier
 rounds, each with its `status` (`open`, `resolved`, or `withdrawn`). Give a finding that is only
 about the plan's own text, with no claim about the code (a missing criterion or scenario, an unclear
-step, a question the plan leaves open), `"about": "plan"`. Every other finding claims something
+step, a question the plan leaves open, a decision the user never made), `"about": "plan"`. Every other finding claims something
 about the code: Flow checks each serious one against the code before it asks the user, and drops one
-the code does not bear out. After the change was approved,
+the code does not bear out. Give every open `high` or `medium` finding `"behavior"`:
+- `true` when it is about what the software does for anyone, anywhere in it, in this change or
+  outside it: the plan as written would change it (break it, alter it, take it away), or the fix
+  would. That covers what people see or can do, what an API answers, and what existing users, clients
+  and stored records get. "This would break the export for existing users" is `true`, though the
+  export is not part of the change. So is a case the plan gives no behavior, and every decision the
+  user never made.
+- `false` only when nothing anyone could observe changes whichever way it is settled: it is about how
+  the plan gets there. A caller the plan forgot to update so that it keeps working exactly as it does,
+  a helper that needs a change the plan does not mention, a scenario missing for a criterion the plan
+  already has, an unclear step.
+The user answers every finding marked `true`. Flow changes the plan itself for the ones marked
+`false` and lists them as its own, so when in doubt, `true`. After the change was approved,
 built or discussed, a finding may also carry `criteria`, `answered_by` (`{"source": "discussion",
 "ref": "D2", "quote": "..."}`) or `"needs_you": true`, as section 3b says. A `synced` response in the
 plan is Flow bringing the plan in line with such a finding: treat it as `resolved` when the plan now

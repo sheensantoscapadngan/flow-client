@@ -31,6 +31,7 @@ import { Page, PageHeader } from '../ui/page'
 import { TileProgress } from '../components/Progress'
 import { active } from '../../../shared/progress'
 import { underWay } from '../../../shared/running'
+import { turnBadge } from '../../../shared/turn'
 import { keys } from '../os'
 
 export type BoardKind = 'build' | 'review'
@@ -173,7 +174,9 @@ function Tile({ t, needs, showRepo, machine, reviewers, onOpen }: {
   const meta = [showRepo ? t.repo : null, t.created ? timeAgo(t.created) : null].filter(Boolean).join(' · ')
   // Work under way, from the moment it is asked for, as the sidebar's working mark counts it (shared/running.ts
   // underWay): it runs, or a request for its work is starting (yours at the click).
-  const going = underWay(t)
+  // One whose work only waits for a turn on its machine says its place in line, never Running (shared/turn.ts).
+  const inLine = turnBadge(t.line)
+  const going = underWay(t) && !inLine
   return (
     <div
       role="button"
@@ -191,11 +194,12 @@ function Tile({ t, needs, showRepo, machine, reviewers, onOpen }: {
           {meta && <span className="min-w-0 truncate">{meta}</span>}
         </div>
       )}
-      {(t.pr || t.ticket || going || needs || reviewers || spansRepos(t.repos)) && (
+      {(t.pr || t.ticket || going || inLine || needs || reviewers || spansRepos(t.repos)) && (
         <div className="tile-meta flex min-w-0 flex-wrap items-center gap-1.5">
           {needs && <Badge tone="needs" data-testid="tile-needs">Needs you</Badge>}
           {reviewers && <Badge tone="needs" data-testid="tile-reviewers">{reviewers}</Badge>}
           {going && <Badge tone="running" pulse data-testid="tile-running">Running</Badge>}
+          {inLine && <Badge data-testid="tile-line" title="Waiting its turn on its machine. It starts by itself.">{inLine}</Badge>}
           <TicketChip ticket={t.ticket} inert />
           {/* A card across repositories: a chip per repository, each with its PR (design.md section 20). */}
           {spansRepos(t.repos) ? <RepoChips repos={t.repos} inert max={2} /> : <PrChip pr={t.pr} inert />}

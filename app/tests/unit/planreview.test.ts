@@ -154,26 +154,26 @@ describe('the Next panel when the plan review asks for changes', () => {
     expect(v.says).toMatch(/^Revising the plan with your answers/)
   })
 
-  it('a review standing only on findings the person kept is ready to approve, with no skipping', () => {
+  it('a review standing only on findings the person kept is ready to build, with no skipping', () => {
     const s = revise(plan({}, { kept: ['PLAN-1', 'PLAN-2'], needed: [], answered: true }))
     const v = nextView(s)
-    expect(v).toMatchObject({ says: 'You kept the plan on what the plan review still raises. Read it, then approve it to start the build.',
-      primary: { kind: 'action', label: 'Approve plan', action: 'approve' } })
-    expect(primaryAction(s)).toMatchObject({ label: 'Approve plan', action: 'approve' })
+    expect(v).toMatchObject({ says: 'You kept the plan on what the plan review still raises. It is ready to build.',
+      primary: { kind: 'action', label: 'Build', action: 'approve' } })
+    expect(primaryAction(s)).toMatchObject({ label: 'Build', action: 'approve' })
   })
 
-  it('once the plan changed: the rest answered on their rows, then Send plan for review', () => {
+  it('once the plan changed: the rest answered on their rows, then Build has it reviewed again', () => {
     const going = nextView(revise(after([{ id: 'PLAN-1', outcome: 'changed', text: 'a key per retry', round: 2 }])))
     expect(going).toMatchObject({ says: '1 of 3 findings from the plan review answered.',
-      primary: { kind: 'tab', label: 'Answer the rest', tab: 'decisions', focus: 'plan-review:PLAN-2' }, secondary: { action: 'approve' } })
+      primary: { kind: 'tab', label: 'Answer the rest', tab: 'decisions', focus: 'plan-review:PLAN-2' }, secondary: { label: 'Build', action: 'approve' } })
     const settled = nextView(revise(after([{ id: 'PLAN-1', outcome: 'changed', text: 'x', round: 2 }, { id: 'PLAN-2', outcome: 'kept', text: 'y', round: 2 }, { id: 'PLAN-3', outcome: 'kept', text: 'z', round: 2 }])))
-    expect(settled).toMatchObject({ says: 'Every finding from the plan review is answered. Send the plan for review again.', primary: { label: 'Send plan for review' } })
+    expect(settled).toMatchObject({ says: 'Every finding from the plan review is answered. Flow has the plan reviewed again, then builds it.', primary: { label: 'Build', action: 'approve' } })
   })
 
   it('says so when Flow revised the plan and the plan review after it did not finish', () => {
     const p = { ...after([{ id: 'PLAN-1', outcome: 'changed', text: 'x', round: 2 }, { id: 'PLAN-2', outcome: 'kept', text: 'y', round: 2 }, { id: 'PLAN-3', outcome: 'kept', text: 'z', round: 2 }]) }
     p.review = { ...p.review!, revise: { round: 2, status: 'done', review_error: 'the plan review failed' } }
-    expect(nextView(revise(p)).says).toBe("Flow revised the plan with your answers, but the plan review didn't finish. Send the plan for review again.")
+    expect(nextView(revise(p)).says).toBe("Flow revised the plan with your answers, but the plan review didn't finish. Flow has the plan reviewed again, then builds it.")
   })
 
   it('an open question the revise raised is answered first', () => {
@@ -275,5 +275,17 @@ describe('the same finding asked again (Answered once)', () => {
     // Reworded only: offered, and no line about the plan.
     const quiet = planReviewSection(plan({}, { earlier: { 'PLAN-1': { ...earlier, why: 'reworded', unchanged: true } }, changed: [] }))!
     expect(changedLine(quiet)).toBeNull()
+  })
+})
+
+describe('what Flow settles itself', () => {
+  const finding = { id: 'PLAN-1', severity: 'medium' as const, status: 'open' as const, title: 'A caller is not updated', problem: 'p', consequence: 'c', suggestion: 's', behavior: false }
+  const plan = (review: Record<string, unknown>) => ({ exists: true, valid: true, approved: false, plan_review_enabled: true, open_decisions: [], unanswered: [], responses: [],
+    review: { verdict: 'revise' as const, round: 1, current: true, findings: [finding], kept: [], needed: [], ...review } })
+  it('shows an answer of Flow’s as Flow’s on its row, never as the person’s', () => {
+    const section = planReviewSection(plan({ answers: { 'PLAN-1': { answer: 'change', text: '', by: 'flow' } }, due: true, flow_due: true }) as never)
+    expect(section?.rows.map((r) => [r.f.id, r.state, r.from, r.by])).toEqual([['PLAN-1', 'change', 'row', 'flow']])
+    const mine = planReviewSection(plan({ answers: { 'PLAN-1': { answer: 'change', text: 'my way' } }, due: true }) as never)
+    expect(mine?.rows[0].by).toBeUndefined()
   })
 })

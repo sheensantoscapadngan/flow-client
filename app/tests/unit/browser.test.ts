@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   claudeDriving, liveBlank, testEntry, testingLine, testRuns, displayAddress, dragTo, elapsed, firstPage, fitPath, linkTarget, middle, escPane, PANE_SHEET, paneMayHave, paneNarrow, paneShape, stopNote, partitionFor, plainError, readMemory,
-  resolveAddress, stepRows, toAppState, toggleDot
+  resolveAddress, stepRows, toAppState, toggleDot, gaveWayLine
 } from '../../src/shared/browser'
 import { LocalResolver, toAppLine } from '../../src/main/preview.ts'
 import { mayReload, MAX_RELOADS, RELOAD_WINDOW, unanswered } from '../../src/main/unanswered.ts'
@@ -22,6 +22,17 @@ describe('toAppState', () => {
   it('says code changed only for a stack that does not reload it', () => {
     expect(toAppState({ state: 'running', url: 'http://a', changed: true, reloads: true }).changed).toBe(false)
     expect(toAppState({ state: 'running', url: 'http://a', changed: true, reloads: false }).changed).toBe(true)
+  })
+  it('says an app gave way only while it is down, with whose app needed the room', () => {
+    const gave = { at: '2026-01-05T10:00:00Z', to: 'Coupon codes for returning customers' }
+    expect(toAppState({ state: 'stopped', gave_way: gave }).gaveWay).toEqual({ to: 'Coupon codes for returning customers' })
+    expect(toAppState({ state: 'stopped', gave_way: { at: gave.at, to: ' ' } }).gaveWay).toEqual({ to: null })
+    // Started again, by the person or by Flow's own work: nothing is said of the earlier stop.
+    expect(toAppState({ state: 'running', url: 'http://a', gave_way: gave }).gaveWay).toBeUndefined()
+    expect(toAppState({ state: 'starting', gave_way: gave }).gaveWay).toBeUndefined()
+    expect(toAppState({ state: 'stopped' }).gaveWay).toBeUndefined()
+    expect(gaveWayLine({ to: 'Coupon codes' })).toBe('Flow stopped it to make room for “Coupon codes”. Start it again whenever you need it.')
+    expect(gaveWayLine({ to: null })).toBe('Flow stopped it to make room for another change. Start it again whenever you need it.')
   })
   it('keeps the error only when failed, and holders with their cards', () => {
     expect(toAppState({ state: 'stopped', error: 'old' }).error).toBeNull()

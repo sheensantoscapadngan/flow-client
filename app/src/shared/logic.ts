@@ -19,6 +19,7 @@ import { asRework, toWorking } from './progress'
 import { cardRecord, recordNeeds } from './record'
 import { boardStops, settingUp } from './unblock'
 import { actStage } from './stages'
+import { turnWait } from './turn'
 export { runs }
 
 // ------------------------------------------------------------------------------------------------ board
@@ -136,6 +137,8 @@ export function summarize(s: TaskStatus): TaskSummary | null {
   if (!s.task) return null
   const review = s.task.kind === 'review'
   const view = review ? reviewView(s) : null
+  // Its work waits for one of its machine's turns (shared/turn.ts): the tile says its place, never Running.
+  const waits = turnWait(s)
   return {
     name: s.task.name,
     kind: review ? 'review' : 'build',
@@ -164,7 +167,8 @@ export function summarize(s: TaskStatus): TaskSummary | null {
     working: review ? toWorking(s.working) : asRework(toWorking(s.working), s.reached?.stage),
     // The furthest stage it reached: its column never moves back on its own (shared/stages.ts shownStage).
     ...(s.reached && !review ? { reached: s.reached } : {}),
-    ...(firstSeen(s) ? { firstTests: firstSeen(s) } : {})
+    ...(firstSeen(s) ? { firstTests: firstSeen(s) } : {}),
+    ...(waits ? { line: { n: waits.n, of: waits.of } } : {})
   }
 }
 
@@ -260,6 +264,14 @@ function reviewsDone(stages: StageInfo[]): string {
   return ran.length ? `${ran.filter((s) => s.status === 'done').length} of ${ran.length}` : ''
 }
 
+
+/** Whether nothing stands between the plan and its build: the plan review passed it, or stands only on findings the
+ * person kept, each with a reason (shared/planreview.ts), or this machine has no plan review. */
+export function planReviewed(s: TaskStatus): boolean {
+  const plan = s.plan
+  return !!plan && (plan.review?.verdict === 'approve' || (plan.review?.verdict === 'revise' && !!plan.review.answered) || (!!plan.ready && !plan.plan_review_enabled))
+}
+
 /**
  * The top bar's one primary action for a card, from what flow says about it: the action itself, never a
  * tab switch. None (`wait` with no label) when the next step is a decision on the page or flow is working; then
@@ -281,20 +293,19 @@ export function primaryAction(s: TaskStatus): Primary {
   switch (phase) {
     case 'planning': {
       const plan = s.plan
-      // No plan written yet: nothing to approve or send. A built change's plan is never approved again (actStage).
+      // No plan written yet: nothing to build. A built change's plan is never approved again (actStage).
       if (!plan?.exists || !plan.valid || actStage(s) !== 'planning') return none
-      // The approved plan reopened: nothing to approve until it changes; then it is the new plan (design.md section 25).
+      // The approved plan reopened: nothing to do until it changes; then it is the new plan (design.md section 25).
       if (s.replan?.open && s.next?.action === 'plan') return none
-      // A review that stands only on findings the person kept, with a reason, is answered (shared/planreview.ts).
-      if (plan.review?.verdict === 'approve' || (plan.review?.verdict === 'revise' && plan.review.answered) || (plan.ready && !plan.plan_review_enabled))
-        return { kind: 'action', label: s.replan?.open ? 'Done changing' : 'Approve plan', action: 'approve' }
-      // Every question answered: `flow approve` runs the plan review first, and approves when it passes.
+      if (planReviewed(s))
+        return { kind: 'action', label: s.replan?.open ? 'Done changing' : 'Build', action: 'approve' }
+      // Every question answered: `flow approve` runs the plan review first, and goes on to the build when it passes.
       const unanswered = plan.unanswered ?? (plan.open_decisions ?? []).filter((d) => !d.answer).map((d) => d.id)
-      if (plan.ready || !unanswered.length) return { kind: 'action', label: 'Send plan for review', action: 'approve' }
+      if (plan.ready || !unanswered.length) return { kind: 'action', label: 'Build', action: 'approve' }
       return none
     }
     case 'approved':
-      return { kind: 'action', label: 'Start building', action: 'run' }
+      return { kind: 'action', label: 'Build', action: 'run' }
     case 'building':
       return { kind: 'action', label: 'Resume', action: 'run' }
     case 'ready_to_test':

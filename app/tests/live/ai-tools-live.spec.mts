@@ -246,7 +246,7 @@ test('Codex, Antigravity and Gemini CLI set up from Settings, then what is picke
   await page.getByTestId('primary').click()
   await page.getByRole('button', { name: 'Use Flow’s recommendation' }).click()
   await expect(page.getByText('Turn 2 of the plan conversation.')).toBeVisible({ timeout: 60_000 })
-  await expect(page.getByTestId('primary')).toContainText('Send plan for review')
+  await expect(page.getByTestId('primary')).toContainText('Build')
   // Every turn since, in the session Flow keeps open, runs the same.
   for (const argv of read('count', 'live-argv').trim().split('\n')) expect((JSON.parse(argv) as string[]).join(' ')).toContain('--model opus --effort high')
   await page.getByTestId('primary').click()

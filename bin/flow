@@ -2822,7 +2822,12 @@ def slot_worktree(t):
                 None)
 
 
-def ensure_slot(t, reset, start=True):
+def ensure_slot(t, reset, start=True, wait=True):
+    """The card's slot, with its app running: {number, url, api, worktree, fresh}, or None when the change has no
+    stack to run in. `start` off: only when it runs already. Otherwise this is Flow's own work using the app, which it
+    notes on the card (app_used), and the app is started when it does not run: room is asked for first, and while
+    every slot of its stack is in use it waits for one (slot_room; `wait` off: it fails instead, for work that never
+    takes the last slot)."""
     worktree = slot_worktree(t)
     if not worktree:
         return None
@@ -2835,6 +2840,7 @@ def ensure_slot(t, reset, start=True):
         return None
     log = log_path(t, "slot")
     fresh = bool(reset)
+    started = False
     if row and row[2] == "running":
         if reset:
             print("Resetting this worktree's slot to the baseline data...")
@@ -2851,23 +2857,35 @@ def ensure_slot(t, reset, start=True):
             if r.returncode != 0:
                 raise FlowError("the slot's app does not answer, even after a restart.\n\n%s"
                                 % (r.stderr or r.stdout).strip())
+            started = True
     else:
-        # The card's slot (card_app_start): the one its worktree holds, with its data kept; else the one its Before
-        # pass's old app used, taken back from the baseline; never beside an old app still running.
-        with card_app_start(t, worktree) as plan:
-            print("Starting a slot for this worktree (this can take a few minutes)...")
-            # Another worktree's data can hold migrations this branch lacks, which stops the backend from starting.
-            fresh = reset or not plan["keep"]
-            up = stack_cmd("up") + ([] if fresh else ["--keep-data"]) \
-                + (["--prefer-slot", str(plan["prefer"])] if plan["prefer"] else [])
-            r = subprocess.run(up, cwd=str(worktree), capture_output=True, text=True)
-            log.write_text(r.stdout + r.stderr)
-            if r.returncode != 0 and "flow stack up --build" in r.stdout + r.stderr:
-                # The images slots run from are missing (pruned, or never built here); flow stack says how to fix it.
-                print("The slot's Docker images are missing; building them from this worktree (this takes several "
-                      "minutes)...")
-                r = subprocess.run(up + ["--build"], cwd=str(worktree), capture_output=True, text=True)
-                log.write_text(log.read_text() + "\n$ %s\n%s%s" % (" ".join(up + ["--build"]), r.stdout, r.stderr))
+        lost = False
+        while True:
+            # Room first (slot_room): an idle app of another card gives way, and while every slot is in use this
+            # waits for one. Before the card's start lock, which a wait must never hold.
+            slot_room(t, worktree, wait, again=lost)
+            # The card's slot (card_app_start): the one its worktree holds, with its data kept; else the one its
+            # Before pass's old app used, taken back from the baseline; never beside an old app still running.
+            with card_app_start(t, worktree) as plan:
+                print("Starting a slot for this worktree (this can take a few minutes)...")
+                # Another worktree's data can hold migrations this branch lacks, which stops the backend from starting.
+                fresh = reset or not plan["keep"]
+                up = stack_cmd("up") + ([] if fresh else ["--keep-data"]) \
+                    + (["--prefer-slot", str(plan["prefer"])] if plan["prefer"] else [])
+                r = subprocess.run(up, cwd=str(worktree), capture_output=True, text=True)
+                log.write_text(r.stdout + r.stderr)
+                if r.returncode != 0 and "flow stack up --build" in r.stdout + r.stderr:
+                    # The images slots run from are missing (pruned, or never built here); flow stack says how to fix
+                    # it.
+                    print("The slot's Docker images are missing; building them from this worktree (this takes several "
+                          "minutes)...")
+                    r = subprocess.run(up + ["--build"], cwd=str(worktree), capture_output=True, text=True)
+                    log.write_text(log.read_text() + "\n$ %s\n%s%s" % (" ".join(up + ["--build"]), r.stdout, r.stderr))
+            # Another card's app took the last slot between the look and the start: it waits for one again.
+            lost = wait and r.returncode != 0 and slots_taken(r.stdout + r.stderr)
+            if not lost:
+                break
+        started = r.returncode == 0
         if r.returncode != 0 and "but the app is not ready" in r.stdout + r.stderr:
             # It started but never got ready (`flow stack up` has already built the image again once when a service
             # stopped on a missing dependency): its last line says why, from the service's log.
@@ -2878,11 +2896,96 @@ def ensure_slot(t, reset, start=True):
         listing = sh(stack_cmd("ls"), cwd=str(worktree))
         row = next((line.split() for line in listing.splitlines()[1:]
                     if line.split() and line.split()[-1] == str(worktree)), None)
+    if start:
+        app_used(t, started)
     url = sh(stack_cmd("url"), cwd=str(worktree)).strip().splitlines()[-1]
     api = sh(stack_cmd("url", "--api"), cwd=str(worktree)).strip().splitlines()[-1]
     # `fresh`: its data was just reset to the baseline, which the test pass says rather than "data kept".
     t.slot = {"number": row[0] if row else None, "url": url, "api": api, "worktree": str(worktree), "fresh": fresh}
     return t.slot
+
+
+def app_used(t, started):
+    """Notes on the card that Flow's own work uses its app from now, and whether it started it itself (`started`) or
+    found it running (lib/flowpreview.py note_flow_use). flow home reads it to tell an app Flow started, which stops
+    again once the card waits on someone else, from one the person started themselves, and to know which idle app
+    was unused longest (lib/flowapi.py app_idle, app_last_used). Never fails the command."""
+    folder = getattr(t, "dir", None)
+    if not folder:
+        return
+    try:
+        if str(ROOT / "lib") not in sys.path:
+            sys.path.insert(0, str(ROOT / "lib"))
+        import flowpreview
+        flowpreview.note_flow_use(res_lib().card_of(folder), started)
+    except Exception:  # noqa: BLE001 - a note is never worth failing the command
+        pass
+
+
+# How often a command waiting for a free slot looks again (slot_room).
+SLOT_POLL_S = 5
+
+
+def slots_taken(output):
+    """Whether `flow stack up` failed because every slot runs (lib/flowstack.py choose_slot's words)."""
+    if str(ROOT / "lib") not in sys.path:
+        sys.path.insert(0, str(ROOT / "lib"))
+    import flowpreview
+    return flowpreview.busy_text(output)
+
+
+def ask_room(t):
+    """Asks this machine's flow home to make room for the card's app before it starts (lib/flowapi.py app_room: an
+    idle app of another card gives way when every slot of the stack runs, or when memory is short). Only the service
+    knows which cards are open in a window, so only it can tell an idle app. From a command the service started too:
+    this is a request of its own. Its answer, or None with no service, or one that does not answer or know the
+    route: the app then starts as it would without."""
+    folder = getattr(t, "dir", None)
+    if not folder:
+        return None
+    try:
+        if str(ROOT / "lib") not in sys.path:
+            sys.path.insert(0, str(ROOT / "lib"))
+        import flowclient
+        c = flowclient.client(home_found)
+        return c.room(res_lib().card_of(folder).name) if c is not None else None
+    except Exception:  # noqa: BLE001 - no room made is how it always started
+        return None
+
+
+def slot_room(t, worktree, wait=True, again=False):
+    """Before the card's app starts: asks for room (ask_room), and while every slot of its stack still runs (each in
+    use by a card at work, or by an app its person has open) waits for one, asking again every SLOT_POLL_S and
+    saying so once, as every wait does (WAITING_FOR, a `waiting` event, wait.slot). Never a time limit: Ctrl+C or the
+    app's Stop ends it. A slot the card's own old app runs in is not another's (card_app_start takes it back).
+    `wait` off: asks once and returns. `again`: a start just lost the last slot to another card, so it waits a turn
+    before it looks."""
+    folder = getattr(t, "dir", None)
+    said = None
+    try:
+        while True:
+            full = False
+            if not again:
+                ask_room(t)
+                slots = stack_slots(worktree) if wait else []
+                full = bool(slots) and all(s.get("running") for s in slots) \
+                    and not (folder and before_lib().card_slots(slots, worktree, folder)["old"])
+            if not wait or not (full or again):
+                return
+            if said is None:
+                said = time.time()
+                fw = reasons_lib()
+                WAITING_FOR["slot"] = {"res": "slot", "what": {}, "eta_s": None}
+                progress_turn()
+                print(fw.terminal("wait.slot"), file=sys.stderr, flush=True)
+                emit(t, "waiting", what="wait.slot", state="started", reason=fw.public("wait.slot"))
+            again = False
+            time.sleep(SLOT_POLL_S)
+    finally:
+        if said is not None:
+            emit(t, "waiting", what="", state="done", waited=int(time.time() - said))
+        WAITING_FOR.pop("slot", None)
+        progress_turn()
 
 
 def stack_slots(cwd):
@@ -3660,7 +3763,29 @@ def res_lib():
     if str(ROOT / "lib") not in sys.path:
         sys.path.insert(0, str(ROOT / "lib"))
     import flowres
+    flowres.turn_limit = changes_at_a_time
     return flowres
+
+
+# How many changes this machine works on at a time when its settings do not say (config.defaults.json says the same).
+AT_A_TIME = 3
+_at_a_time = {"read": 0.0, "n": None}
+
+
+def changes_at_a_time():
+    """How many cards this machine works on at a time ("changes_at_a_time", changed under Machines in the app; design.md
+    section 55): the rest wait their turn (lib/flowres.py `turn`). Read from the settings files as they are now, at most
+    every two seconds, so a command waiting in line sees the number change; settings that cannot be read keep the last
+    number read."""
+    now_s = time.time()
+    if _at_a_time["n"] is None or now_s - _at_a_time["read"] >= 2:
+        try:
+            n = machine_settings().get("changes_at_a_time", AT_A_TIME)
+        except SystemExit:
+            n = _at_a_time["n"]
+        _at_a_time.update(read=now_s, n=n if isinstance(n, int) and not isinstance(n, bool) and n >= 1
+                          else _at_a_time["n"] or AT_A_TIME)
+    return _at_a_time["n"]
 
 
 def reasons_lib():
@@ -3678,6 +3803,9 @@ READ_CODE = {"code": "read"}
 WRITE_CODE = {"code": "write"}
 WALKTHROUGH = {"walkthrough": "x"}
 POST = {"post": "x"}
+# One of the machine's turns (design.md section 55): what a build, a review and a round hold from start to end, so the
+# machine works on only so many cards at a time and the rest wait in line.
+TURN = {"turn": "x"}
 
 
 def conversation(cid):
@@ -3699,14 +3827,15 @@ def running_as():
 
 def res_scopes(t):
     """Where the card's resources outside its folder keep their claims: its worktree's code (shared by every card in
-    it: a build, a review of the person's own branch, a check of fixes), the machine's shared browser, and the
-    repository's stack profile."""
+    it: a build, a review of the person's own branch, a check of fixes), the machine's shared browser and its turns,
+    and the repository's stack profile."""
     fr, out = res_lib(), {}
     try:
         out["browser"] = fr.browser_scope(agent_browser_dir())
     except Exception:  # noqa: BLE001 - no browser folder on this machine: its claims stay on the card
         pass
     cache = os.path.expanduser(os.environ.get("FLOW_CACHE_DIR", CONFIG.get("cache_dir", "~/.cache/flow")))
+    out["turn"] = fr.turn_scope(cache)
     worktree = getattr(t, "worktree", None)
     if worktree:
         out["code"] = fr.code_scope(cache, worktree)
@@ -3731,6 +3860,8 @@ def waiting_line(t, stream=None, also=None):
         fw = reasons_lib()
         code = fw.wait_code((waits or {}).get("res"))
         fields = {"what": (waits or {}).get("what") or {}, "eta_s": (waits or {}).get("eta_s")}
+        # A wait for one of the machine's turns says its place in line, and how many it works on at a time.
+        fields.update({k: waits[k] for k in ("n", "of") if (waits or {}).get(k) is not None})
         line = fw.terminal(code, fields)
         started.append(time.time())
         print(line, file=sys.stderr, flush=True)
@@ -5485,7 +5616,7 @@ def cmd_plan(t, args):
             return 0
         if not PLAN_REVIEW or run_plan_review(t) == "approve":
             print("Next: `flow approve`")
-            emit(t, "ready", code="plan_ready", message="the plan is ready to approve")
+            emit(t, "ready", code="plan_ready", message="the plan is ready to build")
             return 0
         before = t.plan_hash()
         print("\nReopening the planning session to go through the plan review's findings. Exit without changing plan.md to stop.")
@@ -5548,8 +5679,7 @@ def app_session_line(kind, where="main"):
         end = "tell them to click %s, just above %s," % (app_button("check"), message_box(where))
     else:
         end = APP_SESSION_ENDS.get(kind) or ("tell them to click %s, at the top of the page (mcp__decide__offer_step "
-                                             "with approve_plan puts it under your reply too)," % app_button(
-                                                 "plan_send" if PLAN_REVIEW else "plan_approve"))
+                                             "with approve_plan puts it under your reply too)," % app_button("plan_build"))
     return ("The user is in the Flow desktop app, not a terminal: each of your replies ends the turn and they answer "
             "in the app. Where the skill says to tell them to exit or end the session, %s instead. Bringing the branch "
             "up to date with its base branch (merging or rebasing on it, and resolving its conflicts) is Flow's own "
@@ -6571,8 +6701,8 @@ def plan_app(t, args):
             return finish("open_decisions", decisions=open_q,
                           message="The plan still has open decisions: %s." % ", ".join(open_q))
         if not PLAN_REVIEW:
-            emit(t, "ready", code="plan_ready", message="the plan is ready to approve")
-            return finish("ready", message="The plan is ready to approve.")
+            emit(t, "ready", code="plan_ready", message="the plan is ready to build")
+            return finish("ready", message="The plan is ready to build.")
         reviewed_before = plan_review_verdict(t)
         stream.flow("review_started")
         try:
@@ -6582,11 +6712,11 @@ def plan_app(t, args):
             return finish("review_failed", message=str(e))
         stream.flow("review_done", verdict=verdict, round=t.stage("plan-review").get("round"))
         if verdict == "approve":
-            emit(t, "ready", code="plan_ready", message="the plan is ready to approve")
-            return finish("ready", message="The plan review found nothing left to change. It is ready to approve.")
+            emit(t, "ready", code="plan_ready", message="the plan is ready to build")
+            return finish("ready", message="The plan review found nothing left to change. It is ready to build.")
         if plan_review_answered(t):
-            emit(t, "ready", code="plan_ready", message="the plan is ready to approve")
-            return finish("ready", message="The plan review stands only on findings you kept. It is ready to approve.")
+            emit(t, "ready", code="plan_ready", message="the plan is ready to build")
+            return finish("ready", message="The plan review stands only on findings you kept. It is ready to build.")
         emit(t, "needs_you", code="plan_revise", message="The plan review asked for changes")
         # The person answers each finding on its own row (Decisions' Plan review): the conversation is not walked
         # through them; it answers questions about them (plan_review_told).
@@ -7024,7 +7154,8 @@ def plan_review_answers(t, responses=None):
       that the review did not take), and that have no answer this round.
     - needed: the serious open findings with neither: what still needs the person.
     - due: every serious one answered, at least one this round, and the plan not revised for them yet (or the pass
-      that was stopped or failed): `flow revise-plan` has work to do.
+      that was stopped or failed): `flow revise-plan` has work to do. flow_due: due, and every answer this round is
+      Flow's own (flow_settles; an answer's `by` is flow): nothing waits on the person.
     - revise: that pass for this round ({round, status: running|done|failed|stopped, error?, review_error?}), or None.
     - answered: the review of the current plan.md asks for changes only on findings the person kept, so the plan can
       be approved without skipping the plan review.
@@ -7043,8 +7174,8 @@ def plan_review_answers(t, responses=None):
     Only while the review is live (plan_review_live)."""
     st = t.state["stages"].get("plan-review") or {}
     rnd = st.get("round")
-    out = {"round": rnd, "findings": [], "answers": {}, "kept": [], "needed": [], "due": False, "revise": None,
-           "answered": False, "agreed": {}, "synced": [], "folded": {}, "asks": {}, "earlier": {}, "changed": [],
+    out = {"round": rnd, "findings": [], "answers": {}, "kept": [], "needed": [], "due": False, "flow_due": False,
+           "revise": None, "answered": False, "agreed": {}, "synced": [], "folded": {}, "asks": {}, "earlier": {}, "changed": [],
            "kept_text": {}}
     if not PLAN_REVIEW or not t.p("plan-review.md").exists() or not t.p("plan.md").exists() \
             or not plan_review_live(t):
@@ -7114,8 +7245,10 @@ def plan_review_answers(t, responses=None):
             continue
         if isinstance(info, dict) and info.get("agreed_fix"):
             agreed[i] = info["agreed_fix"]
-    out.update(findings=findings, answers=answers, kept=kept, needed=needed, revise=rev, agreed=agreed,
-               due=bool(answers) and not needed and not (rev and rev.get("status") in ("running", "done")),
+    due = bool(answers) and not needed and not (rev and rev.get("status") in ("running", "done"))
+    out.update(findings=findings, answers=answers, kept=kept, needed=needed, revise=rev, agreed=agreed, due=due,
+               # Due on Flow's own answers alone (flow_settles): nothing here waits on the person.
+               flow_due=due and all(v.get("by") == "flow" for v in answers.values()),
                answered=plan_review_verdict(t) == "revise" and all(i in kept for i in serious))
     return out
 
@@ -7468,11 +7601,16 @@ def plan_revise_prompt(t, state):
     about = lambda f: {k: f.get(k) for k in ("id", "severity", "title", "problem", "consequence", "suggestion")
                        if f.get(k)}
     change = [dict(about(by_id[k]), how=v.get("text") or None) for k, v in state["answers"].items()
-              if v.get("answer") == "change"]
+              if v.get("answer") == "change" and v.get("by") != "flow"]
+    # Flow's own answers (flow_settles): what the review found that changes no behavior.
+    alone = [about(by_id[k]) for k, v in state["answers"].items() if v.get("answer") == "change" and v.get("by") == "flow"]
     keep = [dict(about(by_id[k]), reason=v.get("text")) for k, v in state["answers"].items() if v.get("answer") == "keep"]
-    parts = ["The user answered the plan review's findings (%s, round %s) with the buttons in the Flow app. Revise "
+    parts = ["%s (%s, round %s). Revise "
              "plan.md now, in one pass, without asking anything or waiting for an answer: nobody reads this "
-             "conversation while it runs." % (t.p("plan-review.md"), rnd)]
+             "conversation while it runs." % (
+                 "The user answered the plan review's findings with the buttons in the Flow app" if change or keep
+                 else "The plan review asked for changes that are about how the change is built, not about what the "
+                      "software does", t.p("plan-review.md"), rnd)]
     history = card_history_lines(t)
     if history:
         parts.append("\n".join(history))
@@ -7491,6 +7629,13 @@ def plan_revise_prompt(t, state):
     if change:
         parts.append("Change the plan for these. Follow the user's `how` where they gave one; otherwise the review's "
                      "suggestion, checked against the code first:\n```json\n%s\n```" % json.dumps(change, indent=1))
+    if alone:
+        parts.append("Change the plan for these too, following the review's suggestion, checked against the code "
+                     "first. The user did not answer them: Flow settled them because they change nothing about what "
+                     "the software does for anyone, in this change or anywhere else. So change only how the plan gets "
+                     "there. If handling one would change what anyone sees or can do, or what happens to existing "
+                     "users or data, do not decide it: leave the plan's behavior as it is and add an open decision "
+                     "with your recommendation, for the user.\n```json\n%s\n```" % json.dumps(alone, indent=1))
     if keep:
         parts.append("Keep the plan as it is for these; the reasons are the user's:\n```json\n%s\n```"
                      % json.dumps(keep, indent=1))
@@ -7546,6 +7691,9 @@ def cmd_revise_plan(t, args):
     Plan review responses (the ones it left out are added as given); then the plan review checks the plan again."""
     t.require()
     hold(t, conversation("plan"), "running.revise_plan", label="run")
+    # The build the person asked for before the plan review stopped it (keep_build_ask): it stands for the revised
+    # plan too, and follows by itself once nothing waits on them (design.md section 56).
+    asked = build_ask_stands(t)
     with plan_answers_lock(t):
         state = plan_review_answers(t)
         if not state["due"]:
@@ -7561,8 +7709,10 @@ def cmd_revise_plan(t, args):
     try:
         print("Revising plan.md with your answers to the plan review (round %s)..." % rnd)
         try:
-            plan_pass(t, plan_revise_prompt(t, state), shown="Revise the plan with my answers to the plan review.",
-                      label="plan-revision")
+            plan_pass(t, plan_revise_prompt(t, state), label="plan-revision",
+                      shown="Revise the plan with my answers to the plan review."
+                      if any(v.get("by") != "flow" for v in state["answers"].values())
+                      else "Revise the plan for what the plan review found about how it is built.")
         except FlowError as e:
             raise FlowError("the plan was not revised: %s" % e)
         said = {r["id"] for r in plan_responses(t) if r.get("round") == rnd}
@@ -7588,25 +7738,33 @@ def cmd_revise_plan(t, args):
         raise
     set_plan_revise(t, status="done", finished=now())
     t.stage("plan")["updated"] = now()
+    carry_build_ask(t, asked)
     t.save()
     emit(t, "plan_updated", message="plan.md changed")
     open_q = [q.get("id") for q in data["open_decisions"] if q.get("answer") in (None, "")]
     if open_q:
         emit(t, "needs_you", code="open_decisions", decisions=open_q,
              message="plan.md has open decisions: %s" % ", ".join(open_q))
-        print("The revised plan has open decisions: %s. Answer them, then send the plan for review." % ", ".join(open_q))
+        print("The revised plan has open decisions: %s. Answer them, then build it." % ", ".join(open_q))
         return 0
     try:
         verdict = run_plan_review(t)
     except FlowError as e:
         set_plan_revise(t, review_error=str(e)[:500])
         raise
-    if verdict == "approve":
-        emit(t, "ready", code="plan_ready", message="the plan is ready to approve")
-    elif plan_review_answered(t):
-        emit(t, "ready", code="plan_ready", message="the plan is ready to approve: you kept it on the review's findings")
-    else:
+    finally:
+        # The review may bring the plan in line with what the card settled (apply_plan_syncs): the ask moves with it.
+        carry_build_ask(t, asked)
+        t.save()
+    if verdict != "approve" and not plan_review_answered(t):
         emit(t, "needs_you", code="plan_revise", message="The plan review asked for changes")
+    elif build_ask_stands(t):
+        # No "ready" for the person to act on: the card's owner goes on to the build they asked for.
+        print("The plan is ready, and you asked for its build: Flow goes on to it.")
+    elif verdict == "approve":
+        emit(t, "ready", code="plan_ready", message="the plan is ready to build")
+    else:
+        emit(t, "ready", code="plan_ready", message="the plan is ready to build: you kept it on the review's findings")
     return 0
 
 
@@ -7630,7 +7788,7 @@ PLAN_FINDING_BUTTONS = (
     "The user answers with the finding's buttons in the app, which are only these: Change the plan (Flow revises the "
     "plan for it once every serious finding has an answer, then the plan review checks it again; it takes an optional "
     "line from the user on how) and Keep the plan (with a short reason, which the next plan review reads; a finding "
-    "kept with a reason counts as answered when they approve the plan). Name no other button and no terminal command. "
+    "kept with a reason counts as answered when the build starts). Name no other button and no terminal command. "
     "Once you and the user have settled on how to change the plan, end your reply with that way as one line starting "
     "\"How to change the plan:\", short and plain and in the user's terms: Change the plan's line starts from it. ")
 
@@ -7848,7 +8006,65 @@ def run_plan_review(t):
             print("  %s: already settled. %s" % (f["id"], plan_sync_line(syncs[f["id"]])))
     print("Review: %s" % earlier)
     apply_plan_syncs(t)
+    if verdict == "revise":
+        for fid, title in flow_settles(t):
+            print("  %s: changes nothing about what the software does, so Flow changes the plan for it. %s" % (fid, title))
     return verdict
+
+
+# How many rounds of the plan review Flow answers findings in by itself (flow_settles): after that the person sees
+# what the review still raises, so a plan the review never passes does not go round without them.
+FLOW_SETTLES_ROUNDS = 3
+
+
+def flow_settles(t):
+    """Answers, as Flow, the plan review's serious findings whose answer changes nothing about what the software does
+    for anyone, anywhere in it (the review marks them `"behavior": false`: a caller the plan forgot to update so it
+    keeps working as it does, a scenario missing for a criterion, an unclear step): Change the plan, as the review
+    suggests (design.md section 56). Anything that changes behavior, in this change or outside it, and anything the
+    review did not mark, stays the person's to answer. Flow's answers are on the rows as the person's are (`by`:
+    flow), theirs to change until the plan is revised, and kept for the record (FLOW_SETTLED). Once every finding has
+    an answer the plan is revised with them (`due`). Returns [(id, title)] of those it answered now."""
+    with plan_answers_lock(t):
+        state = plan_review_answers(t)
+        rnd = state["round"]
+        if not isinstance(rnd, int) or rnd > FLOW_SETTLES_ROUNDS \
+                or (state["revise"] or {}).get("status") in ("running", "done"):
+            return []
+        mine = [f for f in state["findings"] if f["id"] in state["needed"] and f.get("behavior") is False]
+        if not mine:
+            return []
+        data = plan_answers_file(t)
+        if data.get("round") != rnd:
+            data = {"round": rnd, "answers": {}}
+        for f in mine:
+            data.setdefault("answers", {})[f["id"]] = {"answer": "change", "text": "", "at": now(), "by": "flow"}
+        save_plan_answers(t, data)
+    path = t.p("plan-review") / FLOW_SETTLED
+    try:
+        kept = json.loads(path.read_text())
+    except (OSError, ValueError):
+        kept = {}
+    kept = kept if isinstance(kept, dict) else {}
+    kept[str(rnd)] = sorted(set(kept.get(str(rnd)) or []) | {f["id"] for f in mine})
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(kept) + "\n")
+    return [(f["id"], f.get("title") or "") for f in mine]
+
+
+# {round: [finding ids]}: the plan review findings Flow answered itself (flow_settles), in plan-review/, so the plan's
+# record of them says they are Flow's (plan_view `responses`).
+FLOW_SETTLED = "flow-settled.json"
+
+
+def flow_settled(t):
+    """{(round, finding id)} of the plan review findings Flow answered itself. Reads one file."""
+    try:
+        kept = json.loads((t.p("plan-review") / FLOW_SETTLED).read_text())
+    except (OSError, ValueError):
+        return set()
+    return {(int(r), i) for r, ids in kept.items() if str(r).isdigit() and isinstance(ids, list) for i in ids} \
+        if isinstance(kept, dict) else set()
 
 
 def require_questions_answered(t):
@@ -7876,6 +8092,83 @@ def plan_review_refusal(t):
         "your answers (`flow revise-plan`)"
     return "The plan review has not approved this plan.md: see %s. %s, or approve anyway with `flow approve " \
            "--skip-plan-review`." % (t.p("plan-review.md"), said)
+
+
+# The build asked for while the machine had no turn free (run_or_wait_in_line): {at}, in the card's folder. The card's
+# owner starts the build from it when its turn comes (lib/flowintent.py DUE "build") and takes it away as it does, or
+# when the person takes the card out of the line.
+BUILD_ASKED = ".build-asked.json"
+
+
+def build_asked(t):
+    """When the card's build was asked for and left waiting for one of the machine's turns ({at}), or None."""
+    try:
+        data = json.loads(t.p(BUILD_ASKED).read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("at"), int) else None
+
+
+def build_has_turn(t):
+    """The build runs: it waits in line no longer."""
+    try:
+        t.p(BUILD_ASKED).unlink()
+    except OSError:
+        pass
+
+
+def turn_free(t):
+    """Whether the card could take one of the machine's turns now: it holds one, or fewer cards than the machine
+    works on at a time hold one or wait for one."""
+    fr = res_lib()
+    try:
+        return fr.turn_free(res_scopes(t).get("turn"), fr.card_of(t.dir).name)
+    except OSError:
+        return True
+
+
+def build_ask_stands(t):
+    """Whether the person asked for this plan's build and the ask still stands (design.md section 56): `flow approve`
+    stopped on the plan review's findings (keep_build_ask), and plan.md is as that left it, or as Flow revised it with
+    the person's answers since (carry_build_ask). A plan the person changed themselves, in the chat or by hand, is a
+    new plan to ask for; an approved one has nothing left to ask."""
+    asked = (t.state["stages"].get("plan-review") or {}).get("build_asked")
+    return bool(asked) and asked == t.plan_hash() and not approved(t)
+
+
+def keep_build_ask(t, args):
+    """The person asked for the build and the plan review asks for changes first: the ask is kept for the plan as it
+    is, so the build follows by itself once nothing waits on them (the card's due work, lib/flowintent.py
+    _plan_build_due). Not for `--no-run`, which asked for no build."""
+    if getattr(args, "no_run", False) or not AUTOPILOT:
+        return
+    t.stage("plan-review")["build_asked"] = t.plan_hash()
+    t.save()
+
+
+def carry_build_ask(t, asked):
+    """`flow revise-plan` changed plan.md with the person's answers: the build they asked for (`asked`, read before the
+    revise) is asked for the revised plan too."""
+    if asked and not approved(t):
+        t.stage("plan-review")["build_asked"] = t.plan_hash()
+
+
+def run_or_wait_in_line(t, args, said=None):
+    """The build, from a command that goes on to it (approving the plan, `flow next`). Started by the card's owner in
+    `flow home` (FLOW_INTENT) while the machine has no turn free, the command ends here instead and the build is
+    asked for (BUILD_ASKED): the owner keeps its place in line and starts it by itself when its turn comes, so the wait
+    is the card's, with its place and Cancel, and outlives this command, the service and a restart of the machine
+    (design.md section 55). In a terminal, or with a turn free, the build starts here, and waits in place if another
+    card took the turn meanwhile. `said`: what the command says as it goes on to the build."""
+    if os.environ.get("FLOW_INTENT") and not turn_free(t):
+        t.p(BUILD_ASKED).write_text(json.dumps({"at": time.time_ns()}) + "\n")
+        n = changes_at_a_time()
+        print("The build waits its turn: this machine works on %d change%s at a time. It starts by itself when one of "
+              "them is done or needs you." % (n, "" if n == 1 else "s"))
+        return 0
+    if said:
+        print(said)
+    return cmd_run(t, args)
 
 
 def cmd_approve(t, args):
@@ -7915,17 +8208,29 @@ def cmd_approve(t, args):
     if PLAN_REVIEW and not skip and run_plan_review(t) != "approve":
         answered = plan_review_answered(t)
         if not answered and plan_review_answers(t)["due"] and not getattr(args, "no_run", False):
-            # Every finding has the person's answer and the plan is not revised with them yet (the open list's
-            # `revise` item): approving starts that revise here, and the plan review checks the plan again, rather
-            # than refusing on a list that shows nothing to answer. --no-run starts nothing: it says so.
-            print("Every finding of the plan review has your answer: Flow revises the plan with them first.")
-            cmd_revise_plan(t, argparse.Namespace())
-            data = validate_plan(t.p("plan.md"))
-            require_questions_answered(t)
-            answered = run_plan_review(t) != "approve" and plan_review_answered(t)
+            # Every finding has an answer (the person's, or Flow's own for what changes no behavior: flow_settles) and
+            # the plan is not revised with them yet (the open list's `revise` item): approving starts that revise
+            # here, and the plan review checks the plan again, rather than refusing on a list that shows nothing to
+            # answer. A later round Flow can answer alone goes round again (FLOW_SETTLES_ROUNDS at most); one that
+            # asks the person stops. --no-run starts nothing: it says so. The build asked for stands through it
+            # (keep_build_ask), so it follows a question the revise raises too, once the person answered it.
+            keep_build_ask(t, args)
+            while not answered and plan_review_answers(t)["due"]:
+                print("Every finding of the plan review has %s: Flow revises the plan with them first." % (
+                    "an answer that changes nothing about what the software does" if plan_review_answers(t)["flow_due"]
+                    else "your answer"))
+                cmd_revise_plan(t, argparse.Namespace())
+                data = validate_plan(t.p("plan.md"))
+                require_questions_answered(t)
+                if run_plan_review(t) == "approve":
+                    break
+                answered = plan_review_answered(t)
             if not answered and run_plan_review(t) != "approve":
+                keep_build_ask(t, args)
                 raise FlowError(plan_review_refusal(t))
         elif not answered:
+            # The build was asked for: it follows by itself once the findings are answered (keep_build_ask).
+            keep_build_ask(t, args)
             raise FlowError(plan_review_refusal(t))
     if t.plan_hash() not in accepted_plans(given):
         # A version already accepted into the approval keeps it as it is, with what is built on it.
@@ -7934,6 +8239,7 @@ def cmd_approve(t, args):
                                         "plan_review": "skipped" if skip or not PLAN_REVIEW else
                                         "answered" if answered else "approve"}
         keep_plan_copy(t)
+    (t.state["stages"].get("plan-review") or {}).pop("build_asked", None)
     if replanning(t):
         # The new plan replaces the one approved before: what it changed is kept, so the record marks the evidence
         # and decisions about it as out of date, and the run rebuilds only what it changed.
@@ -7955,13 +8261,14 @@ def cmd_approve(t, args):
     if getattr(args, "no_run", False) or not AUTOPILOT:
         print("Plan approved. Next: `flow run`")
         return 0
-    print("Plan approved. Running it: flow notifies you when the change is ready for you to test, or earlier only "
-          "if something needs you.")
+    print("Plan approved.")
     # Approve's own steps are over: the run shows its own from its first step (start_progress does nothing while one
     # is kept).
     end_progress("done")
-    return cmd_run(t, argparse.Namespace(from_stage=None, restart=False, accept_gate=False, only=None, no_doc=False,
-                                         doc=False))
+    return run_or_wait_in_line(t, argparse.Namespace(from_stage=None, restart=False, accept_gate=False, only=None,
+                                                     no_doc=False, doc=False),
+                               said="Running it: flow notifies you when the change is ready for you to test, or "
+                                    "earlier only if something needs you.")
 
 
 def cmd_run(t, args):
@@ -7971,7 +8278,10 @@ def cmd_run(t, args):
     # so a test, a chat or a decision runs beside the steps it shares nothing with. Approve's hold on the plan ends.
     entry = entry_of(t, label="run")
     entry.set_holds({}, "running.run")
-    hold(t, conversation("build"), "running.run", label="run", begins=False)
+    # With it, one of the machine's turns, from here until the card rests (built and tested, or stopped on something
+    # only the person can settle): a machine works on only so many cards at a time, and the rest wait in line.
+    hold(t, dict(conversation("build"), **TURN), "running.run", label="run", begins=False)
+    build_has_turn(t)
     t.save()  # with what the build it waited for wrote
     start_progress(t, "run", only=args.only)  # also when approve or next goes on to run
     if not approved(t):
@@ -11425,7 +11735,7 @@ def cmd_followup(t, args):
         return followup_raise(t, args)
     # A round is one of the review's (one at a time with it), and writes the walkthrough throughout; the code is
     # held for writing only while it is brought to the PR's new head.
-    hold(t, dict(WALKTHROUGH, **conversation("review")), "running.followup", label="doc", begins=False)
+    hold(t, dict(WALKTHROUGH, **dict(conversation("review"), **TURN)), "running.followup", label="doc", begins=False)
     # The card says how far the round is: checking the new commits, then trying them end to end (the scenarios they
     # could affect, with the count).
     start_progress(t, "followup")
@@ -23193,7 +23503,8 @@ def early_pass(t, tests):
     fe.set_status(t.dir, began=began, fresh=own is None)  # started from the baseline: the slot's data is theirs alone
     try:
         try:
-            slot = ensure_slot(t, reset=False)
+            # Never the last free slot (spare, above), so never a wait for one either.
+            slot = ensure_slot(t, reset=False, wait=False)
         except FlowError as e:
             print("flow: %s" % e, file=sys.stderr)
             slot = None
@@ -27517,7 +27828,8 @@ def cmd_review(_t, args):
     # The review's own conversation for the whole command (one review of a card at a time), and the code for writing
     # only while it is brought to the PR's head; the reviews then read it, the test pass drives the app, and the
     # write-up holds the walkthrough alone, so a test or a go ahead runs beside whatever they don't share.
-    entry = hold(t, dict(WRITE_CODE, **conversation("review")), "running.review.context", label="run")
+    # A review takes one of the machine's turns for its whole run, as a build does (TURN).
+    entry = hold(t, dict(WRITE_CODE, **dict(conversation("review"), **TURN)), "running.review.context", label="run")
     pr = fetch_pr(t, args.target)
     if pr and not at:
         update_to_pr_head(t, pr)
@@ -27546,7 +27858,7 @@ def cmd_review(_t, args):
         t.state["review"]["run_code"] = {"at": now()}
         print("Flow runs this PR's code from now on, as you allowed: the test pass, and the slot its app runs in.")
     t.save()
-    entry.set_holds(conversation("review"), "running.review")
+    entry.set_holds(dict(conversation("review"), **TURN), "running.review")
     if not getattr(args, "yes", False) and not args.only:
         chosen = setup_chat(t, "review")
         if chosen.get("no_test"):
@@ -28631,7 +28943,7 @@ def plan_view(t):
                                            for f in found) if c is not None]}
         # The person's answers to its findings, from the Plan review rows (plan_review_answers).
         answering = plan_review_answers(t, responses)
-        review.update({k: answering[k] for k in ("answers", "kept", "needed", "due", "revise", "answered", "agreed",
+        review.update({k: answering[k] for k in ("answers", "kept", "needed", "due", "flow_due", "revise", "answered", "agreed",
                                                   "synced", "folded", "asks", "earlier", "changed", "kept_text")})
         # About the plan as it stands for approving (plan_review_live): a change built on the approved plan whose
         # plan changed since shows the review of the change, never one from before its approval.
@@ -28643,7 +28955,13 @@ def plan_view(t):
             "unanswered": unanswered,
             "scenarios": plan_scenarios(data, text), "acceptance_criteria": plan_criteria(data, text),
             "criteria": plan_criteria_items(data, text), "questions": plan_questions(data, plan_scenarios(data, text)),
-            "review": review, "responses": [r for r in responses if isinstance(r, dict)], "approved": approved(t),
+            "review": review, "approved": approved(t),
+            # Each answer the plan records, Flow's own marked (flow_settled).
+            "responses": [dict(r, by="flow") if (r.get("round"), r.get("id")) in flow_settled(t) else r
+                          for r in responses if isinstance(r, dict)],
+            # The build the person asked for, kept through the plan review's findings (build_ask_stands): the plan it
+            # stands for, or None.
+            "build_asked": t.plan_hash() if build_ask_stands(t) else None,
             "plan_review_enabled": PLAN_REVIEW}
 
 
@@ -29700,7 +30018,7 @@ def next_state(t, out):
     # A request the card's owner holds for its work is under way from the moment it is asked for (task_asked), for every
     # kind of card: starting, before its command holds the card, or saved behind other work. The progress there is
     # the last run's, not its own.
-    if not holds and task_asked(t):
+    if not holds and (task_asked(t) or build_asked(t)):
         return "running"
     # A command whose step stopped on something the person must do (its progress ended failed, run_test) waits on
     # them while it finishes the rest (the walkthrough): the stop shows, not "running".
@@ -29851,6 +30169,9 @@ def status_snapshot(t):
                     "worktree": str(t.worktree), "created": t.state.get("created")},
            "ticket": ticket_view(t),
            "stages": stages, "next": {"action": action, "why": why}, "running": locks,
+           # The build asked for and waiting for one of the machine's turns, before its owner holds its place in line
+           # ({asked}: run_or_wait_in_line); its place and what it waits behind are its request's own (`waits`).
+           "line": {"asked": build_asked(t)["at"]} if build_asked(t) else None,
            "events": t.p(EVENT_LOG).exists() and sum(1 for _ in open(str(t.p(EVENT_LOG)), "rb")),
            "walkthrough": walkthrough_view(t), "threads": thread_counts(t), "passages": thread_passages(t),
            # The changes proposed on what the card shows, by conversation (lib/flowchange.py): waiting, being made, made.
@@ -32163,6 +32484,8 @@ def cmd_next(t, args):
                                       again=False, target=None, light=False, full=False, test=False, no_test=False,
                                       no_triage=False, force=False, blind=False, only=None, since=t.since,
                                       no_doc=False)
+        if action == "run":
+            return run_or_wait_in_line(t, defaults)
         return handlers[action](t, defaults)
     return 0
 
@@ -34233,6 +34556,8 @@ def home_api(port):
     sys.path.insert(0, str(ROOT / "lib"))
     import flowapi
     # The service's reads run here, in its own process (EngineReads), not as a `flow` command per read.
+    # The machine's turns are counted in this process too (the owner keeps each waiting request's place in line).
+    res_lib()
     api = flowapi.Api(FLOW_CMD, WORK, flowapi.load_token(home_token_file()),
                       home_version(), port, browser_dir=agent_browser_dir(), settings=settings_now,
                       config_dir=CONFIG_DIR, engine=EngineReads())

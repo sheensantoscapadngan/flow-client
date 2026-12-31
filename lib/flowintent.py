@@ -39,14 +39,19 @@ TEST = {"code": "read", "app": "drive", "browser": "tab", "profile": "read"}
 # What the command behind each Next-panel action holds as it starts (bin/flow: its first `hold`); its later steps take
 # what they use as they go. One that holds nothing at first ({}) starts at once and waits inside, said once.
 CODE_WRITE = {"code": "write"}
-ACTION_WANTS = {"approve": {"conversation:plan": "turn"}, "run": {"conversation:build": "turn"}, "test": TEST,
+# One of the machine's turns (lib/flowres.py `turn`, design.md section 55): a build, a review and a round each hold one
+# from start to end, so one asked for while the machine works on as many cards as it does at a time is saved, with its
+# place in line, and started by itself when a turn frees.
+TURN = {"turn": "x"}
+ACTION_WANTS = {"approve": {"conversation:plan": "turn"}, "run": dict({"conversation:build": "turn"}, **TURN),
+                "test": TEST,
                 "finish": {"conversation:build": "turn"}, "next": {}, "pr": {"conversation:pr": "turn"},
                 "pr-now": {"conversation:pr": "turn"},
-                "review": dict(CODE_WRITE, **{"conversation:review": "turn"}),
+                "review": dict(CODE_WRITE, **dict({"conversation:review": "turn"}, **TURN)),
                 # Run their code is first a record of the person's say, kept at once whatever runs: a review or
                 # round under way then runs the pass itself (bin/flow allow_code), so it never waits behind one.
                 "run-code": {},
-                "followup": {"walkthrough": "x", "conversation:review": "turn"},
+                "followup": dict({"walkthrough": "x", "conversation:review": "turn"}, **TURN),
                 "draft-comments": {"conversation:comments": "turn"}, "post-comments": {"conversation:comments": "turn"},
                 "doc": {"walkthrough": "x"}, "merge-check": {"merge-check": "x"},
                 "update-base": CODE_WRITE, "update-base-push": dict(CODE_WRITE, post="x"),
@@ -352,6 +357,8 @@ kind("chat.card_stop", ("POST", "/api/tasks/{card}/chats/{chat}/stop"), path_arg
 kind("pr.addition", ("POST", "/api/tasks/{card}/pr-additions"))
 kind("pr.addition.drop", ("DELETE", "/api/tasks/{card}/pr-additions/{item}"), path_args=("item",))
 kind("card.title", ("POST", "/api/tasks/{card}/title"))
+# Build next: the card goes first among the ones waiting for a turn on its machine (lib/flowres.py first_in_line).
+kind("line.first", ("POST", "/api/tasks/{card}/line/first"))
 kind("stop.dismiss", ("POST", "/api/tasks/{card}/stops/{code}/dismiss"), path_args=("code",))
 kind("read.mark", ("POST", "/api/tasks/{card}/read"))
 kind("try.run", ("POST", "/api/tasks/{card}/try"))
@@ -491,8 +498,38 @@ def _fixes_due(s):
                            and p.get("status") == "pending"))
 
 
+def _build_due(s):
+    """A change's build asked for and left waiting for one of the machine's turns (bin/flow run_or_wait_in_line: the
+    plan approved while the machine worked on as many cards as it does at a time), while building is still its next
+    step. Keyed by when it was asked, so each ask starts once; the request it starts waits for its turn as the
+    person's own Build does, and the owner takes the ask away as it starts or is taken out of the line."""
+    if (s["task"].get("kind") or "build") != "build" or (s.get("next") or {}).get("action") != "run":
+        return None
+    asked = (s.get("line") or {}).get("asked")
+    return "build:%d" % asked if isinstance(asked, int) else None
+
+
+def _plan_build_due(s):
+    """The build the person asked for with Build on a plan the plan review then asked changes of (bin/flow
+    keep_build_ask), once nothing waits on them: every finding answered and the plan revised with the answers, every
+    question answered, so that approving is the card's next step again (design.md section 56); or the review's round
+    asks only what Flow answered itself (plan_review_answers `flow_due`: findings that change no behavior), which
+    approving revises the plan for. `flow approve` is started for them, which has the plan reviewed where it is not
+    yet and goes on to the build. Keyed by the plan the ask stands for, so each plan starts once: one that failed or
+    was stopped waits for the person's own Build."""
+    plan = s.get("plan") or {}
+    if (s["task"].get("kind") or "build") != "build":
+        return None
+    if (s.get("next") or {}).get("action") != "approve" and not (plan.get("review") or {}).get("flow_due"):
+        return None
+    asked = plan.get("build_asked")
+    return "plan:%s" % asked if isinstance(asked, str) and asked else None
+
+
 DUE = [Due("draft", "start.draft-comments", _drafts_due),
-       Due("fixes", "fix.make", _fixes_due)]
+       Due("fixes", "fix.make", _fixes_due),
+       Due("build", "start.run", _build_due),
+       Due("plan-build", "start.approve", _plan_build_due)]
 
 
 def kinds_json():

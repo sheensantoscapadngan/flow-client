@@ -8,7 +8,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   claudeDriving, displayAddress, dragTo, elapsed, escPane, PANE_BESIDE, PANE_SHEET, paneMax, paneNarrow, paneShape, readMemory, stopNote, liveBlank, stepRows, testEntry,
-  testingLine, testRuns, toggleDot, type AppLine, type AppState, type PaneLayout, type PaneMemory, type PaneShape
+  gaveWayLine, testingLine, testRuns, toggleDot, type AppLine, type AppState, type PaneLayout, type PaneMemory, type PaneShape
 } from '../../../shared/browser'
 import { readSheetRatio } from '../../../shared/sheet'
 import { LIVE_TAB, type PaneTarget, type StackPage } from '../../../shared/pane-tabs'
@@ -1184,7 +1184,8 @@ function AppEmpty({ task, app, kind, busy, act, onStop, onLog, onOpenCard, selfS
     default:
       return (
         <Centered>
-          <Empty title="Not running" line={kind === 'review' ? `Starts this pull request on ${thisMachine}.` : `Starts this change on ${thisMachine}.`} testid="app-none">
+          <Empty title="Not running" testid="app-none"
+            line={app?.gaveWay ? gaveWayLine(app.gaveWay) : kind === 'review' ? `Starts this pull request on ${thisMachine}.` : `Starts this change on ${thisMachine}.`}>
             {/* From the press (or Try it starting it by itself) until its first step shows: a spinner, never a
                 second start. */}
             <Button variant="outline" size="sm" loading={busy != null || selfStart} onClick={() => void act(startAction)} data-testid="start-app">

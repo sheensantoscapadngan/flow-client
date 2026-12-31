@@ -144,7 +144,7 @@ export function Palette({ tasks, chats, onGo, onOpen, onOpenChat, onOpenAt, onCl
       { key: 'key-find', icon: <Search />, label: 'Find on this change or review, or on the page', kbd: '⌘F', run: onClose },
       ...(inCards ? [{ key: 'key-in-cards', icon: <FileSearch />, label: 'Search inside every change and review: type three letters here', kbd: '⌘K', run: onClose }] : []),
       { key: 'key-sidebar', icon: <PanelLeft />, label: 'Hide or show the sidebar', kbd: '⌘\\', run: onClose },
-      { key: 'key-approve', icon: <CircleArrowRight />, label: 'Approve the plan, on a change waiting for it', kbd: '⌘↵', run: onClose },
+      { key: 'key-approve', icon: <CircleArrowRight />, label: 'Build, on a change whose plan is ready', kbd: '⌘↵', run: onClose },
       { key: 'key-pane', icon: <Play />, label: 'Try it beside the change or review, or close it again', kbd: '⌘T', run: onClose },
       { key: 'key-ask', icon: <MessageSquare />, label: 'Ask about the highlight or the row in focus', kbd: 'A', run: onClose },
       { key: 'key-rows', icon: <ChevronsUpDown />, label: 'Next or previous decision or evidence', kbd: 'J  K', run: onClose },

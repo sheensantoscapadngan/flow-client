@@ -4,6 +4,7 @@
 // (`next.state`, `next.stopped`); an older engine (another machine's) is read from its phase. No I/O: unit tested.
 import type { NeedsYou, Phase, Reached, TaskStatus, TaskSummary } from './types'
 import { asked, goesOnBeside, type Asked } from './intent'
+import { TURN_LEAVE, turnFirst, turnNote, turnSays, turnWait, type TurnWait } from './turn'
 import { entryOfRun, progressOf, runs, runsInTurn, underWay, waitingRun } from './running'
 import { unreadNote } from './readmarks'
 import { besideDocRun, onlyDocRuns } from './autodoc'
@@ -130,7 +131,7 @@ export function columnOf(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'runni
 }
 
 /** Whether a board card waits on the person: its tile says Needs you, and the sidebar counts it. A stop, a run that
- * stopped before it finished, a plan ready to approve, or a review in Your turn, while no work is under way on it
+ * stopped before it finished, a plan ready to build, or a review in Your turn, while no work is under way on it
  * (shared/running.ts underWay): a card never says it needs the person while what was asked for starts or runs. The
  * engine lists no stop for the middle two, whose Next panel asks for them all the same (nextView). */
 export function waitsOnYou(t: Pick<TaskSummary, 'kind' | 'phase' | 'next' | 'running' | 'settingUp' | 'reached' | 'needsYou'>): boolean {
@@ -173,6 +174,10 @@ export function steps(list: readonly { id: string; label: string }[], current: s
 
 export type NextState = 'running' | 'needs_you' | 'ready' | 'stopped'
 
+/** On a card that waits its turn (shared/turn.ts): move it first among the ones that wait (Build next), or take it out
+ * of the line (`leave`: its saved request is taken back, or the work that waits in place is stopped). */
+export type LineAct = { kind: 'line'; label: string; go: 'first' } | { kind: 'line'; label: string; go: 'leave'; intent: string | null; entry: string | null }
+
 /** A button on the panel: one of the card's primaries, or one the panel adds. */
 export type NextAct =
   | Primary
@@ -205,6 +210,7 @@ export type NextAct =
   | SwitchModelAct
   /** A review that did not finish: its log, under the panel (components/FailedReviews.tsx). */
   | { kind: 'details'; label: string }
+  | LineAct
   /** The end-to-end pass by itself, every test on the code as it is (the `test.again` request, shared/owes.ts): what
    * the card owes when its reviews are current. */
   | { kind: 'tests'; label: string }
@@ -238,6 +244,9 @@ export interface NextView {
   leads?: string
   /** Fix it with Flow, beside the buttons of a stop whose cause is Flow's own running (set only then). */
   fix?: FixWithFlow
+  /** Its work only waits for one of its machine's turns (shared/turn.ts): nothing runs, so nothing pulses, and the
+   * panel's buttons are the ways out of the wait; the request or entry that waits is not listed again under it. */
+  turn?: TurnWait
 }
 
 /** What the page knows beyond the status: the record, the PR on GitHub, the setup. */
@@ -317,6 +326,17 @@ const conflictAt = (focus: string | undefined): NextAct =>
 // The engine's error in the app's words: no IDs, no `flow` commands, no Flow file names (shared/display.ts engineLine).
 const errorLine = (s: string) => lowerFirst(stripEnd(engineLine(s.trim().split('\n')[0])))
 
+/**
+ * The panel of a card whose work only waits for one of its machine's turns (shared/turn.ts): where it stands, why,
+ * and the two ways out, never a step or a clock. Moving it first stops nothing that works; taking it out of the line
+ * leaves the card as it was before its work was asked for.
+ */
+function turnView(t: TurnWait): { says: string; notes: NextNote[]; primary: LineAct | null; secondary: LineAct | null; turn: TurnWait } {
+  const first = turnFirst(t)
+  const leave: LineAct | null = t.intent || t.entry ? { kind: 'line', label: TURN_LEAVE, go: 'leave', intent: t.intent, entry: t.entry } : null
+  return { says: turnSays(t), notes: [{ text: turnNote(t) }], primary: first ? { kind: 'line', label: first, go: 'first' } : null, secondary: leave, turn: t }
+}
+
 /** The engine's state, or for an older engine the same rules from what its status has. */
 export function nextState(s: TaskStatus): NextState {
   const n = s.next as EngineNext | undefined
@@ -352,7 +372,7 @@ function needsWhileUnderWay(s: TaskStatus): boolean {
 /** The card as it is apart from what runs on it: what the Next panel would say once that ends, for what needs the
  * person meanwhile. */
 function besideRuns(s: TaskStatus): TaskStatus {
-  return { ...s, running: [], entries: [], intents: (s.intents ?? []).filter((i) => i.state !== 'saved'), working: null,
+  return { ...s, running: [], entries: [], intents: (s.intents ?? []).filter((i) => i.state !== 'saved'), working: null, line: null,
     next: s.next ? { ...s.next, state: undefined, stopped: null } : s.next }
 }
 
@@ -457,7 +477,8 @@ function planReviseSays(s: TaskStatus): { says: string; act: NextAct | null; sec
   const revise: NextAct = { kind: 'action', label: 'Revise the plan', action: 'revise-plan' }
   const rows: NextAct = { kind: 'tab', label: 'See the answers', tab: 'decisions' }
   if (section?.phase === 'due')
-    return { says: 'Every finding from the plan review has your answer. Revise the plan with them, and the plan review checks it again.', act: revise, second: rows }
+    return { says: s.plan?.review?.flow_due ? 'What the plan review raises changes nothing about what your software does. Flow revises the plan for it, and the plan review checks it again.'
+      : 'Every finding from the plan review has your answer. Revise the plan with them, and the plan review checks it again.', act: revise, second: rows }
   if (section?.phase === 'failed')
     return { says: `Flow couldn't revise the plan with your answers${section.error ? `: ${errorLine(section.error)}` : ''}.`, act: { ...revise, label: 'Try again' }, second: rows }
   const first = section?.rows.find((r) => r.serious && r.state === 'open') ?? section?.rows.find((r) => r.state === 'open')
@@ -705,6 +726,13 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
   const blocking = (s.needs_you ?? []).filter((n) => n.blocks !== false && !flowMakes(n) && !(n.code === 'decision_not_followed' && ctx.notFollowed?.length))
 
   if (state === 'running') {
+    // Its work only waits for one of its machine's turns: that is what the card is at (design.md section 55).
+    // What needs the person meanwhile is the sentence, as while work runs; the one that waits keeps its row under it.
+    const turn = turnWait(s)
+    if (turn) {
+      const then = needsWhileUnderWay(s) ? changeNextView(besideRuns(s), ctx, ended) : null
+      return then?.state === 'needs_you' ? then : { ...base, ...turnView(turn), state }
+    }
     // The walkthrough being written is no reason to wait while something else is there to do (shared/autodoc.ts), and
     // no note: Behaviour's own quiet mark says it is updating.
     if (onlyDocRuns(s)) {
@@ -826,27 +854,28 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
     case 'planning': {
       const plan = s.plan
       if (!plan?.exists) return { ...base, state: 'needs_you', notes, says: 'Tell Flow about the change. It asks what it needs, then writes the plan.', primary: { kind: 'tab', label: 'Open the chat', tab: 'conversation' } }
+      // One button for the whole step (design.md section 56): Flow has the plan reviewed and goes on to the build, and
+      // stops only on what the person has to settle. Nothing asks them to read the plan or to approve it; the plan
+      // is one click away in the card's header.
+      const build: NextAct = { kind: 'action', label: 'Build', action: 'approve' }
       const approve = plan.review?.verdict === 'approve' || (plan.ready && !plan.plan_review_enabled)
-      if (plan.valid && approve) return { ...base, state: 'needs_you', notes, says: 'The plan is ready. Read it, then approve it to start the build.', primary: { kind: 'action', label: 'Approve plan', action: 'approve' }, secondary: { kind: 'plan', label: 'Read the plan' } }
+      if (plan.valid && approve) return { ...base, state: 'needs_you', notes, says: 'The plan is ready to build.', primary: build }
       // The review stands only on findings the person kept, each with its reason: that is answered (shared/planreview.ts).
       if (plan.valid && plan.review?.verdict === 'revise' && plan.review.answered)
-        return { ...base, state: 'needs_you', notes, says: 'You kept the plan on what the plan review still raises. Read it, then approve it to start the build.',
-          primary: { kind: 'action', label: 'Approve plan', action: 'approve' }, secondary: { kind: 'plan', label: 'Read the plan' } }
+        return { ...base, state: 'needs_you', notes, says: 'You kept the plan on what the plan review still raises. It is ready to build.', primary: build }
       const unanswered = plan.unanswered ?? (plan.open_decisions ?? []).filter((d) => !d.answer).map((d) => d.id)
       // The plan changed after the plan review asked for changes (in the chat, or Flow revised it and the review after
-      // did not finish): the rest answered on their rows, then sent again.
+      // did not finish): the rest answered on their rows, then Build has it reviewed again.
       const walk = !unanswered.length ? planReviewWalk(plan) : null
-      const send: NextAct = { kind: 'action', label: 'Send plan for review', action: 'approve' }
       if (walk?.state === 'going')
         return { ...base, state: 'needs_you', notes, says: `${walk.settled} of ${plural(walk.findings.length, 'finding')} from the plan review answered.`,
           primary: walk.needed[0] ? { kind: 'tab', label: 'Answer the rest', tab: 'decisions', focus: planFindingKey(walk.needed[0]) } : { kind: 'tab', label: 'Answer the rest', tab: 'decisions' },
-          secondary: send }
+          secondary: build }
       if (walk?.state === 'settled') {
         const why = planReviewSection(plan)?.phase === 'revised' ? "Flow revised the plan with your answers, but the plan review didn't finish." : 'Every finding from the plan review is answered.'
-        return { ...base, state: 'needs_you', notes, says: `${why} Send the plan for review again.`,
-          primary: send, secondary: { kind: 'plan', label: 'Read the plan' } }
+        return { ...base, state: 'needs_you', notes, says: `${why} Flow has the plan reviewed again, then builds it.`, primary: build }
       }
-      if (plan.valid && (plan.ready || !unanswered.length)) return { ...base, state: 'needs_you', notes, says: 'Every question is answered. The plan review checks the plan before you approve it.', primary: { kind: 'action', label: 'Send plan for review', action: 'approve' }, secondary: { kind: 'plan', label: 'Read the plan' } }
+      if (plan.valid && (plan.ready || !unanswered.length)) return { ...base, state: 'needs_you', notes, says: 'Every question is answered. Flow has the plan reviewed, then builds it.', primary: build }
       return { ...base, state: 'needs_you', notes, says: 'Flow is writing the plan with you. Answer in the chat.', primary: { kind: 'tab', label: 'Open the chat', tab: 'conversation' } }
     }
     case 'building':
@@ -859,7 +888,7 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
         return { ...base, state: 'ready', notes, says: never ? "Flow hasn't reviewed or tested this code yet. It checks it before the pull request."
           : 'The code changed after Flow tested it. Flow re-checks the changes before the pull request.', primary: { kind: 'action', label: never ? 'Check it' : 'Re-check it', action: 'run' } }
       }
-      if (s.phase === 'approved') return { ...base, state: 'ready', notes, says: 'The plan is approved. Flow builds, reviews and tests it next.', primary: { kind: 'action', label: 'Start building', action: 'run' } }
+      if (s.phase === 'approved') return { ...base, state: 'ready', notes, says: 'Flow builds, reviews and tests it next.', primary: { kind: 'action', label: 'Build', action: 'run' } }
       return { ...base, state: 'ready', notes, says: "The build hasn't finished.", primary: { kind: 'action', label: 'Resume', action: 'run' } }
     case 'discussion': {
       const prove: NextAct | null = ctx.canProve && ctx.unproven?.length ? { kind: 'prove', label: 'Prove it', behaviour: ctx.unproven[0].id } : null
@@ -915,7 +944,7 @@ function prLink(s: TaskStatus): NextAct | null {
 /** A review's Next panel buttons: its own actions and tabs (shared/review.ts), its tests again, Stop, and its end. */
 export type ReviewAct = Exclude<ReviewPrimary, { kind: 'wait' }> | { kind: 'action'; label: string; action: 'test' } | SwitchModelAct
   | { kind: 'stop'; label: string } | { kind: 'merge'; label: string } | { kind: 'clean'; label: string } | { kind: 'step'; label: string } | { kind: 'read'; label: string }
-  | { kind: 'details'; label: string } | { kind: 'tests'; label: string }
+  | { kind: 'details'; label: string } | { kind: 'tests'; label: string } | LineAct
 
 export interface ReviewNextView {
   state: NextState
@@ -928,6 +957,8 @@ export interface ReviewNextView {
   leads?: string
   /** Fix it with Flow, as on a change's panel. */
   fix?: FixWithFlow<ReviewAct>
+  /** Its work only waits for one of its machine's turns, as on a change's panel. */
+  turn?: TurnWait
 }
 
 /**
@@ -967,6 +998,12 @@ function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
   const author = v.pr?.author ?? 'the author'
 
   if (state === 'running') {
+    // Its review only waits for one of its machine's turns, as a change's build does (design.md section 55).
+    const turn = draftingNow ? null : turnWait(s)
+    if (turn) {
+      const then = needsWhileUnderWay(s) ? reviewStepView(besideRuns(s), v, ctx, ended) : null
+      return then?.state === 'needs_you' ? then : { ...base, ...turnView(turn), state }
+    }
     // Drafting the comments beside a test pass: the test pass is what runs, with the drafting said beside it. A request
     // still starting is named for what it starts; the progress there is the last run's.
     // What only waits its turn is named last, as on a change's panel, and shows no step (shared/running.ts).

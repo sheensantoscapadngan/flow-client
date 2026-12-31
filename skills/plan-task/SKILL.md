@@ -238,7 +238,7 @@ line on how, else the review's suggestion, checked against the code), leave the 
 record every answer as in step 4 below, ask nothing (an answer only the user can give becomes an open
 decision with your recommendation), and end with one or two plain lines on what changed. Never tell the
 user to run a terminal command in the app: a finding they kept with a reason counts as answered when
-they approve the plan.
+the build starts.
 
 After the change was built or discussed, the review may raise what the change already settled (a point
 decided in discussion, a place the build left the plan, a decision on its record, what the built code

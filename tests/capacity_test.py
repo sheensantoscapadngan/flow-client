@@ -232,6 +232,36 @@ def headroom_test():
     room = flowcapacity.headroom(None, 8, [0.0] * 3, [], [])
     check(room["score"] == 50 and "memory unknown" in room["reason"], "without a memory reading the memory part is 0.5")
 
+    # What one more slot needs and what is free for it (slot_memory): headroom's own numbers, which flow home asks
+    # before it stops idle apps to make room.
+    two = slot + [{"repo": "web", "in_use": 0, "total": 2, "per_slot_memory_estimate": 2 * GiB}]
+    check(flowcapacity.slot_memory(mem, two) == {"need": 4 * GiB, "free": 12 * GiB, "capped": False},
+          "one more slot needs the largest estimate here, of what the machine has free")
+    check(flowcapacity.slot_memory(mem, two, repos={"web"})["need"] == 2 * GiB
+          and flowcapacity.slot_memory(mem, two, repos={"unknown"})["need"] == 4 * GiB
+          and flowcapacity.slot_memory(mem, [])["need"] == flowcapacity.DEFAULT_SLOT_MEMORY,
+          "for one stack it is that stack's own estimate; the largest when it is not known, 4 GiB with none at all")
+    check(flowcapacity.slot_memory(mem, two, {"runtime": "Docker Desktop", "memory_total": 7 * GiB})
+          == {"need": 4 * GiB, "free": 3 * GiB, "capped": True},
+          "under Docker Desktop, free is at most its VM less the slots running in it")
+    check(flowcapacity.slot_memory(None, two) == {"need": 4 * GiB, "free": None, "capped": False},
+          "without a memory reading there is no free to compare")
+    real = flowcapacity.memory, flowcapacity.containers, flowcapacity.slots
+    try:
+        flowcapacity.memory = lambda: {"total": 16 * GiB, "available": 3 * GiB}
+        flowcapacity.containers = lambda: {"runtime": "OrbStack", "running": True, "memory_total": 8 * GiB}
+        flowcapacity.slots = lambda found: [dict(r, repo=repo) for (repo, _), r in zip(found, two)]
+        room = flowcapacity.slot_room(CFG, TMP / "stack-state", TMP / "stack-cache", stack="web")
+        check(room and room["need"] == 2 * GiB and room["free"] == 3 * GiB
+              and room["estimates"] == {"app": 4 * GiB, "web": 2 * GiB},
+              "slot_room reads it now for the stack about to start, with what each stack's slot gives back (%r)"
+              % (room,))
+        flowcapacity.memory = lambda: None
+        check(flowcapacity.slot_room(CFG, TMP / "stack-state", TMP / "stack-cache", stack="web") is None,
+              "and is nothing when memory cannot be read")
+    finally:
+        flowcapacity.memory, flowcapacity.containers, flowcapacity.slots = real
+
 
 def cli_test():
     print("== capacity: flow capacity --json")
@@ -248,7 +278,7 @@ def cli_test():
         data = {}
         print(r.stdout + r.stderr)
     check(r.returncode == 0 and set(data) == {"host", "os", "cpus", "load", "memory", "disk_free", "disk", "storage", "cpu_percent", "containers", "slots",
-                                              "running", "repos", "doctor", "headroom", "reason", "headroom_parts"},
+                                              "running", "repos", "doctor", "headroom", "reason", "headroom_parts", "line"},
           "flow capacity --json gives every part of the report")
     check(data.get("containers") == {"runtime": "Docker Engine", "running": True, "memory_total": 8 * GiB}
           and {s["repo"] for s in data.get("slots", [])} == {"app", "web"} and isinstance(data.get("headroom"), int)

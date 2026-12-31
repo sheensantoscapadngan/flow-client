@@ -82,6 +82,19 @@ export function etaWords(eta: unknown): string {
   return m < 1 ? ' (under a minute)' : ` (about ${m} min)`
 }
 
+/** A place in a machine's line (design.md section 55): "next in line", "2nd in line"; nothing when it is not known. */
+export function placeWords(n: unknown): string {
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) return ''
+  if (n === 1) return 'next in line'
+  const tens = n % 100
+  const end = tens >= 11 && tens <= 13 ? 'th' : n % 10 === 1 ? 'st' : n % 10 === 2 ? 'nd' : n % 10 === 3 ? 'rd' : 'th'
+  return `${n}${end} in line`
+}
+
+/** Work that waits for one of its machine's turns: "Waiting its turn, 2nd in line". It waits behind no one piece of
+ * work, so it names none and gives no time. */
+export const turnLine = (n: unknown): string => ['Waiting its turn', placeWords(n)].filter(Boolean).join(', ')
+
 /** A saved request's line: what it waits for, how long, in the resource's own words. */
 const waits = (verb: string) => (f: Fields) => `Saved: ${verb} when ${runningWhat(f.what)} ${f.res === 'conversation' || verb === 'sends' ? 'ends' : 'finishes'}${etaWords(f.eta_s)}.`
 
@@ -97,9 +110,12 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'wait.walkthrough': waits('starts'),
   'wait.merge_check': waits('starts'),
   'wait.entry': waits('starts'),
+  'wait.turn': (f) => `${turnLine(f.n)}.`,
   // A post's own waits (lib/flowintent.py post.replies): the step its click does first, then the post.
   'wait.fixes': (f) => `Making the ${Number(f.n) > 1 ? `${Number(f.n)} fixes` : 'fix'} first, then posting.`,
   'wait.check': () => 'Checking your edits, then posting.',
+  // Every slot of the app's stack is in use (bin/flow slot_room): the app starts once one is free.
+  'wait.slot': () => 'Waiting for a free slot to start the app.',
   'not_needed.test_ran': () => 'Not needed any more: the test pass already ran it.',
   'not_needed.not_waiting': () => 'Not needed any more: the test no longer waits on you.',
   'not_needed.fixed_already': () => 'Not needed any more: it was already fixed.',
@@ -248,7 +264,10 @@ const EDITING = new Set(['running.chat', 'running.discuss', 'running.thread', 'r
 
 /** What work that has started waits its turn for, from its `waits` ({res, what, eta_s}): "Waiting for edits to finish
  * (about 4 min)". It has no step and no clock meanwhile (shared/running.ts waitOf). */
-export function waitingLine(w: { res?: string; what?: unknown; eta_s?: unknown } | null | undefined): string {
+export function waitingLine(w: { res?: string; what?: unknown; eta_s?: unknown; n?: unknown } | null | undefined): string {
+  if (w?.res === 'turn') return turnLine(w.n)
+  // Every slot of the app's stack is in use (bin/flow slot_room): it waits behind no one piece of work.
+  if (w?.res === 'slot') return 'Waiting for a free slot to start the app'
   const code = codeOf(w?.what) ?? ''
   const what = w?.res === 'code' && EDITING.has(code) ? FINISHING['running.run.fixes'] : FINISHING[code] ?? `${runningWhat(code)} to finish`
   return `Waiting for ${what}${etaWords(w?.eta_s)}`

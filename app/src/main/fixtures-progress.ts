@@ -2,7 +2,7 @@
 // FLOW_APP_DEMO_PROGRESS is set:
 //   "1"        the building card runs `flow run` through its steps from the app's start, a step every few seconds,
 //              Finish takes its three steps before the card is finished, and the plan-ready card's plan is not
-//              reviewed yet: Send plan for review takes approve's two steps before it builds;
+//              reviewed yet: Build takes approve's two steps before it builds;
 //   "stalled"  the building card has written nothing for 6 minutes while it runs (stalled), and the card ready to
 //              test lost its `flow finish` partway (stopped).
 //   "review"   the reviewing card's `flow review` is writing the walkthrough (step 3 of 3, 4 of 12 parts) and stays

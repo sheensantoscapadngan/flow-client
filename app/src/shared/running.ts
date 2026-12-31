@@ -43,9 +43,10 @@ export const runsNow = (t: Pick<TaskSummary, 'running' | 'settingUp'>): boolean 
 export const underWay = (t: Pick<TaskSummary, 'running' | 'settingUp' | 'next'>): boolean => runsNow(t) || t.next?.state === 'running'
 
 /** How many of these cards have work under way (underWay), of one kind or of both: a board's working mark in the
- * sidebar, the cards whose tiles say Running. */
+ * sidebar, the cards whose tiles say Running. One whose work only waits for a turn on its machine is not among them:
+ * its tile says its place in line, and nothing runs for it (shared/turn.ts). */
 export const underWayCount = (tasks: readonly TaskSummary[] | undefined, kind?: TaskSummary['kind']): number =>
-  (tasks ?? []).filter((t) => (!kind || (t.kind ?? 'build') === kind) && underWay(t)).length
+  (tasks ?? []).filter((t) => (!kind || (t.kind ?? 'build') === kind) && underWay(t) && !t.line).length
 
 /** A card's last tile with nothing shown running or under way: its machine is not answering, or its status could not
  * be read for a while, so what it last said runs is not known to run now. */

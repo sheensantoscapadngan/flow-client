@@ -40,6 +40,8 @@ export interface PlanReviewRow {
   /** Where the answer is: on the row this round (it can still change until the plan is revised), recorded in the plan
    * for this round (the chat recorded it), or an earlier round's Keep the plan the review did not take. */
   from: 'row' | 'plan' | 'earlier' | null
+  /** The answer on the row is Flow's own: the finding changes nothing about what the software does. */
+  by?: 'flow'
   /** The way to change the plan its thread settled ("How to change the plan:"), where Change the plan's line starts. */
   agreed: string | null
   /** Open, and the same finding an earlier round asked, its answer offered to keep in one click ("You answered this
@@ -130,7 +132,7 @@ export function planReviewSection(plan: PlanView | null | undefined, revising = 
     const key = planFindingKey(f.id)
     const agreed = review.agreed?.[f.id] ?? null
     const own: PlanFindingAnswer | undefined = review.answers?.[f.id]
-    if (own) return { f, key, serious: serious(f), state: own.answer, text: own.text ?? '', from: 'row', agreed }
+    if (own) return { f, key, serious: serious(f), state: own.answer, text: own.text ?? '', from: 'row', agreed, ...(own.by === 'flow' ? { by: 'flow' as const } : {}) }
     const now = responses.filter((r) => r.id === f.id && (r.round == null ? review.verdict == null : review.round != null && r.round >= review.round)).at(-1)
     if (now) return { f, key, serious: serious(f), state: KEPT.has(now.outcome.toLowerCase()) ? 'keep' : CHANGED.has(now.outcome.toLowerCase()) ? 'change' : 'change', text: now.text ?? '', from: 'plan', agreed }
     if (kept.has(f.id)) return { f, key, serious: serious(f), state: 'keep', text: review.kept_text?.[f.id] ?? latest.get(f.id)?.text ?? '', from: 'earlier', agreed }

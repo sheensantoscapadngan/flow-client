@@ -20,7 +20,7 @@ const OFFERS: [RegExp, FlowStep, string][] = [
   [/^open (the|a|its) (pr|pull request)\b/i, 'open_pr', 'You can open it from the button below.'],
   [/^(rebase on|bring in|update from) (the )?(main|base)\b/i, 'update_base', 'Flow brings in the latest main from the button below.'],
   [/^(run|rerun) the tests\b/i, 'run_tests', 'You can start the tests from the button below.'],
-  [/^approve the plan\b/i, 'approve_plan', 'The plan covers what we settled. You can approve it below.']
+  [/^approve the plan\b/i, 'approve_plan', 'The plan covers what we settled. You can build it below.']
 ]
 
 /** What a message to a card's chat asks for beside an answer; null when it is one the demo answers as usual. `edited`:

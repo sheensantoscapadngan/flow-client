@@ -16,7 +16,9 @@ State lives in $FAKE_STACK_DIR: `slots.json` (slot -> worktree, pid, port). File
 It writes `events.jsonl` there: each app it starts, with the worktrees whose apps were running once it had started
 ({"ev": "up", "slot", "worktree", "running": [...], "data": "baseline" | "kept", "wiped": whose data a baseline start
 replaced, or null}), and each it stops ({"ev": "down"}). Each slot keeps whose data it holds (`data`): the worktree that
-last started it from the baseline. `up` takes --slot N [--if-free] and --prefer-slot N as flow stack's does.
+last started it from the baseline. `up` takes --slot N [--if-free] and --prefer-slot N as flow stack's does, and
+chooses its slot as flow stack's does (lib/flowstack.py choose_slot): the worktree's own, the preferred one, one
+nobody holds, and only then one another worktree holds, stopped longest ago first (`down` notes when: `stopped`).
 Slot N serves http://slotN.localhost:<port>, port = $FAKE_STACK_PORT (default 18300) + N. Pages: / (links to a
 settings page, a page that opens in a new window, a mailto: link, an outside page), /settings/members, /help, and
 /outside/<path> which redirects to `http://127.0.0.1:<port>/signed-in` as an outside sign-in would; and an API,
@@ -182,7 +184,11 @@ def main(argv):
             elif prefer and not running(rows.get(prefer)):
                 slot = prefer
             else:
-                slot = next((n for n in range(1, slots() + 1) if not running(rows.get(n))), None)
+                idle = [n for n in range(1, slots() + 1) if not running(rows.get(n))]
+                free = [n for n in idle if not (rows.get(n) or {}).get("worktree")]
+                held = [] if free else sorted(idle, key=lambda n: (os.path.isdir(rows[n]["worktree"]),
+                                                                   rows[n].get("stopped") or 0, n))
+                slot = (free + held + [None])[0]
         if slot is None:
             say("all %d slots are running:\n%s\nStop one (flow stack down --slot N) or take one over "
                 "(flow stack up --slot N)." % (slots(), "\n".join("  slot %d: %s" % (n, (rows.get(n) or {}).get("worktree"))
@@ -234,10 +240,14 @@ def main(argv):
         if flag("down-fail") is not None:
             say(flag("down-fail") or "could not stop the slot")
             return 1
+        was_running = running(rows.get(target))
         kill(rows.get(target))
         event(ev="down", slot=target, worktree=(rows.get(target) or {}).get("worktree"))
+        if was_running:
+            rows[target]["stopped"] = time.time()
         if "--release" in args and rows.get(target):
             rows[target]["worktree"] = None
+        if rows.get(target):
             save(rows)
         return 0
     if cmd == "reset":

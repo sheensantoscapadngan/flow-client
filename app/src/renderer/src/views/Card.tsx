@@ -87,7 +87,7 @@ import { CardEnd, cardEnded, cardHasFolder, FinishDialog, useMarkDone, useReadin
 import { useDeleteCard } from '../components/DeleteCard'
 import { EditableHeading } from '../ui/editable-title'
 import type { Toast } from '../intent'
-import { startsOf, stopWork, useIntent } from '../intent'
+import { lineAct, startsOf, stopWork, useIntent } from '../intent'
 import { useCardPush } from '../push'
 import { useToNext, wayToNext } from '../to-next'
 import { useLiveProgress } from '../live'
@@ -640,6 +640,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
     if (a.kind === 'attempt') return setAttemptLog(attemptLog === a.log ? null : a.log)
     if (a.kind === 'again') return void run(startKind(a.action), { args: a.args }, { line: true })
     if (a.kind === 'stop') return setConfirmStop(true)
+    if (a.kind === 'line') return lineAct(name, a, toast)
     if (a.kind === 'merge') return setEnding('merge')
     if (a.kind === 'clean') return setEnding('done')
     if (a.kind === 'plan') return setReadPlan(true)
