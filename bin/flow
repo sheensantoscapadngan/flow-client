@@ -36161,9 +36161,7 @@ def cmd_repo_chat(argv):
             # Not yet: that change is set aside, the others stay. The pass is told, so it comes back only once the
             # person asks for it ("OK, build it now").
             target = repo_chat_pick(r, args.dismiss, fc.proposal_of(r.state))
-
-            aside = (lambda c: fc.set_aside(c, target["id"])) if target else (lambda c: None)  # noqa: E731
-            change = aside
+            change = (lambda c: fc.set_aside(c, target["id"])) if target else (lambda c: None)  # noqa: E731
         elif args.rename is not None:
             title = fc.clean_title(args.rename)
             change = lambda c: c.update(title=title, titled=True)  # noqa: E731

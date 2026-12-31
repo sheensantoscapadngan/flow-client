@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Tests starting several changes from one chat (lib/flowchats.py "the changes a repository chat settled",
-app/docs/design.md section 38 "Several changes"): python3 tests/chat_changes_test.py [unit|rows|start|safe|draft|restart]
+app/docs/design.md section 38 "Several changes"): python3 tests/chat_changes_test.py [unit|rows|start|repos|safe|draft|restart]
 
 A chat that settles on several changes keeps each one in a list, under an id that stays while its words change. The
 pass after each answer updates the list and is merged under the chat's lock into the list as it is then; one request
@@ -1087,13 +1087,11 @@ def main():
         if "restart" in which:
             restart_test()
     finally:
-        if rt.failures:
-            print("\n%d FAILED:" % len(rt.failures))
-            for f in rt.failures:
-                print("  " + f)
-        else:
-            print("\nall passed")
-    return 1 if rt.failures else 0
+        import shutil
+        shutil.rmtree(rt.TMP, ignore_errors=True)
+    failures = rt.failures
+    print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED:\n  %s" % (len(failures), "\n  ".join(failures))))
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

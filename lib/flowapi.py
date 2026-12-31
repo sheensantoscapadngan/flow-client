@@ -1664,30 +1664,47 @@ class Api:
                     os.unlink(str(path))
             return True
 
-        for pick in picks:
-            if "token" in taken[pick["id"]]:
-                say("change_starting", pick["id"])
-        for pick in picks:
-            got = taken[pick["id"]]
-            if "token" not in got:
-                fail(pick, got["message"], got["reason"], got.get("card"), keep=False)
-                continue
-            state = {}
-            with self._chat_starting:
-                try:
-                    lines = self.chat_start_card(chat, pick, bases)
-                except ApiError as e:
-                    fail(pick, str(e), e.reason)
-                    for path in (pick.get("copy"), pick.get("part")):
-                        with contextlib.suppress(OSError):
-                            os.unlink(str(path))
+        def rest(pick, lines, state):
+            try:
+                follow(pick, lines, state)
+            except Exception as e:  # noqa: BLE001 - whatever went wrong, the change must not stay held
+                fail(pick, "%s: %s" % (type(e).__name__, e), None)
+
+        try:
+            for pick in picks:
+                if "token" in taken[pick["id"]]:
+                    say("change_starting", pick["id"])
+            for pick in picks:
+                got = taken[pick["id"]]
+                if "token" not in got:
+                    fail(pick, got["message"], got["reason"], got.get("card"), keep=False)
                     continue
-                done = follow(pick, lines, state, to_branch=True)
-            if not done:
-                threads.append(threading.Thread(target=follow, args=(pick, lines, state), daemon=True))
-                threads[-1].start()
-        for thread in threads:
-            thread.join()
+                state = {}
+                with self._chat_starting:
+                    try:
+                        lines = self.chat_start_card(chat, pick, bases)
+                    except ApiError as e:
+                        fail(pick, str(e), e.reason)
+                        for path in (pick.get("copy"), pick.get("part")):
+                            with contextlib.suppress(OSError):
+                                os.unlink(str(path))
+                        continue
+                    done = follow(pick, lines, state, to_branch=True)
+                if not done:
+                    threads.append(threading.Thread(target=rest, args=(pick, lines, state), daemon=True))
+                    threads[-1].start()
+            for thread in threads:
+                thread.join()
+        finally:
+            # However this ended, no change stays held by a start that is over: one still marked by this request is
+            # offered again (start_failed acts only on a mark this request still holds).
+            for pick in picks:
+                token = taken[pick["id"]].get("token")
+                with contextlib.suppress(flowchats.ChatError):
+                    held = flowchats.change_get(flowchats.repo_load(self.work, cid), pick["id"]) if token else None
+                    if held and (held.get("mark") or {}).get("token") == token:
+                        flowchats.repo_update(self.work, cid, lambda c: flowchats.start_failed(
+                            c, pick["id"], token, "the card was not made", None))
         put(dict({"type": "flow", "event": "exit", "code": 1 if failed else 0, "chat": cid, "snapshot": snapshot()},
                  **({"failed": [f[0] for f in failed], "error": failed[0][1], "reason": failed[0][2]}
                     if failed else {})))
