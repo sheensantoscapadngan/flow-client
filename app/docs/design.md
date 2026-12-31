@@ -6643,49 +6643,76 @@ stream's line names out of every other file.
 
 - *One change is the prompt it always was*: "Ready to build: <title>", Not yet, Build this, and the same sheet. Its
   start replaces the prompt with "Starting: <title>", then "Building: <title>", a link to the card, which is there
-  as soon as the card exists, while planning still runs.
+  as soon as the card exists, while planning still runs. A lone change that waits says what for in place of "Ready
+  to build" ("After the export: <title>"): a change that waits never says it is ready.
 - *Several are rows above the message box*, in the chat's order: the title, one line on what it does, what it waits
   for when it waits ("After the export"), and its own **Build this** and **Not yet**. A waiting change can be
   started like any other; the order is shown, never enforced. The list's first line counts what is still to build
   ("3 changes to build") and has **Build all that can start now**, which takes the ready ones to the sheet and leaves
-  out the ones that wait. A long list scrolls in place (a third of the window's height at most), so the last answer
-  and the box stay in view, and it folds to that one line; folded or not is the person's and is kept per chat
-  (`flow.chat.changes.folded.<id>`). With only started rows left the line names the newest and how many more.
+  out the ones that wait. A long list scrolls in place, inside a height bound to the window's so the conversation
+  above it keeps about two fifths of the window however many rows there are (seven or twelve, at 1134x720 and at
+  980x640), with the last answer and the box in view; it folds to that one line; folded or not is the person's and
+  is kept per chat (`flow.chat.changes.folded.<id>`). With only started rows left the line names the newest and how
+  many more. The line also says when a change didn't start ("· 1 didn't start"), so neither a fold nor a scrolled
+  list hides a failure.
 - *The sheet takes one change or several.* Each has its title and notes, editable, and can be left out (it stays in
   the chat). In a chat about more than one repository each change shows the repositories it covers, which the person
   can correct, and the sheet has one base branch picker for each repository its changes cover, filled with the branch
   the chat read there; a pick holds for every change that covers that repository. A chat with no repository asks
   where once, for all of them. Start is off only while a title is empty. **Start N changes** sends one request with
-  every picked change (POST …/build `{changes, bases}`), so the starts go on in Flow whatever the window does.
+  every picked change (POST …/build `{changes, bases}`), so the starts go on in Flow whatever the window does. The
+  changes scroll inside the sheet; its base branch, Cancel and Start stay in view however many there are. The sheet
+  keeps the keyboard (Tab goes round inside it, `ui/sheet-focus.ts`), and closing it puts focus back on the button
+  that opened it.
 - *Starting one change opens its card* in Build, as before. *Starting several leaves the person in the chat*: each
   row says Starting in the same frame as the click, then becomes "Building: <title>", which opens the card. A change
-  that got no card is offered again with why on its own row ("acme/api is no longer on this machine.") and **Try
-  again** beside Build this, while the others go on. The row's Starting, its link and its reason are the chat's to
-  say, so they are the same after leaving, coming back and a reload; the window only shows its own clicks ahead of
-  the chat's word until the chat says the same (`renderer/src/chatChanges.ts`: Starting, Not yet, started rows put
-  away on send). A request that never reached Flow (the machine could not be reached, or Flow refused it whole) is
-  kept nowhere, so its rows go back to Build this with the reason from the request.
+  that got no card is offered again with why on its own row ("acme/api is no longer on this machine.", in the chat's
+  own words, never capitalised: they often begin with a repository's name) and **Try again** beside Build this,
+  while the others go on. A lone start that makes no card brings the person back to the chat, where that row is,
+  never to a page that can only say it failed. The reason is announced when it appears, not each time the chat is
+  opened. The row's Starting, its link and its reason are the chat's to say, so they are the same after leaving,
+  coming back and a reload; the window only shows its own clicks ahead of the chat's word until the chat says the
+  same (`renderer/src/chatChanges.ts`: Starting, the card its start's stream named, Not yet, started rows put away
+  on send, why a start made no card), and never lets go of one because a list read a moment too early still says
+  the change is offered: a row never goes back to Build this between its start and its link. A request that never
+  reached Flow (the machine could not be reached, or Flow refused it whole) is kept nowhere, so its rows go back to
+  Build this with the reason from the request.
+- ***Try again* sends the same start again.** After a start Flow took, the change keeps its words, its repositories
+  and the base branches that start named (section 38), so the row's Try again names no bases and Flow starts from
+  the ones the person picked, after a reload too. After a start that never reached Flow, the window keeps what the
+  sheet sent (the edited title and notes, the repositories, the bases) beside the reason, and Try again sends
+  exactly that.
+- *A change already started, or starting, from another window* makes nothing and is said once ("… has already
+  started."). One that has its card opens that card, and its row links to it; one that is still starting leaves the
+  person in the chat with its row saying Starting until the chat links it.
 - *"Start 1 and 2"* in a message opens the sheet with those changes filled in, and nothing starts until the click.
   It opens only from the answer's own line as it arrives (`changes` with `asked`), while that chat is on screen with
   no other dialog open: never on another page, on coming back, or after a reload.
 - ***Build this* at the top** offers the ready changes; with none ready the waiting ones; with none waiting the ones
   set aside; with none of those Flow writes a draft from the conversation (POST …/brief `{changes: true}`), which it
   keeps and rewrites as the talk goes on. When everything the chat settled has started and nothing was said since,
-  the sheet says so and links to the cards, and starts nothing.
+  the sheet says so and links to the cards, and starts nothing; a change whose card is still being made is named
+  there as "Starting: <title>". The button is never off because Flow is answering: clicked then, the sheet opens at
+  once, says "Flow is still answering. It writes what to build when its answer ends." with Cancel, and asks Flow
+  when the answer has ended. A draft Flow could not write leaves a title and notes to fill in by hand, started as
+  words of the person's own (the old request).
 - *Started rows stay* while another change is offered or starting, then go at the person's next message (the app
   hides them as the message is sent; the engine's `row` says the same on the next read). The links at the top of the
-  chat stay. The list of chats says "Building: <newest title>", and "and 2 more" for three.
+  chat stay. The list of chats says "Building: <newest title>", and "and 2 more" for three; in a narrow list the
+  title is cut, never "and 2 more".
 - *Not yet* sets one change aside at once; the others stay. It comes back when the talk asks for it.
 - *An older Flow* is told by its answer: a chat with no `changes`. Its one `proposal` is shown as a list of one and
-  started with the old request (`{title, notes, base?}`), set aside with the old route.
+  started with the old request (`{title, notes, base?}`), set aside with the old route. Its sheet offers only what
+  that request carries: one base branch, the first repository's, and no repositories to turn off.
 - *On another machine* the cards a chat's changes name are keyed as that machine's (`homes.ts`), on the chat, in what
   Build this at the top answers and in the start's stream, so a row's link opens the card there.
 
 The demo plays all of it with FLOW_APP_DEMO_CHANGES=1 (`main/fixtures-chats.ts`: chats with three, seven and twelve
 changes, two across two repositories, two that wait, two with no repository, one whose start Flow stopped), and a
 spec can hold a start back or break it (`chatDemo`). Tests: `app/tests/unit/chatchanges.test.ts`,
-`chats-service.test.ts`, `chats-machines.test.ts`, `app/tests/e2e/chat-changes.spec.mts`. Shots, light and dark:
-`docs/ux/chat-changes-*.png`.
+`chats-service.test.ts`, `chats-machines.test.ts`, `sheet-focus.test.ts`, `app/tests/e2e/chat-changes.spec.mts`, and,
+with the app on the real engine and its stand-in agents (two windows, the service ended mid-start, an engine from
+before the list), `app/tests/live/chat-changes-live.spec.mts`. Shots, light and dark: `docs/ux/chat-changes-*.png`.
 
 **Another branch.** Beside each repository in New chat (and in Add a repository) is a branch picker, there from the
 start (quiet until a repository is picked). It shows what Flow last knew at once and holds still while GitHub answers
@@ -7050,7 +7077,10 @@ start holds it) or `started` (its card exists). The rules, each in one place in 
 - *Repositories and bases.* A change covers only the chat's repositories it needs (`repos`, by the repository's
   GitHub name, else its path). A base branch belongs to a repository: the request names it by repository, for every
   change that covers it, and without one the card starts from the branch the chat read there. A base from an older
-  app is for the chat's first repository; one given in a terminal is for the change's first repository.
+  app is for the chat's first repository; one given in a terminal is for the change's first repository. A change
+  keeps the bases its start named (`bases` in chat.json, `start_take`) until it has started or is set aside: a
+  request with no `bases` at all (Try again on a row) starts each change from the ones its last start named, so a
+  failed start is tried again from the branches the person picked; `bases: {}` names none.
 - *A failed start* keeps its reason with the change (`failed`) until the next try or Not yet. The app reads the
   prompt, the link and the reason from the chat, never from its own memory of a click.
 - *Build this at the top* (`bin/flow repo_chat_brief`) offers the ready changes; with none ready the waiting ones;

@@ -102,6 +102,11 @@ def start(api, cid, picks, **more):
     return lines
 
 
+def fc_load(e, cid):
+    """The chat as flow keeps it (chat.json)."""
+    return json.load(open(os.path.join(e.work, ".chats", cid, "chat.json")))
+
+
 def branches_of(repo):
     out = subprocess.run(["git", "branch", "--format=%(refname:short)"], cwd=repo, capture_output=True, text=True)
     return sorted(b for b in out.stdout.split() if b != "main")
@@ -766,6 +771,41 @@ def repos_test():
     done = chat_of(api, cid)["changes"][0]
     check(events(lines, "change_card") and done["state"] == "started" and done["failed"] is None,
           "T34: the second start, from another base, makes the card, and the reason goes away")
+
+    # Try again goes from the base the person picked: a change keeps the bases its start named until it has started,
+    # so a start that names none (the row's Try again, after a reload too) uses them; `bases: {}` names none.
+    e, api, (app, svc) = env_for("changes-again", repos=("repo", "api"), branches=("release-2",))
+    cid = new_chat(api, [{"repo": app}, {"repo": svc}])
+    say(e, api, cid, "two", answer={"changes": [
+        {"id": "new-1", "title": "Export orders as CSV", "line": "L.", "notes": "Both.", "repos": ["repo", "api"]},
+        {"id": "new-2", "title": "Rate limit the API", "line": "L.", "notes": "API only.", "repos": ["api"]}]})
+    rows = chat_of(api, cid)["changes"]
+    os.rename(app, app + ".away")
+    lines = start(api, cid, [pick(rows[0])], bases={svc: "release-2"})
+    os.rename(app + ".away", app)
+    check(events(lines, "change_failed")[0]["reason"] == "bad_repo" and chat_of(api, cid)["changes"][0]["failed"],
+          "a start with a base picked for the second repository fails for another reason")
+    lines = start(ct.api_for(e), cid, [pick(rows[0])])
+    made = events(lines, "card_created")[0]
+    check([r["base"] for r in made["repos"] if not r.get("primary")] == ["release-2"] and made["base"] == "main"
+          and "bases" not in fc_load(e, cid)["changes"][0],
+          "Try again, which names no base, starts from the base the failed start named, also when the service was "
+          "read anew; a started change keeps none (%s)" % [r.get("base") for r in made.get("repos") or []])
+    os.rename(svc, svc + ".away")
+    start(api, cid, [pick(rows[1])], bases={svc: "release-2"})
+    os.rename(svc + ".away", svc)
+    lines = start(api, cid, [pick(rows[1])], bases={})
+    made = events(lines, "card_created")[0]
+    check(made["base"] == "main", "a start whose sheet names no base starts from the default branch, whatever the "
+          "failed start named (%s)" % made["base"])
+    cid = new_chat(api, [{"repo": svc}])
+    say(e, api, cid, "one", reply="Changes to build:\n1. Tidy the footer: One.")
+    row = chat_of(api, cid)["changes"][0]
+    start(api, cid, [pick(row)], bases={svc: "gone-branch"})
+    kept = fc_load(e, cid)["changes"][0].get("bases")
+    api.route("POST", "/api/chats/%s/changes/%s/dismiss" % (cid, row["id"]), {}, {})
+    check(kept == {svc: "gone-branch"} and "bases" not in fc_load(e, cid)["changes"][0],
+          "Not yet forgets the bases a failed start named")
 
 
 # ---------------------------------------------------------------------------------------------------------------- safe

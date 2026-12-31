@@ -181,6 +181,8 @@ function madeFiles(question: string, at: string, made: Made[], answer: string): 
 /** A change as the demo's engine keeps it: the turn a draft was made from beside what the app is given. */
 interface DemoChange extends ChatChange {
   turn?: number
+  /** The bases its last start named, kept until it has started or is set aside (lib/flowchats.py start_take). */
+  bases?: Record<string, string>
 }
 
 interface RepoChatRec extends Omit<RepoChat, 'branches' | 'prs' | 'changes' | 'proposal' | 'drafting' | 'cards'> {
@@ -213,6 +215,8 @@ export interface DemoStart {
   repos: ChatRepo[]
   /** Each repository's base branch, as picked or as the chat read it. */
   bases: Record<string, string | undefined>
+  /** The bases the start names, which the change keeps until it has started. */
+  picked?: Record<string, string>
   /** It made nothing: the change has started, or is starting, already. */
   refused?: { reason: 'already_started' | 'starting'; error: string; card: { task: string; title: string } | null }
 }
@@ -495,7 +499,7 @@ export class DemoChats {
     if (changeId && changeId !== OLD_CHANGE && !x) throw new Error(`this chat has no change ${changeId}`)
     if (x?.state === 'started') throw new Error('this change has already started')
     if (x?.state === 'starting') throw new Error('this change is already starting')
-    if (x) Object.assign(x, { state: 'aside', row: false, failed: null })
+    if (x) Object.assign(x, { state: 'aside', row: false, failed: null, bases: undefined })
     c.dismissed = c.turns
     return publicChat(c)
   }
@@ -553,15 +557,17 @@ export class DemoChats {
       const gone = named.find((k) => !c.repos.some((r) => key(r) === k))
       if (gone) throw new StartRefused(`${gone} is not one of this chat's repositories`)
       const repos = c.repos.filter((r) => named.includes(key(r)))
-      const bases = Object.fromEntries(repos.map((r, i) => [key(r), start.bases[key(r)] ?? (old && i === 0 ? start.base : undefined) ?? r.pr?.build?.base ?? r.branch ?? undefined]))
-      return { change: x.id, title: asked.title.trim(), notes: asked.notes, repos, bases }
+      // The bases the request names, kept with the change; none named at all (Try again): the ones its last start named.
+      const picked = start.bases ?? x.bases ?? {}
+      const bases = Object.fromEntries(repos.map((r, i) => [key(r), picked[key(r)] ?? (old && i === 0 ? start.base : undefined) ?? r.pr?.build?.base ?? r.branch ?? undefined]))
+      return { change: x.id, title: asked.title.trim(), notes: asked.notes, repos, bases, picked }
     })
     for (const t of taken) {
       const x = c.changes.find((y) => y.id === t.change)!
       if (x.state === 'started') t.refused = { reason: 'already_started', error: 'this change has already started', card: x.card }
       else if (x.state === 'starting') t.refused = { reason: 'starting', error: 'this change is already starting', card: null }
       // Its words are the ones it is started with, and a draft is an ordinary change from here.
-      else Object.assign(x, { state: 'starting', row: true, draft: false, failed: null, title: t.title, notes: t.notes, repos: t.repos.map(key) })
+      else Object.assign(x, { state: 'starting', row: true, draft: false, failed: null, title: t.title, notes: t.notes, repos: t.repos.map(key), bases: t.picked })
     }
     c.dismissed = c.turns
     c.since = c.lines.length
@@ -581,7 +587,7 @@ export class DemoChats {
     const c = this.repos.get(id)
     const x = c?.changes.find((y) => y.id === changeId)
     if (!c || !x) return
-    Object.assign(x, { state: 'started', row: true, card: { task, title }, failed: null })
+    Object.assign(x, { state: 'started', row: true, card: { task, title }, failed: null, bases: undefined })
     c.cards = [...c.cards, { task, title, change: changeId }]
     c.updated = now()
   }

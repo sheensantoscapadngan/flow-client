@@ -54,7 +54,8 @@ export function sentence(s: string): string {
   let t = clause(engineLine(s.split('\n')[0]))
   if (!t) return ''
   if (t.length > 200) t = `${t.slice(0, 197).trimEnd()}…`
-  t = t[0].toUpperCase() + t.slice(1)
+  // A repository or a path keeps its own spelling at the start of a sentence too: "acme/api is no longer here."
+  if (!/^[\w.@~-]*\/\S/.test(t)) t = t[0].toUpperCase() + t.slice(1)
   return /[.!?…]$/.test(t) ? t : `${t}.`
 }
 

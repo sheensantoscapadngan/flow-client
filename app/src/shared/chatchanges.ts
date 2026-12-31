@@ -99,27 +99,34 @@ export const isWaiting = (c: ChatChange) => c.state === 'offered' && !c.draft &&
 
 /**
  * What the app has shown ahead of the chat's own word, for clicks that answer at once: changes whose start was just
- * sent (by id, with the title they were started with), ones just set aside with Not yet, started rows put away when
- * the person sent a message, and why a start never reached Flow (the machine could not be reached, the whole request
- * was refused).
+ * sent (by id, with the title they were started with), ones whose card the start's own stream has named (`made`),
+ * ones just set aside with Not yet, started rows put away when the person sent a message, and why a start made no
+ * card, as its stream said it or because it never reached Flow (the machine could not be reached, the whole request
+ * was refused). Each stays until the chat itself says the same, so a list read a moment too early never takes a
+ * row back to Build this.
  */
 export interface ChangesOver {
   starting: Record<string, string>
+  made: Record<string, { task: string; title: string }>
   aside: string[]
   hidden: string[]
   refused: Record<string, string>
 }
-export const NO_OVER: ChangesOver = { starting: {}, aside: [], hidden: [], refused: {} }
+export const NO_OVER: ChangesOver = { starting: {}, made: {}, aside: [], hidden: [], refused: {} }
 
 /** The chat's list with the app's own clicks laid over it. */
 export function overlaid(list: ChatChange[], over: ChangesOver = NO_OVER): ChatChange[] {
   return list.map((c): ChatChange => {
+    // Its card exists, as its start's stream said: the row links to it before the list is read again.
+    const made = c.state === 'started' ? null : over.made[c.id]
+    if (made) c = { ...c, state: 'started', title: made.title, card: made, row: true, failed: null, waits: null, draft: false }
     if (c.state === 'started') return over.hidden.includes(c.id) ? { ...c, row: false } : c
     if (c.state === 'starting') return c
     // A draft that is started is an ordinary change from there: it has a row while it starts.
     if (c.id in over.starting) return { ...c, state: 'starting', title: over.starting[c.id] || c.title, row: true, failed: null }
     if (over.aside.includes(c.id)) return { ...c, state: 'aside', row: false, failed: null }
-    if (c.id in over.refused && c.state === 'offered') return { ...c, failed: { message: over.refused[c.id], reason: null } }
+    // A start that made no card has a row to say why on, a draft's too: it was started as an ordinary change.
+    if (c.id in over.refused && c.state === 'offered') return { ...c, draft: false, row: true, failed: { message: over.refused[c.id], reason: null } }
     return c
   })
 }
@@ -135,10 +142,17 @@ export function goesOnSend(rows: ChatChange[]): string[] {
   return toBuild(rows) ? [] : rows.filter((c) => c.state === 'started').map((c) => c.id)
 }
 
-/** "Building: Invoice PDFs", "Building: Invoice PDFs and 2 more": the newest card first, then how many more. */
-export function buildingLine(cards: { title: string }[]): string | null {
+/** What a chat is building, in two parts so the title alone gives way in a narrow row: "Building: Invoice PDFs",
+ * and " and 2 more" when it started more (the newest card first). */
+export function buildingParts(cards: { title: string }[]): { building: string; more: string } | null {
   const newest = cards[cards.length - 1]
-  return newest ? `Building: ${newest.title}${cards.length > 1 ? ` and ${cards.length - 1} more` : ''}` : null
+  return newest ? { building: `Building: ${newest.title}`, more: cards.length > 1 ? ` and ${cards.length - 1} more` : '' } : null
+}
+
+/** "Building: Invoice PDFs", "Building: Invoice PDFs and 2 more". */
+export function buildingLine(cards: { title: string }[]): string | null {
+  const parts = buildingParts(cards)
+  return parts && parts.building + parts.more
 }
 
 /** The list's own line, which is all a folded list shows: "7 changes to build"; with only started rows left, the
@@ -147,6 +161,24 @@ export function listLine(rows: ChatChange[]): string {
   const n = toBuild(rows)
   if (n) return `${n} ${n === 1 ? 'change' : 'changes'} to build`
   return buildingLine(rows.filter((c) => c.state === 'started').map((c) => ({ title: c.card?.title ?? c.title }))) ?? ''
+}
+
+/** What a folded list says of the rows whose last start made no card, so a fold never hides one: "1 didn’t start",
+ * "2 didn’t start"; empty when every row is fine. */
+export function didntStartLine(rows: ChatChange[]): string {
+  const n = rows.filter((c) => c.failed).length
+  return n ? `${n} didn’t start` : ''
+}
+
+/** What a chat's only change says before its title: "Ready to build" when it waits for nothing; a change that waits
+ * says what it waits for ("After the export"), never that it is ready. */
+export const onlyLabel = (c: ChatChange): string => c.waits?.words ?? 'Ready to build'
+
+/** Why a start made no card, as the row says it: the chat's own words, ended as a sentence. They are never
+ * capitalised here: they often begin with a repository's name. */
+export function reasonText(message: string): string {
+  const t = message.trim()
+  return !t || /[.!?…]$/.test(t) ? t : `${t}.`
 }
 
 /** The key a chat's folded list is remembered under. */
@@ -232,11 +264,13 @@ export interface StartChange {
   repos?: string[]
 }
 
-/** What the sheet starts: the changes, and the base branch picked for each repository, by its key. `base` is the
- * first repository's, which is all an older Flow takes. */
+/** What the sheet starts: the changes, and the base branch picked for each repository, by its key (none picked: {},
+ * each repository's own). `bases` null is Try again on a row: Flow starts the change from the bases its last start
+ * named, which it keeps with the change (lib/flowchats.py start_take). `base` is the first repository's, which is
+ * all an older Flow takes. */
 export interface ChatStart {
   changes: StartChange[]
-  bases: Record<string, string>
+  bases: Record<string, string> | null
   base?: string
 }
 
@@ -247,7 +281,8 @@ export function startBody(start: ChatStart, old = false): Raw {
   if (old || first?.id === OLD_CHANGE) return { title: first?.title ?? '', notes: first?.notes ?? '', ...(start.base ? { base: start.base } : {}) }
   return {
     changes: start.changes.map((c) => ({ id: c.id, title: c.title, notes: c.notes, ...(c.repos?.length ? { repos: c.repos } : {}) })),
-    ...(Object.keys(start.bases).length ? { bases: start.bases } : {})
+    // Always named by the sheet, also when nothing is picked: left out, Flow uses the ones the last start named.
+    ...(start.bases ? { bases: start.bases } : {})
   }
 }
 
@@ -261,7 +296,7 @@ export function cleanStart(v: unknown, titleMax = 120): ChatStart {
   })
   if (!changes.length) throw new Error('Pick a change to start.')
   if (changes.some((c) => !c.id || !c.title)) throw new Error('Give each change a title.')
-  const bases = Object.fromEntries(Object.entries(obj(o.bases) ?? {}).flatMap(([k, b]) => (typeof b === 'string' && b.trim() ? [[k, b.trim()]] : [])))
+  const bases = obj(o.bases) ? Object.fromEntries(Object.entries(obj(o.bases)!).flatMap(([k, b]) => (typeof b === 'string' && b.trim() ? [[k, b.trim()]] : []))) : null
   const base = text(o.base).trim()
   return { changes: changes.map((c) => ({ ...c, notes: c.notes.trim() || c.title })), bases, ...(base ? { base } : {}) }
 }

@@ -4,10 +4,10 @@
 // unless they pick another). Build this: one or more of the changes the chat settled on, each with its title and
 // notes, editable, and a base branch for each repository; Start hands them to the page, which makes each card the way
 // New change does.
-import { Check, ChevronDown, GitBranch, GitPullRequest, Hammer, Plus, X } from 'lucide-react'
+import { Check, ChevronDown, GitBranch, GitPullRequest, Hammer, LoaderCircle, Plus, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { chatBranchPick, chatLink, chatRepoRequest, linkedBranch, MAX_CHAT_REPOS, onlyHere, onlyHereLine, prBuildNote, repoChipLabel, repoLabel, unpickedBranch, type ChatLink, type ChatRepo, type RepoChat } from '../../../shared/chats'
-import { repoKey, type ChatChange, type ChatStart } from '../../../shared/chatchanges'
+import { OLD_CHANGE, repoKey, type ChatChange, type ChatStart } from '../../../shared/chatchanges'
 import { otherMachines, type TermMachine } from '../../../shared/terminal'
 import { couldnt } from '../../../shared/errors'
 import { firstRepo, refOf, reposOf } from '../../../shared/picks'
@@ -15,6 +15,7 @@ import type { Repo } from '../../../shared/repos'
 import { flow } from '../api'
 import { Button } from '../ui/button'
 import { useEscape } from '../ui/escape'
+import { keepTab, useSheetFocus } from '../ui/sheet-focus'
 import { Shimmer } from '../ai-elements/shimmer'
 import { lookUp, repoNamed, startingRepo, useBranches, useChatBranchList, useCurrent, useRepos } from '../picks'
 import { Picker, type PickerSection } from './Picker'
@@ -408,11 +409,17 @@ function baseNote(b: Base, alone: boolean, many: boolean): string | null {
  * offers: the ready changes, else the waiting ones, else the ones set aside, else its draft from the conversation,
  * written now; or that everything the chat settled has started, with links to the cards. Start hands what the sheet
  * holds to the page, which starts every change in one request.
+ *
+ * Asked for while Flow is still answering (`waiting`), it is open at once and says that what to build is written
+ * when the answer ends; Cancel closes it. A draft Flow could not write leaves a title and notes to fill in by hand,
+ * started as words of the person's own. A long sheet scrolls inside itself: Start and Cancel stay in view.
  */
-export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
+export function BuildSheet({ chat, changes, waiting = false, onClose, onStart, onOpenCard }: {
   chat: RepoChat
   /** The changes to start, as the chat lists them; null: what Build this at the top offers, asked of Flow now. */
   changes: ChatChange[] | null
+  /** Flow is answering in the chat: what the button offers is asked once the answer has ended. */
+  waiting?: boolean
   onClose: () => void
   onStart: (start: ChatStart) => void
   onOpenCard: (task: string) => void
@@ -422,23 +429,34 @@ export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
   const [started, setStarted] = useState<{ task: string; title: string }[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEscape(onClose)
+  const self = useRef<HTMLDivElement>(null)
+  useSheetFocus(self)
   const field = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (changes) return void field.current?.focus()
+    if (waiting) return
     let live = true
     void flow().repoChats.brief(chat.id).then((r) => {
       if (!live) return
-      if (!r.ok || !r.value) return (setItems([]), setError(couldnt('write what to build', r.error)))
-      if (r.value.allStarted || !r.value.changes.length) setStarted(r.value.cards)
-      setItems(r.value.changes.map(sheetItem))
+      if (!r.ok || !r.value) {
+        // Flow could not write it: the person writes it, as words of their own (the request an older Flow takes).
+        setItems([{ id: OLD_CHANGE, title: '', notes: '', repos: [], waits: null }])
+        setError(`${couldnt('write what to build', r.error)} Write it here yourself.`)
+      } else {
+        if (r.value.allStarted || !r.value.changes.length) setStarted(r.value.cards)
+        setItems(r.value.changes.map(sheetItem))
+      }
       requestAnimationFrame(() => field.current?.focus())
     })
     return () => {
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chat.id])
+  }, [chat.id, waiting])
   const drafting = items === null
+  // A Flow that keeps one proposal and no list, or words written by hand: one request with a title, notes and the
+  // first repository's base, which is all it can carry.
+  const legacy = chat.changes === null || Boolean(items?.some((i) => i.id === OLD_CHANGE))
   const many = (items?.length ?? 0) > 1
   const edit = (id: string, patch: Partial<SheetItem>) => setItems((list) => list && list.map((i) => (i.id === id ? { ...i, ...patch } : i)))
 
@@ -450,7 +468,7 @@ export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
   const keys = chat.repos.map(repoKey)
   const covers = (i: SheetItem, key: string) => !i.repos.length || i.repos.includes(key)
   const covered = (n: number) => (items?.length ? items.some((i) => covers(i, keys[n])) : n === 0)
-  const slot = (n: number): [ChatRepo | null, string] => (chat.repos[n] && covered(n) ? [chat.repos[n], chat.repos[n].github ?? chat.repos[n].repo ?? ''] : [null, ''])
+  const slot = (n: number): [ChatRepo | null, string] => (chat.repos[n] && covered(n) && !(legacy && n > 0) ? [chat.repos[n], chat.repos[n].github ?? chat.repos[n].repo ?? ''] : [null, ''])
   const b0 = useBase(...(needsRepo ? [null, refOf(pick.repo)] as [null, string] : slot(0)), pick.repo?.defaultBranch ?? null)
   const b1 = useBase(...slot(1))
   const b2 = useBase(...slot(2))
@@ -487,14 +505,17 @@ export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
   useCmdEnter(() => void start())
   // Whether it goes into the pull request the chat read is the base branch's to say, below.
   const where = chat.repos.filter((_r, n) => covered(n)).map((r) => (r.pr ? repoLabel(r) : repoChipLabel(r))).join(', ')
-  const notes = bases.map((b) => baseNote(b, bases.length === 1, many)).filter(Boolean)
+  const notes = [...bases.map((b) => baseNote(b, bases.length === 1, many)),
+    // The other repositories of a request that names one base start from what the chat read of each (the engine's).
+    ...(legacy ? chat.repos.slice(1).filter((r) => r.branch || r.pr).map((r) => (r.pr ? `${repoLabel(r)} starts from ${r.pr.build?.base ?? 'its default branch'}.` : `${repoLabel(r)} starts from ${r.branch}, the branch this chat read of it.`)) : [])
+  ].filter(Boolean)
   // The repositories one change covers, corrected in place: at least one stays.
   const toggle = (i: SheetItem, key: string) => {
     const now = i.repos.length ? i.repos : keys
     const next = keys.filter((k) => (k === key ? !now.includes(k) : now.includes(k)))
     if (next.length) edit(i.id, { repos: next })
   }
-  const reposOf = (i: SheetItem) => chat.repos.length > 1 && (
+  const reposOf = (i: SheetItem) => chat.repos.length > 1 && !legacy && (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="build-repos">
       <span className="text-[12px] font-medium text-text">Repositories</span>
       {chat.repos.map((r) => {
@@ -511,6 +532,8 @@ export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
     </div>
   )
 
+  // With everything started, the changes whose cards are still being made, as the chat says now.
+  const starting = started ? (chat.changes ?? []).filter((c) => c.state === 'starting') : []
   const head = started ? 'Build this' : many ? `Build ${items!.length} changes` : 'Build this'
   const sub = started ? null
     : many ? `Each becomes its own change${needsRepo || !where ? '' : ` in ${where}`}. Each plan covers its own part and starts from everything said in this chat.`
@@ -518,16 +541,24 @@ export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label="Build this" data-testid="build-sheet"
-        className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)]">
-        <div className="flex flex-col gap-1">
+      <div ref={self} role="dialog" aria-modal="true" aria-label="Build this" data-testid="build-sheet" tabIndex={-1} onKeyDown={keepTab}
+        className="flex max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] flex-col gap-4 overflow-hidden rounded-xl border border-border-strong bg-surface-raised p-5 shadow-[var(--shadow-raised)] outline-none">
+        <div className="flex flex-none flex-col gap-1">
           <h1 className="m-0 text-[15px] font-semibold" data-testid="build-heading">{head}</h1>
           {sub && <p className="m-0 text-[12px] text-muted">{sub}</p>}
         </div>
+        {/* What the sheet holds scrolls here, however many changes: the buttons below stay in view. */}
+        <div className="-mx-5 -my-1 flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-1" data-testid="build-body">
         {started ? (
           <div className="flex min-w-0 flex-col gap-2" data-testid="build-all-started">
-            <p className="m-0 text-[13px] leading-5 text-text">Everything this chat settled has started. Say what else to build in the chat, and Flow writes it up.</p>
+            <p className="m-0 text-[13px] leading-5 text-text">Everything this chat settled {starting.length ? 'is starting or has started' : 'has started'}. Say what else to build in the chat, and Flow writes it up.</p>
             <ul className="m-0 flex list-none flex-col gap-1 p-0">
+              {/* A change whose card is still being made has no card to link to yet: it is named all the same. */}
+              {starting.map((c) => (
+                <li key={c.id} className="flex min-w-0 items-center gap-2 px-2 py-1.5 text-[13px]" data-testid="build-starting-change">
+                  <LoaderCircle className="size-3.5 flex-none animate-spin text-muted motion-reduce:animate-none" aria-hidden /><span className="min-w-0 truncate"><span className="text-muted">Starting: </span><span className="font-medium text-text">{c.title}</span></span>
+                </li>
+              ))}
               {started.map((c) => (
                 <li key={c.task} className="min-w-0">
                   <button type="button" onClick={() => onOpenCard(c.task)} title="Open the change in Build" data-testid="build-started-card"
@@ -546,7 +577,11 @@ export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
                 <RepoField s={pick} value={pick.repo} onPick={pick.setRepo} taken={noneTaken} testid="build-repo-pick" />
               </div>
             )}
-            {drafting ? (
+            {drafting && waiting ? (
+              <div className="flex min-h-[180px] items-center justify-center rounded-md border border-border bg-surface px-4 text-center text-[13px] leading-5 text-muted" data-testid="build-waiting" role="status">
+                Flow is still answering. It writes what to build when its answer ends.
+              </div>
+            ) : drafting ? (
               <div className="flex min-h-[180px] items-center justify-center rounded-md border border-border bg-surface px-4 text-[13px] text-muted" data-testid="build-drafting">
                 <Shimmer>Writing what to build from the chat…</Shimmer>
               </div>
@@ -591,7 +626,8 @@ export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
             )}
           </>
         )}
-        <div className="flex min-w-0 items-end gap-3">
+        </div>
+        <div className="flex min-w-0 flex-none items-end gap-3" data-testid="build-foot">
           {!started && bases.length === 1 && (
             <div className="w-[200px] flex-none">
               <div className="mb-1.5 text-[12px] font-medium text-text">Base branch</div>
@@ -603,11 +639,11 @@ export function BuildSheet({ chat, changes, onClose, onStart, onOpenCard }: {
           {!started && <Button variant="default" disabled={!ready} loading={adding} onClick={() => void start()} kbd="⌘↵" data-testid="build-start"><Hammer />{many ? `Start ${items!.length} changes` : 'Start building'}</Button>}
         </div>
         {!started && notes.length > 0 && (
-          <p className="-mt-2 m-0 text-[12px] text-muted" data-testid="build-base-note">
+          <p className="-mt-2 m-0 flex-none text-[12px] text-muted" data-testid="build-base-note">
             {notes.length > 1 ? notes.map((n) => <span key={n} className="block">{n}</span>) : notes[0]}
           </p>
         )}
-        {error && <p className="m-0 text-[12px] text-failed" role="alert">{error}</p>}
+        {error && <p className="m-0 flex-none text-[12px] text-failed" data-testid="build-error" role="alert">{error}</p>}
       </div>
     </div>
   )

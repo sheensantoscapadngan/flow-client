@@ -10,8 +10,8 @@ import { ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, GitBranch, GitComm
 import { goToMachine, MachineChip } from '../components/Machines'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { chatChanges, chatLinks, chatOpen, chatRepoRequest, linkKey, MAX_CHAT_REPOS, PR_QUESTIONS, prChatEmpty, prLine, READ_NEWER, REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatLink, type ChatPr, type ChatRepo, type NewerCommits, type RepoChat } from '../../../shared/chats'
-import { askedChanges, buildingLine, changeRows, goesOnSend, offeredAtTop, overlaid, turnChanges, type ChatChange, type ChatStart } from '../../../shared/chatchanges'
-import { putAway, setAside, settle, startChanges, useChangesOver } from '../chatChanges'
+import { askedChanges, buildingParts, changeRows, goesOnSend, offeredAtTop, OLD_CHANGE, overlaid, turnChanges, type ChatChange, type ChatStart } from '../../../shared/chatchanges'
+import { putAway, retryOf, setAside, settle, startChanges, useChangesOver } from '../chatChanges'
 import { ChangeRows, type ChangeActs } from '../components/ChatChanges'
 import type { StreamLine } from '../../../shared/types'
 import { ChatBranchSheet } from '../components/ChatBranch'
@@ -129,7 +129,7 @@ function ListToggle({ hidden, onClick }: { hidden: boolean; onClick: () => void 
 /** A chat in the list: its title, repositories and last word, and the change it is building. */
 function Row({ c, active, onOpen }: { c: RepoChat; active: boolean; onOpen: () => void }) {
   // The newest change it is building, and how many more.
-  const building = buildingLine(c.cards)
+  const building = buildingParts(c.cards)
   return (
     <button type="button" onClick={onOpen} aria-current={active ? 'true' : undefined} data-testid="repo-chat-row" data-id={c.id}
       className={cn('flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left outline-none transition-colors duration-150 hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60',
@@ -147,7 +147,12 @@ function Row({ c, active, onOpen }: { c: RepoChat; active: boolean; onOpen: () =
       </span>
       {building && (
         <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted" data-testid="repo-chat-row-building">
-          <Hammer className="size-3 flex-none" aria-hidden /><span className="truncate">{building}</span>
+          <Hammer className="size-3 flex-none" aria-hidden />
+          {/* A long title gives way; how many more it started is always said in full. */}
+          <span className="flex min-w-0 items-baseline">
+            <span className="min-w-0 truncate" data-testid="repo-chat-row-newest">{building.building}</span>
+            {building.more && <span className="flex-none whitespace-pre" data-testid="repo-chat-row-more">{building.more}</span>}
+          </span>
         </span>
       )}
     </button>
@@ -242,8 +247,9 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
     if (!old) settle(chat.id, chat.changes ?? [])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat])
-  // The sheet: the changes it starts; none given, Flow says what Build this at the top offers.
-  const [sheet, setSheet] = useState<{ changes: ChatChange[] | null } | null>(null)
+  // The sheet: the changes it starts; none given, Flow says what Build this at the top offers. `wait`: it was asked
+  // for while Flow was answering, and Flow is asked once the answer has ended.
+  const [sheet, setSheet] = useState<{ changes: ChatChange[] | null; wait?: boolean } | null>(null)
   const [addingRepo, setAddingRepo] = useState(false)
   // The repository whose branch is being picked from its chip.
   const [branchOf, setBranchOf] = useState<ChatRepo | null>(null)
@@ -344,12 +350,23 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   }
   // One request starts every picked change, and each row says Starting at once. One change opens its card in Build, as
   // it always has (`go`); several leave the person in the chat, each row linking to its card once the card exists.
+  // A lone start that makes no card brings the person back here (App.tsx), where the row says why and offers Try
+  // again; one whose change another window has started already opens that card.
   const begin = (start: ChatStart, go = false) => {
-    // An older Flow's one proposal has no row to say Starting on: its card is made as it always was.
-    const run = (onLine?: (l: StreamLine) => void) => old
-      ? flow().repoChats.build(chat.id, start, (l) => onLine?.(l)).finally(refresh)
-      : startChanges(chat.id, start, { refresh, toast, onLine })
     const one = start.changes[0]
+    // An older Flow's one proposal, and words written by hand, have no row to say Starting or a reason on: the card
+    // is made as it always was, and why it was not is said here.
+    const plain = old || one.id === OLD_CHANGE
+    const run = async (onLine?: (l: StreamLine) => void) => {
+      if (plain) {
+        const r = await flow().repoChats.build(chat.id, start, (l) => onLine?.(l)).catch((e: unknown) => ({ ok: false as const, error: String((e as Error)?.message ?? e), task: undefined })).finally(refresh)
+        if (!r.ok) toast(couldnt('create the change', r.error))
+        return r
+      }
+      const r = await startChanges(chat.id, start, { refresh, toast, onLine })
+      const had = start.changes.length === 1 ? r.already[one.id] : undefined
+      return had ? { ok: true, task: had } : r
+    }
     if (old && proposal) setAsideOld((a) => [...a, proposal])
     if (go && start.changes.length === 1) onBuild({ title: one.title, notes: one.notes, repos: one.repos ?? [], ...(start.base ? { base: start.base } : {}), run })
     else void run()
@@ -357,11 +374,16 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   const acts: ChangeActs = {
     build: (changes) => setSheet({ changes }),
     notYet: (c) => void notYet(c),
-    retry: (c) => begin({ changes: [{ id: c.id, title: c.title, notes: c.notes || c.title, ...(c.repos.length ? { repos: c.repos } : {}) }], bases: {} }),
+    // What was sent, again: the sheet's own words and bases when the start never reached Flow; else Flow starts the
+    // change from the bases it kept with it.
+    retry: (c) => begin(retryOf(chat.id, c)),
     openCard: onOpenCard
   }
   // Build this at the top: the ready changes, else the waiting ones, else the ones set aside; else Flow is asked.
+  // While Flow answers, what the chat settled may be about to change: the sheet opens at once, says that it is
+  // written when the answer ends, and Flow is asked then (never a button that is off because Flow is busy).
   const atTop = () => {
+    if (snap.running) return setSheet({ changes: null, wait: true })
     const offer = offeredAtTop(list)
     setSheet({ changes: offer.length ? offer : null })
   }
@@ -431,8 +453,7 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
         {chat.closed ? (
           <Button variant="outline" size="sm" loading={busy} onClick={() => void set('reopen')} data-testid="repo-chat-reopen">Reopen</Button>
         ) : (
-          <Button variant="outline" size="sm" disabled={snap.running} onClick={atTop} data-testid="chat-build"
-            title={snap.running ? 'Wait for Flow to finish its answer' : 'Make a change from this chat'}>
+          <Button variant="outline" size="sm" onClick={atTop} data-testid="chat-build" title="Make a change from this chat">
             <Hammer />Build this
           </Button>
         )}
@@ -473,7 +494,7 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
       </BrowserSplit>
       </div>
       {sheet && (
-        <BuildSheet chat={chat} changes={sheet.changes} onClose={() => setSheet(null)} onOpenCard={(task) => (setSheet(null), onOpenCard(task))}
+        <BuildSheet chat={chat} changes={sheet.changes} waiting={Boolean(sheet.wait) && snap.running} onClose={() => setSheet(null)} onOpenCard={(task) => (setSheet(null), onOpenCard(task))}
           onStart={(start) => {
             setSheet(null)
             begin(start, true)
