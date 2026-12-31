@@ -7014,27 +7014,37 @@ start holds it) or `started` (its card exists). The rules, each in one place in 
   answer is merged under the lock into the list as it is then. It may change the words, order and presence only of
   changes that were offered when it began and are still offered. One that is starting, has started or was set aside
   meanwhile keeps its words and its state, and a failure reason stays when the pass rewords its change. It may bring
-  back a change that was aside all along, when the talk asks for it.
+  back a change that was aside all along, when the talk asks for it. An id the pass was not given is its own label
+  for a new change, also when a change made meanwhile has that id.
 - *A repeat* (`bin/flow repo_chat_repeat`). A change the pass offers as new is dropped when it repeats a started
   one: the titles share all their words, small words aside, with no number and no "not" that differs
-  (lib/flowcarry.py `words`, `says_other`), or the notes are the same text. It is this strict because a looser check
-  hides changes that are really different. A new change is compared with started ones only, never with its siblings.
-- *The limit.* A chat offers up to 12 changes at a time (`CHANGE_MAX`): its rows that have not started.
+  (lib/flowcarry.py `words`, `says_other`), or the notes are the same text. Only words such as "the", "a" and "to"
+  count as small (`REPEAT_SMALL`): "before" and "after", or "from" and "into", tell two changes apart. It is this
+  strict because a looser check hides changes that are really different. A new change is compared with started ones
+  only, never with its siblings. One that repeats the chat's kept draft is that draft, settled: it becomes the row
+  under the draft's id. A draft from Build this at the top that repeats a started change is no draft.
+- *The limit.* A chat offers up to 12 changes at a time (`CHANGE_MAX`): its rows that have not started. With 12, a
+  change set aside or only drafted stays as it is.
 - *Asked to start.* The pass marks the changes the person asked to start ("start 1 and 2"); the turn's stream says
   them (`changes` line, `asked`), and the app opens its sheet. Nothing starts until the person confirms.
 - *A start* (`start_take`, `lib/flowapi.py repo_chat_build`). One request carries every picked change, so the starts
   go on if the app closes. Before it answers, each pick is marked as starting under the chat's lock, with the pid of
   the process that holds it; a second start is refused while that mark holds. The mark ends when the card exists,
   when the start fails, or when that process is gone (`settle`, on the next read of the chat: a card that was made
-  is linked, else the change is offered again and says that Flow stopped). Each start also writes its own copy of
-  the conversation, and its part of it, to `.chats/.starts/`, outside the chat's folder and before any branch is
-  made; the copy goes away once the card has it. Branches are then made one after another, because a free branch
+  is linked, else the change is offered again and says that Flow stopped). A mark keeps when it was made, and a
+  process started after that is not the one that made it (`mark_held`), so a pid used again never holds a change.
+  The conversation is read under the same lock. Each start then writes its own copy of it, and its part of it, to
+  `.chats/.starts/`, outside the chat's folder and before any branch is made; the copy goes away once the card has
+  it, and a start that cannot write it says why on its change. Branches are then made one after another, because a
+  free branch
   name is chosen before the branch exists; planning runs side by side.
 - *Saving the card* (`bin/flow plan_card_of_change`). The step that saves a new card also adds it to the chat, under
   the chat's lock and before planning starts. It checks there once more that the change has no card, so two starts
   can never both finish; the one that loses removes its branch. The card keeps which chat and change it came from
   (`from_chat: {chat, change, part, others}`), so the chat finds it again if Flow stops between the two writes
-  (`card_from`). A chat deleted meanwhile is skipped, and the card is made all the same.
+  (`card_from`). A chat deleted meanwhile is skipped, and the card is made all the same. Deleting a chat takes its
+  lock and moves its folder away in one step (`repo_remove`), so a card being saved finishes first or finds no
+  chat, and the chat never comes back.
 - *Its own part* (`plan_part_of_chat`). The card's first planning turn gets the whole conversation, its own title
   and notes as its part, and the chat's other changes as covered elsewhere, to plan none of them.
 - *Repositories and bases.* A change covers only the chat's repositories it needs (`repos`, by the repository's
@@ -7050,13 +7060,15 @@ start holds it) or `started` (its card exists). The rules, each in one place in 
   waits for that draft. Pressed again with no newer turn, the draft is answered as it is; after a newer turn the
   pass rewrites it under the same id; and when a pass after an answer settles it, it becomes that row. So a sheet
   still open in another window starts the same change, never a second one. The draft may come back empty when the
-  started changes cover everything: the answer then says so, with the cards.
+  started changes cover everything: the answer then says so, with the cards. A change that comes on offer while the
+  draft is being written is what the button shows, and no draft is kept beside it.
 - *Rows* (`rows_leave`). Started changes stay above the message box while another change is offered or starting.
   Once every change has started, they stay until the person's next message. The cards at the top of the chat stay.
 - *The chat's agent* is told which changes the rows show when they change (`repo_chat_rows_told`), and that the
   person starts them there. It never says that it started one.
 - *Older apps and chats.* `proposal` is still sent: the first offered change that waits for nothing. The older
-  request `{title, notes, base?}` starts that change. A chat kept with one proposal reads as a list of one.
+  request `{title, notes, base?}` starts that change. Sent again with the words a change is starting or has started
+  with, it is that change and is refused (409). A chat kept with one proposal reads as a list of one.
 
 **Reading a branch.** A repository chat reads each repository's checkout as it is, unless the person picks a branch
 of it. Each of the chat's `repos` in chat.json is `{name, repo, github, branch, read?}`: `branch` is the branch it
