@@ -5,8 +5,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  alreadyUnderWay, askedChanges, buildingLine, changeRows, cleanStart, foldedKey, goesOnSend, isReady, isWaiting, keyChanges, listLine, MAX_CHANGES, NO_OVER,
-  offeredAtTop, OLD_CHANGE, oldChange, overlaid, repoKey, startable, startBody, startEvent, toBuild, toChange, toChanges, toTopOffer, TOP_OFFER_BODY,
+  alreadyUnderWay, askedChanges, buildingLine, buildingParts, changeRows, cleanStart, didntStartLine, foldedKey, goesOnSend, isReady, isWaiting, keyChanges, listLine, MAX_CHANGES, NO_OVER,
+  offeredAtTop, OLD_CHANGE, oldChange, onlyLabel, overlaid, reasonText, repoKey, startable, startBody, startEvent, toBuild, toChange, toChanges, toTopOffer, TOP_OFFER_BODY,
   turnChanges, underWayLine, type ChatChange, type ChatStart
 } from '../../src/shared/chatchanges'
 import { chatChanges, toRepoChat } from '../../src/shared/chats'
@@ -88,15 +88,47 @@ describe('the rows above the message box', () => {
 
   it('answer a click at once: Starting, set aside, put away, and why a start never reached Flow', () => {
     const list = [...THREE, started('ch4', 'Audit log')]
-    const rows = changeRows(list, { starting: { ch1: 'Invoices as PDF files' }, aside: ['ch3'], hidden: ['ch4'], refused: { ch2: 'Can’t reach build-box.' } })
+    const rows = changeRows(list, { ...NO_OVER, starting: { ch1: 'Invoices as PDF files' }, aside: ['ch3'], hidden: ['ch4'], refused: { ch2: 'Can’t reach build-box.' } })
     expect(rows.map((c) => [c.id, c.state, c.title])).toEqual([['ch1', 'starting', 'Invoices as PDF files'], ['ch2', 'offered', 'Export orders as CSV']])
     expect(rows[1].failed).toEqual({ message: 'Can’t reach build-box.', reason: null })
     expect(overlaid(list, NO_OVER)).toEqual(list)
     // The chat's own word wins: a change it says is starting or started is shown as it says.
     const said = [change('ch1', 'Invoice PDFs', { state: 'starting' }), started('ch2', 'Export orders as CSV')]
-    expect(overlaid(said, { starting: { ch1: 'Other words', ch2: 'Other words' }, aside: ['ch1', 'ch2'], hidden: [], refused: { ch1: 'no', ch2: 'no' } })).toEqual(said)
-    // A draft that is started shows its row while it starts.
-    expect(changeRows([change('ch1', 'A draft', { draft: true, row: false })], { ...NO_OVER, starting: { ch1: 'A draft' } })).toHaveLength(1)
+    expect(overlaid(said, { starting: { ch1: 'Other words', ch2: 'Other words' }, made: { ch2: { task: 'other', title: 'Other words' } }, aside: ['ch1', 'ch2'], hidden: [], refused: { ch1: 'no', ch2: 'no' } })).toEqual(said)
+    // A draft that is started shows its row while it starts, and has a row to say why on when its start made no card.
+    const draft = [change('ch1', 'A draft', { draft: true, row: false })]
+    expect(changeRows(draft, { ...NO_OVER, starting: { ch1: 'A draft' } })).toHaveLength(1)
+    expect(changeRows(draft, { ...NO_OVER, refused: { ch1: 'Can’t reach build-box.' } })).toMatchObject([{ id: 'ch1', draft: false, failed: { message: 'Can’t reach build-box.' } }])
+  })
+
+  it('link to a card as soon as its start’s stream names it, before the chat’s list says so', () => {
+    const made = { ch1: { task: 'invoices', title: 'Invoices as PDF files' } }
+    // The list still says offered, with a reason from an earlier try, and even Starting was sent: the card wins.
+    const stale = [change('ch1', 'Invoice PDFs', { failed: { message: 'old', reason: null }, waits: { id: null, words: 'After the export' } }), THREE[1]]
+    const rows = changeRows(stale, { ...NO_OVER, made, starting: { ch1: 'Invoices as PDF files' } })
+    expect(rows[0]).toMatchObject({ id: 'ch1', state: 'started', title: 'Invoices as PDF files', card: made.ch1, row: true, failed: null, waits: null })
+    expect(rows[1]).toEqual(THREE[1])
+    // Put away with the person's next message like any started row.
+    expect(changeRows(stale, { ...NO_OVER, made, hidden: ['ch1'] }).map((c) => c.id)).toEqual(['ch2'])
+  })
+
+  it('say what a lone change waits for, never that it is ready', () => {
+    expect(onlyLabel(THREE[0])).toBe('Ready to build')
+    expect(onlyLabel(THREE[2])).toBe('After the export')
+  })
+
+  it('say on the list’s own line how many didn’t start, so a fold never hides one', () => {
+    expect(didntStartLine(THREE)).toBe('')
+    const failed = { failed: { message: 'acme/api is no longer on this machine', reason: 'bad_repo' } }
+    expect(didntStartLine([change('ch1', 'A', failed), THREE[1]])).toBe('1 didn’t start')
+    expect(didntStartLine([change('ch1', 'A', failed), change('ch2', 'B', failed), started('ch3', 'C')])).toBe('2 didn’t start')
+  })
+
+  it('show a reason in the chat’s own words, ended as a sentence and never capitalised', () => {
+    expect(reasonText('api has no branch called release-9, on GitHub or here; pick another base branch')).toBe('api has no branch called release-9, on GitHub or here; pick another base branch.')
+    expect(reasonText(' acme/api is no longer on this machine. ')).toBe('acme/api is no longer on this machine.')
+    expect(reasonText('Flow stopped before it made the card.')).toBe('Flow stopped before it made the card.')
+    expect(reasonText('')).toBe('')
   })
 
   it('count what is still to build, and say so in the folded line', () => {
@@ -117,6 +149,10 @@ describe('the rows above the message box', () => {
     expect(buildingLine([])).toBeNull()
     expect(buildingLine([{ title: 'Invoice PDFs' }])).toBe('Building: Invoice PDFs')
     expect(buildingLine([{ title: 'Invoice PDFs' }, { title: 'Export orders as CSV' }, { title: 'Weekly summary email' }])).toBe('Building: Weekly summary email and 2 more')
+    // In two parts, so a narrow row cuts the title and never how many more.
+    expect(buildingParts([])).toBeNull()
+    expect(buildingParts([{ title: 'Invoice PDFs' }])).toEqual({ building: 'Building: Invoice PDFs', more: '' })
+    expect(buildingParts([{ title: 'Invoice PDFs' }, { title: 'Export orders as CSV' }, { title: 'Weekly summary email' }])).toEqual({ building: 'Building: Weekly summary email', more: ' and 2 more' })
   })
 
   it('keep a started row while another is offered or starting, and let it go at the person’s next message', () => {
@@ -206,8 +242,18 @@ describe('the request that starts changes', () => {
       changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'What to build', repos: ['acme/app'] }, { id: 'ch2', title: 'Export orders as CSV', notes: 'An export' }],
       bases: { 'acme/app': 'release-2' }
     })
-    // No pick and no correction: neither key is sent (an empty `repos` would be refused).
-    expect(startBody({ changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'What to build', repos: [] }], bases: {} })).toEqual({ changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'What to build' }] })
+    // No correction: `repos` is not sent (an empty one would be refused). No pick: the sheet still names its bases,
+    // none, so every repository starts from its own.
+    expect(startBody({ changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'What to build', repos: [] }], bases: {} })).toEqual({ changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'What to build' }], bases: {} })
+  })
+
+  it('names no bases at all for Try again, so Flow starts the change from the ones its last start named', () => {
+    const again: ChatStart = { changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'What to build' }], bases: null }
+    expect(startBody(again)).toEqual({ changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'What to build' }] })
+    expect('bases' in startBody(again)).toBe(false)
+    // The same through the main process.
+    expect(cleanStart(again).bases).toBeNull()
+    expect(cleanStart({ ...again, bases: {} }).bases).toEqual({})
   })
 
   it('is the old request for an older Flow’s one proposal: its words and one base', () => {
@@ -225,7 +271,7 @@ describe('the request that starts changes', () => {
       changes: [{ id: 'ch1', title: `Invoice PDFs ${'x'.repeat(107)}`, notes: `Invoice PDFs ${'x'.repeat(107)}`, repos: ['acme/app'] }, { id: 'ch2', title: 'Export', notes: 'An export' }],
       bases: { 'acme/app': 'release-2' }, base: 'release-2'
     })
-    expect(cleanStart({ changes: [{ id: 'ch1', title: 'A', notes: 'B' }] })).toEqual({ changes: [{ id: 'ch1', title: 'A', notes: 'B' }], bases: {} })
+    expect(cleanStart({ changes: [{ id: 'ch1', title: 'A', notes: 'B' }] })).toEqual({ changes: [{ id: 'ch1', title: 'A', notes: 'B' }], bases: null })
     expect(cleanStart({ changes: Array.from({ length: 20 }, (_x, i) => ({ id: `ch${i + 1}`, title: 'A', notes: 'B' })) }).changes).toHaveLength(MAX_CHANGES)
     for (const v of [null, {}, { changes: [] }, { changes: 'ch1' }]) expect(() => cleanStart(v)).toThrow('Pick a change to start.')
     for (const v of [{ changes: [{ id: 'ch1', title: '  ', notes: 'B' }] }, { changes: [{ title: 'A', notes: 'B' }] }]) expect(() => cleanStart(v)).toThrow('Give each change a title.')
@@ -325,29 +371,98 @@ describe('the window’s own clicks, until the chat says the same', () => {
     await again
   })
 
-  it('keeps Flow’s own reason on the chat: a change that failed after Flow took it shows no reason of the window’s', async () => {
+  it('says why a start made no card as its stream says it, in the words the chat then keeps', async () => {
     build.mockImplementation(async (_chat, _start, onLine) => {
       onLine({ type: 'flow', event: 'change_starting', change: 'ch1' } as StreamLine)
-      onLine({ type: 'flow', event: 'change_failed', change: 'ch1', error: 'acme/app has no branch release-9 to start from.', reason: 'no_base' } as StreamLine)
-      return { ok: false, error: 'acme/app has no branch release-9 to start from.' }
+      onLine({ type: 'flow', event: 'change_failed', change: 'ch1', error: 'api has no branch called release-9, on GitHub or here; pick another base branch', reason: 'no_base' } as StreamLine)
+      return { ok: false, error: 'api has no branch called release-9, on GitHub or here; pick another base branch' }
     })
     await store.startChanges('rc-1', { changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'n' }], bases: {} }, { refresh, toast })
-    expect(now().refused).toEqual({})
-    read([change('ch1', 'Invoice PDFs', { failed: { message: 'acme/app has no branch release-9 to start from.', reason: 'no_base' } })])
+    // A list read before the chat kept the reason: the row says it already, word for word.
+    expect(shown()[0]).toBe('ch1:failed(api has no branch called release-9, on GitHub or here; pick another base branch)')
+    read([change('ch1', 'Invoice PDFs', { failed: { message: 'api has no branch called release-9, on GitHub or here; pick another base branch', reason: 'no_base' } })])
     expect(now()).toEqual(NO_OVER)
   })
 
-  it('says once that a change was already started somewhere else, and leaves its row to the chat', async () => {
+  it('never takes a row back to Build this on a list read a moment too early', async () => {
+    let line!: (l: StreamLine) => void
+    let done!: (r: Built) => void
+    build.mockImplementation((_chat, _start, onLine) => (line = onLine, new Promise<Built>((r) => (done = r))))
+    const going = store.startChanges('rc-1', { changes: [{ id: 'ch1', title: 'Invoices as PDF files', notes: 'n' }], bases: {} }, { refresh, toast })
+    line({ type: 'flow', event: 'change_starting', change: 'ch1' } as StreamLine)
+    line({ type: 'flow', event: 'change_card', change: 'ch1', task: 'invoices', title: 'Invoices as PDF files' } as StreamLine)
+    // Its card exists: the row links to it, whatever a list read before then says.
+    read(THREE)
+    expect(shown()).toEqual(['ch1:started', 'ch2:offered', 'ch3:offered'])
+    expect(changeRows(THREE, now())[0].card).toEqual({ task: 'invoices', title: 'Invoices as PDF files' })
+    // The request is over, and the list the app holds is still the old one.
+    done({ ok: true, task: 'invoices' })
+    await going
+    read(THREE)
+    expect(shown()).toEqual(['ch1:started', 'ch2:offered', 'ch3:offered'])
+    // The chat says it: nothing of the window's is left.
+    read([started('ch1', 'Invoices as PDF files'), THREE[1], THREE[2]])
+    expect(now()).toEqual(NO_OVER)
+  })
+
+  it('says once that a change was already started somewhere else, links its row to that card and names the card', async () => {
     build.mockImplementation(async (_chat, _start, onLine) => {
       onLine({ type: 'flow', event: 'change_failed', change: 'ch1', error: 'this change has already started', reason: 'already_started', card: { task: 'invoices', title: 'Invoice PDFs' } } as StreamLine)
       return { ok: false, error: 'this change has already started' }
     })
-    await store.startChanges('rc-1', { changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'n' }], bases: {} }, { refresh, toast })
+    const r = await store.startChanges('rc-1', { changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'n' }], bases: {} }, { refresh, toast })
     expect(toast).toHaveBeenCalledTimes(1)
     expect(toast).toHaveBeenCalledWith('“Invoice PDFs” has already started.', 'info')
+    // The card to open in place of a new one, and the row links to it though the list still says offered.
+    expect(r).toMatchObject({ ok: false, already: { ch1: 'invoices' } })
     expect(now().refused).toEqual({})
+    expect(shown()[0]).toBe('ch1:started')
     read([started('ch1', 'Invoice PDFs')])
     expect(now()).toEqual(NO_OVER)
+  })
+
+  it('keeps saying Starting for a change another window is starting, until the chat has had time to say so', async () => {
+    build.mockImplementation(async (_chat, _start, onLine) => {
+      onLine({ type: 'flow', event: 'change_failed', change: 'ch1', error: 'this change is already starting', reason: 'starting' } as StreamLine)
+      return { ok: false, error: 'this change is already starting' }
+    })
+    const r = await store.startChanges('rc-1', { changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'n' }], bases: {} }, { refresh, toast })
+    expect(toast).toHaveBeenCalledWith('“Invoice PDFs” is already starting.', 'info')
+    expect(r.already).toEqual({})
+    // The list the app holds is from before the other window's start: the row says Starting, not Build this.
+    read(THREE)
+    expect(shown()[0]).toBe('ch1:starting')
+    expect(now().refused).toEqual({})
+    // The chat says it is starting: the row is the chat's from here.
+    read([change('ch1', 'Invoice PDFs', { state: 'starting' }), THREE[1], THREE[2]])
+    expect(now()).toEqual(NO_OVER)
+    // And if the chat never does (the other start ended with no card meanwhile), the row lets go after a while.
+    await store.startChanges('rc-1', { changes: [{ id: 'ch1', title: 'Invoice PDFs', notes: 'n' }], bases: {} }, { refresh, toast })
+    store.settle('rc-1', THREE, Date.now() + store.UNDER_WAY_MS - 1000)
+    expect(shown()[0]).toBe('ch1:starting')
+    store.settle('rc-1', THREE, Date.now() + store.UNDER_WAY_MS + 1000)
+    expect(shown()[0]).toBe('ch1:offered')
+  })
+
+  it('Try again sends exactly what the sheet sent when the start never reached Flow, and else leaves the bases to Flow', async () => {
+    build.mockResolvedValue({ ok: false, error: 'ssh: connect to host build-box port 22: Operation timed out' })
+    const sent: ChatStart = {
+      changes: [{ id: 'ch1', title: 'Invoices as PDF files', notes: 'Edited in the sheet', repos: ['acme/app'] }, { id: 'ch2', title: 'Export orders as CSV', notes: 'n' }],
+      bases: { 'acme/app': 'release-2' }, base: 'release-2'
+    }
+    await store.startChanges('rc-1', sent, { refresh, toast })
+    read(THREE)
+    // Each row's own change, with the title, notes, repositories and bases the sheet held.
+    expect(store.retryOf('rc-1', THREE[0])).toEqual({ changes: [sent.changes[0]], bases: { 'acme/app': 'release-2' }, base: 'release-2' })
+    expect(store.retryOf('rc-1', THREE[1])).toEqual({ changes: [sent.changes[1]], bases: { 'acme/app': 'release-2' }, base: 'release-2' })
+    // Not yet forgets it.
+    store.setAside('rc-1', 'ch2')
+    expect(store.retryOf('rc-1', THREE[1]).bases).toBeNull()
+    // A start Flow took and that failed there is the chat's to keep: its words, and no bases named, so Flow uses the
+    // ones it kept with the change.
+    const failed = change('ch1', 'Invoices as PDF files', { notes: 'Edited in the sheet', failed: { message: 'api has no branch called release-9', reason: 'no_base' } })
+    read([failed, THREE[1], THREE[2]])
+    expect(store.retryOf('rc-1', failed)).toEqual({ changes: [{ id: 'ch1', title: 'Invoices as PDF files', notes: 'Edited in the sheet', repos: ['acme/app'] }], bases: null })
   })
 
   it('Not yet hides a change at once, brings it back when Flow refuses, and lets go once the chat agrees', () => {

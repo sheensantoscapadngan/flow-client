@@ -18,7 +18,7 @@ let page: Page
 let userData: string
 
 /** What a spec holds back or breaks in the demo's starts (src/main/fixtures-chats.ts chatDemo). */
-type Knobs = { holdCards?: boolean; holdPlan?: boolean; planFails?: boolean; goneRepo?: string; goneBase?: string; unreached?: string }
+type Knobs = { holdCards?: boolean; holdPlan?: boolean; planFails?: boolean; goneRepo?: string; goneBase?: string; unreached?: string; draftFails?: boolean }
 type Started = { chat: string; changes: { change: string; title: string; notes: string; repos: string[]; bases: Record<string, string | undefined> }[] }
 
 async function launch(env: Record<string, string> = {}, size = { width: 1280, height: 820 }) {
@@ -587,10 +587,13 @@ test('T33, T34: a change that got no card keeps its prompt and says why, after l
   await openChat(TWO_REPOS)
   await row('Log each refund').getByTestId('chat-ready-build').click()
   await page.getByTestId('build-start').click()
-  await expect(page.getByTestId('next')).toContainText(/acme\/api has no branch feature\/refunds to start from/i, { timeout: 30_000 })
-  await openChat(TWO_REPOS)
+  // No card was made: the person is back in the chat, where the row says why and offers Try again, never left on a
+  // page that can only say it failed.
   const failed = row('Log each refund')
-  await expect(failed.getByTestId('chat-change-failed')).toHaveText('acme/api has no branch feature/refunds to start from.')
+  await expect(failed.getByTestId('chat-change-failed')).toHaveText('acme/api has no branch feature/refunds to start from.', { timeout: 30_000 })
+  await expect(page.getByTestId('repo-chat-heading')).toHaveText(TWO_REPOS)
+  await expect(failed.getByTestId('chat-change-retry')).toBeVisible()
+  await expect(page.getByTestId('next')).toHaveCount(0)
   await openChat(THREE)
   await openChat(TWO_REPOS)
   await expect(failed.getByTestId('chat-change-failed')).toHaveText('acme/api has no branch feature/refunds to start from.')
@@ -783,4 +786,278 @@ test('the rows and the sheet fit a window about 1134 px wide', async () => {
   await expect(sheet()).toBeInViewport()
   await expect(page.getByTestId('build-start')).toBeInViewport()
   await shot('sheet-1134')
+})
+
+// ------------------------------------------------------------------------------------------------ after a start fails
+
+test('a lone start that makes no card brings the person back to the chat, which spells the repository as it is', async () => {
+  await launch()
+  await set({ goneRepo: 'acme/api' })
+  await openChat(TWO_REPOS)
+  await row('Refund an order through the API').getByTestId('chat-ready-build').click()
+  await page.getByTestId('build-start').click()
+  const failed = row('Refund an order through the API')
+  await expect(failed.getByTestId('chat-change-failed')).toHaveText('acme/api is no longer on this machine.', { timeout: 30_000 })
+  await expect(page.getByTestId('repo-chat-heading')).toHaveText(TWO_REPOS)
+  await expect(page.getByText(/Acme\/api/)).toHaveCount(0)
+  // It is announced, because it has just appeared.
+  await expect(failed.getByTestId('chat-change-failed')).toHaveAttribute('role', 'alert')
+  // Try again is right there, and makes the card once the repository is back: the row links to it.
+  await set({ goneRepo: '' })
+  await failed.getByTestId('chat-change-retry').click()
+  await expect(failed.getByTestId('chat-change-card')).toHaveText('Building: Refund an order through the API', { timeout: 30_000 })
+  await expect(page.getByTestId('chat-change-failed')).toHaveCount(0)
+})
+
+test('Try again starts from the base the person picked, after a reload too', async () => {
+  await launch()
+  await set({ goneBase: 'release/2.0' })
+  await openChat(THREE)
+  await row('Invoice PDFs').getByTestId('chat-ready-build').click()
+  await page.getByTestId('build-base-button').click()
+  await page.getByTestId('build-base-option').filter({ hasText: 'release/2.0' }).click()
+  await page.getByTestId('build-start').click()
+  const failed = row('Invoice PDFs')
+  await expect(failed.getByTestId('chat-change-failed')).toContainText('release/2.0', { timeout: 30_000 })
+  expect((await starts()).at(-1)!.changes[0].bases).toEqual({ 'acme/app': 'release/2.0' })
+  // The branch is back. The app knows nothing of the pick any more: Flow kept it with the change.
+  await set({ goneBase: '' })
+  await page.reload()
+  await openChat(THREE)
+  // On open the reason was there already: it is not announced again.
+  await expect(failed.getByTestId('chat-change-failed')).not.toHaveAttribute('role', 'alert')
+  await failed.getByTestId('chat-change-retry').click()
+  await expect(failed.getByTestId('chat-change-card')).toHaveText('Building: Invoice PDFs', { timeout: 30_000 })
+  const again = (await starts()).at(-1)!.changes[0]
+  expect(again.bases).toEqual({ 'acme/app': 'release/2.0' })
+})
+
+test('Try again after a start that never reached Flow sends what the sheet held: its title, notes and base', async () => {
+  await launch()
+  await set({ unreached: 'ssh: connect to host mini port 22: Operation timed out' })
+  await openChat(THREE)
+  await row('Invoice PDFs').getByTestId('chat-ready-build').click()
+  await page.getByTestId('build-title').fill('Invoices as PDF files')
+  await page.getByTestId('build-notes').fill('Only the newest invoice, for now.')
+  await page.getByTestId('build-base-button').click()
+  await page.getByTestId('build-base-option').filter({ hasText: 'release/2.0' }).click()
+  await page.getByTestId('build-start').click()
+  const failed = row('Invoice PDFs')
+  await expect(failed.getByTestId('chat-change-failed')).toContainText(/reach/i, { timeout: 30_000 })
+  await expect(page.getByTestId('repo-chat-heading')).toHaveText(THREE)
+  expect(await starts()).toEqual([])
+  await set({ unreached: '' })
+  await failed.getByTestId('chat-change-retry').click()
+  await expect(row('Invoices as PDF files').getByTestId('chat-change-card')).toHaveText('Building: Invoices as PDF files', { timeout: 30_000 })
+  const sent = (await starts()).at(-1)!.changes[0]
+  expect(sent).toMatchObject({ change: 'ch1', title: 'Invoices as PDF files', notes: 'Only the newest invoice, for now.', bases: { 'acme/app': 'release/2.0' } })
+})
+
+test('a folded list still says that a change didn’t start', async () => {
+  await launch()
+  await set({ goneRepo: 'acme/api' })
+  await openChat(TWO_REPOS)
+  await page.getByTestId('chat-build-all').click()
+  await page.getByTestId('build-remove').last().click()
+  await page.getByTestId('build-start').click()
+  await expect(row('Refund an order through the API')).toHaveAttribute('data-state', 'failed', { timeout: 30_000 })
+  await expect(page.getByTestId('chat-changes-failed')).toHaveText('· 1 didn’t start')
+  await page.getByTestId('chat-changes-fold').click()
+  await expect(rows()).toHaveCount(0)
+  await expect(page.getByTestId('chat-changes-line')).toHaveText('2 changes to build')
+  await expect(page.getByTestId('chat-changes-failed')).toHaveText('· 1 didn’t start')
+  await expect(page.getByTestId('chat-changes-failed')).toBeInViewport()
+  await shot('folded-failed')
+  // Fixed: the line says nothing of it any more.
+  await set({ goneRepo: '' })
+  await page.getByTestId('chat-changes-fold').click()
+  await row('Refund an order through the API').getByTestId('chat-change-retry').click()
+  await expect(row('Refund an order through the API').getByTestId('chat-change-card')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByTestId('chat-changes-failed')).toHaveCount(0)
+})
+
+// ------------------------------------------------------------------------------------------------ Build this at the top
+
+test('Build this at the top takes the click while Flow answers: the sheet waits for the answer, with Cancel', async () => {
+  await launch({ FLOW_APP_SPEED: '1' })
+  await openChat(THREE)
+  await say('Is the export one file per month?')
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
+  // Never off because Flow is busy.
+  await expect(page.getByTestId('chat-build')).toBeEnabled()
+  await page.getByTestId('chat-build').click()
+  await expect(page.getByTestId('build-waiting')).toHaveText('Flow is still answering. It writes what to build when its answer ends.')
+  await expect(page.getByTestId('build-start')).toBeDisabled()
+  // Cancel closes it, and nothing was asked of Flow.
+  await page.getByTestId('build-cancel').click()
+  await expect(sheet()).toHaveCount(0)
+  await answered()
+  await say('And the summary goes out on Mondays?')
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'running', { timeout: 15_000 })
+  await page.getByTestId('chat-build').click()
+  await expect(page.getByTestId('build-waiting')).toBeVisible()
+  // The answer ends: the sheet fills in with what the button offers then, by itself.
+  await expect(inSheet()).toHaveCount(2, { timeout: 60_000 })
+  await expect(page.getByTestId('build-waiting')).toHaveCount(0)
+  await expect(page.getByTestId('build-title').nth(0)).toHaveValue('Invoice PDFs')
+  await expect(page.getByTestId('build-start')).toBeEnabled()
+  expect(await starts()).toEqual([])
+})
+
+test('a draft Flow could not write leaves a title and notes to fill in, and Start builds them', async () => {
+  await launch()
+  await set({ draftFails: true })
+  await openChat(BUILT)
+  await say('What about the payment methods page?')
+  await answered()
+  await page.getByTestId('chat-build').click()
+  await expect(page.getByTestId('build-error')).toContainText('Write it here yourself.', { timeout: 15_000 })
+  await expect(page.getByTestId('build-title')).toHaveValue('')
+  await expect(page.getByTestId('build-title')).toBeFocused()
+  await expect(page.getByTestId('build-start')).toBeDisabled()
+  await page.getByTestId('build-title').fill('Empty state on the payment methods page')
+  await page.getByTestId('build-notes').fill('Show a short line and an Add button when there are none.')
+  await expect(page.getByTestId('build-start')).toBeEnabled()
+  await page.getByTestId('build-start').click()
+  await opened('Empty state on the payment methods page')
+  await expect(page.getByTestId('toast')).toHaveCount(0)
+})
+
+test('Build this at the top names a change whose card is still being made as starting, not as started', async () => {
+  await launch()
+  await openChat(BUILT)
+  await say('What about the payment methods page?')
+  await answered()
+  await page.getByTestId('chat-build').click()
+  await expect(page.getByTestId('build-title')).toHaveValue('What about the payment methods page', { timeout: 15_000 })
+  await set({ holdCards: true })
+  await page.getByTestId('build-start').click()
+  await openChat(BUILT)
+  await expect(page.getByTestId('chat-starting')).toContainText('What about the payment methods page')
+  await page.getByTestId('chat-build').click()
+  await expect(page.getByTestId('build-all-started')).toContainText('Everything this chat settled is starting or has started.')
+  await expect(page.getByTestId('build-starting-change')).toHaveText('Starting: What about the payment methods page')
+  await expect(page.getByTestId('build-started-card')).toHaveText(['Building: Show an empty state on the invoices page'])
+  await page.getByTestId('build-cancel').click()
+  // The card exists: the sheet says started, and links to both.
+  await set({ holdCards: false })
+  await expect(page.getByTestId('chat-built')).toContainText('What about the payment methods page', { timeout: 30_000 })
+  await page.getByTestId('chat-build').click()
+  await expect(page.getByTestId('build-all-started')).toContainText('Everything this chat settled has started.')
+  await expect(page.getByTestId('build-starting-change')).toHaveCount(0)
+  await expect(page.getByTestId('build-started-card')).toHaveCount(2)
+})
+
+test('on a Flow that keeps one proposal the sheet offers only what its request can carry', async () => {
+  await launch({ FLOW_APP_DEMO_OLD_CHANGES: '1' })
+  await openChat(TWO_REPOS)
+  await page.getByTestId('chat-ready-build').click()
+  await expect(inSheet()).toHaveCount(1)
+  // One base, the first repository's; no repositories to turn off, and no second picker.
+  await expect(page.getByTestId('build-base')).toHaveCount(1)
+  await expect(page.getByTestId('build-bases')).toHaveCount(0)
+  await expect(page.getByTestId('build-base-2')).toHaveCount(0)
+  await expect(page.getByTestId('build-repos')).toHaveCount(0)
+  await expect(page.getByTestId('build-repo-toggle')).toHaveCount(0)
+})
+
+// ------------------------------------------------------------------------------------------------ room
+
+test('the list of chats cuts a long title, never how many more it is building', async () => {
+  await launch({}, { width: 1134, height: 720 })
+  await openChat(TWELVE)
+  await say('Start 1 and 2.')
+  await expect(sheet()).toBeVisible({ timeout: 30_000 })
+  await page.getByTestId('build-title').nth(1).fill('Let people filter the orders by the month they were placed in and by who placed them')
+  await page.getByTestId('build-start').click()
+  await expect(cardLinks()).toHaveCount(2, { timeout: 30_000 })
+  const line = chats().filter({ hasText: TWELVE }).getByTestId('repo-chat-row-building')
+  await expect(line).toHaveText('Building: Let people filter the orders by the month they were placed in and by who placed them and 1 more')
+  // On screen: the title is cut, and "and 1 more" is whole, inside the row.
+  const [rowBox, more] = [(await chats().filter({ hasText: TWELVE }).boundingBox())!, line.getByTestId('repo-chat-row-more')]
+  const moreBox = (await more.boundingBox())!
+  expect(moreBox.x + moreBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width)
+  expect(await more.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  expect(await line.getByTestId('repo-chat-row-newest').evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  await expect(more).toBeInViewport({ ratio: 1 })
+})
+
+for (const size of [{ width: 1134, height: 720 }, { width: 980, height: 640 }]) {
+  test(`the conversation keeps about two fifths of a ${size.width}x${size.height} window, however long the list of changes`, async () => {
+    await launch({}, size)
+    for (const [chat, n] of [[SEVEN, 7], [TWELVE, 12]] as const) {
+      await openChat(chat)
+      await expect(rows()).toHaveCount(n)
+      const [head, list] = [(await page.getByTestId('repo-chat-head').boundingBox())!, (await page.getByTestId('chat-changes').boundingBox())!]
+      // What is left for the conversation: from under the chat's header to the list of changes.
+      const room = list.y - (head.y + head.height)
+      expect(room, `${chat}: ${Math.round(room)} px of ${size.height}`).toBeGreaterThanOrEqual(size.height * 0.38)
+      // The list scrolls in place, and the box under it is whole.
+      expect(await page.getByTestId('chat-change-list').evaluate((el) => el.scrollHeight > el.clientHeight + 4)).toBe(true)
+      await expect(box()).toBeInViewport({ ratio: 1 })
+      await page.getByTestId('chat-change-list').evaluate((el) => el.scrollTo(0, el.scrollHeight))
+      await expect(rows().last()).toBeInViewport()
+    }
+    if (size.width === 1134) await shot('long-1134')
+  })
+}
+
+test('the sheet’s Start and Cancel stay in view with many changes, and the list scrolls inside it', async () => {
+  await launch({}, { width: 1134, height: 720 })
+  await openChat(SEVEN)
+  await page.getByTestId('chat-build-all').click()
+  expect(await inSheet().count()).toBeGreaterThanOrEqual(3)
+  // Once it has opened (it grows a little as it appears).
+  await page.waitForTimeout(300)
+  const dialog = (await sheet().boundingBox())!
+  for (const id of ['build-start', 'build-cancel']) {
+    await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 })
+    const b = (await page.getByTestId(id).boundingBox())!
+    expect(b.y + b.height).toBeLessThanOrEqual(dialog.y + dialog.height)
+  }
+  expect(dialog.y + dialog.height).toBeLessThanOrEqual(720)
+  const body = page.getByTestId('build-body')
+  expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight + 4)).toBe(true)
+  // The last change is reached by scrolling the list; the buttons have not moved.
+  const before = (await page.getByTestId('build-start').boundingBox())!
+  await inSheet().last().scrollIntoViewIfNeeded()
+  await expect(inSheet().last().getByTestId('build-title')).toBeInViewport()
+  expect((await page.getByTestId('build-start').boundingBox())!.y).toBe(before.y)
+  await shot('sheet-many-1134')
+})
+
+test('a lone change that waits says what for, never that it is ready', async () => {
+  await launch()
+  await openChat(WAITING)
+  await row('Let people turn the digest off').getByTestId('chat-not-yet').click()
+  await expect(page.getByTestId('chat-ready')).toHaveText(/^After the scheduler: Send a weekly digestNot yetBuild this$/)
+  await expect(page.getByTestId('chat-change-waits')).toHaveText('After the scheduler')
+  await expect(page.getByTestId('chat-ready')).not.toContainText('Ready to build')
+  await shot('waits-alone')
+})
+
+test('the sheet keeps the keyboard, and gives it back to the button that opened it', async () => {
+  await launch()
+  await openChat(THREE)
+  const opener = row('Invoice PDFs').getByTestId('chat-ready-build')
+  await opener.click()
+  await expect(page.getByTestId('build-title')).toBeFocused()
+  // Tab goes round inside the sheet, both ways, and never to the page under it.
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[data-testid=build-sheet]')))).toBe(true)
+  }
+  await page.getByTestId('build-title').focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.getByTestId('build-start')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(page.getByTestId('build-title')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(sheet()).toHaveCount(0)
+  await expect(opener).toBeFocused()
+  // The same from the button at the top.
+  await page.getByTestId('chat-build').click()
+  await expect(sheet()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('chat-build')).toBeFocused()
 })

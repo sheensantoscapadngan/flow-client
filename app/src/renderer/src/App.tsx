@@ -69,7 +69,9 @@ type Nav =
   /** A card being made: by New change, or by Build this from a chat (`run`). */
   | { view: 'new'; req: CardRequest; title: string; run?: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string; task?: string }>
     /** Runs once the card exists (Start a new card: the change leaves the card it came from). */
-    made?: (() => void) | null }
+    made?: (() => void) | null
+    /** The chat it was started from: a start that makes no card goes back to it. */
+    chat?: string }
   /** Chat (design.md section 37): the chats about a repository, one of them open. */
   | { view: 'chats'; id?: string | null }
   | { view: 'inbox'; pr: InboxPr }
@@ -238,7 +240,7 @@ export function App() {
   const buildFromChat = (chat: RepoChat, one: BuildOne) => {
     const repos: CardRepoRequest[] = chat.repos.filter((r) => !one.repos.length || one.repos.includes(repoKey(r))).map((r) => (r.repo ? { repo: r.repo } : { github: r.github ?? r.name }))
     const req: CardRequest = { ...(repos.length > 1 ? { repos } : repos[0] ?? {}), ...(one.base ? { base: one.base } : {}), description: one.notes || one.title }
-    setNav({ view: 'new', req, title: one.title, run: one.run })
+    setNav({ view: 'new', req, title: one.title, run: one.run, chat: chat.id })
   }
   const open = (t: TaskSummary, tab?: TabId) => setNav(t.kind === 'review' ? { view: 'review', name: t.name } : { view: 'card', name: t.name, ...(tab ? { tab } : {}) })
   // A minimized conversation's chip (design.md section 19): its page and tab, where its Ask host takes it.
@@ -546,6 +548,8 @@ export function App() {
               run={nav.run}
               onMade={nav.made ?? undefined}
               onReady={(name) => (refreshTasks(), nav.run && refreshChats(), setNav({ view: 'card', name, tab: 'conversation' }))}
+              // A start from a chat that made no card: back in the chat, where its row says why and offers Try again.
+              onFailed={nav.chat ? () => (refreshChats(), setNav({ view: 'chats', id: nav.chat })) : undefined}
               onBack={() => setNav({ view: 'board', kind: 'build' })}
             />
           )}
