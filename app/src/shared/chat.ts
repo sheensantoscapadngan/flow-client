@@ -541,10 +541,12 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
       const t = turn ?? turns[turns.length - 1]
       if (!t) return
       if (line.subtype === 'status') {
-        // It started (`compacting`); any other status ends it, the one that says how it went (`compact_result`)
-        // included, whether it worked or not.
-        if (line.status === 'compacting' && t.state === 'running') t.summarising = true
-        else delete t.summarising
+        // It started (`compacting`), or it ended: the status that says how it went (`compact_result`, with no status
+        // left), whether it worked or not. Any other status (`requesting`, sent before each of the tool's requests)
+        // says nothing about the summarising, so it neither starts nor ends it.
+        if (line.status === 'compacting') {
+          if (t.state === 'running') t.summarising = true
+        } else if (line.status == null || line.compact_result != null) delete t.summarising
       } else if (line.subtype === 'init') {
         // The agent started (again): one that ended while summarising is replaced without the chat being told
         // (lib/flowsessions.py _retry), and the new one is not summarising.
