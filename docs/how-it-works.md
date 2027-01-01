@@ -1,6 +1,7 @@
 # How Flow works
 
-You bring an idea and decide how it should behave. Agents build it, and you see it working before it merges.
+Flow is for changing software that people rely on. You bring an idea and decide how it should behave. Agents build it
+and review it, and you see it working before it merges.
 
 ## 1. Bring an idea
 
@@ -34,7 +35,7 @@ would be, and it goes into the plan when you agree. The build starts when you pr
 
 Agents write the code in a separate copy of your repository, review it, and fix what the reviews find. The reviews look
 for what you can't see on a screen, such as security, failures, and effects on the rest of your system. Then Flow starts
-your software and tests the change there.
+a separate copy of your software, on your computer or another machine of yours, and tests the change there.
 
 While the reviews still run, Flow already tries the few tests that matter most, so you see early on whether the change
 works. All the tests run at the end, on the finished code.
@@ -126,6 +127,14 @@ two AI tools, a second one looks for bugs on its own.
 Flow then checks every finding against the code. What doesn't hold up is dropped, repeats are folded into one, and clear
 problems are fixed. You are asked only when a fix is a decision: it would change what your software does, or go against
 something you chose.
+
+**Decisions** lists what needs you. Under it, **What happened to the rest** says what else the reviews found, and what
+Flow did about each one.
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../app/docs/ux/readme-checks-dark.png">
+  <img src="../app/docs/ux/readme-checks-light.png" alt="The Decisions tab of a finished change. Under Reviews, nothing needs you, it lists the five problems the reviews found, each with how serious it is, the review that found it and a badge that says Fixed. The first, from the security review: a member could remove people through the API.">
+</picture></p>
 
 Choose how much runs in **Settings**, from quick to thorough. You can add reviews of your own, in your own words.
 

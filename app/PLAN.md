@@ -10,22 +10,15 @@ code. A person decides how something should behave, steers it as it takes shape,
 decisions stay with the repository, so each change builds on the ones before it, and they keep understanding software
 that keeps growing. The code is there whenever they want to read it.
 
+It is for **production software**, and any other code where a change in behavior that nobody intended matters: an app
+with users, an API others call, a command-line tool or a library people depend on. There, seeing that a change does what
+was meant and leaves the rest as it was is worth the time it takes.
+
 More and more of engineering is verification, so what Flow puts first is behavior with its evidence, for a person's own
 changes and for the pull requests they review.
 
 The bet on infrastructure: this happens on **machines the customer owns**. Real environments, real data, real logins and
 the customer's secrets live there, and that is where behavior can be seen for real.
-
-## Flow and the platform
-
-- **The platform, later,** is like GitHub: the system of record for a product's behaviors, who owns each, what is
-  intended, and sign-off on every PR. A team product.
-- **Flow** is like VS Code: the client where work happens, for behaviors. People say what they intend, decide, and see it
-  working.
-- **Flow comes first.** The platform is built on top once people believe in Flow, because team sign-off on
-  behaviors only matters after people trust behavior-level review.
-- Worth doing early: every Flow task saves its decisions, behaviors and evidence in a structured form,
-  so a team adopting the platform later starts with months of verified behaviors.
 
 ## The product: a desktop app
 
@@ -41,7 +34,6 @@ together.
 |---|---|---|
 | ~~Behavior review, no diffs~~ **Since changed: behavior first, and the code under Changes whenever someone wants to read it** | A diff-first view | What a person decides and checks is behavior; the code stays theirs to read |
 | Customer-owned machines | Vendor cloud sandboxes | Real environments, data, logins and secrets live there |
-| Flow first, the platform on top | The platform first | Team sign-off needs trust in behavior review first |
 | Desktop app; no terminal | CLI plus `flow home` pages | Everything in one smooth place |
 | New standalone app | A mode inside an existing diff-first tool | A diff-first tool pulls back toward diffs |
 | Build and review ship together | Lead with review | The engine already supports both |
@@ -55,7 +47,7 @@ together.
 | Engine changes for dependability are in scope | Parsing what flow prints | Owner's choice: structured data over text, even where it means changing the engine |
 | `events.jsonl` per task folder, written from `Task.save()`, `notify()` and `main()` | Instrumenting each call site | Covers every stage change with one hook; append-only survives app restarts |
 | `flow status --json`: a read-only snapshot computed by flow | The app reading state.json directly | Freshness ("stale") is only computable by flow |
-| Decisions as data: plan JSON gains `recommended` and `plan_review_responses`; flow merges all sources into one list, newest wins per subject | Scraping Markdown in the app | Dependable; the start of a format the platform can read later |
+| Decisions as data: plan JSON gains `recommended` and `plan_review_responses`; flow merges all sources into one list, newest wins per subject | Scraping Markdown in the app | Dependable: one format for every source |
 | Conversations run turn by turn: `claude -p --resume <id>` with stream-json, through new `flow plan/discuss --turn` and `--done` | A long-lived stream-json process, or the Agent SDK | Survives app restarts, same session as the terminal, CLI stays Python-only; costs a few seconds per turn |
 | Finding threads are their own Claude sessions; decision buttons call `flow decide`, which writes discuss-notes.md | Threads writing notes themselves | One writer under a lock; discuss-notes.md is what already settles findings everywhere |
 | The service is `flow home serve` plus `/api/` with a bearer token, loopback only, Host checked | A new server process | Grows what exists; token and custom header block other local pages and DNS rebinding |
@@ -135,5 +127,3 @@ Always the owner's step: pushing, opening PRs, writing to Linear or GitHub, and 
   that speak their documented output, and Antigravity's against the real program with a stand-in for Google; the first
   real build or review on each should be watched. Antigravity runs Flow's guard; Codex has its sandbox instead, and
   Gemini has neither. None holds a Terminal session, so interactive planning stays on the Claude Code adapter.
-- The structured format for decisions and behaviors that the platform will read later (the decision list in
-  `flow status --json` is a first draft of it).

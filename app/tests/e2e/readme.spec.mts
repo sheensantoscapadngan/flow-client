@@ -126,6 +126,15 @@ test('changing direction: a line of the page, shown back as it would be, before 
   await page.getByTestId('inline-close').click()
 })
 
+test('the reviews of a change: what they found, and what happened to it', async () => {
+  await page.getByTestId('tab-decisions').click()
+  await page.getByTestId('ledger-toggle').click()
+  await expect(page.getByTestId('ledger-screened')).toBeVisible()
+  await page.mouse.move(0, 0)
+  await shot('checks', 660)
+  await page.getByTestId('ledger-toggle').click()
+})
+
 test('a replay: the steps beside the page, one click from taking over', async () => {
   await size(1200, 700)
   await page.getByTestId('tab-behaviour').click()
@@ -262,6 +271,21 @@ for (const theme of THEMES) {
     const shape = new Clip(page, await around(heading, { top: 18, height: 346 }))
     await shape.hold(1000)
     await shape.save(art('shape', theme), 1000)
+  })
+
+  test(`${theme}: what the reviews of a change found, and that it is fixed`, async () => {
+    await compact(theme, { FLOW_APP_DEMO_REMOVE: 'built' }, 'build', CHANGE)
+    await onTab('decisions')
+    await page.getByTestId('ledger-toggle').click()
+    await expect(page.getByTestId('ledger-screened')).toBeVisible()
+    await page.mouse.move(0, 0)
+    await settle(page)
+    // From the count to what was set aside.
+    const end = (await page.getByTestId('ledger-screened').boundingBox())!
+    const totals = page.getByTestId('ledger-totals')
+    const checks = new Clip(page, await around(totals, { top: 14, height: end.y + end.height - (await totals.boundingBox())!.y + 28 }))
+    await checks.hold(1000)
+    await checks.save(art('checks', theme), 1000)
   })
 
   test(`${theme}: what a change does now, then each behavior seen working`, async () => {

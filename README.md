@@ -5,8 +5,9 @@
 <h3 align="center">Decide how your software behaves. See that it does.</h3>
 
 <p align="center">
-  Flow is a behavior development environment: you work on what your software does,<br>
-  and agents take care of the code.
+  Flow is a desktop app for changing production software with Claude Code, Codex or Antigravity.<br>
+  It builds each change, tries it in your running software,<br>
+  and shows you what was true before and what is true now.
 </p>
 
 <p align="center">
@@ -33,9 +34,12 @@
 </picture>
 </p>
 
-More and more of engineering is verification: opening the app, running the CLI, trying the cases that matter, and making
-sure it all does what you intended. Flow is built to make that easy. You shape the behavior you want, agents build it,
-and Flow shows you your software doing it. If you want something different, change it right where you see it.
+Flow is a behavior development environment: you work on what your software does, and agents take care of the code.
+
+When people rely on your software, a change has to do what you intended and leave the rest as it was. More and more of
+engineering is making sure of that: opening the app, running the CLI, trying the cases that matter. Flow is built to
+make it easy. You shape the behavior you want, agents build it, and Flow shows you your software doing it. If you want
+something different, change it right where you see it.
 
 Your decisions carry forward, so each change builds on the ones before it. Your software keeps growing, and you keep
 understanding it.
@@ -73,6 +77,23 @@ A plan says what will be true, in sentences about your software. Press **Ask** o
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="app/docs/ux/readme-shape-dark.webp">
   <img src="app/docs/ux/readme-shape-light.webp" width="100%" alt="A plan, as a list of what will be true. An admin can remove a member, who disappears from the list. Reports they owned move to the admin who removes them, and keep going out on schedule. Each line has two buttons, Ask and Change.">
+</picture>
+
+</td>
+</tr>
+<tr>
+<td width="40%" valign="middle">
+
+### Have the code reviewed
+
+Agents review each change for bugs, security, what happens when things fail, and what it could break elsewhere. Flow fixes the clear problems, and asks you when a fix would change what your software does. The code is there to read at any time, under **Changes**.
+
+</td>
+<td width="60%">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="app/docs/ux/readme-checks-dark.webp">
+  <img src="app/docs/ux/readme-checks-light.webp" width="100%" alt="What the reviews found in a change, and what happened to it. Five problems, each with how serious it is, the review that found it and a badge that says Fixed. The first, from the security review: a member could remove people through the API. Below, a line says 2 more were set aside because they did not hold up against the code.">
 </picture>
 
 </td>
@@ -148,6 +169,19 @@ Mac, and they keep going while your laptop sleeps.
 
 [See how it works, step by step](docs/how-it-works.md)
 
+## What Flow never does without you
+
+Each change is built in a separate copy of your code. It is tried in a separate copy of your software, on your computer
+or another machine of yours, and not in your live system. Flow also never does any of these by itself:
+
+- Open or merge a pull request.
+- Post a comment or a reply. It never approves a pull request or asks for changes in your name.
+- Put your work on GitHub before you open its pull request.
+- Run the code of someone from outside the repository. Until you allow it, Flow only reads it.
+- Delete work that isn't on GitHub yet.
+
+Flow collects no usage data. The AI tools you chose read your code, as they do when you use them yourself.
+
 ## Get started
 
 1. Download Flow for your computer:
@@ -172,16 +206,6 @@ yet, the first screen installs it (OrbStack on a Mac, Docker on Linux).
 
 On a Mac, and with the AppImage, Flow updates itself: it downloads a new version quietly and waits for you to press
 **Restart**. With a `.deb` or `.rpm`, install the new file over the old one.
-
-## What Flow never does without you
-
-- Open or merge a pull request.
-- Post a comment or a reply. It never approves a pull request or asks for changes in your name.
-- Put your work on GitHub before you open its pull request.
-- Run the code of someone from outside the repository. Until you allow it, Flow only reads it.
-- Delete work that isn't on GitHub yet.
-
-Flow collects no usage data. The AI tools you chose read your code, as they do when you use them yourself.
 
 ## Contributing
 

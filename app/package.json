@@ -5,7 +5,7 @@
   "license": "AGPL-3.0-only",
   "homepage": "https://github.com/sheensantoscapadngan/flow-client",
   "desktopName": "flow-desktop.desktop",
-  "description": "Flow for macOS and Linux, a behavior development environment: decide how your software behaves, and see that it does",
+  "description": "Flow, a desktop app for changing production software with Claude Code, Codex or Antigravity: decide how it behaves, and see that it does",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "FLOW_APP_ENGINE=.. electron-vite dev",
