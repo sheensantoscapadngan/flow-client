@@ -10,7 +10,7 @@ import { FAULT_ANSWERED, FAULT_ANSWERS, faultRequest, withFaultAnswered, type Fa
 import { restatedBy } from '../../../../shared/also'
 import { parseRef } from '../../../../shared/codeproof'
 import type { CodeRef } from '../../../../shared/behaviour'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { useIntent } from '../../intent'
 import { useCodePlaces, type CodePlace } from '../CodePlaces'
 import { Badge } from '../../ui/badge'
@@ -36,6 +36,7 @@ export function FaultRow({ task, f, chosen = null, answer: decision = null, open
   onToggle?: (to: boolean) => void
   onCode?: (at: CodeRef) => void
 }) {
+  const { displayText } = useDisplay()
   const intents = useIntent(task)
   // Its requests are on its key, so the fold knows a decision made here (decideFold.ts).
   const target = f.key

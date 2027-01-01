@@ -149,6 +149,14 @@ Your final message is the complete review. Never use em dashes.
 ```
 ~~~
 
+The user reads each finding's title, problem, consequence and suggestion as you write them, and the
+app shows none of Flow's ids. Never name one in those sentences (`A6`, `T8`, `PLAN-2`): say the
+behavior, the test or the other finding in a few of its own words ("the rule that an empty
+cart shows a hint", "the test with an expired coupon", "the finding about the refund"), and put the
+ids of the criteria it is about in `criteria`. Flow's writing rules (`writing-rules.md` in the `skills`
+folder above this skill's folder, "Ids stay in Flow's files") say the same of everything a person
+reads.
+
 The JSON block comes last and is read by a script. It lists every finding from this and earlier
 rounds, each with its `status` (`open`, `resolved`, or `withdrawn`). Give a finding that is only
 about the plan's own text, with no claim about the code (a missing criterion or scenario, an unclear

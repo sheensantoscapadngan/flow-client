@@ -144,6 +144,10 @@ reads "A23" or "Q3" cannot tell what it means.
   variable: say what it is instead ("the plan", "the review of the plan", "the fixes"). The app hides none of them
   for you.
 - **Name the thing instead.** Give its short name in plain words, or a short quote of it.
+- **A finding, a question and a test are read by a person too.** The app shows their sentences as you write them: a
+  finding's title, what goes wrong, its consequence and the change it suggests; a question, its options and its
+  reasons; a test's name and what it saw. Name a behavior, a test or another finding there by a few of its own
+  words, and put its id in the field made for it (`criteria`, `proves`, `ref`), never in the sentence.
 - **Say how long ago, not a clock time.** The machine Flow runs on may keep another time zone. Write "about a
   minute ago" or "2 hours ago", not "at 13:52". Give a clock time only when a person asks, with its time zone.
 
@@ -152,6 +156,7 @@ reads "A23" or "Q3" cannot tell what it means.
 | A4 says "every order", but a refund sends no receipt | The rule that every order sends a receipt does not hold for refunds |
 | We settled this in Q2. | We decided that a download link lasts 24 hours. |
 | That is the empty cart case from PLAN-3. | That is the empty cart case the plan review raised. |
+| A6 covers only an empty cart. T8 and T9 miss it. | The rule that an empty cart shows a hint covers only a cart with nothing in it. The tests with a coupon miss it. |
 
 ## Words to leave out
 

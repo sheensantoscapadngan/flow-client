@@ -4,7 +4,7 @@
 import { Clock } from 'lucide-react'
 import type { BaseUpdate } from '../../../shared/base'
 import { editsUnderWay, editsWaiting, stepButton, type OfferedStep, type StepButton } from '../../../shared/chatsteps'
-import { displayText } from '../../../shared/display'
+import { useDisplay } from '../names'
 import { startKind } from '../../../shared/intent'
 import type { TaskStatus } from '../../../shared/types'
 import { answerStep, useOffered } from '../chatSteps'
@@ -59,6 +59,7 @@ function Step({ o, task, s, session, base, waiting, onStep, onChanged }: ChatOff
 }
 
 function Row({ step, says, children }: { step: string; says: string; children: React.ReactNode }) {
+  const { displayText } = useDisplay()
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5" data-testid="chat-step" data-step={step} data-intent-region="">
       {children}
@@ -70,6 +71,7 @@ function Row({ step, says, children }: { step: string; says: string; children: R
 /** The edits this chat keeps until the code is free, over its box: what was asked for, when Flow makes it, and Cancel.
  * Once Flow makes them, the chat follows that turn as it runs. */
 export function WaitingEdits({ task, s, session }: { task: string; s: TaskStatus; session: string }) {
+  const { displayText } = useDisplay()
   useFollowed(task, session, editsUnderWay(s, session))
   const w = editsWaiting(s, session)
   if (!w) return null

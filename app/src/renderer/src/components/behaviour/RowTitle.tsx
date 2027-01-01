@@ -1,7 +1,7 @@
 // A behaviour's title as a row shows it (issue 31): its label (the screen, version or role it is about) as a small muted
 // tag, then the sentence. The label is the record's `where`, else a "<label>: " lead-in a row recorded before it says
 // (shared/rowlabel.ts). The words people quote, ask about and search stay the whole title.
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { labelled, type Labelled } from '../../../../shared/rowlabel'
 import { Inline } from './Md'
 
@@ -12,6 +12,7 @@ export function RowTitle({ text, where, plain = false }: { text: string; where?:
 }
 
 function Parts({ l, plain }: { l: Labelled; plain: boolean }) {
+  const { displayText } = useDisplay()
   return (
     <>
       {l.tag && (

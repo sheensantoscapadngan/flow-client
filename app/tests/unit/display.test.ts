@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answerMessage, cardTitle, codeSpans, displayText, displayTitle, engineWords, engineLine, isInternalName, nameIds, nameOf, noTicks, plainReason, plainText, sentenceCase } from '../../src/shared/display'
+import { answerMessage, cardShown, cardTitle, codeSpans, displayText, displayTitle, engineWords, engineLine, isInternalName, nameIds, nameOf, noTicks, plainReason, plainText, sentenceCase, shownCard, withNames } from '../../src/shared/display'
 
 describe('display text without engine IDs', () => {
   it('finds every kind of engine ID, and nothing in plain words', () => {
@@ -179,5 +179,83 @@ describe('ids a chat reply still names', () => {
     expect(nameIds('`T4` and ```\nD2\n``` stay')).toBe('`T4` and ```\nD2\n``` stay')
     expect(nameIds('[the empty cart](#flow/decisions/D2 "x")')).toBe('[the empty cart](#flow/decisions/D2 "x")')
     expect(nameIds('[D2](#flow/decisions/D2)')).toBe('[an earlier point](#flow/decisions/D2)')
+  })
+})
+
+// A sentence that names an id says the thing's name there (the person, 2027-01-01: "nobody knows about these codes").
+// Taking the id out left "covers only an empty cart" and "and miss it"; a one-letter id (A6) stayed as it was.
+describe('a card’s sentence names its ids in words', () => {
+  const names = { A6: 'An empty cart shows a hint', A18: 'The total includes tax', T8: 'A coupon is applied once', T9: 'An expired coupon is refused',
+    'PLAN-2': 'The refund is not covered', Q1: 'Which orders are exported', D2: 'The link lasts a day', 'BUG-1': 'An empty file has no header' }
+
+  it('says what the thing is and its short name, where the id stood', () => {
+    expect(displayText('A6 covers only a cart with nothing in it. A18 says the total includes tax.', names))
+      .toBe('The behavior “An empty cart shows a hint” covers only a cart with nothing in it. The behavior “The total includes tax” says the total includes tax.')
+    expect(displayText('The page shows this. T8 and T9 cover a coupon.', names))
+      .toBe('The page shows this. The test “A coupon is applied once” and the test “An expired coupon is refused” cover a coupon.')
+    expect(displayText('An order can ship with nothing in it, against A6.', names)).toBe('An order can ship with nothing in it, against the behavior “An empty cart shows a hint”.')
+    expect(displayText('PLAN-2 covers what is left, as Q1 and D2 say; see BUG-1@8bcf29.', names))
+      .toBe('The finding “The refund is not covered” covers what is left, as the question “Which orders are exported” and the point “The link lasts a day” say; see the finding “An empty file has no header”.')
+  })
+
+  it('does not say what it is twice', () => {
+    expect(displayText('Add that case to test T8, and to behaviors A6 and A18.', names))
+      .toBe('Add that case to test “A coupon is applied once”, and to behaviors “An empty cart shows a hint” and “The total includes tax”.')
+    // One the card does not know, where the sentence says what it is: the id goes, the sentence stays whole.
+    expect(displayText('The test T97 fails, as the finding PLAN-40 says.', names)).toBe('The test fails, as the finding says.')
+  })
+
+  it('says an id the card does not know as what it is, never as the id', () => {
+    expect(displayText('T97 misses it, and PLAN-40 says so. It goes against A40 and Q9.', names)).toBe('A test misses it, and another finding says so. It goes against a behavior and a question.')
+    // A letter the card names nothing with is a word of the sentence: an A4 page on a card with no behaviours.
+    expect(displayText('Print it on A4, at P1 priority, from S3.', { T8: 'A coupon is applied once' })).toBe('Print it on A4, at P1 priority, from S3.')
+  })
+
+  it('still takes out an id that only labels something', () => {
+    expect(displayText('A6: an empty cart shows a hint (T8, T9)', names)).toBe('an empty cart shows a hint')
+    expect(displayText('**T8:** a coupon used twice', names)).toBe('a coupon used twice')
+    expect(displayText('Covered (see PLAN-2).', names)).toBe('Covered.')
+  })
+
+  it('leaves code as written, and ordinary words', () => {
+    expect(displayText('`A6` is the constant; A6 is the rule.', names)).toBe('`A6` is the constant; the behavior “An empty cart shows a hint” is the rule.')
+    expect(displayText('An A60 road, a T-shirt, UTF-8 and ENG-131 stay.', names)).toBe('An A60 road, a T-shirt, UTF-8 and ENG-131 stay.')
+    // A letter and a number that is a real name where it stands: a cell, a paper size, a range.
+    expect(displayText('The header is in cell A6, on A6 paper, over A6:B9.', names)).toBe('The header is in cell A6, on A6 paper, over A6:B9.')
+    expect(displayText('It also breaks A19, in cell A19.', names)).toBe('It also breaks a behavior, in cell A19.')
+  })
+
+  it('no engine name is left in a sentence shown with its card’s names', () => {
+    const said = 'A6 and T8 disagree, as PLAN-2 says (Q1); D2 was fixed by BUG-1, unlike A40, T97 and PLAN-40.'
+    expect(engineWords(said).length).toBeGreaterThan(6)
+    expect(engineWords(displayText(said, names))).toEqual([])
+  })
+
+  it('is what every function shows, given the names or built inside withNames', () => {
+    expect(plainText('`code` against A6', names)).toBe('code against the behavior “An empty cart shows a hint”')
+    expect(displayTitle('against T8', names)).toBe('Against the test “A coupon is applied once”')
+    expect(engineLine('the build stopped on T8', names)).toBe('The build stopped on the test “A coupon is applied once”')
+    expect(plainReason('T8 needs a coupon that is not in this data.', names)).toBe('The test “A coupon is applied once” needs a coupon that is not in this data.')
+    expect(codeSpans('A6 reads `limit`', names)).toEqual([{ text: 'The behavior “An empty cart shows a hint” reads ', code: false }, { text: 'limit', code: true }])
+    expect(withNames(names, () => displayText('against A6'))).toBe('against the behavior “An empty cart shows a hint”')
+    // Outside it, and with no names, a text reads as it always did.
+    expect(displayText('problem for BUG-1.')).toBe('problem.')
+    expect(withNames(names, () => withNames(null, () => displayText('against A6')))).toBe('against A6')
+  })
+
+  it('is what a text built under the card on screen shows, when it is given no names and none are in force', () => {
+    cardShown(names)
+    try {
+      expect(displayText('against A6')).toBe('against the behavior “An empty cart shows a hint”')
+      // Names given, or in force, come first: another card's tile, a name being made, a text on no card.
+      expect(displayText('against A6', { A6: 'Exports are queued' })).toBe('against the behavior “Exports are queued”')
+      expect(withNames({ A6: 'Exports are queued' }, () => displayText('against A6'))).toBe('against the behavior “Exports are queued”')
+      expect(displayText('against A6', null)).toBe('against A6')
+      expect(withNames(null, () => displayText('against A6'))).toBe('against A6')
+    } finally {
+      cardShown(null)
+    }
+    expect(shownCard()).toBeNull()
+    expect(displayText('against A6')).toBe('against A6')
   })
 })

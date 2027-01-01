@@ -40,7 +40,7 @@ import { answerable, attentionContext, attentionOf, faultsAnswered, faultsOf, re
 import { parseRef } from '../../../../shared/codeproof'
 import type { CodeRef } from '../../../../shared/behaviour'
 import { outcomeOf, outcomeTitle, rowReason } from '../../../../shared/decided'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { couldnt } from '../../../../shared/errors'
 import { itemTitle, pageEntity, pageItems, pageOf } from '../../../../shared/page'
 import { decisionReadItem, type ReadItem } from '../../../../shared/readmarks'
@@ -342,6 +342,7 @@ function commentQuote(d: RecDecision) {
  * `</>` control (codeOf).
  */
 function useApplies(task: string, s: TaskStatus | undefined, record: CardRecord) {
+  const { displayText } = useDisplay()
   const openView = usePublished(task)?.open ?? null
   const page = useMemo(() => pageOf(s), [s])
   const items = useMemo(() => (page ? pageItems(page) : []), [page])
@@ -455,6 +456,7 @@ function AcceptChange({ other, accept, onRecord, onClose, onRecorded }: {
   onClose: () => void
   onRecorded: () => void
 }) {
+  const { displayText } = useDisplay()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const go = async () => {
@@ -511,11 +513,12 @@ function Meta({ d, onConversation }: { d: RecDecision; onConversation?: (f: From
 }
 
 function About({ items, onBehaviour }: { items: RecBehaviour[]; onBehaviour?: (id: string) => void }) {
+  const { plainText } = useDisplay()
   if (!items.length) return null
   return (
     <div className="flex min-w-0 flex-wrap gap-1">
       {chipNames(items).map((name, i) => [items[i], name] as const).map(([b, name]) => (
-        <button key={b.id} type="button" title={b.statement} onClick={() => onBehaviour?.(b.id)} data-testid="decision-about"
+        <button key={b.id} type="button" title={plainText(b.statement)} onClick={() => onBehaviour?.(b.id)} data-testid="decision-about"
           className="inline-flex h-5 max-w-[280px] cursor-pointer items-center rounded-full bg-surface-2 px-2 text-[11px] font-medium text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60">
           <span className="truncate">{name}</span>
         </button>
@@ -529,6 +532,7 @@ function About({ items, onBehaviour }: { items: RecBehaviour[]; onBehaviour?: (i
  * that only says the answer again is left out (picking the suggested answer); the footer still opens the conversation.
  */
 function Why({ d }: { d: RecDecision }) {
+  const { displayText } = useDisplay()
   // One message may answer several of the plan's questions: each quotes only its own answer.
   const own = ownQuote(d)
   const quote = own && quoteAdds(own, d.chosen) ? own : null
@@ -565,6 +569,7 @@ function OpenDecision({ e, about, onChoose, onBehaviour, answerOpen, ask, failed
   /** Opened again to change its answer: Cancel leaves the answer as it was. */
   onKeep?: () => void
 }) {
+  const { displayText } = useDisplay()
   const d = e.d
   const [busy, setBusy] = useState<string | null>(null)
   const [own, setOwn] = useState(false)
@@ -703,6 +708,7 @@ function Current({ task, kind, e, f, change = null, about, onConversation, onBeh
   settle?: { task: string; session: string; onRecorded?: () => void }
   ask: RowAsk
 }) {
+  const { displayText } = useDisplay()
   const d = e.d
   const seen = useLooked(task, readItem ?? null)
   const [open, setOpen] = useState(() => peekFocus(task) === d.id)

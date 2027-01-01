@@ -5,7 +5,7 @@
 // quiet line says why.
 import { Check, Circle, CircleHelp, LoaderCircle, Play, X } from 'lucide-react'
 import { behaviourRef } from '../../../../shared/behaviour'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { firstMark, firstSaw, firstTests, type FirstTest } from '../../../../shared/early'
 import { posterOf } from '../../../../shared/page'
 import type { TaskStatus } from '../../../../shared/types'
@@ -35,6 +35,7 @@ export function FirstTests({ s }: { s: TaskStatus }) {
 const MARK = { worked: Check, failed: X, none: CircleHelp }
 
 function FirstRow({ t, seen }: { t: FirstTest; seen: string | null }) {
+  const { displayText } = useDisplay()
   const { task, zoom } = useBehaviour()
   const name = displayText(t.name)
   const mark = firstMark(t)

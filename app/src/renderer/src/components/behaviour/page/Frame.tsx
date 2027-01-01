@@ -4,7 +4,7 @@
 import { useMemo } from 'react'
 import { beforeLabel, type PageBefore, type PageFrame } from '../../../../../shared/page'
 import { isRun, runOf } from '../../../../../shared/session'
-import { displayText } from '../../../../../shared/display'
+import { useDisplay } from '../../../names'
 import { fileUrl } from '../../../api'
 import { cn } from '../../../ui/cn'
 import { ExchangeView } from '../../Exchange'
@@ -36,6 +36,7 @@ function RunFrame({ task, f, size, className }: { task: string; f: PageFrame; si
 /** Before and After side by side, each labelled, and in the pane what is worth knowing about the pair: that the test
  * could not take the same steps (the change altered them on purpose). */
 function PairView({ task, f, b, size, className, onOpen }: { task: string; f: PageFrame; b: PageBefore; size: 'cell' | 'full'; className?: string; onOpen?: (picture: PageFrame) => void }) {
+  const { displayText } = useDisplay()
   const sides = [{ label: beforeLabel(b), side: 'before', frame: b.frame }, { label: 'After', side: 'after', frame: { ...f, base: null } }]
   return (
     <div className={cn('flex min-w-0 flex-col overflow-hidden', size === 'cell' && 'size-full', className)} data-testid="frame" data-kind={f.kind} data-pair="true" data-stale={b.stale || undefined}>
@@ -57,10 +58,11 @@ function PairView({ task, f, b, size, className, onOpen }: { task: string; f: Pa
 function OneFrame({ task, f, size, className, testid = 'frame', onOpen }: {
   task: string; f: PageFrame; size: 'cell' | 'full'; className?: string; testid?: string; onOpen?: (picture: PageFrame) => void
 }) {
+  const { plainText } = useDisplay()
   // A side of a pair that is no picture (a Before of another kind than its After) is drawn as its own kind.
   if (isRun(f) || (f.kind === 'exchange' && f.exchange)) return <FrameView task={task} f={{ ...f, base: null }} size={size} className={className} />
   const img = (
-    <img src={fileUrl(task, f.src ?? '', f.seen)} alt={f.caption} loading="lazy" decoding="async" data-testid={testid} data-kind={f.kind}
+    <img src={fileUrl(task, f.src ?? '', f.seen)} alt={plainText(f.caption)} loading="lazy" decoding="async" data-testid={testid} data-kind={f.kind}
       className={cn('block bg-surface-2', size === 'cell' ? 'size-full object-cover object-top' : 'h-auto w-full rounded-md border border-border', className)} />
   )
   if (!onOpen) return img

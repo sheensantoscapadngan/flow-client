@@ -6,7 +6,7 @@ import type { PhrasingContent, RootContent } from 'mdast'
 import { ChevronRight } from 'lucide-react'
 import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
 import { codeRef, DISPUTED, displayMarkdown, groupDetails, parseMd, plain, UNCONFIRMED, type MdNode } from '../../../../shared/behaviour'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { CodeBlock } from '../../ai-elements/code-block'
 import { fileUrl, flow } from '../../api'
 import { cn } from '../../ui/cn'
@@ -17,16 +17,18 @@ import type { BundledLanguage } from 'shiki'
 
 /** Markdown from the walkthrough. `where` names the part, for anything asked about from here. */
 export const Md = memo(function Md({ text, where, className }: { text: string; where: string; className?: string }) {
-  const nodes = useMemo(() => groupDetails(parseMd(displayMarkdown(text)).children), [text])
+  const { named, names } = useDisplay()
+  const nodes = useMemo(() => named(() => groupDetails(parseMd(displayMarkdown(text)).children)), [text, names])
   return <div className={cn('bmd text-[13px] leading-[1.6]', className)}>{nodes.map((n, i) => <Block key={i} n={n} where={where} />)}</div>
 })
 
 /** Inline Markdown: one line's worth (a table cell, a rule, a title). */
 export function Inline({ text }: { text: string }) {
+  const { displayText } = useDisplay()
   const kids = useMemo(() => {
     const first = parseMd(displayText(text)).children[0]
     return first && 'children' in first ? (first.children as PhrasingContent[]) : []
-  }, [text])
+  }, [text, displayText])
   return <>{kids.map((k, i) => <Phrase key={i} n={k} />)}</>
 }
 

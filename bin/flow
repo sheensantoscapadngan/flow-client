@@ -8094,6 +8094,14 @@ def plan_review_refusal(t):
            "--skip-plan-review`." % (t.p("plan-review.md"), said)
 
 
+def plan_review_asks(t):
+    """The plan review asks the person something before the build: an answer to give, never an attempt that failed
+    (Refusal), so the card says what it waits for (its Plan review rows) and no "the plan review failed" with the
+    terminal's words. The terminal still reads them (plan_review_refusal), with each finding's id to answer it by."""
+    asked = [i for i in open_items(t, kinds=("plan_finding",))["items"] if "approve" in i["blocks"]]
+    return Refusal("ask.plan_answers", plan_review_refusal(t), n=len(asked))
+
+
 # The build asked for while the machine had no turn free (run_or_wait_in_line): {at}, in the card's folder. The card's
 # owner starts the build from it when its turn comes (lib/flowintent.py DUE "build") and takes it away as it does, or
 # when the person takes the card out of the line.
@@ -8227,11 +8235,11 @@ def cmd_approve(t, args):
                 answered = plan_review_answered(t)
             if not answered and run_plan_review(t) != "approve":
                 keep_build_ask(t, args)
-                raise FlowError(plan_review_refusal(t))
+                raise plan_review_asks(t)
         elif not answered:
             # The build was asked for: it follows by itself once the findings are answered (keep_build_ask).
             keep_build_ask(t, args)
-            raise FlowError(plan_review_refusal(t))
+            raise plan_review_asks(t)
     if t.plan_hash() not in accepted_plans(given):
         # A version already accepted into the approval keeps it as it is, with what is built on it.
         t.state["stages"]["approve"] = {"status": "done", "plan": t.plan_hash(), "at": now(),
@@ -14303,7 +14311,10 @@ NO_IDS = (
     "empty-name check\", \"already fixed by the change to the export limit\"), never by its id. Nor name "
     "Flow's other internal names to the user: a stage (plan_review), a decision's source (review_fix_loop), a file "
     "Flow keeps for itself (say \"the plan\", not plan.md), a skill or an environment variable. Ids stay "
-    "fine in the files Flow keeps for itself (plan.md's JSON block, notes, code). When you say when something "
+    "fine in the files Flow keeps for itself (plan.md's JSON block, notes, code), but not in the sentences of such "
+    "a file that the user is shown: a finding's title and what it says goes wrong, its consequence and the change "
+    "it suggests, a question and its reasons, a test's name and what it saw. There too, name the thing in its own "
+    "words and put its id in the field made for it. When you say when something "
     "happened, say how long ago (\"about a minute ago\", \"2 hours ago\") or relate it to something the user saw, never "
     "a clock time from this machine, whose clock may be in another time zone; give a clock time only when the user "
     "asks for one, and then say which time zone it is in.")

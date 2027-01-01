@@ -7,7 +7,7 @@
 import { CircleCheck, Loader2 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { PLAN_CHAT } from '../../../../shared/chats'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { answerTurnOf, takingInLine, type PlanAnswer } from '../../../../shared/planquestions'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -26,6 +26,7 @@ export function PlanAnswerRow({ task, a, onChange, onResend, onConversation }: {
   /** Opens the conversation about the question, where it was chosen. */
   onConversation: (row: HTMLElement | null) => void
 }) {
+  const { displayText } = useDisplay()
   const chat = useChatSession(task, PLAN_CHAT)
   const turn = answerTurnOf(chat, a.key)
   const line = takingInLine(a, turn)

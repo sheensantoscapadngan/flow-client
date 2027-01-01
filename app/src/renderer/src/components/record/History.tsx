@@ -14,7 +14,7 @@ import {
   type LineageLink,
   type Relation
 } from '../../../../shared/record'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { couldnt } from '../../../../shared/errors'
 import { flow, mediaUrl } from '../../api'
 import { Button } from '../../ui/button'
@@ -71,6 +71,7 @@ export function History({ steps, current }: { steps: HistoryStep[]; current: str
 
 /** Between two steps: how the later card took the behaviour on, and why. */
 function Link({ relation, card, why }: { relation: Relation; card: string; why: string }) {
+  const { displayText } = useDisplay()
   return (
     <div className="flex min-w-0 items-start gap-2 py-2 pl-4 text-[12px] text-muted" data-testid="history-link" data-relation={relation}>
       <ArrowDown className="mt-px size-3.5 flex-none" aria-hidden />
@@ -83,6 +84,7 @@ function Link({ relation, card, why }: { relation: Relation; card: string; why: 
 }
 
 function Step({ s, current, onZoom }: { s: HistoryStep; current: boolean; onZoom: (z: Zoomed) => void }) {
+  const { displayText } = useDisplay()
   return (
     <div className={cn('flex min-w-0 flex-col gap-2 rounded-[10px] border border-border px-4 py-3', current ? 'bg-surface-2' : 'bg-surface')}
       data-testid="history-step" data-current={current}>
@@ -157,6 +159,7 @@ const CHIP_WORD: Record<Relation, string> = {
 /** On a card's behaviour row: it carries on, changes or replaces one from an earlier card; opens the history. */
 /** `short`: the word a behaviour row shows, "History", with the relation as its accessible name and tooltip. */
 export function LineageChip({ uid, lineage, short }: { uid: string; lineage: LineageLink[]; short?: string }) {
+  const { displayText } = useDisplay()
   const [open, setOpen] = useState(false)
   const first = lineage.find((l) => l.relation !== 'continues') ?? lineage[0]
   if (!first) return null

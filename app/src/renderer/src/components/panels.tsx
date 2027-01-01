@@ -7,7 +7,7 @@ import { alsoFoundBy, restatedBy } from '../../../shared/also'
 import type { DecisionChoice, Finding, PlanReviewFinding, TaskStatus } from '../../../shared/types'
 import { OUTCOME_WORDS } from '../../../shared/planreview'
 import { plainError } from '../../../shared/errors'
-import { displayText, displayTitle } from '../../../shared/display'
+import { useDisplay } from '../names'
 import { answeredAlreadyLine, answeredLine, EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
 import { findingChoice, fixesWaiting, fixHow, fixHowSource, rowDraft } from '../../../shared/deciding'
 import { findingDecided, restates } from '../../../shared/decided'
@@ -114,6 +114,7 @@ export function PlanReviewFindings({ findings, answers, className }: {
   answers: Record<string, { outcome: string; text: string; by?: 'flow' }>
   className?: string
 }) {
+  const { displayText, displayTitle } = useDisplay()
   const [open, setOpen] = useState<string | null>(null)
   return (
     <Rows className={className}>
@@ -157,6 +158,7 @@ export function PlanReviewFindings({ findings, answers, className }: {
  * questions, so here they only point to it.
  */
 export function PlanPanel({ s, onAnswer, answerAbove, ticket, decisions = 0, onDecisions }: { s: TaskStatus; onAnswer: (id: string, answer: string) => void; answerAbove?: boolean; ticket?: ReactNode; decisions?: number; onDecisions?: () => void }) {
+  const { displayText } = useDisplay()
   const plan = s.plan
   const task = s.task!.name
   if (!plan || !plan.exists)
@@ -478,6 +480,7 @@ function FindingRow({ task, f, blocking, early, open, typing, onToggle, onAsk, r
   /** Records a decision on it; true once saved. */
   onDecide: (key: string, c: DecisionChoice, r: string) => Promise<boolean>
 }) {
+  const { displayText, displayTitle } = useDisplay()
   // Decided: a fix waits to be made, or it was decided otherwise (shown the moment it is clicked: the decision's
   // overlay, intent.ts).
   const chosen = findingChoice(f)
@@ -682,6 +685,7 @@ export function Findings({ s, onDecide, onFixNow }: {
   /** Make the fixes now: the fixes chosen so far, before the rest are decided. Absent while Flow works on the card. */
   onFixNow?: () => void
 }) {
+  const { displayTitle } = useDisplay()
   const task = s.task!.name
   // Only what was checked against the code; one line for the candidates still waiting for it (shared/rungate.ts).
   // Early ones (the reviews still run) need nobody yet; ones found again and decided before list apart.

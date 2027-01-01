@@ -7,7 +7,7 @@ import { Check, CircleDashed, CircleX, Clock, FlaskConical, ShieldCheck, UserRou
 import { useState, type ReactNode } from 'react'
 import { KIND_LABEL, type EvidenceKind, type FollowedState, type FollowedView, type RecEvidence, type Seen, type SeenLine } from '../../../../shared/record'
 import { followedWhy } from '../../../../shared/decided'
-import { displayText, plainText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { fileUrl, flow } from '../../api'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -49,6 +49,7 @@ export function FollowedChip({ f, className }: { f: Pick<FollowedView, 'state'>;
  * `result`, the chip too, saying how it came out ("fails"): a Needs-you item names the test that saw it.
  */
 function Shown({ task, e, onZoom, onBehaviour, result }: { task: string; e: RecEvidence; onZoom: (z: Zoomed) => void; onBehaviour?: (id: string) => void; result?: boolean }) {
+  const { plainText } = useDisplay()
   const shot = e.media.find((m) => m.kind === 'image')
   const video = e.media.find((m) => m.kind === 'video')
   const name = e.kind === 'observation' ? 'What you saw' : plainText(e.title)
@@ -83,6 +84,7 @@ function Shown({ task, e, onZoom, onBehaviour, result }: { task: string; e: RecE
 }
 
 function Line({ task, x, onZoom, onBehaviour }: { task: string; x: SeenLine; onZoom: (z: Zoomed) => void; onBehaviour?: (id: string) => void }) {
+  const { displayText } = useDisplay()
   return (
     <li className="flex min-w-0 items-start gap-2" data-testid="expect" data-seen={x.seen}>
       <span className="mt-0.5 flex size-3.5 flex-none items-center justify-center [&_svg]:size-3.5" role="img" aria-label={SEEN_WORD[x.seen]} title={SEEN_WORD[x.seen]}>{SEEN_ICON[x.seen]}</span>
@@ -122,6 +124,7 @@ export function FollowedDetail({ task, f, onBehaviour, onShow, showing }: {
   onShow?: (() => unknown) | null
   showing?: boolean
 }) {
+  const { displayText } = useDisplay()
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   const why = followedWhy(f)
   return (
@@ -157,6 +160,7 @@ export function NotFollowed({ task, f, onAsk, onFix, onChange, onBehaviour }: {
   onChange: () => void
   onBehaviour?: (id: string) => void
 }) {
+  const { displayText } = useDisplay()
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   const [fixing, setFixing] = useState(false)
   const failed = f.failed
@@ -188,7 +192,7 @@ export function NotFollowed({ task, f, onAsk, onFix, onChange, onBehaviour }: {
 }
 
 /** What Fix the code tells Claude: the decision, what you'd see, and what the test saw instead. */
-export function fixMessage(chosen: string, f: FollowedView): string {
+export function fixMessage(chosen: string, f: FollowedView, plainText: (t: string) => string): string {
   const bare = (t: string) => plainText(t).replace(/[.\s]+$/, '')
   const lines = [`Make the code follow this decision: ${bare(chosen)}.`]
   if (f.failed) lines.push(`If it's followed, you'd see: ${bare(f.failed.what)}.`)

@@ -13,7 +13,7 @@ import { useCallback, useMemo } from 'react'
 import { behaviourModel, behaviourRef, freshness, hasWalkthrough, repoRef, underneathAnswer, type BehaviourModel, type ContractCard, type Flows } from '../../../../shared/behaviour'
 import { builtPartsOf, builtReadItems, choiceKey, codeKeysOf, contractKey, contractName, deviationKey, flowKey, FLOWS_INTRO_KEY, hasTouched, hasTouches, INVENTORY_KEY, type BuiltParts } from '../../../../shared/builtread'
 import { howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { followedOf, type CardRecord } from '../../../../shared/record'
 import { testsSeen } from '../../../../shared/tests'
 import { attentionContext, attentionOf, reasonLabel } from '../../../../shared/attention'
@@ -168,6 +168,7 @@ function FlowsIntro({ md }: { md: string }) {
 
 /** One journey with its diagrams, before and after: marked read as a whole, and says when it changed since. */
 function Journey({ f }: { f: Flows['subs'][number] }) {
+  const { displayText } = useDisplay()
   const b = behaviourRef('flow', 'behaves', f.title, f.id)
   const read = useBuiltRow(flowKey(f))
   // Folded, it says what becomes of a change asked of a diagram inside it, quoted as the diagram itself is (Md.tsx).

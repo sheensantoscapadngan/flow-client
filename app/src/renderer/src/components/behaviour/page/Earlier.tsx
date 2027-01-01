@@ -2,12 +2,13 @@
 // the last run, with the day it is from and that it proves nothing of the last result. The recording is ready to play;
 // the pictures are small, each opening in the viewer with the rest.
 import { useState } from 'react'
-import { displayText } from '../../../../../shared/display'
+import { useDisplay } from '../../../names'
 import { earlierTitle, earlierWhy, type EarlierRun } from '../../../../../shared/earlier-run'
 import { fileUrl } from '../../../api'
 import { MediaViewer, Recording, type Zoomed } from '../../Media'
 
 export function EarlierRuns({ task, runs }: { task: string; runs: { name: string | null; run: EarlierRun }[] }) {
+  const { displayText } = useDisplay()
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   if (!runs.length) return null
   return (

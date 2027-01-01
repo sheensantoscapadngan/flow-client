@@ -4,7 +4,8 @@
 // tests the row again; the chips, once the row is open, name each piece once.
 import type { BehaviourRef } from '../../../../shared/behaviour'
 import { rowTesting } from '../../../../shared/autoprove'
-import { nameOf, plainText } from '../../../../shared/display'
+import { nameOf } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { rowChips, scenariosFor } from '../../../../shared/record'
 import { cn } from '../../ui/cn'
 import { jumpTo, usePublished } from '../record/store'
@@ -22,6 +23,7 @@ function openProof(task: string, id: string, from: HTMLElement) {
 
 /** `refs`: the evidence chips too (an opened row); the first screen keeps to the reason. */
 export function WhyNot({ b, className, refs: withRefs = true }: { b: BehaviourRef; className?: string; refs?: boolean }) {
+  const { plainText } = useDisplay()
   const { task } = useBehaviour()
   const pub = usePublished(task)
   const chips = pub ? rowChips(pub.record, b) : null

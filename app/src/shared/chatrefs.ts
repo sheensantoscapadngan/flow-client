@@ -3,7 +3,7 @@
 // behaviour's or the decision's name there instead, with its whole words in the tooltip (shared/chat.ts linkIds). An
 // id the card does not know becomes a plain noun by its kind ("an earlier point", shared/display.ts nameIds).
 import { isFlowId, type ChatRef } from './chat'
-import { displayText } from './display'
+import { displayText, plainText, withNames, type Names } from './display'
 import { cardRefs } from './logic'
 import { behaviourName, behaviourTitle, shortName, type CardRecord } from './record'
 import type { TaskStatus } from './types'
@@ -23,6 +23,12 @@ const nameOf = (words: string) => shortName(words, 8).replace(/\?$/, '')
  */
 export function chatRefs(s: TaskStatus | null | undefined, record?: Pick<CardRecord, 'behaviours' | 'decisions' | 'evidence'> | null,
   choices: { id: string; title: string }[] = []): Record<string, ChatRef> {
+  // Names are made from the card's own words with no names in force: a name never holds another name.
+  return withNames(null, () => refsOf(s, record, choices))
+}
+
+function refsOf(s: TaskStatus | null | undefined, record: Pick<CardRecord, 'behaviours' | 'decisions' | 'evidence'> | null | undefined,
+  choices: { id: string; title: string }[]): Record<string, ChatRef> {
   const panels = s ? cardRefs(s) : {}
   const refs: Record<string, ChatRef> = {}
   for (const [id, panel] of Object.entries(panels)) if (isFlowId(id)) refs[id] = { panel }
@@ -62,4 +68,37 @@ export function chatRefs(s: TaskStatus | null | undefined, record?: Pick<CardRec
     named(own(e.id), panel, e.title)
   }
   return refs
+}
+
+// A status's own names, made once for each status the app holds (what is built from a status alone asks for them).
+const NAMES = new WeakMap<object, Names>()
+
+/**
+ * What a card calls each of its ids, for the sentences that name one (shared/display.ts displayText): every id the
+ * card's chat knows with a name (chatRefs), and the plan's behaviours by their own words. A text of the card shown
+ * with these reads "“An empty cart shows a hint” covers only an empty cart" where a review wrote "A6 covers only an empty cart".
+ */
+export function cardNames(s: TaskStatus | null | undefined, record?: Pick<CardRecord, 'behaviours' | 'decisions' | 'evidence'> | null,
+  choices: { id: string; title: string }[] = []): Names {
+  const memo = s && !record && !choices.length ? NAMES.get(s) : undefined
+  if (memo) return memo
+  const names: Record<string, string> = {}
+  const refs = chatRefs(s, record, choices)
+  for (const [id, ref] of Object.entries(refs)) if (ref.name) names[id] = ref.name
+  withNames(null, () => {
+    // The behaviours as the status has them, for what is built before there is a record of the card to read.
+    const said = (v: unknown) => (typeof v === 'string' ? v : '')
+    const raw = (v: unknown) => (Array.isArray(v) ? (v as Record<string, unknown>[]).filter((x) => x && typeof x === 'object') : [])
+    for (const b of raw((s as { record?: { behaviours?: unknown } } | null | undefined)?.record?.behaviours)) {
+      const id = said(b.id)
+      if (isFlowId(id) && !names[id]) names[id] = plainText(said(b.short)) || shortName(displayText(said(b.statement)))
+    }
+    for (const c of raw((s?.plan as { criteria?: unknown } | null | undefined)?.criteria)) {
+      const id = said(c.id)
+      if (isFlowId(id) && !names[id]) names[id] = shortName(displayText(said(c.text)))
+    }
+    for (const id of Object.keys(names)) if (!names[id]) delete names[id]
+  })
+  if (s && !record && !choices.length) NAMES.set(s, names)
+  return names
 }

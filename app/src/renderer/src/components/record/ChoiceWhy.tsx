@@ -3,7 +3,7 @@
 // row's list, worded "Goes against: …": the one place that failure is said. Everything comes from the record already
 // in hand, so it shows at once.
 import type { ReactNode } from 'react'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { followedOf, whoLabel, type CardRecord, type RecDecision } from '../../../../shared/record'
 import { outcomeOf, rowReason } from '../../../../shared/decided'
 import { cn } from '../../ui/cn'
@@ -21,6 +21,7 @@ export function ChoiceWhy({ d, record, against = false, onAsk, onChange, changes
   changes?: ReactNode
   className?: string
 }) {
+  const { displayText } = useDisplay()
   const f = followedOf(record, d)
   const chosen = displayText(outcomeOf(d)?.label ?? d.chosen ?? '')
   const why = rowReason(d)

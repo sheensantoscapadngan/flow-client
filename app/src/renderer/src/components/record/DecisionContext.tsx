@@ -2,7 +2,7 @@
 // starts to matter and to whom, and what each answer means, written once by the agent that raised it (the plan-task
 // skill's `when` and `outcomes`, the walkthrough-doc skill's `when`, `if_fix`/`if_accept`, `if_raise`/`if_drop`). An
 // item written before those has none of them, and this shows nothing.
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import type { DecisionOutcome } from '../../../../shared/types'
 
 /** "If you fix it first": an answer that is a verb ("Fix it first", "Drop it") is said as what the person does. */
@@ -16,6 +16,7 @@ export function DecisionContext({ when, outcomes, asks, testid }: {
   /** The testids' start: `choice` for a walkthrough choice, `decision` for an open decision. */
   testid: 'choice' | 'decision'
 }) {
+  const { displayText } = useDisplay()
   const said = (outcomes ?? []).filter((o) => o.then.trim())
   if (!when && !asks && said.length === 0) return null
   return (

@@ -258,6 +258,12 @@ Your whole output is one markdown document:
   term explained the first time, no formulas or internal names. **Trigger** is the steps to reach
   it, for whoever checks it; who it hits and how often is a separate thing, which the confirmation
   writes. The confirm-findings skill has the last word on these words ("Words a person reads").
+- **No ids in a finding's sentences.** The app shows the title, the failure scenario, the problem,
+  the consequence and the fix as you write them, and none of Flow's ids: a person who reads "A6" or
+  "T8" cannot tell what it means. Say the behavior, the test or the other finding in a few of its
+  own words ("the rule that every order sends a receipt", "the test with an empty cart", "the same
+  problem as the missing header row"), never by its id (`A6`, `T8`, `BUG-2`). Your own finding's
+  id stays in its heading and in the JSON's `id`.
 - `line` is the line in the new version of the file. Use `null` for a deleted file or a finding
   about the change as a whole, with `file` set to the most relevant file.
 - Never use em dashes.

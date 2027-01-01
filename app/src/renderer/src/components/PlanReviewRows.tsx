@@ -9,7 +9,7 @@
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { changedLine, earlierAfter, earlierWords, planReviewSection, toLookAt, type PlanQuestionFold, type PlanReviewRow, type PlanReviewSection, type PlanSyncedRow } from '../../../shared/planreview'
-import { displayText, displayTitle } from '../../../shared/display'
+import { useDisplay } from '../names'
 import { planAnswered } from '../../../shared/deciding'
 import { EXPLAIN_SIMPLY, repliesLine } from '../../../shared/record'
 import { runs } from '../../../shared/running'
@@ -123,6 +123,7 @@ export function PlanReviewRows({ s, toast, onChanged, className }: {
 /** The findings that ask what one of the plan's open questions asks: listed under that question, never rows to answer,
  * since answering the question settles them. */
 function AskedByQuestions({ questions }: { questions: PlanQuestionFold[] }) {
+  const { displayText, displayTitle } = useDisplay()
   return (
     <ul className="m-0 mt-2 flex list-none flex-col gap-1.5 p-0 text-[13px] text-muted" data-testid="plan-review-asked">
       {questions.map((q) => (
@@ -141,6 +142,7 @@ const SETTLED_IN: Record<string, string> = { discussion: 'in discussion', deviat
 /** The findings the change had already settled: one quiet line with where, folded open to list each one with its
  * source. Never a row to answer. */
 function Settled({ synced, alone }: { synced: PlanSyncedRow[]; alone: boolean }) {
+  const { displayText, displayTitle } = useDisplay()
   const [open, setOpen] = useState(false)
   const n = synced.length
   const places = [...new Set(synced.map((x) => SETTLED_IN[x.s.source]).filter(Boolean))]
@@ -177,6 +179,7 @@ function Row({ task, r, open, editable, replies, onToggle, onAnswer }: {
   /** Records the answer: shown at once. */
   onAnswer: (a: Answer | 'undo', text: string) => void
 }) {
+  const { displayText, displayTitle } = useDisplay()
   const draftId = `${task}\0${r.key}`
   const kept = drafts.get(draftId)
   // Typing a line: how to change the plan (Change the plan) or why it stays (Keep the plan).

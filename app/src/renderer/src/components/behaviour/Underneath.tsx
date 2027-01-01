@@ -18,6 +18,7 @@ import type { ReadRow } from '../record/ReadMark'
 import { builtRowAttrs, showRowRead, useBuiltRow } from './BuiltRead'
 import { Badge } from '../../ui/badge'
 import { Askable, PartChanges, rowAttrs } from './context'
+import { useDisplay } from '../../names'
 import { ShowRow, ShowRows } from './More'
 import { Inline, Md } from './Md'
 import { RowFacets } from './Facets'
@@ -178,6 +179,7 @@ function Routes({ u, files }: { u: Underneath; files: string[] }) {
 
 /** One API route: its method and path, what it does, its request and response on opening; its read mark at its end. */
 function Route({ r }: { r: RouteChange }) {
+  const { displayText } = useDisplay()
   const read = useBuiltRow(routeKey(r))
   const title = [r.method, r.path].filter(Boolean).join(' ')
   const b = ref(title, r.id)
@@ -189,7 +191,7 @@ function Route({ r }: { r: RouteChange }) {
   )
   // Folded, it says what becomes of a change asked of what is inside it: its request and response, or what it does.
   const inside = r.contract ? contractRef(r.contract) : b
-  const detail = [r.what, r.kind === 'new' && r.sibling ? `nearest: ${r.sibling}` : null].filter(Boolean).join(' · ')
+  const detail = [displayText(r.what), r.kind === 'new' && r.sibling ? `nearest: ${r.sibling}` : null].filter(Boolean).join(' · ')
   return (
     <ShowRow label={label} detail={detail || undefined} verb={r.contract ? 'Show request and response' : 'Show'}
       right={<><Trailing b={b} />{read.mark}</>} below={read.changes && <div className="pb-2 pl-5">{read.changes}</div>}

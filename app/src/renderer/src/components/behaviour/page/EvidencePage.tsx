@@ -24,7 +24,7 @@ import { ChevronRight, Play } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { changedSinceLook, goneKey, goneLine, isPicture, itemThread, lookHash, lookKey, pageEntity, pageItems, partWaits, rowSaw, rowSeenOn, rowTests, shiftMark, shiftNumber, shiftThread, strip, testsOf, unchangedLine, unseenTag, type Page, type PageFrame, type PageGroup, type PageRow, type PageShift } from '../../../../../shared/page'
 import { changeMark } from '../../../../../shared/changethis'
-import { displayText } from '../../../../../shared/display'
+import { useDisplay } from '../../../names'
 import { rowLeft, rowLeftLine } from '../../../../../shared/findings'
 import type { CardRecord } from '../../../../../shared/record'
 import { cn } from '../../../ui/cn'
@@ -39,6 +39,7 @@ import { FrameView } from './Frame'
 import { ItemPane } from './ItemPane'
 
 export function EvidencePage({ task, page, record, ended, pr }: { task: string; page: Page; record: CardRecord | null; ended: boolean; pr: boolean }) {
+  const { displayText } = useDisplay()
   const items = useMemo(() => pageItems(page), [page])
   // The page as it was left (ui/kept.ts): another tab or card and back shows it the same, groups, marks and scroll.
   const view = `${task}:behaviour`
@@ -270,6 +271,7 @@ function Cover({ task, f }: { task: string; f: PageFrame | null }) {
  * when code it rests on changed since (shared/page.ts seenOnLine; a current row has no such mark), and its results
  * changed since the person looked. */
 function Marks({ row, changed, shows }: { row: PageRow; changed: boolean; shows: string | null }) {
+  const { displayText } = useDisplay()
   const seenOn = rowSeenOn(row)
   const part = partWaits(row)
   // A change asked of it, in the words a tile has room for: its detail says the rest.
@@ -292,6 +294,7 @@ function Marks({ row, changed, shows }: { row: PageRow; changed: boolean; shows:
  * page; one no row shows says it was not seen running yet. A Was seen running shows that recording, Before and After.
  */
 function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: PageShift[]; shown: string | null; onShow: (s: PageShift) => void }) {
+  const { displayText } = useDisplay()
   const many = shifts.length > 1
   return (
     <section className="flex flex-col gap-2" aria-label="The change" data-testid="the-change">
@@ -343,6 +346,7 @@ function TheChange({ task, shifts, shown, onShow }: { task: string; shifts: Page
 
 /** "3 never seen running": one line that opens in place to each with its reason. */
 function NeverSeen({ page, open, onOpen, shown, onToggle }: { page: Page; open: string | null; onOpen: (key: string) => void; shown: boolean; onToggle: () => void }) {
+  const { displayText } = useDisplay()
   const n = page.unseen.length
   return (
     <section data-group="unseen" data-testid="never-seen" className="border-t border-border pt-1">
@@ -366,6 +370,7 @@ function NeverSeen({ page, open, onOpen, shown, onToggle }: { page: Page; open: 
 
 /** "Nothing else changed: 6 checks on existing behaviour, all work": one line, each check a click away. */
 function Unchanged({ task, ended, page, open, onOpen, shown, onToggle }: { task: string; ended: boolean; page: Page; open: string | null; onOpen: (key: string) => void; shown: boolean; onToggle: () => void }) {
+  const { displayText } = useDisplay()
   return (
     <section data-group="unchanged" data-testid="unchanged" className="border-t border-border pt-1">
       <Line open={shown} onToggle={onToggle} testid="unchanged-toggle" text={unchangedLine(page.unchanged)} tone={page.unchanged.broken ? 'failed' : undefined} />
@@ -394,6 +399,7 @@ function Unchanged({ task, ended, page, open, onOpen, shown, onToggle }: { task:
 /** "3 no longer in this PR": one closed line at the foot of the page, for what the change did once and no longer does.
  * It opens to each with why; a click shows what was last seen of it, which stays in the card's record. */
 function Gone({ page, pr, open, onOpen, shown, onToggle }: { page: Page; pr: boolean; open: string | null; onOpen: (key: string) => void; shown: boolean; onToggle: () => void }) {
+  const { displayText } = useDisplay()
   return (
     <section data-testid="gone" className="border-t border-border pt-1">
       <Line open={shown} onToggle={onToggle} testid="gone-toggle" text={goneLine(page.gone.length, pr)} />

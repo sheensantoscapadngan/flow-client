@@ -4,7 +4,8 @@
 // views show (displayText, nameIds), never its raw ids, so what is found is what the person reads there.
 import { answerText, toChat, type ChatTurn } from './chat'
 import { personsTurn } from './chats'
-import { displayText, nameIds, plainText } from './display'
+import { cardNames } from './chatrefs'
+import { displayText, nameIds, plainText, withNames } from './display'
 import { toPrDetails } from './github'
 import { aboutCode } from './built'
 import { behaviourTitle, isProcess, type CardRecord } from './record'
@@ -185,9 +186,14 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
  * Every piece of a card that can be found, tab by tab in the card's order (Behaviour, Decisions, How it's built), then
  * each chat: behaviours with their before and after, the proof under them and the tests; decisions with their answers
  * and why, findings, risks and points worth raising, the PR's comments; the choices made while building and the
- * walkthrough's chapters; and every turn of every chat, closed ones and Earlier discussion included.
+ * walkthrough's chapters; and every turn of every chat, closed ones and Earlier discussion included. Each as the
+ * card's views say it: with the card's names (shared/display.ts withNames).
  */
 export function cardDocs(input: CardFindInput): FindDoc[] {
+  return withNames(cardNames(input.s, input.record, input.choices ?? []), () => docsOf(input))
+}
+
+function docsOf(input: CardFindInput): FindDoc[] {
   const { kind, s, record } = input
   const tabs = tabWords(kind)
   const docs: FindDoc[] = []
@@ -221,7 +227,7 @@ export function cardDocs(input: CardFindInput): FindDoc[] {
     if (d.superseded_by || !once(`d:${d.id}`)) continue
     const tab = isProcess(d) || !aboutCode(d) || d.chosen === null ? 'decisions' : 'built'
     add(findDoc(`d:${d.id}`, tabs[tab], { tab, entity: d.id }, plainText(d.title),
-      [plainText(d.title), plainText(d.chosen), plainText(d.why), ...d.options.map(plainText), plainText(d.recommended), plainText(d.when),
+      [plainText(d.title), plainText(d.chosen), plainText(d.why), ...d.options.map((o) => plainText(o)), plainText(d.recommended), plainText(d.when),
         ...(d.outcomes ?? []).map((o) => plainText(o.then)), plainText(d.from?.quote), plainText(d.precedent), plainText(d.followed?.why), plainText(d.followed?.instead)]))
   }
   const findings = obj(s.findings)

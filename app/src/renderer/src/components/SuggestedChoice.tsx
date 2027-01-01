@@ -9,7 +9,7 @@ import { runIntent, useIntent } from '../intent'
 import type { ChangeChoice, ChoiceAnswer } from '../../../shared/behaviour'
 import { resolveLine, chooseLines, type ChoiceTarget, type ChooseLine } from '../../../shared/choose'
 import { planAnswered } from '../../../shared/deciding'
-import { displayText } from '../../../shared/display'
+import { useDisplay } from '../names'
 import { planReviewSection } from '../../../shared/planreview'
 import type { CardRecord, RecDecision } from '../../../shared/record'
 import type { DecisionChoice, Restated, TaskStatus } from '../../../shared/types'
@@ -170,6 +170,7 @@ const intentOf = (t: ChoiceTarget) =>
   t.options.includes('Fix it') || t.options.includes('Comment on it') ? 'decide' : t.options.includes('Keep the plan') ? 'plan.answer' : 'record.decision'
 
 function SuggestedChoice({ s, host }: { s: Suggested; host: ChooseHost }) {
+  const { displayText } = useDisplay()
   // The request this item has on the card (its newest), whoever sent it: its phase is what the line shows.
   const req = useIntent(host.task).forTarget(s.target.key).at(-1) ?? null
   // What this line sent (its reason), so the line says it while the request is on its way; and Change the reason.
