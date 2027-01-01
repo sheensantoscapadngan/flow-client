@@ -561,6 +561,22 @@
   }
  ],
  "run": {
-  "deviations": []
+  "deviations": [],
+  "loop": {
+   "rounds": 1,
+   "max": 3,
+   "history": [
+    {"round": 1, "scope": "whole change", "raised": 7, "screened": 2, "applied": 5, "deferred": 0, "out_of_scope": 0, "rejected": 0}
+   ],
+   "ledger": [
+    {"key": "SEC-1@demo1", "round": 1, "decision": "applied", "reason": "fixed", "id": "SEC-1", "title": "A member could remove people through the API", "severity": "high", "review": "review-security"},
+    {"key": "ROB-1@demo2", "round": 1, "decision": "applied", "reason": "fixed", "id": "ROB-1", "title": "A failure halfway left reports with no owner", "severity": "high", "review": "review-robustness"},
+    {"key": "IMP-1@demo3", "round": 1, "decision": "applied", "reason": "fixed", "id": "IMP-1", "title": "The person removed still got report emails", "severity": "medium", "review": "review-impact"},
+    {"key": "BUG-1@demo4", "round": 1, "decision": "applied", "reason": "fixed", "id": "BUG-1", "title": "Two admins removing one person saw an error", "severity": "medium", "review": "review-bugs"},
+    {"key": "SIM-1@demo5", "round": 1, "decision": "applied", "reason": "fixed", "id": "SIM-1", "title": "A second helper did what one already does", "severity": "low", "review": "gate"},
+    {"key": "IMP-2@demo6", "round": 1, "decision": "screened", "reason": "does not hold", "id": "IMP-2", "title": "The members export would list who was removed", "severity": "medium", "review": "review-impact"},
+    {"key": "BUG-2@demo7", "round": 1, "decision": "screened", "reason": "does not hold", "id": "BUG-2", "title": "The owner could be removed", "severity": "high", "review": "review-bugs"}
+   ]
+  }
  }
 }

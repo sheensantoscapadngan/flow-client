@@ -10,6 +10,10 @@ code. A person decides how something should behave, steers it as it takes shape,
 decisions stay with the repository, so each change builds on the ones before it, and they keep understanding software
 that keeps growing. The code is there whenever they want to read it.
 
+It is for **production software**, and any other code where a change in behavior that nobody intended matters: an app
+with users, an API others call, a command-line tool or a library people depend on. There, seeing that a change does what
+was meant and leaves the rest as it was is worth the time it takes.
+
 More and more of engineering is verification, so what Flow puts first is behavior with its evidence, for a person's own
 changes and for the pull requests they review.
 

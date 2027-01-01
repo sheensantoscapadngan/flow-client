@@ -3,10 +3,11 @@
 Building, testing and packaging the app, for people who work on it. To use Flow, start with the
 [README](../README.md) instead.
 
-Flow is a behavior development environment for macOS and Linux: people work on what their software does, and agents take
-care of the code. The app takes a change from an idea to a merged pull request, and a pull request someone is asked to
-review from the inbox to their posted comments. It shows each one by how it behaves: what is true now, the decisions
-made along the way, and the evidence for each behavior.
+Flow is a desktop app, for macOS and Linux, for changing production software with Claude Code, Codex or Antigravity. It
+is a behavior development environment: people work on what their software does, and agents take care of the code. The app
+takes a change from an idea to a merged pull request, and a pull request someone is asked to review from the inbox to
+their posted comments. It shows each one by how it behaves: what is true now, the decisions made along the way, and the
+evidence for each behavior.
 
 - **Build board.** Start a change from a description or a Linear ticket, across one or more repositories. Its stages
   are Planning, Building, Discussion and In review; the top of each page says where it is and what to do next.
