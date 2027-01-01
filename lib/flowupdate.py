@@ -511,7 +511,8 @@ def update_view(record, heads=None):
     """The update in progress, waiting or last ended, as status shows it: {state, method, started, finished, error,
     findings, usable, repos: [{name, base, commits, before, after, pushed, push_error, left, look: [{file, why,
     deleted}], conflicts: [{file, branch, base, kept, deleted, diff}]}]}. A waiting update whose branch moved on
-    since (a later commit, a push from elsewhere) reads `moved`, and neither Push nor Undo is offered for it. An update
+    since (a later commit, a push from elsewhere) reads `moved`, and neither Push nor Undo is offered for it; so does
+    one that ended on an error once its branch is no longer where the update began. An update
     that stopped with its work kept (state `kept`) is `usable` while that work is whole and each branch is still where
     the update began; `left` are the files it left with conflict markers. `heads`: {name: HEAD now}."""
     if not isinstance(record, dict) or not record.get("state"):
@@ -523,6 +524,12 @@ def update_view(record, heads=None):
                           left=(r.get("kept") or {}).get("left") or []) for r in items]
     if out_["state"] in WAITING and heads is not None:
         if any(r.get("after") and heads.get(r.get("name")) != r.get("after") for r in items):
+            out_["state"] = "moved"
+    if out_["state"] == "failed" and heads is not None:
+        # An update that ended on an error put each branch back where it began (bin/flow update_stopped). A branch
+        # that is somewhere else now was changed since: what that update ended on is about the branch as it was, so
+        # it is said no longer, whatever the base does later.
+        if any(r.get("before") and heads.get(r.get("name")) and heads[r["name"]] != r["before"] for r in items):
             out_["state"] = "moved"
     out_["usable"] = out_["state"] == KEPT and bool(record.get("usable")) and (
         heads is None or all(heads.get(r.get("name")) == r.get("before") for r in items if r.get("kept")))

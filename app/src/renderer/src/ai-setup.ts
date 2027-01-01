@@ -6,7 +6,7 @@
 // ones used now are kept as the choice first, and the new one joins them last. A step never lands on a tool that
 // can't run it yet.
 import { useSyncExternalStore } from 'react'
-import type { ModelsView, ToolId } from '../../shared/models'
+import { ready, type ModelsView, type ToolId } from '../../shared/models'
 import { flow } from './api'
 import { models, THIS_MAC } from './settings-data'
 import { runStep, type GoogleWay, type Run } from './views/Setup'
@@ -43,7 +43,24 @@ const subscribe = (l: () => void) => {
   return () => void subs.delete(l)
 }
 
-export const useAiSetups = (): ReadonlyMap<ToolId, AiSetup> => useSyncExternalStore(subscribe, () => going)
+const now = () => going
+export const useAiSetups = (): ReadonlyMap<ToolId, AiSetup> => useSyncExternalStore(subscribe, now, now)
+
+/** An install or a sign-in that stopped (a step's own error, on its run) is said while the tool still needs it. Once
+ * This Mac's tools say that is done, however it came about (installed by hand, signed in from a terminal), it is over
+ * for good: the row says how the tool stands, as any other's does, and whether Flow uses it stays the person's tick.
+ * What stopped outside a step stays until Try again or Cancel: a choice that was not saved is still not saved. */
+function settle() {
+  const view = models.base(THIS_MAC)
+  for (const [tool, s] of going) {
+    if (s.error || !s.run?.error || s.run.busy) continue
+    const t = view?.tools.find((x) => x.id === tool)
+    if (!(s.phase === 'install' ? t?.installed : s.phase === 'sign-in' && ready(t))) continue
+    begin(tool)
+    put(tool, null)
+  }
+}
+models.listenBase(THIS_MAC, settle)
 
 /** Told each time a tool joins the ones used, with This Mac's whole choice, for the other machines. */
 export function onAiToolAdded(l: (view: ModelsView) => void): () => void {

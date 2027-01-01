@@ -12,6 +12,7 @@ import { useBases, useBranches, useCurrent, useRepos } from '../picks'
 import { Button } from '../ui/button'
 import { Picker, type PickerItem, type PickerSection } from './Picker'
 import { thisMachine } from '../os'
+import { reasonWords, sentence } from '../../../shared/errors'
 
 /** A card spans at most this many repositories (lib/flowmulti.py MAX_REPOS). */
 export const MAX_REPOS = 5
@@ -49,10 +50,10 @@ export function repoSections(search: RepoSearch | null, q: string, home: string,
     } : {})
   })
   const sections: PickerSection[] = []
-  if (named && (search.resolved || search.resolveError)) sections.push(section('From the link', search.resolved ? [search.resolved] : [], search.resolveError ?? undefined))
+  if (named && (search.resolved || search.resolveError)) sections.push(section('From the link', search.resolved ? [search.resolved] : [], (search.resolveError && sentence(search.resolveError)) || undefined))
   if (!query) sections.push(section('Recent', search.recent))
   sections.push(section(`On ${thisMachine}`, search.local.filter((r) => named || matches(r, query))))
-  sections.push(section('GitHub', search.remote, search.error && !search.refreshing ? `GitHub's list isn't available: ${search.error}` : listNote(search, reading, 'your repositories')))
+  sections.push(section('GitHub', search.remote, search.error && !search.refreshing ? `GitHub's list isn't available${reasonWords(search.error) ? `: ${reasonWords(search.error)}` : ''}.` : listNote(search, reading, 'your repositories')))
   return sections
 }
 

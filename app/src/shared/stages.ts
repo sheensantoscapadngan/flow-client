@@ -319,13 +319,14 @@ function stepStopSays(s: TaskStatus, ids: string[] | undefined, n: number): { sa
   const others = busy.length === 1 ? 'another' : `${busy.length} others`
   return { says: `${stripEnd(stepSays(rest.length, allTried(s, rest)))}, and is setting up ${others} by itself.`, working: false }
 }
-const lowerFirst = (s: string) => s.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())
+// A name keeps its capital inside a sentence: "…failed: Flow couldn't resolve the conflicts".
+const lowerFirst = (s: string) => s.replace(/^(?!(?:Flow|GitHub|Claude|Codex|Gemini|Antigravity|Docker|Chrome)\b)[A-Z](?=[a-z])/, (c) => c.toLowerCase())
 const stripEnd = (s: string) => s.trim().replace(/[.\s]+$/, '')
 const conflictAt = (focus: string | undefined): NextAct =>
   focus ? { kind: 'tab', label: 'See the conflict', tab: 'decisions', focus } : { kind: 'tab', label: 'See the conflict', tab: 'decisions' }
 /** An error inside a sentence: its first line, starting lower case, without its full stop. */
 // The engine's error in the app's words: no IDs, no `flow` commands, no Flow file names (shared/display.ts engineLine).
-const errorLine = (s: string) => lowerFirst(stripEnd(engineLine(s.trim().split('\n')[0])))
+export const errorLine = (s: string) => lowerFirst(stripEnd(engineLine(s.trim().split('\n')[0])))
 
 /**
  * The panel of a card whose work only waits for one of its machine's turns (shared/turn.ts): where it stands, why,
@@ -481,7 +482,7 @@ function planReviseSays(s: TaskStatus): { says: string; act: NextAct | null; sec
     return { says: s.plan?.review?.flow_due ? 'What the plan review raises changes nothing about what your software does. Flow revises the plan for it, and the plan review checks it again.'
       : 'Every finding from the plan review has your answer. Revise the plan with them, and the plan review checks it again.', act: revise, second: rows }
   if (section?.phase === 'failed')
-    return { says: `Flow couldn't revise the plan with your answers${section.error ? `: ${errorLine(section.error)}` : ''}.`, act: { ...revise, label: 'Try again' }, second: rows }
+    return { says: `Flow couldn't revise the plan with your answers${section.error && errorLine(section.error) ? `: ${errorLine(section.error)}` : ''}.`, act: { ...revise, label: 'Try again' }, second: rows }
   const first = section?.rows.find((r) => r.serious && r.state === 'open') ?? section?.rows.find((r) => r.state === 'open')
   // How many still need an answer: the card's open list (shared/open.ts), as the tab counts them.
   const o = openOf(s)
@@ -793,14 +794,14 @@ function changeNextView(s: TaskStatus, ctx: NextContext, ended: string | null): 
     }
     const refused = st?.model ? refusedModelStop(st.model, what, st.action) : null
     const says = refused ? refused.says
-      : st?.why === 'failed' && st.error ? `${what} stopped: ${errorLine(plain(st.error))}.` : `${what} stopped before finishing.`
+      : st?.why === 'failed' && st.error && errorLine(plain(st.error)) ? `${what} stopped: ${errorLine(plain(st.error))}.` : `${what} stopped before finishing.`
     // While the plan is being changed, a stop is a line in its banner, which keeps Done changing and Cancel.
     if (s.replan?.open) return { ...base, ...changingView(s, says) }
     const retry: NextAct | null = st?.action ? { kind: 'action', label: 'Try again', action: st.action as 'run' } : null
     // The tool refused the role's model: one click moves the role to the family's current one and starts it again.
     if (refused) return { ...base, state, says, primary: refused.act, secondary: retry }
     return { ...base, state, says, primary: retry,
-      secondary: st?.why === 'failed' ? { kind: 'tab', label: 'Ask Flow', tab: 'conversation', message: `${what} stopped: ${errorLine(engineLine(plain(st.error ?? '')))}. What went wrong, and what should we do?` } : null,
+      secondary: st?.why === 'failed' ? { kind: 'tab', label: 'Ask Flow', tab: 'conversation', message: `${what} stopped${errorLine(plain(st.error ?? '')) ? `: ${errorLine(plain(st.error ?? ''))}` : ''}. What went wrong, and what should we do?` } : null,
       ...fixStopped(st, retry) }
   }
 
@@ -1052,7 +1053,7 @@ function reviewStepView(s: TaskStatus, v: ReviewView, ctx: {
     const st = stoppedOf(s)
     const what = commandWords(st?.command ?? 'review')
     const says = st?.why === 'signin_expired' ? stopOnceText(st.tool, null, st.error, st.first, st.others)
-      : st?.why === 'failed' && st.error ? `${what} stopped: ${errorLine(plain(st.error))}.` : `${what} stopped before finishing.`
+      : st?.why === 'failed' && st.error && errorLine(plain(st.error)) ? `${what} stopped: ${errorLine(plain(st.error))}.` : `${what} stopped before finishing.`
     const again = st?.action && ['review', 'followup', 'draft', 'post'].includes(st.action) ? st.action as 'review' : 'review'
     const retry: ReviewAct = { kind: 'action', label: 'Try again', action: again }
     if (st?.model) {

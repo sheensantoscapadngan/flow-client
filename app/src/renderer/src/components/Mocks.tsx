@@ -5,7 +5,7 @@
 // (PaneTabs.tsx), so the pane has no Mocks button.
 import { Check, Sparkles, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { couldnt } from '../../../shared/errors'
+import { couldnt, sentence } from '../../../shared/errors'
 import { countText, itemKey, itemLine, itemPage, mockTitle, observedText, type MockItem, type MockReport } from '../../../shared/mocks'
 import type { EvidenceProposal } from '../../../shared/draft'
 import { evidenceRequest, type EvidenceResult } from '../../../shared/record'
@@ -78,7 +78,7 @@ export function MocksDrawer({ task, mocks, onClose }: { task: string; mocks: Moc
               <span>{m.running ? countText(m) : 'Not running'}</span>
             </h3>
             {m.running && !m.received.length && <p className="m-0 px-3 py-2 text-xs text-muted">Nothing yet.</p>}
-            {m.error && <p className="m-0 px-3 py-2 text-xs text-failed">{m.error}</p>}
+            {m.error && <p className="m-0 px-3 py-2 text-xs text-failed">{sentence(m.error) || 'Flow could not read what it received.'}</p>}
             {m.received.slice(-50).reverse().map((it, i) => (
               <SentItem key={itemKey(it, m.received.length - 1 - i)} task={task} mock={m} it={it} />
             ))}

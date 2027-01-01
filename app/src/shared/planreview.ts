@@ -11,7 +11,7 @@
 // point decided in discussion, a place the build left the plan, a decision on its record, what the built code does):
 // the engine brings the plan in line with those by itself and lists them with their source (`review.synced`). They are
 // one quiet line on the section, never rows to answer, and never hold up the revise or approving.
-import { displayTitle } from './display'
+import { displayTitle, engineReason } from './display'
 import type { PlanEarlierAnswer, PlanFindingAnswer, PlanReviewFinding, PlanSynced, PlanView } from './types'
 
 /** A plan review finding's key: its row's place on the page (focus), and its thread's (`flow thread`). */
@@ -149,8 +149,10 @@ export function planReviewSection(plan: PlanView | null | undefined, revising = 
     : rev?.status === 'done' ? 'revised'
     : review.verdict === 'revise' && review.answered ? 'answered'
     : review.due ? 'due' : 'answering'
-  const error = phase === 'failed' ? rev?.error ?? (rev?.status === 'stopped' ? 'it stopped before it finished' : null)
-    : phase === 'revised' ? rev?.review_error ?? null : null
+  // The engine's words for it, with nothing of Flow's own by its path or file name (shared/display.ts engineReason).
+  const said = (e: string | null | undefined) => (e ? engineReason(e) || null : null)
+  const error = phase === 'failed' ? said(rev?.error) ?? (rev?.status === 'stopped' ? 'it stopped before it finished' : null)
+    : phase === 'revised' ? said(rev?.review_error) : null
   return { rows, synced, phase, needed, answered, editable: phase === 'answering' || phase === 'due' || phase === 'failed' || phase === 'answered', error, questions, changedSince }
 }
 

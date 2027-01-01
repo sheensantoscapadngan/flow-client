@@ -142,6 +142,8 @@ export class LinkFlows {
   /** When the status in hand was asked for. */
   private statusAsked = 0
   private updates: Record<string, { state: LinkUpdateState; words: string }> = {}
+  /** When each was said: an update that did not go through is judged by what its machine says after that. */
+  private updatesAt: Record<string, number> = {}
   /** Machines whose remote access this run already tried to update: once each. */
   private tried = new Set<string>()
   private last: LinkView = LINK_OFF
@@ -222,6 +224,7 @@ export class LinkFlows {
     const available = this.available()
     const problem = run.state === 'down' ? { words: `Remote access stopped on ${thisMachine}. Flow starts it again in a moment.`, detail: run.detail }
       : run.state === 'starting' ? { words: `Remote access is starting on ${thisMachine}…`, detail: null } : null
+    this.settleUpdates()
     const untold = this.status?.untold
     if (untold) this.unreached = this.unreached.filter((u) => untold.includes(u.host) || u.since >= this.statusAsked)
     const view = linkView({
@@ -857,9 +860,7 @@ export class LinkFlows {
     }
     for (const h of status.hosts) {
       if (h.state !== 'connected' || !h.version || this.tried.has(h.host)) continue
-      const link = olderVersion(h.version, assets.version)
-      // The relay server also runs the relay's own program, whose version the status carries.
-      const relay = h.kind === 'relay' && !!h.relayVersion && !!assets.relay.version && olderVersion(h.relayVersion, assets.relay.version)
+      const { link, relay } = this.older(h, assets)
       if (!link && !relay) continue
       if (this.o.busy?.(h.host)) continue
       this.tried.add(h.host)
@@ -868,11 +869,44 @@ export class LinkFlows {
     return null
   }
 
+  /** What of a machine's remote access is older than this app's: its own, and on the relay server the relay's own
+   * program too, whose version the status carries. */
+  private older(h: LinkStatusHost, assets: LinkAssets): { link: boolean; relay: boolean } {
+    return {
+      link: !!h.version && olderVersion(h.version, assets.version),
+      relay: h.kind === 'relay' && !!h.relayVersion && !!assets.relay.version && olderVersion(h.relayVersion, assets.relay.version)
+    }
+  }
+
+  private said(host: string, state: LinkUpdateState, words: string) {
+    this.updates = { ...this.updates, [host]: { state, words } }
+    this.updatesAt[host] = this.now()
+  }
+
+  /** An update that did not go through is said while its machine is still behind this app's version. Once the machine
+   * says, in a status asked for after it, that it is on that version (another computer's Flow updated it, or someone
+   * did there), it is over for good: the row says how the machine stands now, and a later update is its own. */
+  private settleUpdates() {
+    let assets: LinkAssets | null = null
+    for (const h of this.status?.hosts ?? []) {
+      const u = this.updates[h.host]
+      if (!u || u.state === 'updating' || u.state === 'done') continue
+      if (h.state !== 'connected' || !h.version || this.statusAsked <= (this.updatesAt[h.host] ?? 0)) continue
+      try {
+        assets ??= this.need().assets
+      } catch {
+        return
+      }
+      const { link, relay } = this.older(h, assets)
+      if (link || relay) continue
+      const { [h.host]: _over, ...rest } = this.updates
+      this.updates = rest
+    }
+  }
+
   private async update(h: LinkStatusHost, link: boolean, relay: boolean, assets: LinkAssets): Promise<void> {
     const host = h.host
-    const set = (state: LinkUpdateState, words: string) => {
-      this.updates = { ...this.updates, [host]: { state, words } }
-    }
+    const set = (state: LinkUpdateState, words: string) => this.said(host, state, words)
     let started = false
     try {
       const { admin, arch } = await this.facts(host)
@@ -914,7 +948,7 @@ export class LinkFlows {
     const r = await this.onMachine(host, this.remote(admin, 'update-apply', '--url', job.url, '--sha256', job.sha256, ...(job.what === 'relay' ? ['--what', 'relay'] : [])), this.t.apply)
     // 255: the connection went with the restart, before the answer; whether it applied shows when it comes back.
     if (r.code !== 0 && r.code !== 255) {
-      this.updates = { ...this.updates, [host]: { state: 'failed', words: `Flow couldn't update remote access on ${host}. Nothing changed there.` } }
+      this.said(host, 'failed', `Flow couldn't update remote access on ${host}. Nothing changed there.`)
       throw new LinkFlowError(this.updates[host].words, lastLine(r.stderr || r.stdout))
     }
     const until = this.now() + this.t.back
@@ -922,7 +956,7 @@ export class LinkFlows {
       const c = await this.o.ssh.alone(host, this.remote(admin, 'update-confirm'), 30_000).catch(() => null)
       if (c?.code === 0) return
       if (this.now() > until) {
-        this.updates = { ...this.updates, [host]: { state: 'undone', words: `${host} didn't come back after its remote access was updated, so it went back to the version it had.` } }
+        this.said(host, 'undone', `${host} didn't come back after its remote access was updated, so it went back to the version it had.`)
         throw new LinkFlowError(this.updates[host].words, c ? sshSaid(c.stderr) : null)
       }
       await sleep(this.t.backGap)

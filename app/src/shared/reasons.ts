@@ -128,6 +128,13 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'ask.plan_unapproved': () => 'The plan has changes you haven’t approved. Approve the plan first, or go on with what’s built anyway.',
   // The plan review asks something before the build (bin/flow plan_review_asks): its rows on Decisions take the answers.
   'ask.plan_answers': (f) => `The plan review asks you ${Number(f.n) === 1 ? 'one thing' : Number(f.n) > 1 ? `${Number(f.n)} things` : 'something'} first. Answer on Decisions, and the build follows.`,
+  // What a step waits for from the person before it does anything (bin/flow `ask.*`): said as the reason, never kept
+  // as an attempt that failed.
+  'ask.plan_questions': (f) => `The plan still asks you ${Number(f.n) === 1 ? 'one thing' : Number(f.n) > 1 ? `${Number(f.n)} things` : 'something'}. Answer on Decisions first.`,
+  'ask.findings_first': (f) => `${Number(f.n) === 1 ? 'One serious finding still needs' : Number(f.n) > 1 ? `${Number(f.n)} serious findings still need` : 'Serious findings still need'} your decision first.`,
+  'ask.fixes_first': (f) => `${Number(f.n) === 1 ? 'One fix you decided on isn’t' : Number(f.n) > 1 ? `${Number(f.n)} fixes you decided on aren’t` : 'Fixes you decided on aren’t'} made yet. Make the fixes first.`,
+  'ask.edits_unreviewed': () => 'Edits to the code haven’t been reviewed yet. End the conversation that made them, and Flow reviews them first.',
+  'ask.uncommitted': (f) => `${typeof f.repo === 'string' && f.repo ? f.repo : 'The repository'} has uncommitted edits Flow hasn’t seen. Commit them or undo them, then update again.`,
   'ask.update_waiting': () => 'The last update from the base branch is waiting for you. Push it or undo it first.',
   'failed.untrusted_code': () => 'Flow runs this pull request’s code only once you choose Run their code.',
   'failed.worktree_gone': () => 'The change’s folder is gone. Reopen the card first.',

@@ -6,7 +6,7 @@
 // before that also had Markdown for every part: this file still reads its headings from the Markdown AST, and any part
 // that does not match falls back to plain Markdown. Pure functions only: unit-tested in tests/unit/behaviour.test.ts.
 import type { Root, RootContent, Table } from 'mdast'
-import { displayText, plainText } from './display'
+import { displayText, flowWords, plainText } from './display'
 import { changeFiles, type PatchEntry } from './diff'
 import { behaviourCount, behaviourFor, behaviourTitle, facetsOf, isBuild, toExchanges, type CardRecord, type EvidenceState, type RecBehaviour, type RecDecision } from './record'
 import { fromMarkdown } from 'mdast-util-from-markdown'
@@ -127,11 +127,12 @@ export function partStopped(w: Walkthrough, key: string): string | null {
   return why ? sentence(plainReason(why)) : null
 }
 
-// flow's reasons end with the log to read in a terminal ("; see <path>"): the page leaves the path out.
 /** A one-line answer as a sentence: a capital first, a full stop last. */
 const sentence = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : t)
 
-const plainReason = (s: string) => s.replace(/;\s*see \S+/g, '').trim().replace(/[.\s]+$/, '')
+// flow's reasons end with the log to read in a terminal ("; see <path>"): the page leaves it out, and says Flow's own
+// files in words (shared/display.ts flowWords).
+const plainReason = (s: string) => flowWords(s).trim().replace(/[.\s]+$/, '')
 
 function toCheck(v: unknown): PartCheck | null {
   if (!v || typeof v !== 'object') return null

@@ -7039,7 +7039,8 @@ def person_stop_test():
     dead = subprocess.Popen(["true"])
     dead.wait()
     import flowprogress
-    began = flowprogress.stamp(time.time() - 600)
+    # Each ended just now: after everything the card's review finished, so its work is still to do (attempt_over).
+    began, ended = flowprogress.stamp(time.time() - 600), flowprogress.stamp(time.time() + 1)
     ends = (("stopped by the person, ended cleanly", "stopped", True, None, "you"),
             ("stopped by the person, killed before it could say so", "running", True, None, "you"),
             ("stopped by the person, ended on an error as it stopped", "failed", True, "agent ended", "you"),
@@ -7051,7 +7052,7 @@ def person_stop_test():
     for command in bin_flow.RESTARTABLE:
         for name, state, noted, error, why in ends:
             rec = dict({"command": command, "phase": "x", "step": 1, "of": 2, "label": "Working", "state": state,
-                        "pid": dead.pid, "started": began, "command_started": began, "last_output": began},
+                        "pid": dead.pid, "started": began, "command_started": began, "last_output": ended},
                        **({"error": error} if error else {}))
             for f in ("progress.json", "progress/p%d.json" % dead.pid):
                 json.dump(rec, open(os.path.join(task, f), "w"))
@@ -7070,6 +7071,179 @@ def person_stop_test():
                     and (last.get("resume") or {}).get("mode") in ("carry_on", "again") \
                     and last.get("start_over") in (None, bin_flow.START_OVER.get(command))
             check(ok, "flow %s, %s: %s (%r)" % (command, name, why, n))
+
+
+def attempt_over_test():
+    print("== a past attempt is said only while its work is still to do: whatever finishes the work ends it")
+    e = Env("attempt-over")
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/orders.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    e.git("checkout", "-qb", "TEST-71")
+    task = os.path.join(e.work, "TEST-71")
+    plan_md = os.path.join(task, "plan.md")
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowprogress
+    turn = lambda words: subprocess.run([FLOW, "plan", "--turn", "--message", words], cwd=e.repo, env=e.env,  # noqa: E731
+                                        capture_output=True, text=True)
+    nxt = lambda: status_json(e)["next"]  # noqa: E731
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+
+    def attempt(state, ended, error=None, lead=False):
+        """An attempt of approve that ended `state` at `ended`, as its progress keeps it (`lead`: the card's own
+        progress.json too, as the command that ran last)."""
+        at = flowprogress.stamp(ended)
+        rec = dict({"command": "approve", "phase": "plan-review", "step": 2, "of": 2, "label": "Review the plan",
+                    "state": state, "pid": dead.pid, "started": at, "command_started": at, "last_output": at},
+                   **({"error": error} if error else {}))
+        os.makedirs(task + "/progress", exist_ok=True)
+        for f in ["progress/p%d.json" % dead.pid] + (["progress.json"] if lead else []):
+            json.dump(rec, open(os.path.join(task, f), "w"))
+            os.utime(os.path.join(task, f), (ended, ended))  # a command writes its progress as it ends
+
+    turn("export orders as CSV for shop acme")
+    failed = lambda: attempt("failed", time.time() - 3600,  # noqa: E731
+                             "the plan review failed; see %s/logs/plan-review-1.log" % task)
+    failed()
+    last = nxt().get("last") or {}
+    check(last.get("command") == "approve" and last.get("why") == "failed" and last.get("error"),
+          "a plan review that failed, and no review of the plan since: the card says so (%r)" % last)
+    out = e.flow("approve", "--no-run", expect=1)
+    n = nxt()
+    check("open decisions" in out and 'flow-reason: {"code": "ask.plan_questions"' in out and n.get("last") is None
+          and n["state"] != "stopped",
+          "a question still open is what approving waits for, said as a reason, never an attempt that failed (%r)"
+          % n.get("last"))
+    # Only the attempt that failed is on the card from here: what ends it below is the work, not a newer approve.
+    for f in glob.glob(task + "/progress/p*.json"):
+        os.remove(f)
+    failed()
+    turn("Q1: yes")
+    check((nxt().get("last") or {}).get("why") == "failed", "answering the question is no review of the plan: still said")
+
+    print("== the same work finished another way: the plan review run by the plan's own command, then by a revise")
+    e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise"})
+    d = status_json(e)
+    check(d["next"].get("last") is None and [x for x in d["needs_you"] if x["code"] == "plan_revise"],
+          "once the plan review read the plan, what it asks is the card's own stop and the old attempt is gone (%r)"
+          % d["next"].get("last"))
+    e.flow("plan-answer", "PLAN-1", "change")
+    e.flow("revise-plan")
+    d = status_json(e)
+    check(d["plan"]["review"]["verdict"] == "approve" and d["next"]["action"] == "approve" and d["next"].get("last") is None
+          and d["next"]["stopped"] is None,
+          "answered, revised and approved by the review: the plan is ready to build, and nothing says the plan review "
+          "failed (%r)" % d["next"])
+    open(plan_md, "a").write("\nhand edit\n")
+    d = status_json(e)
+    check(d["plan"]["review"].get("current") is False and d["next"].get("last") is None,
+          "a plan changed afterwards never brings the old attempt back (%r)" % d["next"].get("last"))
+    attempt("stopped", time.time() - 3600, lead=True)
+    n = nxt()
+    check(n["stopped"] is None and n["state"] != "stopped" and n.get("last") is None,
+          "nor is a plan review cut off before that one a stop of the card's (%r)" % n)
+    attempt("failed", time.time() + 1, "the plan review failed; see %s/logs/plan-review-2.log" % task, lead=True)
+    last = nxt().get("last") or {}
+    check(last.get("command") == "approve" and last.get("why") == "failed",
+          "an attempt that failed after the last review of the plan is still said (%r)" % last)
+
+    print("== every restartable command: its work not done, done before the attempt, done since")
+    flow = flow_module("flow_attempt_over_test")
+    check(set(flow.ATTEMPT_WORK) == set(flow.RESTARTABLE),
+          "every restartable command says what work ends an attempt of it (%r)"
+          % sorted(set(flow.RESTARTABLE) ^ set(flow.ATTEMPT_WORK)))
+    ended = time.time() - 600
+    local = lambda at: time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(at))  # noqa: E731
+    lanes = ["gate", "review-bugs"]
+    flow.base_merges = lambda t: ["m1", "m2"]
+
+    def stages(names, key="finished"):
+        return lambda t, at: t.state["stages"].update({n: {"status": "done", key: local(at)} for n in names})
+
+    def walkthrough(t, at):
+        folder = flow.doc_paths(t)[1]
+        os.makedirs(str(folder), exist_ok=True)
+        (folder / flow.DOC_OUTCOME).write_text(json.dumps({"stopped": None, "parts": {}}))
+        os.utime(str(folder / flow.DOC_OUTCOME), (at, at))
+
+    works = {
+        "approve": ("build", stages(["plan-review"], "updated")),
+        "run": ("build", stages(["implement"] + lanes + ["autofix", "test"])),
+        "review": ("review", stages(lanes + ["test"])),
+        "test": ("build", stages(["test"])),
+        "run-code": ("review", stages(["test"])),
+        "finish": ("build", stages(["finish"])),
+        "doc": ("build", walkthrough),
+        "merge-check": ("build", lambda t, at: t.state.update(
+            merge_checks={m: {"status": "done", "finished": local(at)} for m in ("m1", "m2")})),
+        "update-base": ("build", lambda t, at: t.state.update(update_base={"state": "done", "finished": local(at)})),
+        "followup": ("review", lambda t, at: t.state.update(
+            review={"followup": {"round": 1, "rounds": [{"round": 1, "at": local(at), "review_error": None}]}})),
+    }
+    for i, command in enumerate(flow.RESTARTABLE):
+        kind, done = works[command]
+        t = stand_in_task("attempt-over-%d" % i, kind=kind)
+        t.state = {"stages": {}, "lanes": lanes, "selected": lanes}
+        t.plan_hash, t.diff_hash = (lambda: "as it reads now"), (lambda: "code")
+        check(not flow.attempt_over(t, command, ended), "flow %s, its work not done: the attempt is said" % command)
+        done(t, ended - 60)
+        check(not flow.attempt_over(t, command, ended),
+              "flow %s, its work last finished before the attempt: the attempt is said" % command)
+        done(t, ended + 60)
+        check(flow.attempt_over(t, command, ended), "flow %s, its work finished since: the attempt is history" % command)
+    # Part of the work is not all of it: a build whose reviews finished since still has its test pass to run.
+    t = stand_in_task("attempt-over-part")
+    t.state = {"stages": {}, "lanes": lanes}
+    stages(["implement"] + lanes)(t, ended + 60)
+    check(not flow.attempt_over(t, "run", ended), "a build with its test pass still to run is not over")
+    stages(["autofix", "test"])(t, ended + 120)
+    t.state["stages"]["test"]["skipped"] = "the app did not start"
+    check(not flow.attempt_over(t, "run", ended) and not flow.attempt_over(t, "test", ended),
+          "a test pass that was skipped tested nothing: neither a build nor a test pass is over for it")
+    t.state["stages"]["test"]["skipped"] = None
+    t.state["stages"]["autofix"] = {"status": "failed", "error": "a finding was decided twice"}
+    check(not flow.attempt_over(t, "run", ended), "a build whose fixes of the reviews' findings failed is not over")
+    # An attempt ended when its command last wrote its progress, not at its last output: a stage the attempt itself
+    # finished in between is not work done since.
+    part = os.path.join(str(t.dir), "progress")
+    os.makedirs(part)
+    json.dump({}, open(os.path.join(part, "p%d.json" % dead.pid), "w"))
+    os.utime(os.path.join(part, "p%d.json" % dead.pid), (ended + 300, ended + 300))
+    quiet = {"pid": dead.pid, "last_output": flowprogress.stamp(ended), "command_started": flowprogress.stamp(ended - 60)}
+    check(flow.attempt_ended(t, quiet) == ended + 300 and flow.attempt_ended(t, dict(quiet, pid=None)) == int(ended),
+          "an attempt ended at the last write of its progress (%r)" % flow.attempt_ended(t, quiet))
+    # Open the PR now goes past the final checks; a review the plan has as it reads now ends an approve whenever it ran.
+    stages(["pr"], "at")(t, ended + 60)
+    check(flow.attempt_over(t, "finish", ended), "the pull request opened since: final checks that stopped are history")
+    t.state["stages"]["plan-review"] = {"status": "done", "updated": local(ended - 60), "plan": "as it reads now",
+                                       "verdict": "revise"}
+    t.plan_hash = lambda: "as it reads now"
+    check(flow.attempt_over(t, "approve", ended), "the plan review read the plan as it reads now: nothing of it is left")
+
+    print("== an update from the base branch that ended on an error: said while the branch is where it left it")
+    import flowupdate
+    rec = {"state": "failed", "error": "the base could not be merged", "repos": [{"name": "shop", "before": "aaa1"}]}
+    check(flowupdate.update_view(rec, {"shop": "aaa1"})["state"] == "failed", "the branch where the update began: said")
+    check(flowupdate.update_view(rec, {"shop": "bbb2"})["state"] == "moved",
+          "the branch changed since: the update's error is about the branch as it was")
+    check(flowupdate.update_view(rec, {})["state"] == "failed", "a branch that cannot be read says nothing either way")
+
+    print("== final checks that ended on an error: said for the code they ended on, until the PR is opened")
+    t = stand_in_task("finish-error")
+    t.state = {"stages": {"finish": {"status": "failed", "error": "the check stopped", "started": local(ended),
+                                     "error_diff": "code"}}}
+    t.diff_hash = lambda: "code"
+    fin = t.state["stages"]["finish"]
+    check(not flow.finish_error_over(t, fin), "the code as they ended on it: still said")
+    t.diff_hash = lambda: "fixed since"
+    check(flow.finish_error_over(t, fin), "a fix since: what they ended on says nothing of the new code")
+    t.diff_hash = lambda: "code"
+    t.state["stages"]["pr"] = {"status": "done", "at": local(ended + 60)}
+    check(flow.finish_error_over(t, fin), "the pull request opened since: history")
+    t.state["stages"]["pr"]["at"] = local(ended - 60)
+    check(not flow.finish_error_over(t, fin), "final checks run again on an open pull request say their own error")
 
 
 def merge_check_test():
@@ -7878,12 +8052,18 @@ def signin_test():
     # The same ended sign-in stopped another card: the stop shows once, on the card it stopped first.
     peer = os.path.join(e.work, "SHOP-71")
     os.makedirs(peer)
-    peer_state = {"title": "Export orders", "signin_stop": {"command": "run", "tool": "claude", "at": "2000-01-01T00:00:00",
-                                                             "line": "Login expired"}}
+    peer_state = {"title": "Export orders", "signin_stop": {"command": "run", "tool": "claude", "line": "Login expired",
+                                                             "at": e.state("TEST-70")["signin_stop"]["at"]}}
     json.dump(peer_state, open(os.path.join(peer, "state.json"), "w"))
     st = status_json(e)["next"]["stopped"]
     check(st["why"] == "signin_expired" and st.get("first") == {"name": "SHOP-71", "title": "Export orders"}
           and not st.get("others"), "a card the sign-in stopped after another names that one, which carries the stop")
+    # A card stopped before this sign-in was first refused was stopped on an earlier one, which worked again since.
+    peer_state["signin_stop"]["at"] = "2000-01-01T00:00:00"
+    json.dump(peer_state, open(os.path.join(peer, "state.json"), "w"))
+    st = status_json(e)["next"]["stopped"]
+    check(st["why"] == "signin_expired" and not st.get("first") and not st.get("others"),
+          "a card stopped on an earlier sign-in, never started again, is not counted with this one's")
     peer_state["signin_stop"]["at"] = "2999-01-01T00:00:00"
     json.dump(peer_state, open(os.path.join(peer, "state.json"), "w"))
     st = status_json(e)["next"]["stopped"]
@@ -7904,7 +8084,8 @@ def signin_test():
     check(d["next"]["stopped"] is None or d["next"]["stopped"]["why"] != "signin_expired",
           "carrying on: the run starting again ends the stop")
     saved = json.load(open(state))
-    check("claude" not in saved, "a run that finishes fine clears what was kept about Claude's sign-in")
+    check(list(saved.get("claude") or {}) == ["worked"], "a run that finishes fine clears what was kept about Claude's "
+          "sign-in ending, and is kept as when Claude last worked (%r)" % saved.get("claude"))
 
     e.flow("run", "--from", "gate", env={"FAKE_AUTH": "codex-ended"}, expect=None)
     saved = json.load(open(state))
@@ -7988,6 +8169,134 @@ def model_stop_test():
         left = [x for n in status_json(r)["needs_you"] if n["code"] == "review_failed" for x in n["reviews"]]
         check(left and not any(x.get("model") for x in left) and all(x["says"] != want for x in left),
               "once the group is switched, the failed reviews no longer offer a switch (%r)" % [x.get("says") for x in left][:1])
+
+
+def stop_over_test():
+    print("== stops: a sign-in or refused-model stop is said only while it still holds")
+    e = Env("stop-over")
+    e.env["FAKE_AUTOFIX"] = "none"
+    signins = os.path.join(HOME, ".local", "state", "flow", "signins.json")
+    if os.path.exists(signins):
+        os.remove(signins)
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.commit("init")
+    origin = os.path.join(TMP, "stop-over", "origin.git")
+    subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+    e.git("remote", "add", "origin", origin)
+    stopped = lambda env=None: json.loads(e.flow("status", "--json", env=env))["next"].get("stopped") or {}  # noqa: E731
+    kept = lambda tool: (json.load(open(signins)) if os.path.exists(signins) else {}).get(tool) or {}  # noqa: E731
+    stamp = lambda days: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + days * 86400))  # noqa: E731
+    far, new = stamp(200), stamp(300)
+
+    def doctor(tool, env=None):
+        items = json.loads(e.flow("doctor", "--json", "--offline", env=env, expect=None))
+        return next(i for i in items if i["id"] == "signin.%s" % tool)
+
+    # A build stopped on Claude's sign-in, and never started again.
+    e.git("checkout", "-qb", "SHOP-71")
+    e.flow("plan", "SHOP-71", env={"FAKE_PLAN_ANSWER": "yes"})
+    e.flow("approve")
+    e.flow("run", env={"FAKE_AUTH": "claude-ended", "FAKE_LOGIN_EXPIRES": far}, expect=1)
+    st = stopped({"FAKE_LOGIN_EXPIRES": far})
+    check(st.get("why") == "signin_expired" and st.get("tool") == "claude" and st.get("action") == "run",
+          "a build refused because Claude's sign-in ended is stopped on the sign-in (%r)" % st)
+    # The stop is over only on word that Claude worked after it, never on what is missing. No word at all (the file
+    # gone, or unreadable), the previous version's file (its failure's time is the last refusal's, with nothing about
+    # when Claude worked), and a command that ends late with an agent that finished before the stop: the stop holds.
+    was = open(signins).read()
+    holds = {}
+    os.remove(signins)
+    holds["gone"] = stopped({"FAKE_LOGIN_EXPIRES": far}).get("why")
+    open(signins, "w").write("{not json")
+    holds["unreadable"] = stopped({"FAKE_LOGIN_EXPIRES": far}).get("why")
+    later = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+    json.dump({"claude": {"failed": {"at": later, "line": "Login expired", "mark": far}}}, open(signins, "w"))
+    holds["previous version"] = stopped({"FAKE_LOGIN_EXPIRES": far}).get("why")
+    open(signins, "w").write(was)
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    import flowsignin
+    state_dir = os.path.dirname(signins)
+    early = {"tool": "claude", "warning": None, "failure": None, "ok": True, "ended": time.time() - 3600}
+    flowsignin.observe(state_dir, [early])
+    holds["late word of an earlier run"] = stopped({"FAKE_LOGIN_EXPIRES": far}).get("why")
+    check(all(v == "signin_expired" for v in holds.values()) and kept("claude").get("failed"),
+          "the stop holds, and doctor's word with it, without word that Claude worked after it (%r, %r)"
+          % (holds, kept("claude")))
+    # The person signs in again (doctor sees the new sign-in): the card no longer says the sign-in expired, though
+    # nothing ran on it since; reading it wrote nothing.
+    check(doctor("claude", {"FAKE_LOGIN_EXPIRES": new})["level"] == "ok", "signing in again: doctor says Claude is signed in")
+    st = stopped({"FAKE_LOGIN_EXPIRES": new})
+    check(st.get("why") != "signin_expired" and e.state("SHOP-71").get("signin_stop"),
+          "once the machine knows Claude is signed in again, the card no longer says its sign-in expired; the read "
+          "left the card's state as it was (%r)" % st)
+
+    # A turn refused because Claude is not signed in is kept for doctor; a turn that works after it takes it back.
+    e.git("checkout", "-qb", "TEST-72")
+    e.flow("plan", "--turn", "--message", "export orders as CSV for shop acme", expect=None)
+    e.flow("plan", "--turn", "--message", "Q1: yes", env={"FAKE_AUTH": "claude-signed-out"}, expect=None)
+    check(kept("claude").get("failed") and doctor("claude")["level"] == "fail",
+          "a turn refused for Claude's sign-in reaches doctor (%r)" % kept("claude"))
+    e.flow("plan", "--turn", "--message", "Q1: yes", expect=None)
+    check(not kept("claude").get("failed") and doctor("claude")["level"] == "ok",
+          "a turn Claude finished after it means the sign-in works: doctor no longer says it ended (%r)" % kept("claude"))
+
+    # A command the card cannot start again by itself (revise-plan), refused for a sign-in: once the work it stopped
+    # in is done another way (the plan reviewed from the plan's own button), the card no longer says so.
+    e.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise"})
+    e.flow("plan-answer", "PLAN-1", "change")
+    e.flow("revise-plan", env={"FAKE_AUTH": "codex-ended"}, expect=1)
+    st = stopped()
+    check(st.get("why") == "signin_expired" and st.get("tool") == "codex" and st.get("command") == "revise-plan"
+          and st.get("action") is None,
+          "a revise refused because Codex's sign-in ended stops the card on the sign-in, with nothing to carry on (%r)" % st)
+    out = e.flow("revise-plan", expect=1)
+    check("already revised" in out and stopped().get("why") == "signin_expired",
+          "a revise that never got to the plan review says nothing about Codex's sign-in: the stop stays")
+    e.flow("plan", "--done")
+    st = stopped()
+    check(st.get("why") != "signin_expired" and not e.state("TEST-72").get("signin_stop"),
+          "once the plan is reviewed from its own button, the card no longer says it is stopped on Codex's sign-in (%r)" % st)
+
+    # A later sign-in that ends stops this card: the old card, whose stop is over, is no peer of it.
+    with machine_settings({"run_doc": False}):
+        e.flow("approve")
+        e.flow("run", env={"FAKE_LOGIN_EXPIRES": new})
+        e.flow("pr", "--now", env={"FAKE_AUTH": "claude-ended", "FAKE_LOGIN_EXPIRES": new}, expect=1)
+        st = stopped({"FAKE_LOGIN_EXPIRES": new})
+        check(st.get("why") == "signin_expired" and st.get("tool") == "claude" and st.get("command") == "pr-now"
+              and st.get("action") is None, "opening the PR refused for Claude's sign-in stops the card on it (%r)" % st)
+        check(e.state("SHOP-71").get("signin_stop") and not st.get("first") and not st.get("others"),
+              "a card stopped on an earlier sign-in, since replaced, is not named as stopped on this one (%r)" % st)
+        # The same command, from its own button, once signed in: the stop is gone.
+        out = e.flow("pr", "--now", env={"FAKE_LOGIN_EXPIRES": new})
+        st = stopped({"FAKE_LOGIN_EXPIRES": new})
+        check("PR opened" in out and st.get("why") != "signin_expired" and not e.state("TEST-72").get("signin_stop"),
+              "once the PR is opened from its own button, the card no longer says the sign-in expired (%r)" % st)
+
+    # The same for a model the tool refused: once the plan is reviewed another way, on that model, the stop is gone.
+    m = Env("stop-over-model")
+    m.git("init", "-q", "-b", "main")
+    open(m.repo + "/calc.js", "w").write("orig\n")
+    m.git("add", ".")
+    m.commit("init")
+    m.git("checkout", "-qb", "TEST-74")
+    with machine_settings({"agents": {"plan_review": {"runner": "codex", "model": "gpt-typo"}}}):
+        for words in ("export orders as CSV for shop acme", "Q1: yes"):
+            m.flow("plan", "--turn", "--message", words, expect=None)
+        m.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise_once"})
+        m.flow("plan-answer", "PLAN-1", "change")
+        m.flow("revise-plan", env={"FAKE_MODEL_REJECT": "gpt-typo", "FAKE_PLAN_REVIEW": "revise_once"}, expect=1)
+        st = json.loads(m.flow("status", "--json"))["next"].get("stopped") or {}
+        check(st.get("action") is None and (st.get("model") or {}).get("model") == "gpt-typo",
+              "a plan review whose tool refuses its model stops the card, naming the model (%r)" % st)
+        m.flow("plan", "--done", env={"FAKE_PLAN_REVIEW": "revise_once"})
+        st = json.loads(m.flow("status", "--json"))["next"].get("stopped") or {}
+        check(not st.get("model") and not m.state("TEST-74").get("model_stop"),
+              "once the plan review has run on that model, the card no longer says the model is refused (%r)" % st)
+    if os.path.exists(signins):
+        os.remove(signins)
 
 
 def status_json_test():
@@ -17099,6 +17408,61 @@ def stop_stack(e):
             pass
 
 
+def app_started_since_test():
+    print("== \"It didn't start for the tests\" is said until the app has started since, by any route")
+    e = before_env("app-started-since", 18680)
+    e.git("checkout", "-q", "main")
+    e.git("checkout", "-qb", "TEST-76")
+    fail = e.count + "/stack/fail"
+    stack = lambda *args: subprocess.run([e.env["FLOW_STACK_BIN"]] + list(args), cwd=e.repo, env=e.env,  # noqa: E731
+                                         capture_output=True, text=True)
+    stops = lambda d: [x["code"] for x in d["needs_you"] if x["code"] == "app_not_started"]  # noqa: E731
+    state = os.path.join(e.work, "TEST-76", "state.json")
+    try:
+        e.flow("plan", "TEST-76", env={"FAKE_PLAN_ANSWER": "yes"})
+        e.flow("approve", "--skip-plan-review", "--no-run")
+        open(fail, "w").write("the app's container exited (code 3)")
+        out = e.flow("run", env={"FAKE_AUTOFIX": "none"}, expect=1)
+        d = status_json(e)
+        check("the app didn't start" in out and stops(d) and d["phase"] == "needs_you"
+              and (d["owes"]["test"] or {}).get("why") == "not_started",
+              "a build whose app did not start for the tests stops the card on it (%s, %s)"
+              % (d["phase"], d["owes"]["test"]))
+        # The app then starts another way: `flow stack up` in the worktree, as the pane's Start app, Flow's own work
+        # and a terminal all run it.
+        os.remove(fail)
+        time.sleep(1.1)
+        up = stack("up", "--keep-data")
+        before = open(state).read()
+        d = status_json(e)
+        check(up.returncode == 0 and not stops(d), "once the app has started since, the card no longer says it "
+              "didn't start (%s)" % [x["code"] for x in d["needs_you"]])
+        owed = d["owes"]["test"] or {}
+        check(owed.get("why") == "never" and owed.get("needs") is None and not owed.get("said")
+              and d["phase"] != "needs_you",
+              "the tests are still owed, for what is true now: nothing was tested yet, and a pass can start (%s, %s)"
+              % (d["owes"]["test"], d["phase"]))
+        check(open(state).read() == before and json.loads(before)["stages"]["test"]["skipped_code"] == "slot_failed",
+              "reading the card decides that from what is recorded: its state is not written")
+        stack("down")
+        d = status_json(e)
+        check(not stops(d) and (d["owes"]["test"] or {}).get("why") == "never",
+              "and it stays gone once the app stops again: it has started since")
+        # A pass that fails to start it again says so again.
+        open(fail, "w").write("the app's container exited (code 3)")
+        e.flow("test")
+        d = status_json(e)
+        check(stops(d) and (d["owes"]["test"] or {}).get("why") == "not_started" and d["phase"] == "needs_you",
+              "a later pass whose app does not start says it again: the start before it says nothing about it")
+        os.remove(fail)
+        e.flow("test")
+        d = status_json(e)
+        check(not stops(d) and not json.loads(open(state).read())["stages"]["test"].get("skipped"),
+              "and a pass that runs clears it, as before")
+    finally:
+        stop_stack(e)
+
+
 def before_pass_test():
     print("== the Before pass: what the change alters, seen on the old app in the card's one slot before the change runs")
     e = before_env("before-pass", 18610)
@@ -19217,6 +19581,27 @@ def status_build_cost_test():
             diff = status_diff(own(moved), comparable(command()))
             check(not diff and behind == [1], "after the base moved on, the status is the command's and says the "
                                               "branch is 1 behind (%r; %s)" % (behind, "; ".join(diff)))
+            # A pass skipped because the app did not start: whether it has started since is read from flow stack's
+            # own note of when it last saw the worktree's app ready, in this process too.
+            state = e.state("ABC-123")
+            gave_up = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - 60))
+            state["stages"]["test"] = dict(state["stages"].get("test") or {}, status="done", skipped_code="slot_failed",
+                                           skipped="the slot started, but its app never got ready", finished=gave_up)
+            open(os.path.join(folder, "state.json"), "w").write(json.dumps(state, indent=2) + "\n")
+            stops = lambda s: [x["code"] for x in s["needs_you"] if x["code"] == "app_not_started"]  # noqa: E731
+            ready = os.path.join(HOME, ".local", "state", "flow", "stack", "repo", "ready.json")
+            json.dump({state["worktree"]: time.time() - 120}, open(ready, "w"))
+            skipped, _ = build()
+            check(stops(skipped) == ["app_not_started"],
+                  "an app that came up only before the pass gave up on it still did not start for the tests")
+            json.dump({state["worktree"]: time.time()}, open(ready, "w"))
+            since, started = build()
+            flows = [a for a in started if FLOW in a or any(x.endswith(("bin/flow", "flowboot.py")) for x in a)
+                     or os.path.basename(a[0]).startswith("python")]
+            check(not stops(since) and not flows and not status_diff(own(since), comparable(command())),
+                  "once flow stack saw it ready since, the card no longer says so, still starting no flow to tell "
+                  "(%s, %s)" % (stops(since), flows[:3]))
+            os.remove(ready)
         finally:
             api.owner.close()
 
@@ -21269,9 +21654,9 @@ def pid_alive(pid):
         return False
 
 
-suites = (results_kept_test, tests_alone_test, build_asked_test, flow_settles_test, followup_parts_test, address_linked_test, address_old_saved_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, session_kept_test, stages_forward_test, lane_steps_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
+suites = (results_kept_test, tests_alone_test, build_asked_test, flow_settles_test, followup_parts_test, address_linked_test, address_old_saved_test, app_started_since_test, before_pass_test, before_build_test, before_none_test, before_waits_test, before_slots_test, before_stop_test, before_orphan_test, http_cmd_test, in_process_status_test, status_build_cost_test, kept_status_test, owner_status_speed_test, feed_latency_test, board_never_waits_test, open_review_test, cli_parity_test, day_journey_test, test_reporting_test, test_replay_record_test, replay_play_test, replay_terminal_test, suite_replay_test, replay_broke_test, replay_broke_narrow_test, no_auto_test_test, doc_incremental_test, doc_old_card_test, doc_yield_test, answered_once_lib_test, answered_once_test, chat_speed_test, chat_browser_need_test, same_item_test, thread_match_test, carry_match_test, fold_sources_test, one_problem_test, engine_review_test, open_parity_test, cross_review_test, raise_keys_test, choice_repair_test, restated_match_test, step_fold_test, rests_on_test, carry_decisions_test, agents_test, chosen_everywhere_test, one_tool_test, tool_gone_test, session_kept_test, stages_forward_test, lane_steps_test, settled_plan_test, pr_now_test, lifecycle_review_test, review_failed_test, read_marks_test, show_queue_test, retest_test, test_again_test, renumber_test, lanes_run_test, signin_test, model_stop_test, stop_over_test, activity_stream_test, chat_test, screen_comment_test, finding_pictures_test, home_port_test, home_impostor_test, home_one_service_test, repos_api_test, stack_setup_test, card_repair_test, tickets_test, bundled_test, review_actions_test, review_slot_test, run_code_test, findings_kept_test, round_owes_test, round_stop_test, finding_rows_test, round_code_test, review_status_test, browser_test, api_sessions_test, plan_edit_built_test, change_after_build_test, thread_decide_test, choose_line_test, planning_findings_test, unchecked_findings_test, chat_count_test, decide_queue_test, discuss_turn_test, review_chat_test, plan_turn_test, api_test, doc_test, doc_answered_test, risk_keys_test, build_tests, autopilot_test, events_test, status_json_test, plan_review_test, plan_answer_now_test, thread_record_test, finding_thread_record_test, plan_answer_test, plan_match_test, plan_sync_test, approve_once_test, repo_settings_test, linked_repo_settings_test, autofix_test, converge_test, review_tests, staging_test, confirmation_test, fold_test, earlier_rounds_test, kind_test, force_review_test, outside_tools_test, since_test, concurrent_walk_test, coverage_test, review_hooks_test,
           writing_review_test, only_test, integration_and_blind_test, walk_briefs_test, display_test, ui_test, address_test,
-          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, nothing_said_how_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, round_card_test, private_comments_test, private_swaps_test, private_replies_test, private_pr_test)
+          address_app_test, post_not_held_test, address_suggest_test, address_flow_left_test, fix_check_owed_test, read_ahead_test, concurrent_trees_test, address_own_review_test, address_findings_test, fix_check_test, review_edit_test, comments_test, comments_dedup_test, comments_redraft_test, comments_conversation_test, comments_note_test, comments_draft_start_test, owner_asked_test, comments_while_testing_test, comments_later_batch_test, comments_after_push_test, review_commits_test, comments_one_test, cross_repo_test, cross_build_test, cross_delta_test, shared_branch_test, merge_check_test, merge_verified_test, verified_items_test, plan_confirm_test, update_base_test, update_base_kept_test, update_base_multi_test, suite_pass_test, suite_page_test, nothing_said_how_test, rec_test, untestable_step_test, retest_scope_test, story_test, e2e_test, show_test, show_plan_test, show_stop_test, person_stop_test, attempt_over_test, round_card_test, private_comments_test, private_swaps_test, private_replies_test, private_pr_test)
 selected = set(sys.argv[1:])
 unknown = selected - {s.__name__ for s in suites}
 if unknown:

@@ -1086,10 +1086,37 @@ def signin_words_test():
         (TMP / "codex-home" / "auth.json").write_text("{}")
         check(fs.view("codex", None, never) is None, "and is over once Codex is signed in there")
         log.write_text("--- output ---\nNot logged in · Please run /login\n")
-        fs.observe(never, [fs.read_run("claude", log, 1)], claude_mark=None)
+        fs.observe(never, [fs.read_run("claude", log, 1)], claude_mark=None, now=datetime(2020, 1, 1, tzinfo=timezone.utc))
         check(fs.view("claude", {"loggedIn": False, "loginExpiresAt": None}, never)["state"] == "expired"
               and fs.view("claude", {"loggedIn": True, "loginExpiresAt": "2099-06-01T00:00:00Z"}, never) is None,
               "the same for Claude: a refusal from before its first sign-in is over once it has one")
+        kept = fs.load(never)
+        check("failed" not in kept["claude"] and fs.worked_at(never, "claude") and "failed" in kept["codex"]
+              and fs.worked_at(never, "codex") is None,
+              "a new Claude sign-in doctor saw is kept as Claude working again; Codex's file changing is not: only a "
+              "run of Codex that finishes is (%r)" % kept)
+        # When a tool last worked is kept from the run that finished, by when that run ended: one that ended before the
+        # failure was kept changes nothing (its command only ended late), one that ended after it clears the failure.
+        # A refusal that cannot say which sign-in it was about keeps the one known.
+        since = TMP / "signin-since"
+        day = lambda n: datetime(2026, 12, n, tzinfo=timezone.utc)  # noqa: E731
+        refusal = [{"tool": "claude", "warning": None, "failure": "Login expired", "ok": False}]
+        fine = lambda n: [{"tool": "claude", "warning": None, "failure": None, "ok": True, "ended": day(n).timestamp()}]  # noqa: E731
+        check(fs.worked_at(since, "claude") is None, "with nothing kept, a tool is not known to have worked")
+        fs.observe(since, fine(1), now=day(2))
+        fs.observe(since, refusal, claude_mark="2027-01-01T00:00:00Z", now=day(5))
+        fs.observe(since, refusal, now=day(6))
+        fs.observe(since, fine(4), now=day(7))
+        held = dict(fs.load(since)["claude"]), fs.worked_at(since, "claude")
+        fs.observe(since, fine(8), now=day(9))
+        check(held == ({"failed": {"at": "2026-12-06T00:00:00Z", "line": "Login expired", "mark": "2027-01-01T00:00:00Z"},
+                        "worked": "2026-12-01T00:00:00Z"}, day(1))
+              and fs.load(since)["claude"] == {"worked": "2026-12-08T00:00:00Z"} and fs.worked_at(since, "claude") == day(8),
+              "a run that ended before the sign-in was refused says nothing about it; one that ended after clears it "
+              "(%r, %r)" % (held, fs.load(since)))
+        (since / fs.FILE).write_text("{not json")
+        check(fs.worked_at(since, "claude") is None and not list(since.glob("*.tmp")),
+              "a file that cannot be read is no word that the tool worked, and no half-written file is left")
     finally:
         os.environ.pop("CODEX_HOME")
     now = datetime(2026, 12, 14, 10, tzinfo=timezone.utc)

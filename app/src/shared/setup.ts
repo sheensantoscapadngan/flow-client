@@ -2,6 +2,7 @@
 // main process found (Command Line Tools, the engine the app came with; on another machine its system, its Flow and
 // sudo) and what `flow doctor --json --offline` says there. This Mac and every other machine get their checklist from
 // this one definition. Pure, so the steps can be tested on doctor JSON for every state.
+import { engineLine, engineReason, lastSaid } from './display'
 import { describe, homePath, runtimeOf } from './checks'
 import type { DoctorItem } from './types'
 import { onlyEnded } from './signins'
@@ -139,6 +140,9 @@ function linuxInfo(id: SetupStepId, p: SetupProbe): { title: string; why: string
   return STEP_INFO[id]
 }
 
+/** What a check that gave no answer printed last, in the app's words (shared/display.ts), for a step's note. */
+const checkSaid = (output: string) => engineReason(lastSaid(output)) || 'it printed nothing'
+
 const ORDER: SetupStepId[] = ['clt', 'agents', 'tools', 'link', 'containers', 'github', 'codex', 'claude', 'antigravity', 'gemini', 'identity', 'rest']
 /** Another machine: its system first, then Flow (which brings the skills and the link), then what doctor checks. */
 const REMOTE_ORDER: SetupStepId[] = ['clt', 'flow', 'agents', 'tools', 'containers', 'github', 'codex', 'claude', 'antigravity', 'gemini', 'identity', 'rest']
@@ -217,9 +221,9 @@ export function setupState(p: SetupProbe, auto = true): SetupState {
     if (linux && p.unsupported) return { ...base, status: 'blocked', note: id === 'clt' ? 'Not supported' : undefined }
     if (id === 'clt' && linux) return p.clt ? { ...base, status: 'done', note: p.system ?? undefined } : { ...base, status: 'todo', note: `Installs ${p.packages ? packageWords(p.packages) : 'them'}. Your system asks for your password.` }
     if (id === 'clt') return { ...base, status: p.clt ? 'done' : 'todo' }
-    if (!p.engine) return { ...base, status: 'blocked', note: p.engineError || 'This copy of the app has no Flow in it.' }
+    if (!p.engine) return { ...base, status: 'blocked', note: (p.engineError && engineLine(p.engineError)) || 'This copy of the app has no Flow in it.' }
     if (!p.clt) return { ...base, status: 'blocked', note: linux ? 'Needs the system packages first.' : 'Needs the Command Line Tools first.' }
-    if (!p.doctor) return { ...base, status: 'blocked', note: p.doctorError ? `Flow could not check ${linux ? 'this computer' : 'this Mac'}: ${p.doctorError}` : 'Checking…' }
+    if (!p.doctor) return { ...base, status: 'blocked', note: p.doctorError ? `Flow could not check ${linux ? 'this computer' : 'this Mac'}: ${checkSaid(p.doctorError)}` : 'Checking…' }
     if ((id === 'tools' || AI_STEPS.includes(id)) && unanswered(items)) return { ...base, status: 'blocked', note: 'Needs your AI tools first.' }
     if (id === 'github' || AI_STEPS.includes(id)) {
       const name = id === 'github' ? 'gh' : id
@@ -333,13 +337,13 @@ function remoteState(p: SetupProbe, r: RemoteFacts): SetupState {
     if (r.packages) return { ...base, status: 'blocked', note: mac ? 'Needs the Command Line Tools first.' : 'Needs the system packages first.' }
     if (id === 'flow') {
       // A Flow there whose doctor doesn't answer is not done: every step after it goes by that doctor.
-      if (r.flow !== 'missing' && !p.doctor && p.doctorError) return { ...base, status: 'todo', note: `Flow there didn't answer its check: ${p.doctorError}` }
+      if (r.flow !== 'missing' && !p.doctor && p.doctorError) return { ...base, status: 'todo', note: `Flow there didn't answer its check: ${checkSaid(p.doctorError)}` }
       if (r.flow === 'same' && r.settings && green(list)) return { ...base, status: 'done', note: 'On the same version as this app.' }
       const what = r.flow === 'missing' ? "Puts this app's version of Flow there" : r.flow === 'other' ? "Puts this app's version of Flow there (it has another)" : 'Links Flow there'
       return { ...base, status: 'todo', note: `${what}${r.settings ? '' : `, and copies your settings from ${THIS_MACHINE}, keys and each app's env file included`}.` }
     }
     if (r.flow === 'missing') return { ...base, status: 'blocked', note: 'Needs Flow there first.' }
-    if (!p.doctor) return { ...base, status: 'blocked', note: p.doctorError ? `Flow could not check ${r.host}: ${p.doctorError}` : 'Checking…' }
+    if (!p.doctor) return { ...base, status: 'blocked', note: p.doctorError ? `Flow could not check ${r.host}: ${checkSaid(p.doctorError)}` : 'Checking…' }
     if ((id === 'tools' || AI_STEPS.includes(id)) && unanswered(items)) return { ...base, status: 'blocked', note: 'Needs your AI tools first.' }
     if (id === 'github' || AI_STEPS.includes(id)) {
       const name = id === 'github' ? 'gh' : id

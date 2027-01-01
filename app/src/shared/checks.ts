@@ -1,6 +1,7 @@
 // Each doctor check in the app's own words, by its id (engine S1). Doctor's wording is for a terminal ("`flow` is
 // not on PATH"); a person reading This Mac or setup gets a title and a sentence instead. Only an id the app does not
 // know falls back to doctor's own message and fix.
+import { engineLine } from './display'
 import { leftForYou } from './stacksetup'
 import { endOf, rowText, UNATTENDED } from './signins'
 import type { DoctorItem } from './types'
@@ -148,8 +149,10 @@ export function describe(d: DoctorItem): CheckText {
   const settings = w ? settingsProblem(d) ?? linkProblem(d) ?? pythonWords(d) : null
   if (w && settings) return { title: w.title, text: settings.text, group, own: true, ...(settings.detail ? { detail: settings.detail } : {}) }
   if (w && text) return { title: w.title, text, group, own: true, ...(detail ? { detail } : {}) }
-  // An id the app knows, but a problem only doctor can put into words (a file's mistake, a firewall setting).
-  return { title: w?.title ?? d.message, text: w ? d.message : '', group, own: false }
+  // An id the app knows, but a problem only doctor can put into words (a file's mistake, a firewall setting): its
+  // line with nothing of Flow's own by its path, file name or command (shared/display.ts engineLine).
+  const said = engineLine(d.message) || (d.level === 'ok' ? 'Checked.' : 'Flow’s check found a problem.')
+  return { title: w?.title ?? said, text: w ? said : '', group, own: false }
 }
 
 /** The container runtime in use ("OrbStack", "Docker Desktop"), as doctor names it on docker.running; null when not running. */

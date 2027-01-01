@@ -45,7 +45,14 @@ const UNITS: Record<string, [string, string]> = { reviews: ['review', 'reviews']
 export function lastLine(l: LastAttempt, plain: (s: string) => string = (s) => s): string {
   const what = attemptWords(l.command)
   if (l.why === 'you') return `You stopped ${what}${l.ran ? ` after ${duration(l.ran)}` : ''}`
-  if (l.why === 'failed' && l.error) return `${upperFirst(what)} failed: ${plain(l.error)}`
+  if (l.why === 'failed' && l.error) {
+    // An error that says the same first ("the plan review failed", "plan review failed") is said once, with whatever
+    // it adds; one with no words left for the app (it only said where its log is) is not said.
+    const said = plain(l.error).replace(/^the /i, '')
+    if (!said) return `${upperFirst(what)} failed`
+    const same = `${what.replace(/^the (?:last )?/, '')} failed`
+    return said.toLowerCase().startsWith(same) ? `${upperFirst(what)} failed${said.slice(same.length)}` : `${upperFirst(what)} failed: ${plain(l.error)}`
+  }
   return `${upperFirst(what)} stopped before finishing`
 }
 

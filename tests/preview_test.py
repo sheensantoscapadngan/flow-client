@@ -349,6 +349,60 @@ def failed_test():
           "a service that stopped on a missing module says which, not only where to read the logs")
 
 
+def failed_over_test():
+    print("== a failed start is said until the app has come up since, by any route")
+    stack = lambda wt, *args: subprocess.run([os.environ["FLOW_STACK_BIN"]] + list(args), cwd=str(wt),  # noqa: E731
+                                             capture_output=True, text=True)
+    record = lambda d: json.loads((d / flowpreview.RECORD).read_text())  # noqa: E731
+    d, wt = task("gamma-since")
+    flag("fail", "the app's container exited (code 3)")
+    end = drain(P.act(d, "start", {}))[-1]
+    flag("fail")
+    drain(P.act(d, "stop", {}))
+    check(P.state(d)["state"] == "failed" and P.state(d)["log"] == end["log"],
+          "the pane's start failed, and says so, after a Stop too")
+    # The same app started another way (a test pass, a build, `flow stack up` in a terminal), then stopped.
+    up = stack(wt, "up", "--keep-data")
+    P.forget()
+    check(up.returncode == 0 and P.state(d)["state"] == "running", "started another way, it runs")
+    stack(wt, "down")
+    P.forget()
+    kept = record(d)
+    s, log = P.state(d), P.log_text(d)
+    check(s["state"] == "stopped" and s["error"] is None,
+          "once it has started since and stopped again, it is stopped, not failed for the old reason (%s: %s)"
+          % (s["state"], s["error"]))
+    check(s["log"] != end["log"] and log["log"] == s["log"], "and Show log is no longer the failed attempt's")
+    now = record(d)
+    check(now.get("error") == kept.get("error") and now.get("error_log") == kept.get("error_log"),
+          "reading it decides that from what is recorded, and leaves the stored record to the next start")
+    P.forget()
+    check(P.state(d)["state"] == "stopped", "and it stays so on every later read")
+    # A start that fails after that is said again: the app coming up before a failure says nothing about it.
+    flag("fail", "the app's container exited (code 3)")
+    end = drain(P.act(d, "start", {}))[-1]
+    flag("fail")
+    P.forget()
+    check(end["slot"]["state"] == "failed" and P.state(d)["state"] == "failed",
+          "a start that fails after it came up is said, as before")
+    drain(P.act(d, "start", {}))
+    check(P.state(d)["state"] == "running" and record(d).get("error") is None,
+          "and the pane's own next start clears it")
+    drain(P.act(d, "stop", {}))
+    # It came up for flow stack, then never answered the pane: that it came up is from before the failure.
+    quiet = flowpreview.Preview([sys.executable, str(ROOT / "bin" / "flow")], WORK, env=lambda: dict(os.environ),
+                                health_wait=0)
+    quiet.answers = lambda url, stop=lambda: False: False
+    d, wt = task("gamma-quiet")
+    end = drain(quiet.act(d, "start", {}))[-1]
+    stack(wt, "down")
+    quiet.forget()
+    s = quiet.state(d)
+    check(end["error"] == "It started but isn't answering." and s["state"] == "failed" and s["error"] == end["error"],
+          "an app that came up and then never answered is still said once it stops: nothing started it since (%s)"
+          % s["state"])
+
+
 def stop_test():
     print("== Stop says what it did")
     d, wt = task("stopper")
@@ -672,7 +726,7 @@ def old_app_test():
 
 
 try:
-    for suite in (start_stop_test, web_apps_test, pages_test, home_test, kind_test, concurrency_test, failed_test, stop_test, no_setup_test, busy_test, changed_test, review_test,
+    for suite in (start_stop_test, web_apps_test, pages_test, home_test, kind_test, concurrency_test, failed_test, failed_over_test, stop_test, no_setup_test, busy_test, changed_test, review_test,
                   route_test, api_test, old_app_test):
         suite()
 finally:

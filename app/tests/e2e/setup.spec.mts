@@ -281,7 +281,7 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(shop.getByTestId('check-detail')).toHaveText('Left for you: Sign-in with Google needs real keys in the env file.')
       await expect(page.locator('[data-testid=check][data-id="install.link"]')).toHaveText(/^Flow in Terminal · Ready to run\.$/)
       await expect(page.locator('[data-testid=check][data-id="signin.gh"]')).toHaveText(/GitHub account · Signed in\./)
-      await expect(page.locator('[data-testid=check][data-id="gizmo.check"]')).toContainText('the gizmo check passed')
+      await expect(page.locator('[data-testid=check][data-id="gizmo.check"]')).toContainText('The gizmo check passed')
       await shot('11b-this-mac-opened')
       await group('Flow').getByRole('button').first().click()
       await expect(group('Flow')).toHaveAttribute('data-open', 'false')

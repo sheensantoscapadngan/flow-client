@@ -12,6 +12,8 @@ what the pane needs and nothing more:
   beyond the app ([{id, name, kind: app|mail|tool, url, count?}], app/src/shared/pane-tabs.ts StackPage).
   `gave_way: {at, to}`, on an app that is not running because Flow stopped it to make room: when, and the title of
   the change whose app needed the room (lib/flowapi.py app_room); gone once the app is started again.
+  `failed` with a start's own reason is said while it is still true: until the app has come up since, by any route
+  (start_failed), not only until the pane's own next start.
 - `act(task_dir, action, body)`: start, stop or restart the app, as NDJSON lines: `slot` (the state), `step`
   (building, restoring, starting, waiting), `output` (flow stack's own lines), then one `exit` line with the final
   state. "Run this PR" (`run-pr`) is start on a review task, whose worktree is the PR's head. A stop's `exit` says what
@@ -467,7 +469,7 @@ class Preview:
             out["state"] = "running"
             if not out["reloads"] and rec.get("fingerprint"):
                 out["changed"] = self.fingerprint(wt) != rec["fingerprint"]
-        elif rec.get("error") and not active:
+        elif not active and self.start_failed(rec, wt, listing):
             # Show log is the failed attempt's own, whatever ran after it (a Stop has a log of its own).
             out.update(state="failed", error=rec["error"], log=rec.get("error_log") or rec.get("log"))
         elif slots and all(s.get("running") for s in slots):
@@ -483,6 +485,19 @@ class Preview:
         if gave:
             out["gave_way"] = gave
         return self.seen(task_dir, out, emit_changes)
+
+    @staticmethod
+    def start_failed(rec, wt, listing):
+        """Whether the record's failed start is still what is true of the app: it holds a reason, and the app has not
+        come up since by any route (a test pass, a build, `flow stack up` in a terminal), which flow stack notes for
+        each worktree whoever starts it (`ready` in its listing: lib/flowstack.py note_ready). Decided here, on every
+        read, from what is recorded; the record keeps its reason until the pane's own next start clears it. A record
+        from before the failure's time was kept (`error_at`) stands until then, as it always did."""
+        if not rec.get("error"):
+            return False
+        at = _seconds(rec.get("error_at"))
+        ready = listing.get("ready") if isinstance(listing, dict) else None
+        return not (at and _seconds((ready if isinstance(ready, dict) else {}).get(str(wt))) > at)
 
     def gave_way(self, task_dir, state, rec=None):
         """{at, to} while the card's app is down because Flow stopped it to make room for another change's
@@ -524,7 +539,14 @@ class Preview:
     def log_text(self, task_dir):
         rec = self.record(task_dir)
         active = rec.get("active") and alive(rec.get("owner"))
-        name = (rec.get("error") and not active and rec.get("error_log")) or rec.get("log")
+        failed = bool(rec.get("error")) and not active
+        if failed:
+            # The failed attempt's log while state() still says it failed (start_failed), as state() gives it.
+            try:
+                failed = self.start_failed(rec, *self.worktree(task_dir))
+            except PreviewError:
+                pass
+        name = (failed and rec.get("error_log")) or rec.get("log")
         path = Path(task_dir) / name if name else None
         if not path or not path.is_file():
             return {"log": None, "text": ""}
@@ -685,7 +707,7 @@ class Preview:
                         self.update_record(task_dir, error=None, error_log=None)
                     else:
                         final.update(code=code, error=reason(text, code))
-                        self.update_record(task_dir, error=final["error"], error_log=rel)
+                        self.update_record(task_dir, error=final["error"], error_log=rel, error_at=time.time())
                     return
                 if self.record(task_dir).get("step") != "waiting":
                     self.set_step(task_dir, "waiting")
@@ -700,7 +722,7 @@ class Preview:
                         return
                     final["error"] = "It started but isn't answering."
                     out.write("\n%s did not answer within %d seconds\n" % (api, self.health_wait))
-                    self.update_record(task_dir, error=final["error"], error_log=rel)
+                    self.update_record(task_dir, error=final["error"], error_log=rel, error_at=time.time())
                     return
                 self.update_record(task_dir, fingerprint=self.fingerprint(wt), error=None, error_log=None)
                 final.update(code=0, error=None)
@@ -708,7 +730,7 @@ class Preview:
             final["error"] = str(e)
         except Exception as e:  # the stream still ends with an exit line the app can show
             final["error"] = "%s: %s" % (type(e).__name__, e)
-            self.update_record(task_dir, error=final["error"], error_log=rel)
+            self.update_record(task_dir, error=final["error"], error_log=rel, error_at=time.time())
         finally:
             if action != "stop":
                 with self._lock:

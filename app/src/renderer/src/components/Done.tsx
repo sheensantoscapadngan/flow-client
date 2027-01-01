@@ -8,7 +8,7 @@ import { runsNow } from '../../../shared/running'
 import type { StreamLine, TaskStatus, TaskSummary } from '../../../shared/types'
 import { flow, timeAgo } from '../api'
 import { useIntent } from '../intent'
-import { plainError } from '../../../shared/errors'
+import { plainError, reasonWords } from '../../../shared/errors'
 import { Button } from '../ui/button'
 import { Dot } from '../ui/badge'
 import { cn } from '../ui/cn'
@@ -66,7 +66,7 @@ export function EndStrip({ t, stale, onChanged, toast }: { t: Ending; stale?: bo
   if (offer.kind === 'done' && done) {
     const running = stepWords(done)
     words = running ? <><Dot tone="running" pulse />{running}</>
-      : done.state === 'failed' ? <span className="text-failed">Cleanup stopped: {done.error ?? 'it did not finish'}</span>
+      : done.state === 'failed' ? <span className="text-failed">Cleanup stopped: {reasonWords(done.error) || 'it did not finish'}</span>
         // How it ended, then what the cleanup did ("Merged 2h ago · Removed the worktree…"): the header's stepper is
         // all done, so this line says the rest (design.md section 24).
         : <span className="min-w-0" data-testid="end-line"><span className="text-text">{endWords(t, timeAgo)}</span> · {[done.line, done.kept].filter(Boolean).join('. ')}</span>

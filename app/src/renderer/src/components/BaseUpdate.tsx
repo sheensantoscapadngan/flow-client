@@ -11,6 +11,7 @@ import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { Confirm } from '../ui/confirm'
 import { Sheet } from './behaviour/Side'
+import { reasonWords, sentence } from '../../../shared/errors'
 
 const TONE: Record<BaseLine['state'], Tone> = { current: 'ready', behind: 'neutral', conflicts: 'failed', running: 'running', waiting: 'needs', gone: 'needs' }
 
@@ -90,7 +91,7 @@ export function UpdateSheet({ view, sub, onClose, onPush, onUndo, onAccept, onAg
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {kept ? (
           <p className="m-0 mb-3 text-[13px] leading-5 text-text" data-testid="base-sheet-lead">
-            <span data-testid="base-stop-reason">{(u.error ?? 'It stopped before it finished').replace(/\.$/, '')}.</span>
+            <span data-testid="base-stop-reason">{sentence(u.error) || 'It stopped before it finished.'}</span>
             {' '}The branch is as it was before the update, and what Flow resolved is kept. {cant ?? 'Read it, then use it or discard it.'}
           </p>
         ) : (
@@ -100,7 +101,7 @@ export function UpdateSheet({ view, sub, onClose, onPush, onUndo, onAccept, onAg
             {' '}{waiting ? (u.hasPr ? 'Nothing is pushed until you say so.' : 'Nothing changes on GitHub.') : ''}
           </p>
         )}
-        {pushError && <p className="m-0 mb-3 text-[12px] text-failed" role="alert" data-testid="base-push-error">The push failed: {pushError}</p>}
+        {pushError && <p className="m-0 mb-3 text-[12px] text-failed" role="alert" data-testid="base-push-error">The push failed{reasonWords(pushError) ? `: ${reasonWords(pushError)}` : ''}.</p>}
         {look.length > 0 && (
           <section className="mb-4 rounded-lg border border-needs/40 bg-needs/5 px-3 py-2.5" data-testid="base-look">
             <h3 className="m-0 mb-1.5 text-[13px] font-medium text-text">{lookWords(u)}. Read {look.length === 1 ? 'this' : 'these'} first.</h3>

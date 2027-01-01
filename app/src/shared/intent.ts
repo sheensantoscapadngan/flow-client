@@ -332,6 +332,109 @@ export function ownerSays(s: Pick<TaskStatus, 'intents' | 'applied' | 'entries' 
   return null
 }
 
+// ------------------------------------------------------------------------------------------------ a failure's card
+//
+// A request that failed or was refused says so about the card as it was then ("The plan review asks you 2 things
+// first", "Couldn't open the pull request: …"). That is true for as long as the card is still that card. Once the card
+// has moved since, by any route (this window or another, a terminal, Flow's own due work), it is about a card that is
+// no longer there, and it goes for good: never hidden while the work runs and shown again on what the work left.
+
+/** A card as a request that failed found it: the step it was at (`step`), the stops that held it (`stops`), and what
+ * was on it of the work the request asks for (`work`). `does`: the names that work goes by (sameWork). */
+export interface CardMark { does: readonly string[]; step: string; stops: string; work: string[] }
+
+type Marked = Pick<TaskStatus, 'phase' | 'next' | 'reached' | 'needs_you' | 'running' | 'entries' | 'intents' | 'working' | 'drafting' | 'stale'>
+
+const BUILD = ['approve', 'run']
+const PR = ['pr', 'pr-now']
+const BASE = ['update-base', 'update-base-push', 'update-base-undo', 'update-base-accept']
+// Never the bare `plan`: a turn in the plan's conversation goes by that name too.
+const PLAN = ['reopen-plan', 'keep-plan']
+const CHANGE = ['change', 'change-match', 'change-here', 'change-undo', 'change-new-card']
+
+/**
+ * The work each `start.*` kind asks for, as the names that work goes by on a card's status: the command that holds
+ * the card, an entry's command or running code, a held request's kind, a command's progress. Actions that do the same
+ * work are one: Build is `approve` (the plan review, then the build) or `run`; Open the pull request and Open the PR
+ * now are both `pr`; Run their code is a review that also tests, so it is outlived by a review or a test pass, and a
+ * test pass by it. Every `start.*` kind has a line here (tests/unit/intent-moved.test.ts).
+ */
+export const SAME_WORK: Record<string, readonly string[]> = {
+  approve: BUILD, run: BUILD,
+  test: ['test', 'run-code'], 'run-code': ['run-code', 'review', 'test'], review: ['review', 'run-code'], followup: ['followup'],
+  finish: ['finish'], pr: PR, 'pr-now': PR, doc: ['doc'], 'merge-check': ['merge-check'],
+  'update-base': BASE, 'update-base-push': BASE, 'update-base-undo': BASE, 'update-base-accept': BASE,
+  'revise-plan': ['revise-plan'], 'reopen-plan': PLAN, 'keep-plan': PLAN,
+  'change-match': CHANGE, 'change-here': CHANGE, 'change-undo': CHANGE, 'change-new-card': CHANGE,
+  // Drafting and posting are both `flow comments`: a draft is outlived by either, a post only by a post.
+  'draft-comments': ['draft-comments', 'comments'], 'post-comments': ['post-comments', 'post'],
+  next: ['next']
+}
+
+/** The name a request's work goes by: a start's own action, or the command its running code names. */
+const workName = (kind: string): string | null => {
+  if (kind.startsWith('start.')) return kind.slice('start.'.length)
+  const code = startsWork(kind as IntentKind)
+  return code ? commandOf(code, kind) : null
+}
+
+/** The names the work a request asks for goes by (SAME_WORK); none for a record, which asks for no work. */
+export function sameWork(kind: string): readonly string[] {
+  const name = workName(kind)
+  return name ? SAME_WORK[name] ?? [name] : []
+}
+
+/** What is on a card of the work that goes by the names `does`, each piece named so that the same piece is the same
+ * name on every status: a command holding the card, an entry at work, a request the owner holds (saved, starting or
+ * running), and the progress a command keeps, which stays once it ends (so work that came and went between two reads
+ * still shows). Nothing else on the card is that work: the walkthrough, a merge check, the check of an edit, a replay,
+ * comments being drafted, a chat's reply. Never the app's own pending entry, nor the place the owner keeps while a
+ * request starts (its request says it). What runs and what is asked for are the owner's live word on every status;
+ * the progress is read only from one the engine is not still building again (`stale`: it can be from before). */
+function workOn(s: Marked, does: readonly string[]): string[] {
+  const is = (...names: (string | null | undefined)[]) => names.some((n) => Boolean(n) && does.includes(n!))
+  const held = (i: CardIntent) => !i.pending && (i.state === 'saved' || i.state === 'starting' || i.state === 'running')
+  const running = (s.running ?? []).filter((r) => is(r.command)).map((r) => `run ${r.command} ${r.pid}`)
+  const entries = (s.entries ?? []).filter((e) => !e.pending && !e.reserve && is(e.command, e.what?.code ? commandOf(e.what.code, e.kind) : null, e.kind ? workName(e.kind) : null))
+    .map((e) => `entry ${e.id}`)
+  const requests = (s.intents ?? []).filter((i) => held(i) && is(workName(i.kind))).map((i) => `request ${i.id}`)
+  const progress = s.stale ? [] : [s.working, s.drafting].map(toWorking)
+    // By its process, which is the same on every read of one command (a time can be written again on its way in,
+    // main/machinetime.ts); by when it started from an engine that names none.
+    .flatMap((w) => (w && is(w.command) ? [`command ${w.command} ${w.pid ?? w.commandStarted ?? ''}`] : []))
+  return [...running, ...entries, ...requests, ...progress]
+}
+
+/** The card as a request that failed finds it, from a status read at the failure or after. `does`: the names the
+ * work it asks for goes by (sameWork). */
+export function cardMark(s: Marked, does: readonly string[]): CardMark {
+  return {
+    does,
+    // The step the card is at: its phase, the furthest stage it reached, and the engine's next step.
+    step: JSON.stringify([s.phase ?? null, s.reached?.stage ?? null, s.next?.action ?? null]),
+    // The stops that hold it, each by its code and what it is about. One that holds nothing (`blocks` false: a note
+    // the card shows) is not among them.
+    stops: JSON.stringify((s.needs_you ?? []).filter((n) => n.blocks !== false).map((n) => [n.code, ...[...(n.keys ?? [])].sort()].join(' ')).sort()),
+    work: workOn(s, does)
+  }
+}
+
+/**
+ * Whether the card has moved since a request failed on it (`was`: cardMark then). Exactly one of these:
+ * the work it asked for started since, whoever started it and wherever from (a command of the same work, SAME_WORK,
+ * that was not on the card then); or, for a request that is the card's own (`place`: one with no row of its own, a
+ * Next panel start), the card's step changed (its phase, its stage, the engine's next step), or the set of stops
+ * that hold it did. Nothing else is a move: other work on the card, a stop that holds nothing appearing or going, a
+ * decision opening, what is counted as open. The step and the stops are read only from a status the engine is not
+ * still building again. Work of its own kind that was already on the card when it failed never counts.
+ */
+export function movedSince(was: CardMark, s: Marked, place: boolean): boolean {
+  const now = cardMark(s, was.does)
+  if (now.work.some((w) => !was.work.includes(w))) return true
+  if (!place || s.stale) return false
+  return now.step !== was.step || now.stops !== was.stops
+}
+
 /** The card's status with a request taken back: neither saved nor shown running (its pending entry, or the owner's
  * place kept while it starts). */
 export const withoutRequest = (s: TaskStatus, id: string): TaskStatus => ({

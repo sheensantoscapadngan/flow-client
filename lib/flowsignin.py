@@ -182,10 +182,13 @@ def save(state_dir, data):
     path = Path(state_dir) / FILE
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
+        # A name of this process's own: two commands ending together never write into each other's file.
+        tmp = path.with_name("%s.%d.tmp" % (FILE, os.getpid()))
         tmp.write_text(json.dumps(data, indent=2) + "\n")
         os.replace(str(tmp), str(path))
     except OSError:
+        # What was not kept is only ever missing word: a failure doctor does not say, or a tool not known to have
+        # worked, on which nothing ends (a card's stop needs `worked`, bin/flow signin_stop_over).
         pass
 
 
@@ -209,8 +212,10 @@ def mark_of(tool, claude_mark=None):
 
 def observe(state_dir, runs, claude_mark=None, now=None):
     """Keeps what these runs said: a warning or a failed sign-in is remembered (with the sign-in it was about: Claude's
-    loginExpiresAt, Codex's credentials file's time); a run that finished fine with nothing to say clears it. Returns
-    the tools whose sign-in failed."""
+    loginExpiresAt, Codex's credentials file's time; a refusal that cannot say which keeps the one known). A run that
+    finished fine clears the failure and is kept as when the tool last worked (`worked`: when that run ended, its
+    `ended` in seconds, else now), unless it ended before the failure was kept: a command that ends late says nothing
+    about a sign-in that ended after its agent did. Returns the tools whose sign-in failed."""
     now = now or utc_now()
     data = load(state_dir)
     failed = []
@@ -222,10 +227,12 @@ def observe(state_dir, runs, claude_mark=None, now=None):
         bad = next((r["failure"] for r in mine if r["failure"]), None)
         warning = next((r["warning"] for r in mine if r["warning"]), None)
         if bad:
-            entry["failed"] = {"at": stamp(now), "line": bad, "mark": mark_of(tool, claude_mark)}
+            mark = mark_of(tool, claude_mark)
+            entry["failed"] = {"at": stamp(now), "line": bad,
+                               "mark": (entry.get("failed") or {}).get("mark") if mark is None else mark}
             failed.append(tool)
         elif any(r["ok"] for r in mine):
-            entry.pop("failed", None)
+            note_worked(entry, max(r.get("ended") or now.timestamp() for r in mine if r["ok"]))
         if warning:
             entry["warning"] = dict(warning, seen=stamp(now))
         elif tool == "claude" and any(r["ok"] for r in mine):
@@ -237,6 +244,41 @@ def observe(state_dir, runs, claude_mark=None, now=None):
             data.pop(tool, None)
     save(state_dir, data)
     return failed
+
+
+def note_worked(entry, at):
+    """Takes into a tool's `entry` that it worked at `at` (seconds): the failure kept before then is over, and `worked`
+    is that time, the latest there was. Word of a run that ended no later than the failure was kept (to the second)
+    changes nothing: the sign-in ended after it. Returns whether the entry changed."""
+    failed = entry.get("failed")
+    refused = parse_time(failed.get("at")) if isinstance(failed, dict) else None
+    if failed and refused and int(at) <= refused.timestamp():
+        return False
+    entry.pop("failed", None)
+    entry["worked"] = max(stamp(datetime.fromtimestamp(at, timezone.utc)), str(entry.get("worked") or ""))
+    return True
+
+
+def worked(state_dir, tool, at=None, only=None):
+    """Keeps that `tool` worked here at `at` (seconds; now without one), by something other than a command's own runs
+    (observe): a conversation's turn on it finished (bin/flow run_turn), or doctor saw a sign-in newer than the one
+    refused (view; then `only` while that very failure is still the one kept, in case a later one came meanwhile)."""
+    data = load(state_dir)
+    entry = data.get(tool) if isinstance(data.get(tool), dict) else {}
+    if only is not None and entry.get("failed") != only:
+        return
+    if note_worked(entry, utc_now().timestamp() if at is None else at):
+        data[tool] = entry
+        save(state_dir, data)
+
+
+def worked_at(state_dir, tool):
+    """When `tool` was last known to work here (an aware datetime): an agent run or a turn of it finished then, or
+    doctor saw a new sign-in. None without that word (nothing kept, a file from before it was kept, one that cannot be
+    read). A card stopped on the tool's sign-in is over only once this is later than its stop (bin/flow
+    signin_stop_over): never because something is missing."""
+    entry = load(state_dir).get(tool)
+    return parse_time(entry.get("worked")) if isinstance(entry, dict) else None
 
 
 # --------------------------------------------------------------------------------------------- Gemini's sign-in
@@ -596,6 +638,11 @@ def view(tool, status, state_dir, now=None):
         # the CLI keeps its sign-in where flow can't see it (no mark now either) does the failure keep holding.
         if current is None or mark == current:
             return {"state": "expired", "from": None, "ends": None, "source": "run", "line": failed.get("line")}
+        if tool == "claude":
+            # The person signed in again since: Claude worked as of now, for everything that goes by it (the cards it
+            # stopped). Only Claude's mark is its sign-in's own (when it ends); the others' are the times of files that
+            # also change without a new sign-in, so only a run of theirs that finishes says they work again.
+            worked(state_dir, tool, now.timestamp(), only=failed)
     if expires:
         state = from_expiry(expires, now)
         if not state:

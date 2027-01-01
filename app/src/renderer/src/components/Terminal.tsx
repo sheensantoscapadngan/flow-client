@@ -28,6 +28,7 @@ import { useMenu } from '../ui/menu'
 import { TabStrip, type StripTab } from './PaneTabs'
 import { useTermFiles } from './TermFiles'
 import { useTermLinks } from './TermLinks'
+import { flowWords } from '../../../shared/display'
 
 // ------------------------------------------------------------------------------------------------ what the main process has
 
@@ -446,7 +447,7 @@ export function TerminalView({ id, visible, keyboard, replay }: {
         <div className={cn('flex min-h-9 flex-none flex-wrap items-center gap-x-3 gap-y-1 border-t border-border bg-surface-2 px-3 py-1.5 text-xs',
           info.state === 'failed' ? 'text-failed' : 'text-muted')} role="status" data-testid="terminal-ended">
           <span className="min-w-0 flex-1">{endedLine(info)}</span>
-          {info.details && <span className="min-w-0 max-w-[50%] truncate font-mono text-[11px] text-faint" title={info.details}>{info.details}</span>}
+          {flowWords(info.details) && <span className="min-w-0 max-w-[50%] truncate font-mono text-[11px] text-faint" title={flowWords(info.details)}>{flowWords(info.details)}</span>}
           <Button variant="outline" size="sm" onClick={() => void flow().terminal.restart(id)} data-testid="terminal-again">
             <RotateCw />{info.state === 'failed' || (info.machine && info.code === 255) ? 'Try again' : 'Start again'}
           </Button>
