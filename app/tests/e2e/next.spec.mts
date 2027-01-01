@@ -185,7 +185,7 @@ test('stopped: final checks that ended on an error say why, with Try again and A
   try {
     await open('Export members as CSV')
     await expect(next()).toHaveAttribute('data-state', 'stopped')
-    await expect(next().getByTestId('next-says')).toHaveText('Final checks stopped: the finish agent did not write pr.md.')
+    await expect(next().getByTestId('next-says')).toHaveText('Final checks stopped: the finish agent did not write the pull request description.')
     await expect(next().getByTestId('primary')).toHaveText('Try again')
     await expect(next().getByTestId('next-secondary')).toHaveText('Ask Flow')
     await expect(page.getByRole('button', { name: 'Open the pull request' })).toHaveCount(0)
@@ -279,7 +279,7 @@ test('a review stopped: why in a sentence, with Try again', async () => {
   try {
     await open('Rewrite the onboarding emails', 'review')
     await expect(next()).toHaveAttribute('data-state', 'stopped')
-    await expect(next().getByTestId('next-says')).toHaveText('Reviewing stopped: codex exited with status 1.')
+    await expect(next().getByTestId('next-says')).toHaveText('Reviewing stopped: Codex exited with status 1.')
     await expect(next().getByTestId('primary')).toHaveText('Try again')
     await expect(step('your_turn')).toHaveAttribute('data-status', 'needs')
     await shot('review-stopped')

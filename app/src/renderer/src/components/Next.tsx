@@ -106,7 +106,10 @@ export function NextPanel<A extends Act>({ view, onAct, onNote, busy: asked, dis
   const gaveUp = Boolean(start && (start.late || startingPhase(now - start.at) === 'late'))
   const busy = gaveUp ? null : asked
   // The click's starting line, until its work shows its own progress. While it shows its Cancel, the request's row
-  // under the panel steps aside; otherwise that row carries the Cancel (shared/intent.ts workRows).
+  // under the panel steps aside; otherwise that row carries the Cancel (shared/intent.ts workRows). A failure's line
+  // steps aside here only for work that was already running when it failed, and is back once that ends, still true.
+  // Work started since ends it for good where it is kept (renderer/src/intent.ts movedOn): it never comes back on
+  // the card that work left.
   const line = start && !(start.action !== 'stop' && active(view.working)) ? start : null
   const room = useRoom(Boolean(compact), card)
   const working = line ? <StartingLine start={line} onRetry={onRetryStart} onDismiss={onDismissStart} />

@@ -1,5 +1,6 @@
 // Other machines (design.md section 13): the registry, adding one, placement and the queue, as the engine gives them
 // (docs/shapes-machines.md), and the plain words the app shows for them. No Node, no DOM: unit-tested.
+import { engineLine } from './display'
 import { accountName, type ToolId } from './models'
 import { lineWords, type SignInEnd } from './signins'
 import { linkProblem, linkSentence } from './link'
@@ -362,6 +363,13 @@ export function flowLine(m: MachineEntry, list: MachineEntry[]): FlowLine | null
   }
 }
 
+/** Whether what a click's update of a machine ended on is still so, against where its Flow stands now (flowLine): not
+ * once it is on this Mac's Flow or a newer one, however it got there, nor while another update of it runs. A look at
+ * its version (`checking`) or an update about to start (`due`) ends nothing: the machine is still behind. With nothing
+ * said of its Flow, nothing is known to have changed. */
+export const updateFailureStands = (line: FlowLine | null): boolean =>
+  !line || !(['current', 'newer', 'updating'] as FlowUpdate['state'][]).includes(line.state)
+
 /** What is wrong with a machine, in plain lines; nothing when it is fine. */
 export function problems(m: MachineEntry): string[] {
   if (!m.reachable) return [reachProblem(m).line]
@@ -592,11 +600,13 @@ export interface AddProgress {
 }
 
 /** An error from adding, setting up or updating a machine, as a plain line and, apart, what ssh said: "Couldn't reach
- * x over SSH: <ssh's words>" (the engine's and Set up's) reads as reachProblem does. */
+ * x over SSH: <ssh's words>" (the engine's and Set up's) reads as reachProblem does. Anything else is the engine's
+ * line in the app's words (shared/display.ts engineLine). */
 export function addError(text: string): { line: string; details: string | null } {
   const reach = /^could(?:n't| not) reach (\S+) over SSH(?::\s*(.*))?$/is.exec(text.trim())
   if (reach) return reachProblem({ this: false, name: reach[1], host: reach[1], id: reach[1], error: (reach[2] ?? '').replace(/[.]$/, '') || null })
-  const s = text.trim().replace(/^could not /i, "Couldn't ")
+  // Words that were only where a log is leave nothing to say but that it did not finish.
+  const s = engineLine(text.trim()).replace(/^could not /i, "Couldn't ") || 'It did not finish'
   return { line: /[.!?]$/.test(s) ? s : `${s}.`, details: null }
 }
 

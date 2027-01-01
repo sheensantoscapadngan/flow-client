@@ -6547,6 +6547,8 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
         "role": choice["role"], "runner": name, "asked": choice["model"], "model": reported.model,
         "ok": code == 0 and not reported.rejected}])
     refused = turn_signin(name, said, log) if code != 0 and not unaccepted else None
+    if code == 0:
+        turn_signed_in(name)
     if unaccepted:
         # The tool refused the model set for this conversation: said plainly, with the model and where it is set,
         # and where to choose another (the card's own stop offers the switch in one click, stopped_view).
@@ -6568,15 +6570,34 @@ def run_turn(t, kind, session_id, prompt, first, stream, shown=None, label=None,
 def turn_signin(tool, said, log):
     """The line a failed session turn ended on when `tool` was refused for its sign-in (not signed in, or it ended), or
     None. Claude says it in its result line, which run_turn keeps; another tool's words are in the turn's log. Also
-    remembered for doctor and the app's banner (lib/flowsignin.py observe), as note_signins does for other runs."""
+    remembered for doctor and the app's banner (lib/flowsignin.py observe), as note_signins does for other runs, with
+    the sign-in it was about (claude_signin), so that doctor never takes the same one for a new one."""
     try:
         fs = signin_lib()
         line = fs.auth_failure(tool, "\n".join(said)) or fs.auth_failure(tool, fs.tail_text(log))
         if line:
-            fs.observe(stack_dirs()[0].parent, [{"tool": tool, "warning": None, "failure": line, "ok": False}])
+            fs.observe(stack_dirs()[0].parent, [{"tool": tool, "warning": None, "failure": line, "ok": False}],
+                       claude_mark=claude_signin() if tool == "claude" else None)
         return line
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
+
+
+def claude_signin():
+    """Which sign-in Claude has now (when it ends, as `claude auth status` says it), or None: a refusal is kept with
+    it, and a new one has another end, so the stop and the banner go once it is in."""
+    r = subprocess.run([CLAUDE, "auth", "status"], capture_output=True, text=True, timeout=20)
+    return signin_lib().claude_status(r).get("loginExpiresAt")
+
+
+def turn_signed_in(tool):
+    """A session turn `tool` finished: its sign-in works as of now, which is kept as a command's finished run is
+    (lib/flowsignin.py worked): what an earlier refused run or turn left for doctor and the app's banner is taken
+    back, and the cards it stopped are no longer stopped on it (signin_stop_over)."""
+    try:
+        signin_lib().worked(stack_dirs()[0].parent, tool)
+    except (OSError, ValueError):
+        pass
 
 
 def plan_state_line(t):
@@ -8072,8 +8093,11 @@ def require_questions_answered(t):
     Decisions tab and the Next panel count, by id and words."""
     asked = [i for i in open_items(t, kinds=("question",))["items"] if i["kind"] == "question"]
     if asked:
-        raise FlowError("plan.md still has open decisions: %s. Settle them in `flow plan` first."
-                        % "; ".join("%s (%s)" % (i["id"], i["title"]) for i in asked))
+        # What a command waits for from the person before it does any of its work is a refusal with a reason
+        # (`ask.*`), never an attempt that failed: the app words the reason, and nothing is kept as the command's
+        # last attempt, which would still be said once the person had done it (design.md section 58).
+        raise Refusal("ask.plan_questions", "plan.md still has open decisions: %s. Settle them in `flow plan` first."
+                      % "; ".join("%s (%s)" % (i["id"], i["title"]) for i in asked), n=len(asked))
 
 
 def plan_review_refusal(t):
@@ -20307,8 +20331,9 @@ def cmd_update_base(t, args):
     if any(dirty.values()) and not flow_knows_code(t):
         name = next(n for n, d in dirty.items() if d)
         files = [l[3:] for l in dirty[name]]
-        raise FlowError("%s has uncommitted edits Flow hasn't seen (%s). Commit them or undo them, then update again."
-                        % (name, ", ".join(files[:3]) + (" and %d more" % (len(files) - 3) if len(files) > 3 else "")))
+        raise Refusal("ask.uncommitted", "%s has uncommitted edits Flow hasn't seen (%s). Commit them or undo them, "
+                      "then update again." % (name, ", ".join(files[:3]) + (
+                          " and %d more" % (len(files) - 3) if len(files) > 3 else "")), repo=name, n=len(files))
     earlier = t.state.get(fu.STATE_KEY)
     rec = update_record(method, repos)
     save_update(t, rec)
@@ -20522,13 +20547,14 @@ def cmd_finish(t, args):
     start_progress(t, "finish")
     left = walk_fixes(t)
     if left:
-        raise FlowError("the walk decided %d fix%s that %s not been made: %s. flow finish never edits code; "
-                        "`flow discuss` makes them, and flow reviews them when the session ends"
-                        % (len(left), "" if len(left) == 1 else "es", "has" if len(left) == 1 else "have",
-                           ", ".join(str(d.get("id")) for d in left)))
+        raise Refusal("ask.fixes_first",
+                      "the walk decided %d fix%s that %s not been made: %s. flow finish never edits code; "
+                      "`flow discuss` makes them, and flow reviews them when the session ends"
+                      % (len(left), "" if len(left) == 1 else "es", "has" if len(left) == 1 else "have",
+                         ", ".join(str(d.get("id")) for d in left)), n=len(left))
     why = unreviewed_edits(t)
     if why:
-        raise FlowError(why)
+        raise Refusal("ask.edits_unreviewed", why)
     if not getattr(args, "skip_merge_check", False) and unchecked_merges(t):
         # A merge check already running is waited for (said once); what it leaves unchecked is checked here.
         with step(t, {"merge-check": "x"}, "running.finish"):
@@ -20617,7 +20643,10 @@ def cmd_finish(t, args):
         if not (t.pending / "pr.md").read_text().startswith("# "):
             raise FlowError("pr.md must start with '# <title>'")
     except FlowError as e:
-        st.update({"status": "failed", "error": str(e)})
+        # With the code they ended on, read now (the agent may have changed it, which is one of the errors): a fix
+        # since makes the error history (finish_error_over).
+        t._diff_hash = None
+        st.update({"status": "failed", "error": str(e), "error_diff": t.diff_hash()})
         t.save()
         raise
     earlier = test_record(t)
@@ -24592,9 +24621,50 @@ MISSING_DEPENDENCY_CAUSE = re.compile(r"^(\S+) is missing (\S+?)(, even after it
 
 
 def app_not_started_now(t):
-    """Whether the last test pass was skipped because the app would not start."""
+    """Whether the last test pass was skipped because the app would not start, and that is still what is true of the
+    app: it has not started since, by any route (app_started_since). Once it has, the pass is still owed (test_owed),
+    for what is true then."""
     st = t.state["stages"].get("test") or {}
-    return st.get("skipped_code") == "slot_failed" and bool(st.get("skipped"))
+    return st.get("skipped_code") == "slot_failed" and bool(st.get("skipped")) and not app_started_since(t, st)
+
+
+def app_started_since(t, st):
+    """Whether the card's app has come up since the test pass `st` was skipped for want of it: the pane's Start app,
+    Flow's own work, Fix it with Flow, `flow stack up` in a terminal. flow stack notes when it last saw each
+    worktree's app ready, whoever started it (app_ready_at); the pass's own `finished` is when it gave up, to the
+    second, so the app came up since when that is in a later second. Decided on every read, from what is recorded:
+    the stage keeps why it was skipped until a pass runs."""
+    try:
+        skipped = time.mktime(time.strptime(str(st.get("finished"))[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, OverflowError):
+        return False
+    return app_ready_at(t) >= skipped + 1
+
+
+def app_ready_at(t):
+    """When flow stack last saw the card's app ready (lib/flowstack.py note_ready), in seconds; 0 when it never did,
+    or the change has no stack. Read in this process, never by starting `flow stack`, as slot_view reads the slot; a
+    stand-in for flow stack (FLOW_STACK_BIN) is asked for its listing."""
+    worktree = slot_worktree(t)
+    if not worktree:
+        return 0
+    if os.environ.get("FLOW_STACK_BIN"):
+        r = subprocess.run(stack_cmd("ls", "--json"), cwd=str(worktree), capture_output=True, text=True)
+        try:
+            ready = json.loads(r.stdout).get("ready")
+        except (ValueError, AttributeError):
+            return 0
+    else:
+        flowstack = stack_lib()
+        stack_dir, name = stack_location(worktree)
+        state, cache = stack_dirs()
+        try:
+            ready = flowstack.ready_times(flowstack.Profile(stack_dir, name, state, cache,
+                                                            CONFIG.get("stack_port_offset", 0)))
+        except flowstack.StackError:
+            return 0
+    at = ready.get(str(worktree)) if isinstance(ready, dict) else None
+    return at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
 
 
 def no_stack_stop(t=None):
@@ -27686,12 +27756,14 @@ def require_findings_decided(t, flag):
         emit(t, "needs_you", code="high_findings", keys=[i["key"] for i in left],
              message="%d high-severity finding%s still need%s a decision" % (
                  len(left), "" if len(left) == 1 else "s", "s" if len(left) == 1 else ""))
-        raise FlowError("settle them in `flow discuss` (it lists them first), or pass %s to go ahead anyway" % flag)
+        raise Refusal("ask.findings_first", "settle them in `flow discuss` (it lists them first), or pass %s to go "
+                      "ahead anyway" % flag, n=len(left))
     if fixes:
-        raise FlowError("%d fix%s you decided %s not made yet (%s); Make the fixes in the app, or `flow discuss`, "
-                        "makes them, or pass %s to go ahead anyway"
-                        % (len(fixes), "" if len(fixes) == 1 else "es", "is" if len(fixes) == 1 else "are",
-                           "; ".join("%s: %s" % (i["key"], i["title"]) for i in fixes), flag))
+        raise Refusal("ask.fixes_first",
+                      "%d fix%s you decided %s not made yet (%s); Make the fixes in the app, or `flow discuss`, "
+                      "makes them, or pass %s to go ahead anyway"
+                      % (len(fixes), "" if len(fixes) == 1 else "es", "is" if len(fixes) == 1 else "are",
+                         "; ".join("%s: %s" % (i["key"], i["title"]) for i in fixes), flag), n=len(fixes))
 
 
 def cmd_findings(t, args):
@@ -29310,9 +29382,10 @@ def card_owes(t, test, locks):
                `reviews_changed`: each of them finished, on code that changed since (never one that did not finish).
       test     None when the results shown are of this code (tested_now) from the app itself, or while a command that
                runs the pass holds the card. Else {why, needs, said}: `why` is not_allowed (Flow may not run this PR's
-               code), no_setup (there was no way to run it), not_started (the app did not start), stand_in (the
-               project's own tests ran in place of the app), stopped (a pass ended part-way), older_code (the results
-               are of code that changed since) or never; `needs` what stands before a pass now: run_code (the
+               code), no_setup (there was no way to run it), not_started (the app did not start, nor has it since:
+               app_not_started_now), stand_in (the project's own tests ran in place of the app), stopped (a pass
+               ended part-way), older_code (the results are of code that changed since) or never; `needs` what
+               stands before a pass now: run_code (the
                person's say, Run their code), setup (no way to run it yet), or None when it can start; `said` the
                pass's own words for why it did not run.
       scopes   what a pass can be narrowed to, from the last results: how many scenarios there are (`all`), the
@@ -29341,12 +29414,16 @@ def test_owed(t, locks):
     if t.kind == "review" and (review.get("light") or not any(n in t.state["stages"] for n in report_stages(t))):
         return None
     stood_in = bool(st.get("suite_only") and st.get("has_app"))
-    if st.get("skipped"):
+    # A pass skipped because the app did not start says so while that is still true of the app (app_not_started_now).
+    # Once it has started since, the pass is owed for what is true then: nothing was tested yet, or the results are
+    # of older code, or nothing is owed (the results shown are of this code).
+    started_since = bool(st.get("skipped")) and st.get("skipped_code") == "slot_failed" and not app_not_started_now(t)
+    if st.get("skipped") and not started_since:
         why = {trust_lib().SKIPPED: "not_allowed", "no_stack": "no_setup", "slot_failed": "not_started"}.get(
             st.get("skipped_code"), "stopped")
     elif stood_in:
         why = "stand_in"
-    elif not st:
+    elif not st or started_since and not results_stand(t):
         why = "never"
     elif shown_status(t, "test") in ("stopped", "failed", "running", "pending"):
         why = "stopped"
@@ -29359,7 +29436,8 @@ def test_owed(t, locks):
     # Skipped once for want of anything to run, it can run now that there is something, a stack or not.
     needs = "run_code" if not code_trust(t)["allowed"] else None if slot_worktree(t) or (
         why != "stand_in" and project_suites(t.worktree)) else "setup"
-    return {"why": why, "needs": needs, "said": st.get("skipped_cause") or st.get("skipped") or None}
+    return {"why": why, "needs": needs,
+            "said": None if started_since else st.get("skipped_cause") or st.get("skipped") or None}
 
 
 def added_failed_stop(t):
@@ -29907,14 +29985,124 @@ def carried_on(t, command):
         pass
 
 
+def attempt_ended(t, w, lead=False):
+    """When an attempt ended, in epoch seconds: the latest of the person's stop, its last output, when it started,
+    and the last write of its own progress file, which a command writes as it ends (lib/flowprogress.py: its entry's
+    file; `lead`: the card's progress.json, where `w` was read from it). The last output alone is too early: a
+    stage the attempt itself finished after it would read as done since. None when nothing says."""
+    fp = progress_lib()
+    times = [fp.seconds(s) for s in ((w.get("chosen") or {}).get("at"), w.get("last_output"), w.get("command_started"))]
+    try:
+        times.append(os.stat(str(t.dir / (fp.FILE if lead else fp.entry_file(w["pid"])))).st_mtime)
+    except (OSError, KeyError, TypeError):
+        pass
+    times = [x for x in times if x]
+    return max(times) if times else None
+
+
+def attempt_over(t, command, ended):
+    """Whether the work an attempt of `command` did not finish has been done since it ended (`ended`, epoch seconds),
+    by anything: the same command, another that does the same work (revising the plan runs the plan review, a build
+    runs the test pass and writes the walkthrough, final checks and an update check the merges, Open the PR now goes
+    past the final checks) or Flow by itself. The attempt is history then, and nothing on the card says it: a
+    statement about a past attempt is said only while it is still true of the card (design.md section 58). Judged by
+    the work, from when each piece of it last finished, never by which command ran: so it holds whatever finishes the
+    work later, and a plan or code that changes afterwards never brings an old attempt back. Every restartable
+    command has its rule here (ATTEMPT_WORK; the engine's attempt_over_test walks them). Local files only, but for a
+    merge check's list of merges, as carry_on reads it. Never fails a status read."""
+    if ended is None or not t.state or command not in ATTEMPT_WORK:
+        return False
+    try:
+        return bool(ATTEMPT_WORK[command](t, ended))
+    except Exception:  # noqa: BLE001 - a card that cannot be read for it says the attempt, as before
+        return False
+
+
+def stages_since(t, names, ended):
+    """Whether every stage of `names` is done and the last of them finished after `ended`: the moment all of that work
+    stood done came after the attempt. A done stage that carries no time finished at some time before."""
+    fp, times = progress_lib(), []
+    for name in names:
+        st = t.state["stages"].get(name) or {}
+        # A test pass that was skipped (the app did not start, the code may not be run) tested nothing.
+        if st.get("status") not in ("done", "stale") or name == "test" and st.get("skipped"):
+            return False
+        times.append(fp.seconds(st.get("finished") or st.get("updated") or st.get("at")) or 0)
+    return bool(times) and max(times) > ended
+
+
+def plan_review_since(t, ended):
+    """The plan review read the plan as it reads now (what it found is the card's to say: its rows, or the plan ready
+    to build), or it finished a review after the attempt."""
+    return plan_review_verdict(t) is not None or stages_since(t, ["plan-review"], ended)
+
+
+def review_since(t, ended):
+    """A review's lanes, with its test pass when the card has one that ran or is owed."""
+    test = (t.state["stages"].get("test") or {}).get("status") not in (None, "pending")
+    return stages_since(t, report_stages(t) + (["test"] if test else []), ended)
+
+
+def finish_since(t, ended):
+    """The final checks finished, or the pull request was opened past them (Open the PR now)."""
+    return stages_since(t, ["finish"], ended) or stages_since(t, ["pr"], ended)
+
+
+def doc_since(t, ended):
+    """The walkthrough of the code as it is was written whole (its build's record says nothing was left) since."""
+    folder = doc_paths(t)[1]
+    record = folder / DOC_OUTCOME
+    return record.exists() and doc_outcome(folder) is None and record.stat().st_mtime > ended
+
+
+def merges_since(t, ended):
+    """Every merge from the base branch on the branch is checked, the last of them since."""
+    fp, merges, checks = progress_lib(), base_merges(t), merge_checks(t)
+    done = [checks.get(m) or {} for m in merges]
+    return bool(merges) and all(c.get("status") == "done" for c in done) and \
+        max(fp.seconds(c.get("finished")) or 0 for c in done) > ended
+
+
+def update_since(t, ended):
+    """An update from the base branch came to an end of its own since: done, nothing to bring in, waiting for the
+    person's Push or Undo (its stop says so), or undone."""
+    rec = t.state.get(update_lib().STATE_KEY) or {}
+    return rec.get("state") in ("done", "current", "waiting", "undone") and \
+        (progress_lib().seconds(rec.get("finished")) or 0) > ended
+
+
+def round_since(t, ended):
+    """A follow-up round finished since, with its reviews."""
+    rounds = ((t.state.get("review") or {}).get("followup") or {}).get("rounds") or []
+    return bool(rounds) and not rounds[-1].get("review_error") and \
+        (progress_lib().seconds(rounds[-1].get("at")) or 0) > ended
+
+
+# The work each restartable command is an attempt at, as the check that it has been done since an attempt ended
+# (attempt_over): one for every command of RESTARTABLE, so a new one cannot be added without saying what ends it.
+ATTEMPT_WORK = {
+    "approve": plan_review_since,
+    "run": lambda t, ended: stages_since(t, run_stages(t), ended),
+    "review": review_since,
+    "test": lambda t, ended: stages_since(t, ["test"], ended),
+    "run-code": lambda t, ended: stages_since(t, ["test"], ended),
+    "finish": finish_since,
+    "doc": doc_since,
+    "merge-check": merges_since,
+    "update-base": update_since,
+    "followup": round_since,
+}
+
+
 def last_view(t, out):
     """The card's last attempt that did not finish, for the one quiet line that says what became of it, or None:
     {command, why, error, at, ran_s, log, resume, start_over}. `why` is "you" (the person stopped it: a fact noted
     where the stop was carried out, flowprogress.note_stop), "interrupted" (its process ended part-way) or "failed"
     (it ended on an error, `error`). `ran_s`: how long it had run; `log`: its log on the card, when the service kept
     one; `resume`: what starting it again keeps (carry_on); `start_over`: the flag that does all of it again, when
-    it has one. Each command's latest run only, so an attempt is said until the same command runs again; and not the
-    attempt the card's stop already says (`next.stopped`)."""
+    it has one. Each command's latest run only, and only while its work is still to do: an attempt is said until the
+    same command runs again or anything else finishes that work (attempt_over); and not the attempt the card's stop
+    already says (`next.stopped`)."""
     if not t.state or [l for l in out.get("running") or [] if l["command"] not in CHAT_LOCKS]:
         return None
     fp = progress_lib()
@@ -29922,7 +30110,8 @@ def last_view(t, out):
     for w in fp.attempts(t.dir):
         why = "you" if w.get("chosen") else "interrupted" if w.get("state") == "stopped" else \
             "failed" if w.get("state") == "failed" and w.get("error") else None
-        if not why or w["command"] not in RESTARTABLE or w["command"] == stopped.get("command"):
+        if not why or w["command"] not in RESTARTABLE or w["command"] == stopped.get("command") \
+                or attempt_over(t, w["command"], attempt_ended(t, w)):
             continue
         at = (w.get("chosen") or {}).get("at") or w.get("last_output")
         began, ended = fp.seconds(w.get("command_started")), fp.seconds(at)
@@ -29936,9 +30125,31 @@ def last_view(t, out):
     return None
 
 
+def signin_stop_over(sig):
+    """Whether a card's sign-in stop no longer holds: this machine has word that the tool worked after it (an agent
+    run or a turn of it that finished later, on any card, or a new sign-in doctor saw: lib/flowsignin.py worked_at),
+    so whatever is refused now is a later sign-in's end, and another stop. Only that word ends it: with none (nothing
+    kept, a file that cannot be read, one from before it was kept) the stop holds. Decided on every read from what is
+    kept, which writes nothing: the stop leaves the card's state with the next command that runs on it (end_stop)."""
+    try:
+        at, worked = stop_time(sig), signin_lib().worked_at(stack_dirs()[0].parent, sig.get("tool"))
+        return at is not None and worked is not None and worked.timestamp() > at
+    except (OSError, ValueError, OverflowError):
+        return False
+
+
+def stop_time(stop):
+    """When a card's sign-in or refused-model stop was kept (its `at`), in seconds, or None when it says none."""
+    try:
+        return time.mktime(time.strptime(str(stop.get("at")), "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
 def signin_peers(t, sig):
-    """The other cards in this flow's work folder stopped on the same tool's sign-in (their state's `signin_stop`),
-    first stopped first: [{name, title, at}]. Read only for a card stopped so itself, from the cards' state files."""
+    """The other cards in this flow's work folder stopped on the same tool's sign-in (their state's `signin_stop`,
+    while it still holds: signin_stop_over), first stopped first: [{name, title, at}]. Read only for a card stopped so
+    itself, from the cards' state files."""
     out = []
     for f in t.dir.parent.glob("*/state.json"):
         if f.parent == t.dir:
@@ -29948,7 +30159,8 @@ def signin_peers(t, sig):
         except (OSError, ValueError):
             continue
         other = state.get("signin_stop") if isinstance(state, dict) else None
-        if isinstance(other, dict) and other.get("command") and other.get("tool") == sig.get("tool"):
+        if isinstance(other, dict) and other.get("command") and other.get("tool") == sig.get("tool") \
+                and not signin_stop_over(other):
             out.append({"name": f.parent.name, "at": str(other.get("at") or ""),
                         "title": state.get("title") or state.get("ticket") or state.get("branch") or f.parent.name})
     return sorted(out, key=lambda p: (p["at"], p["name"]))
@@ -29982,7 +30194,7 @@ def stopped_view(t, out):
         return None
     w = out.get("working") or {}
     sig = t.state.get("signin_stop") if t.state else None
-    if sig and sig.get("command"):
+    if sig and sig.get("command") and not signin_stop_over(sig):
         # It ended because Claude's or Codex's sign-in on this machine no longer works (note_signins): the person signs
         # in again, then the same command carries on.
         cmd = sig["command"]
@@ -29999,7 +30211,10 @@ def stopped_view(t, out):
     refused = model_stop_view(t)
     if refused:
         return refused
-    if w.get("state") == "stopped" and w.get("command") and not w.get("chosen"):
+    if w.get("state") == "stopped" and w.get("command") and not w.get("chosen") \
+            and not attempt_over(t, w["command"], attempt_ended(t, w, lead=True)):
+        # Not one whose work anything finished since (attempt_over): a plan review cut off, then the plan revised
+        # and reviewed from its rows, is no stop of the card's any more.
         cmd = w["command"]
         return {"command": cmd, "why": "interrupted", "error": None, "action": cmd if cmd in RESTARTABLE else None}
     dead = next((s["name"] for s in out.get("stages") or [] if s.get("status") == "stopped"
@@ -30013,10 +30228,24 @@ def stopped_view(t, out):
     if t.kind != "build":
         return None
     fin = t.state["stages"].get("finish") or {}
-    if fin.get("status") == "failed" and not fin.get("failed_diff") and fin.get("error"):
+    if fin.get("status") == "failed" and not fin.get("failed_diff") and fin.get("error") \
+            and not finish_error_over(t, fin):
         return {"command": "finish", "why": "failed", "error": str(fin["error"]).splitlines()[0][:300],
                 "action": "finish"}
     return None
+
+
+def finish_error_over(t, fin):
+    """Whether final checks that ended on an error are history: the pull request was opened since (Open the PR now
+    passed them over, or `flow pr` opened it), or the code is no longer the code they ended on (a fix since: they are
+    owed for the new code, as the card's step says, and what they ended on then says nothing of it). `error_diff` is
+    the code they ended on; final checks an earlier Flow left failed carry none, and are judged by the PR alone."""
+    fp = progress_lib()
+    pr = t.state["stages"].get("pr") or {}
+    if passed_over(t, stage="finish") or pr.get("status") == "done" and \
+            (fp.seconds(pr.get("at")) or 0) > (fp.seconds(fin.get("started")) or 0):
+        return True
+    return bool(fin.get("error_diff")) and fin["error_diff"] != t.diff_hash()
 
 
 def next_state(t, out):
@@ -34093,25 +34322,40 @@ def signin_lib():
     return flowsignin
 
 
+def end_stop(t, key, done, refused, works):
+    """Takes the card's sign-in stop or refused-model stop (`key`) out of its state at the end of a command that shows
+    it no longer holds, unless that command was refused the same way (`refused`): the stop's own command, run to its
+    end (`done`: the command that just finished, when it did), or any command once the tool is known to have worked
+    after the stop (`works`: an agent run that ended later than it). So a stop is said only while it is true, also of
+    a command the card cannot start again by itself (a RESTARTABLE one ends both as it starts: clear_signin_stop). A
+    command that failed on something else before it got to the tool says nothing about the stop, which stays."""
+    stop = t.state.get(key) if t is not None and t.state else None
+    if isinstance(stop, dict) and not refused(stop) and (done == stop.get("command") or works(stop)):
+        t.state.pop(key, None)
+        t.save()
+
+
 def note_signins(t, command, failed):
     """After a command: what its agents said about their sign-ins (Claude's warning that one ends soon, a run refused
     because one ended) goes to this machine's signins.json for doctor and the app's banner. A command that failed on
-    a refused sign-in is the card's stop until it is started again (stopped_view: why signin_expired). Never fails."""
+    a refused sign-in is the card's stop while it holds (stopped_view: why signin_expired; end_stop, signin_stop_over).
+    Never fails."""
+    runs, refused = [], []
     try:
         fs = signin_lib()
-        runs = [fs.read_run(info["agent"].lower(), info["log"], proc.returncode)
+        # When each run ended, not when this command does: a sign-in can end in between (an agent still running when
+        # it is read says only that the tool worked when it started).
+        runs = [dict(fs.read_run(info["agent"].lower(), info["log"], proc.returncode), ended=info.get("end") or info.get("start"))
                 for proc, info in list(PROC_INFO.items()) if info.get("log")]
-        if not runs:
-            return None
-        mark = None
-        if any(r["failure"] for r in runs if r["tool"] == "claude"):
-            # Which sign-in was refused: a new one has another end, so the stop and the banner go once it is in.
-            r = subprocess.run([CLAUDE, "auth", "status"], capture_output=True, text=True, timeout=20)
-            mark = fs.claude_status(r).get("loginExpiresAt")
-        refused = fs.observe(stack_dirs()[0].parent, runs, claude_mark=mark)
+        if runs:
+            mark = claude_signin() if any(r["failure"] for r in runs if r["tool"] == "claude") else None
+            refused = fs.observe(stack_dirs()[0].parent, runs, claude_mark=mark)
     except (OSError, subprocess.SubprocessError):
         return None
     if not (failed and refused and t is not None and t.state):
+        # Only a command that ran agents goes by what the machine knows: a read never writes the card's state.
+        end_stop(t, "signin_stop", None if failed else command, lambda s: s.get("tool") in refused,
+                 lambda s: bool(runs) and signin_stop_over(s))
         return None
     tool = refused[0]
     line = next((r["failure"] for r in runs if r["tool"] == tool and r["failure"]), None)
@@ -34132,8 +34376,9 @@ def clear_signin_stop(t):
 def note_models(t, command, failed):
     """After a command: which exact model each of its agents ran on goes to this machine's models.json (the Models
     page says it, lib/flowmodels.py), with the models their tools accepted. A command that failed because a tool
-    refused the model a role is set to is the card's stop until it is started again or the role is set to another
-    (stopped_view: `model`, with the model to switch to). Never fails."""
+    refused the model a role is set to is the card's stop until it is started again, the role is set to another, or a
+    command on the card shows it no longer holds (stopped_view: `model`, with the model to switch to; end_stop).
+    Never fails."""
     try:
         fm, fr = models_lib(), runners_lib()
         runs, refused = [], None
@@ -34147,7 +34392,7 @@ def note_models(t, command, failed):
                 rejected = failure_lib().cause(signin_lib().tail_text(info["log"]), info["runner"])[0] == "model"
             run = {"role": info.get("role") or fr.role_of(info["label"]), "runner": info["runner"], "asked": info.get("asked"),
                    "model": said.model, "ok": code == 0 and not rejected, "label": info["label"],
-                   "at": info.get("at") or fr.role_of(info["label"])}
+                   "at": info.get("at") or fr.role_of(info["label"]), "ended": info.get("end") or info.get("start")}
             runs.append(run)
             if rejected and run["asked"] and refused is None:
                 refused = run
@@ -34155,6 +34400,9 @@ def note_models(t, command, failed):
     except Exception:  # noqa: BLE001 - what ran is a note; it never fails the command
         return None
     if not (failed and refused and t is not None and t.state):
+        end_stop(t, "model_stop", None if failed else command, lambda s: refused is not None, lambda s: any(
+            r["ok"] and (r["runner"], r["asked"]) == (s.get("tool"), s.get("model"))
+            and int(r["ended"] or 0) > (stop_time(s) or float("inf")) for r in runs))
         return None
     t.state["model_stop"] = {"command": command, "role": refused["role"], "label": refused["label"],
                              "tool": refused["runner"], "model": refused["asked"], "at": now()}

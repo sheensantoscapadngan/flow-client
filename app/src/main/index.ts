@@ -235,7 +235,7 @@ async function machine(fresh = false): Promise<MachineInfo> {
     try {
       doctor = forTerminalCheckout(JSON.parse(r.stdout), terminalCheckout(home(), e.root), home())
     } catch {
-      doctor = [{ level: 'fail', area: 'flow', message: `flow doctor did not answer: ${(r.stderr || r.stdout).trim().slice(0, 300)}`, fix: null }]
+      doctor = [{ level: 'fail', area: 'flow', message: `Flow’s check of this machine did not answer: ${(r.stderr || r.stdout).trim().slice(0, 300)}`, fix: null }]
     }
   } else doctor = m.doctor ?? []
   const info = e ? { origin: e.origin, commit: e.commit, root: e.root, dirty: false } : null
@@ -613,7 +613,7 @@ app.whenReady().then(() => {
   ipcMain.handle('repair-undo', (_e, name: string) =>
     result(async () => {
       const s = await ds()
-      if (!s.repairUndo) throw new Error("This Flow cannot undo a repair yet. Run `flow fix --undo` in Terminal.")
+      if (!s.repairUndo) throw new Error('This copy of Flow is too old for that. Update Flow, then try again.')
       return s.repairUndo(name)
     }))
   /** A file the window sends for a message, checked as the agent can take it. */

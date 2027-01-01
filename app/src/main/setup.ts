@@ -396,7 +396,7 @@ export class SetupRunner {
       const target = join(dir, 'config.json')
       if (!existsSync(target)) writeFileSync(target, '{}\n', { mode: 0o600, flag: 'wx' })
       chmodSync(target, 0o600)
-      emit({ type: 'status', text: `Made ${dir} from flow's defaults.` })
+      emit({ type: 'status', text: 'Made Flow’s settings folder from its defaults.' })
       return { ok: true }
     }
     if (a.kind === 'install' && a.argv) return (await this.install(a.argv, emit, log)) ? { ok: true } : { ok: false, error: 'It did not install; see Details.' }

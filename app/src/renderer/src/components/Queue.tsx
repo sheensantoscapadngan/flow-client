@@ -3,7 +3,7 @@
 // update ends; it then shows as a card like any other.
 import { useState } from 'react'
 import { queuedTileLine, roomDetails, waiting, type QueuedCard } from '../../../shared/machines'
-import { plainError } from '../../../shared/errors'
+import { endedWith, plainError } from '../../../shared/errors'
 import { flow, usePoll } from '../api'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
@@ -39,7 +39,7 @@ export function QueuedTile({ c, onChange }: { c: QueuedCard; onChange: () => voi
           {queuedTileLine(c)}
         </div>
       )}
-      {c.state === 'failed' && <div className="line-clamp-2 text-[11px] text-muted" title={c.error ?? undefined}>{c.error}</div>}
+      {c.state === 'failed' && <div className="line-clamp-2 text-[11px] text-muted" title={endedWith(c.error) || undefined}>{endedWith(c.error) || 'The card was not made.'}</div>}
       {error && <div className="text-[11px] text-failed">{error}</div>}
       <div className="flex items-center gap-1.5">
         {c.state === 'queued' && <Badge tone="neutral">Queued</Badge>}

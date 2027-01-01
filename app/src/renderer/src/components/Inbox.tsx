@@ -15,7 +15,7 @@ import { Button } from '../ui/button'
 import { Banner, Skeleton } from '../ui/feedback'
 import { Page, PageHeader } from '../ui/page'
 import { cn } from '../ui/cn'
-import { couldnt, plainError } from '../../../shared/errors'
+import { couldnt, plainError, sentence } from '../../../shared/errors'
 import type { IntentAnswer, IntentKind } from '../../../shared/intent'
 import { reasonLine } from '../../../shared/reasons'
 import { active, progressLine } from '../../../shared/progress'
@@ -64,7 +64,7 @@ function hidePr(pr: Pick<InboxPr, 'key' | 'title'>) {
     if (r.ok) return
     setMarks(() => {
       hiding.delete(pr.key)
-      markFailed = `Couldn’t hide “${pr.title}”: ${r.error}`
+      markFailed = couldnt(`hide “${pr.title}”`, r.error)
     })
   })
 }
@@ -80,7 +80,7 @@ export function cancelStart(pr: Pick<InboxPr, 'key' | 'title'>) {
     if (r.ok) return
     setMarks(() => {
       cancelling.delete(pr.key)
-      markFailed = `Couldn’t cancel starting “${pr.title}”: ${r.error}`
+      markFailed = couldnt(`cancel starting “${pr.title}”`, r.error)
     })
   })
 }
@@ -260,7 +260,7 @@ export function InboxNotes({ state }: { state: InboxState }) {
   if (!inbox.signedIn)
     return (
       <div className="flex flex-col items-start gap-1.5 px-1 text-[12px] leading-snug text-muted" data-testid="inbox-signed-out">
-        <span>{inbox.fix === 'gh auth login' || !inbox.error ? 'Sign in to GitHub to see the PRs waiting for you' : inbox.error}</span>
+        <span>{inbox.fix === 'gh auth login' || !sentence(inbox.error) ? 'Sign in to GitHub to see the PRs waiting for you' : sentence(inbox.error)}</span>
         {inbox.fix && <CopyCommand command={inbox.fix} />}
       </div>
     )
@@ -269,7 +269,7 @@ export function InboxNotes({ state }: { state: InboxState }) {
       {/* An organization behind single sign-on has the board's banner (SsoBanner); a line here for the rest. */}
       {inbox.orgs.filter((o) => !(o.sso && o.org && o.url)).map((o) => (
         <div key={o.org ?? o.error} className="flex flex-col items-start gap-1.5 px-1 text-[12px] leading-snug text-muted" data-testid="inbox-org">
-          <span>{o.url ? `${ssoWords(o.org)} its pull requests.` : o.error}</span>
+          <span>{o.url ? `${ssoWords(o.org)} its pull requests.` : sentence(o.error) || 'Flow couldn’t read some of your pull requests.'}</span>
           {o.url && <SsoSignIn org={o.org} url={o.url} />}
           {o.fix && <CopyCommand command={o.fix} />}
         </div>

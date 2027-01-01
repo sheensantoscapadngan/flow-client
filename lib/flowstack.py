@@ -1011,6 +1011,30 @@ class Stack:
         except OSError:
             pass  # the slot is stopped all the same; it then reads as stopped longest ago
 
+    # when flow stack last saw each worktree's app ready: {"<worktree root>": seconds} (ready_times)
+    def ready_file(self):
+        return self.p.state / "ready.json"
+
+    def ready_times(self):
+        return ready_times(self.p)
+
+    def note_ready(self, slot):
+        """Notes that the app of the worktree holding the slot is ready now (wait_for_app: the end of `up`'s wait, of
+        `health --wait`), whoever asked: a test pass, a build, the app's pane, a terminal. What says an app did not
+        start reads it, to stop saying so once it has started since (lib/flowpreview.py state, bin/flow
+        app_not_started_now). Worktrees that are gone leave the note."""
+        root = self.holder(slot)
+        if not root:
+            return
+        rows = {r: at for r, at in self.ready_times().items() if Path(r).is_dir()}
+        rows[root] = time.time()
+        try:
+            tmp = self.ready_file().with_name("ready.json.tmp%d" % os.getpid())
+            tmp.write_text(json.dumps(rows) + "\n")
+            os.replace(str(tmp), str(self.ready_file()))
+        except OSError:
+            pass  # the app is ready all the same; what said it did not start goes on saying so until its own retry
+
     def valid(self, slot):
         return isinstance(slot, int) and 1 <= slot <= self.p.slots
 
@@ -1830,6 +1854,7 @@ class Stack:
             failing = [r for r in report if not r["ok"]]
             if not failing:
                 info("slot %d: ready (%s)" % (self.slot, ", ".join(r["check"] for r in report)))
+                self.note_ready(self.slot)
                 return True
             why = settling.why(failing, time.time())
             if time.time() > deadline or why:
@@ -2467,8 +2492,9 @@ def cmd_ls(stack, path, opt_slot, args):
     """Every slot. `--json` prints {stack, slots: [...], reloads, kind, try_commands, disk} for the app: each slot's
     number, url, api, running, worktree (null when none), a running slot's `pages` (its pages beyond the app, for the
     browser pane's tabs: Stack.pages), `reloads` (the profile's "reloads", true unless it says code
-    changes need a restart), `kind` and `try_commands` (what Try it opens), and `disk.prunable_images`, the older app
-    images the next build or purge removes. `--holders --json` prints only {stack, slots: [{number, worktree, gone}]}
+    changes need a restart), `kind` and `try_commands` (what Try it opens), `ready` (when each worktree's app was
+    last seen ready, {worktree: seconds}: ready_times), and `disk.prunable_images`, the older app images the next build
+    or purge removes. `--holders --json` prints only {stack, slots: [{number, worktree, gone}]}
     for the slots some worktree holds, from the holder file alone: no Docker, for a cleanup that must run without it
     (lib/flowdone.py)."""
     if "--holders" in args:
@@ -2497,7 +2523,7 @@ def cmd_ls(stack, path, opt_slot, args):
     if "--json" in args:
         # disk.prunable_images: what a build or `flow stack purge` would remove (prunable_images), a dry run.
         print(json.dumps({"stack": stack.p.name, "reloads": stack.p.raw.get("reloads", True) is not False,
-                          "kind": stack.p.kind, "try_commands": stack.p.try_commands,
+                          "kind": stack.p.kind, "try_commands": stack.p.try_commands, "ready": stack.ready_times(),
                           "slots": rows, "disk": {"prunable_images": stack.prunable_images()}}))
         return
     print("%-5s %-34s %-10s %s" % ("SLOT", "URL", "STATUS", "WORKTREE"))
@@ -2505,6 +2531,18 @@ def cmd_ls(stack, path, opt_slot, args):
         status = ("running" if r["running"] else "stopped") + (" (tunnel down)" if r["tunnel_down"] else "")
         holder = (r["worktree"] + " (gone)") if r["gone"] else r["worktree"]
         print("%-5s %-34s %-10s %s" % (r["number"], r["url"], status, holder or "-"))
+
+
+def ready_times(profile):
+    """When flow stack last saw each worktree's app ready (Stack.note_ready), {worktree root: seconds}; {} when none
+    was noted, or the note cannot be read. Read in the asking process, writing nothing and asking Docker nothing: a
+    card's status asks it (bin/flow app_ready_at)."""
+    try:
+        rows = json.loads((profile.state / "ready.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return {str(r): at for r, at in rows.items()
+            if isinstance(at, (int, float)) and not isinstance(at, bool)} if isinstance(rows, dict) else {}
 
 
 def held_slot(profile, state_root, root, timeout=10):

@@ -5,6 +5,7 @@
 import type { FailedReview, NeedsYou } from './types'
 import { switchModelAct, type SwitchModelAct } from './models'
 import { stageName } from './logic'
+import { engineClause, engineReason } from './display'
 
 const MAX_NAMED = 3
 
@@ -41,11 +42,17 @@ export function failedNames(list: FailedReview[]): string {
   return upperFirst(listed(parts))
 }
 
-/** Why one failed, as a sentence: the engine's explanation, else what the tool said. Empty when it said nothing. */
+/** Why one failed, as a sentence: the engine's explanation, else what the tool said, with nothing of Flow's own in
+ * it by its path or file name (shared/display.ts). Empty when it said nothing. */
 export function failedWhy(r: FailedReview): string {
-  if (r.says) return `${stripEnd(r.says)}.`
-  return r.line ? `It ended with: ${stripEnd(r.line)}.` : ''
+  const says = causeOf(r)
+  if (says) return `${says}.`
+  const line = engineReason(r.line)
+  return line ? `It ended with: ${line}.` : ''
 }
+
+/** The engine's explanation of a cause it knows, in the app's words; empty when it has none, or none to show. */
+const causeOf = (r: FailedReview) => (r.says ? stripEnd(engineClause(r.says)) : '')
 
 /**
  * The Next panel's sentence: who did not finish, then why. One reason for all of them (the usual case: the machine
@@ -58,7 +65,7 @@ export function failedSays(list: FailedReview[]): string {
   if (reasons.length === 1 && list.every((r) => failedWhy(r))) return `${who} ${reasons[0]}`
   const first = list.find((r) => failedWhy(r))!
   const name = upperFirst(first.name || stageName(first.lane))
-  return first.says ? `${who} ${name}: ${failedWhy(first)}` : `${who} The ${lowerFirst(name)} ended with: ${stripEnd(first.line ?? '')}.`
+  return causeOf(first) ? `${who} ${name}: ${failedWhy(first)}` : `${who} The ${lowerFirst(name)} ended with: ${engineReason(first.line)}.`
 }
 
 /**

@@ -5,6 +5,7 @@
 // step flow reports itself (a build's estimate) as a `stack_setup` line the engine passes on, so the steps move
 // live without polling.
 import type { StreamLine } from './types'
+import { engineReason, lastSaid, sentenceCase } from './display'
 
 export type SetupState = 'working' | 'needs_you' | 'ready' | 'failed'
 export type StepState = 'running' | 'done' | 'failed'
@@ -173,7 +174,7 @@ export function setupView(lines: StreamLine[], running: boolean): SetupView {
       if (s) setup = s
       if (r.event === 'done') outcome = r.outcome === 'ready' ? 'ready' : 'no_stack'
     } else if (r.event === 'exit' && Number(r.code ?? 0) !== 0) {
-      error = r.stopped ? STOPPED : typeof r.error === 'string' && r.error ? r.error : 'The setup turn did not finish.'
+      error = r.stopped ? STOPPED : setupWhy(r.error)
     }
     if (said.size) reply = [...said.values()].pop()!
   }
@@ -182,6 +183,13 @@ export function setupView(lines: StreamLine[], running: boolean): SetupView {
 }
 
 const STOPPED = 'Stopped.'
+
+/** How a turn that failed ended, in one line: what it printed last, in the app's words (shared/display.ts). All it
+ * printed is under Details (setupLog). */
+function setupWhy(error: unknown): string {
+  const said = typeof error === 'string' ? engineReason(lastSaid(error)) : ''
+  return said ? `${sentenceCase(said)}${/[!?…]$/.test(said) ? '' : '.'}` : 'The setup turn did not finish.'
+}
 
 /** Whether the setup ended on a failure, whose log the view offers under Details: not a question, not a Stop. */
 export function setupFailed(v: Pick<SetupView, 'running' | 'state' | 'outcome' | 'error'>): boolean {

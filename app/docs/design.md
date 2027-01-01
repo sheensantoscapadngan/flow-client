@@ -1419,7 +1419,7 @@ sign-in step is done only when doctor agrees with the CLI; when it doesn't, the 
 - **A card whose run was refused** stops as its own kind (`next.stopped.why: "signin_expired"`, with `tool`), not a
   generic failure: "Claude's sign-in expired. Sign in again, then Flow carries on." **Sign in again** starts the
   sign-in under the panel and, once it is done, runs the stopped step again; **Carry on** does that alone (signed in
-  elsewhere). The stop ends when the command starts again. The terminal says the same and the exit event carries
+  elsewhere). The stop ends when the command starts again, and is said only while it still holds (section 58). The terminal says the same and the exit event carries
   `signin_expired`. **Said once** (2026-12-18): one sign-in that ended stops every card that ran on it, so the stop
   shows on the card it stopped first, with how many more it stopped ("… 2 more changes stopped on it too.",
   `stopped.others`); each other card only says "Stopped on the same Claude sign-in as “<title>”. Sign in again there
@@ -4632,7 +4632,7 @@ that is not counted, or "Starting it again starts from the beginning" with **Sta
 for the code as it is. The run that follows says which it is doing, under its sentence: "Carrying on: 6 of 10
 reviews were done" or "Starting again from the beginning". The same lines carry a failed or interrupted attempt the
 card no longer alerts on ("The last test pass failed: …", "The last build stopped before finishing"), so past
-attempts have one home. Nothing the stopped work wrote is removed by the stop or by starting again. Demo:
+attempts have one home. An attempt is said only while its work is still to do (section 58). Nothing the stopped work wrote is removed by the stop or by starting again. Demo:
 `FLOW_APP_DEMO_REVIEW_RUNNING=<card>` (src/main/fixtures-stopped.ts); tests: tests/unit/attempt.test.ts,
 tests/e2e/stopped.spec.mts, and the engine's `person_stop_test`.
 
@@ -9737,3 +9737,68 @@ sentence of every card's status and walkthrough, then walks both boards, every c
 open: no id in what is read, and the sentence whole), `app/tests/unit/display.test.ts`, `names-guard.test.ts` (no
 view takes the display functions without the card's names), `tests/run.py` (`plan_answer_test`: no failed attempt
 and no id on the card, the reason by code), `tests/reasons_test.py`.
+
+## 58. A past failure is said only while it is still true (0.7.10)
+
+**The problem.** A card said "The plan is ready to build." and, under it, "The plan review failed: … 2 of its
+findings still need your answer …" with **Start again**. The person had answered the findings, Flow had revised the
+plan, and the plan review had approved it. What a card said of a last attempt was kept per command and dropped only
+when that same command ran again; here another command (the revise) had done the same work. The same shape was in
+other places: a failed click's line that came back once the work it asked for had run, a sign-in stop that outlived
+the sign-in, final checks "stopped" after a fix or an opened pull request, an update from the base branch whose
+old reason returned when the base moved again, a failed setup or machine update beside "Up to date", a stop's
+notification through the run that followed it. And the line itself carried the terminal's words, with the path of
+one of Flow's own files.
+
+**The rule.** A statement about a past attempt, failure or stop is about work. It is said while that work is
+still to do, and is gone for good once the work has been done since, by anything: the same command, another one,
+the person, or Flow by itself. It is judged by the work as the card records it, never by which command or click
+happened again, and once over it never comes back when the plan, the code or the base changes later.
+
+**Where it is kept.**
+
+- *The last attempt and the card's stop* (bin/flow `attempt_over`, `ATTEMPT_WORK`). Every restartable command names
+  the work an attempt of it is at, as a check that the work finished after the attempt ended: the plan review for
+  approve (or the plan reviewed as it reads now: what it asks is the card's stop), every stage a build runs through
+  its test pass for a build, the test pass for a test (one that was skipped tested nothing), the walkthrough
+  written whole, every merge checked, an update
+  that came to its own end, a round finished, the final checks or the pull request opened past them. `last_view`
+  and the interrupted stop of `stopped_view` say an attempt only while that check fails. Final checks that ended on
+  an error are said for the code they ended on, until the pull request is opened (`finish_error_over`).
+- *What a command waits for is not a failure.* A question of the plan still open, a serious finding not decided,
+  a fix not made, edits not reviewed or not committed: each is a refusal with a reason (`ask.plan_questions`,
+  `ask.findings_first`, `ask.fixes_first`, `ask.edits_unreviewed`, `ask.uncommitted`; `lib/flowreasons.json`,
+  `shared/reasons.ts`), as the plan review's questions became in 0.7.9 (section 57). The app words the reason on the
+  click that asked, and nothing is kept as a failed attempt, which would still be said once the person had done it.
+- *A sign-in or model stop* (bin/flow `signin_stop_over`, `end_stop`; lib/flowsignin.py `worked`). It is over
+  only on recorded word that the tool worked after the stop: an agent run or a chat turn that finished later, or,
+  for Claude, a new sign-in doctor saw. No record, or an earlier one, and the stop holds. The stop's own command
+  finishing ends it too, and a card whose stop is over is no peer of a new one.
+- *An update from the base branch that ended on an error* (lib/flowupdate.py `update_view`): `moved` once the branch
+  is no longer where the update began; the app also drops it once it saw the branch up to date or less behind than
+  when that update began (shared/base.ts `doneSince`).
+- *An app that didn't start* (lib/flowstack.py `note_ready`; lib/flowpreview.py `start_failed`; bin/flow
+  `app_not_started_now`). Flow notes when it saw a change's app ready, however it was started. The pane's "Didn't
+  start" and the card's "It didn't start for the tests" are said only while no such note is later than the
+  failure; the tests that did not run are still owed, and the card says that instead.
+- *A failed click* (shared/intent.ts `cardMark`, `movedSince`; renderer/src/intent.ts `movedOn`). Its line is about
+  the card as it was when it failed: once the card has new work, or another step, stage or stop, the line is
+  removed, not hidden until the work ends.
+- *Outside cards.* An AI tool's failed setup goes once the tool is installed and signed in (renderer/src/ai-setup.ts
+  `settle`); a machine's failed update once the machine is current (shared/machines.ts `updateFailureStands`); a
+  failed remote access update once the host is on this app's version (main/link-flows.ts `settleUpdates`); a stop's
+  notification once the card works again or rests without that stop (main/notices.ts).
+
+**One place words what the engine says** (shared/display.ts `flowWords`, under `engineLine`, `engineClause`,
+`engineReason`). Whatever the engine wrote for a terminal is shown through it: a pointer to a path ("; see
+<log>") goes, since the app has its own button for logs; a path to one of Flow's files reads as what the file is
+("the plan review", "its log"); Flow's folders read as "Flow's settings" or "Flow's own files"; a Flow file named
+bare reads in words; the person's own paths stay as written. The other wordings (`plainStop`, `noPaths`, the app
+pane's `plainError`, `plainReason`, `sentence`) are built on it, and every place that showed such text raw goes
+through it. A fold that holds a program's own output, the log viewer and a command to copy are shown as they are.
+
+Tests: `tests/run.py` `attempt_over_test` (the card above from start to end; every restartable command with its
+work not done, done before the attempt, done since; a rule for each command of `RESTARTABLE`), `stop_over_test`,
+`app_started_since_test`, `person_stop_test`; `tests/preview_test.py` (`failed_over_test`); `app/tests/unit/flow-words.test.ts`, `flow-words-guard.test.ts` (a set of engine messages through
+every wording, and a read of the renderer's source for an error shown with none), `intent-moved.test.ts`,
+`base.test.ts`, `ai-setup.test.ts`, `machine-update.test.ts`, `link-flows.test.ts`, `notices.test.ts`.

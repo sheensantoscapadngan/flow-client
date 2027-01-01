@@ -31,6 +31,7 @@ import { cn } from '../ui/cn'
 import { Page, PageHeader } from '../ui/page'
 import { Select } from '../ui/select'
 import { THIS_MACHINE } from '../os'
+import { sentence } from '../../../shared/errors'
 
 const FIELD = 'rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60'
 
@@ -136,7 +137,7 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
         <div className="mb-5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-[10px] border border-border bg-surface px-4 py-2.5 text-[13px]" role="status" data-testid="settings-not-everywhere">
           <span className="size-1.5 flex-none rounded-full bg-needs" aria-hidden />
           <span className="min-w-0 flex-1">
-            {failed.map((f) => f.name).join(', ')} didn't take the last change. <span className="text-muted">{failed[0].error}</span>
+            {failed.map((f) => f.name).join(', ')} didn't take the last change. <span className="text-muted">{sentence(failed[0].error)}</span>
           </span>
           <Button size="sm" loading={retrying} onClick={() => void retry()} data-testid="settings-retry">Try again</Button>
         </div>

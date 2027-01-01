@@ -148,7 +148,7 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
     if (ref) {
       const note = !found ? 'Looking it up…'
         : found.kind === 'not-connected' ? `Connect ${found.title} to use this ticket.`
-        : found.kind === 'error' ? found.message
+        : found.kind === 'error' ? plainError(found.message)
         : found.kind === 'none' ? 'No connected tracker knows this.' : undefined
       sections.push({ title: 'From the link', items: found?.kind === 'ticket' ? [row(found.ticket)] : [], note })
     }
@@ -156,7 +156,7 @@ export function NewCard({ onClose, onStart }: { onClose: () => void; onStart: (r
     const list = (mine?.tickets ?? []).filter((t) => !q || ref || `${t.key} ${t.title ?? ''}`.toLowerCase().includes(q))
     if (!ref && connected.length) {
       sections.push({ title: 'Assigned to you', items: list.map(row),
-        note: mine?.error ?? (!list.length ? (q ? 'None of your tickets match.' : 'Nothing is assigned to you.') : undefined) })
+        note: (mine?.error ? plainError(mine.error) : null) ?? (!list.length ? (q ? 'None of your tickets match.' : 'Nothing is assigned to you.') : undefined) })
     }
     // Nothing connected: the list offers to connect, and a pasted link still works.
     if (!connected.length) {

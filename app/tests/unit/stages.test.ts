@@ -187,11 +187,11 @@ describe('the Next panel', () => {
     expect(v.secondary).toBeNull()
     const failed = { ...base, next: { action: 'finish', why: '', state: 'stopped', stopped: { command: 'finish', why: 'failed' as const, error: 'the finish agent did not write pr.md', action: 'finish' } } }
     const f = nextView(failed)
-    expect(f.says).toBe('Final checks stopped: the finish agent did not write pr.md.')
+    expect(f.says).toBe('Final checks stopped: the finish agent did not write the pull request description.')
     expect(f.secondary).toMatchObject({ kind: 'tab', tab: 'conversation', label: 'Ask Flow' })
     // An error with a traceback, as plainError hands it back: its first line, inside the sentence.
     const traced = { ...base, next: { ...failed.next, stopped: { ...failed.next.stopped, error: 'The finish agent did not write pr.md\nTraceback (most recent call last): …' } } }
-    expect(nextView(traced).says).toBe('Final checks stopped: the finish agent did not write pr.md.')
+    expect(nextView(traced).says).toBe('Final checks stopped: the finish agent did not write the pull request description.')
     // Ask Flow puts the stop in the person's own message: in plain words, never the raw error or its traceback.
     const asked = (nextView(traced).secondary as { message: string }).message
     expect(asked).toMatch(/^Final checks stopped: .+\. What went wrong, and what should we do\?$/)

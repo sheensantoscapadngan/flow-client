@@ -8,7 +8,7 @@ import { Check, ChevronDown, ChevronRight, Laptop, Server } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   addError, flowLine, flowProblem, machineAction, machineName, machineState, names, problems, reachProblem,
-  signInLines, SIGN_INS, updatingWords, type FlowLine, type MachineEntry, type SignInLine
+  signInLines, SIGN_INS, updateFailureStands, updatingWords, type FlowLine, type MachineEntry, type SignInLine
 } from '../../../shared/machines'
 import {
   cardEngine, cardShort, LOCAL, machineIdOf, remoteStatus, workOn, type CardEngine, type MachineOption, type MachineStatus, type MachineWork,
@@ -42,6 +42,7 @@ import { checkAgain, dismissRemoval, useLink } from '../link'
 import { CheckWords } from './CheckWords'
 import { FineRow, LoadLine, MachineHead, PANEL, ProblemRow, RunningHere, Section } from './MachinePage'
 import { THIS_MACHINE, thisMachine } from '../os'
+import { couldnt } from '../../../shared/errors'
 
 // ---------------------------------------------------------------------------------------------- the list
 
@@ -99,6 +100,7 @@ export async function reloadMachines(fresh = false): Promise<string | null> {
   if (turn < shown) return null
   shown = turn
   known = r.value
+  settleRuns(r.value, turn)
   for (const l of listeners) l(r.value)
   return null
 }
@@ -110,10 +112,25 @@ interface FlowRun { busy: boolean; progress: Working | null; error: string | nul
 const IDLE: FlowRun = { busy: false, progress: null, error: null, running: null }
 const flowRuns = new Map<string, FlowRun>()
 const runListeners = new Set<() => void>()
+/** The last look at the machines asked for before each run's error: only a later look says how the machine stands since. */
+const failedAt = new Map<string, number>()
 
 function setRun(host: string, run: FlowRun) {
+  if (run.error && !flowRuns.get(host)?.error) failedAt.set(host, asked)
   flowRuns.set(host, run)
   for (const l of runListeners) l()
+}
+
+/** What a click's update ended on is said while the machine is as that left it. Once a later look says its Flow is on
+ * this Mac's, however it got there (flow home's own update, another computer's, someone there), or that another update
+ * of it runs, or the machine is gone, it is over for good: the line says how the machine's Flow stands now
+ * (shared/machines.ts updateFailureStands). */
+function settleRuns(list: MachineEntry[], turn: number) {
+  for (const [host, run] of flowRuns) {
+    if (!run.error || turn <= (failedAt.get(host) ?? 0)) continue
+    const m = list.find((x) => x.id === host)
+    if (!m || !updateFailureStands(flowLine(m, list))) setRun(host, { ...run, error: null })
+  }
 }
 
 /** Puts this Mac's Flow on `host`. Update now (no `force`) stops while cards run there and asks first (`running`);
@@ -456,7 +473,7 @@ export function RemoteMachine({ m, list, tasks, onBack, onSetUp, onOpenCard }: {
             const r = await flow().machines.forget(m.id)
             setBusy(false)
             setForgetting(false)
-            setForgetError(r.ok ? null : `Couldn't forget ${name}: ${r.error}`)
+            setForgetError(r.ok ? null : couldnt(`forget ${name}`, r.error))
             // What became of taking it off remote access is said here (or by the Machines page, for one that has
             // not heard yet): the state need not keep it.
             dismissRemoval(m.id)

@@ -4,6 +4,7 @@
 // chat's `changes`, the `changes` line of a turn's stream, what Build this at the top offers, the request that
 // starts changes and its stream), and holds the small rules the rows and the sheet share.
 import type { StreamLine } from './types'
+import { engineClause } from './display'
 
 /** Where a change is: offered (ready, or waiting when `waits` is set), set aside with Not yet, its card being made,
  * or started (its card exists). */
@@ -174,10 +175,12 @@ export function didntStartLine(rows: ChatChange[]): string {
  * says what it waits for ("After the export"), never that it is ready. */
 export const onlyLabel = (c: ChatChange): string => c.waits?.words ?? 'Ready to build'
 
-/** Why a start made no card, as the row says it: the chat's own words, ended as a sentence. They are never
- * capitalised here: they often begin with a repository's name. */
+/** Why a start made no card, as the row says it: the chat's own words, with nothing of Flow's own in them by its
+ * path, file name or command (shared/display.ts), ended as a sentence. They are never capitalised here: they often
+ * begin with a repository's name. */
 export function reasonText(message: string): string {
-  const t = message.trim()
+  // Words that were only where a log is leave the row its plain fact.
+  const t = engineClause(message) || (message.trim() ? 'It didn’t start' : '')
   return !t || /[.!?…]$/.test(t) ? t : `${t}.`
 }
 

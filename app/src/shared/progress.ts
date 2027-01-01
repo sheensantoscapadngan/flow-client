@@ -2,6 +2,7 @@
 // shape for every one (plan, run, test, finish, doc, review, stack-init, machine add and update, ...). The engine
 // writes it; these read it, count its time down between polls, and say it in plain words.
 import { AI_TOOLS } from './models'
+import { engineClause, noMachinePaths } from './display'
 
 export interface Working {
   command: string
@@ -169,7 +170,9 @@ export function toWorking(v: unknown): Working | null {
     ...(typeof x.later_known === 'boolean' ? { laterKnown: x.later_known } : {}),
     skipped: (Array.isArray(x.skipped) ? x.skipped : []).flatMap((k) => {
       const n = num((k as Raw | null)?.step)
-      const why = str((k as Raw | null)?.why)
+      // The engine's words for it, with nothing of Flow's own by its path, file name or command.
+      const said = str((k as Raw | null)?.why)
+      const why = said ? engineClause(said.split('\n').find((l) => l.trim())) || 'Flow skipped this step.' : null
       return n && why ? [{ step: n, why }] : []
     }),
     ...(x.late === true ? { late: true, usual: num(x.usual_s) } : {}),
@@ -247,8 +250,9 @@ function toDetail(v: unknown): Detail | null {
   return { unit: x.unit, now: (NOW as readonly string[]).includes(String(x.now)) ? (x.now as Detail['now']) : null, listed: x.listed === true, items, ...(retest ? { retest } : {}) }
 }
 
-/** A name with any path on this machine taken out: the summary never shows one. */
-export const noPaths = (s: string) => s.replace(/(?:~|\/(?:Users|home|private|tmp|var|opt|Volumes|root))\/\S*/g, '').replace(/\s+/g, ' ').trim()
+/** A name with any path on this machine taken out: the summary never shows one. Flow's own files and commands are in
+ * words first (shared/display.ts flowWords). */
+export const noPaths = (s: string) => noMachinePaths(s).replace(/\s+/g, ' ').trim()
 
 /** Whether it is still going (or should be): what the bars and lines show. */
 export const active = (w: Working | null | undefined): w is Working => Boolean(w && ['running', 'stalled', 'stopped'].includes(w.state))

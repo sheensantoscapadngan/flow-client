@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { baseLine, baseName, lookFirst, lookWords, notUsable, resolvedCount, toBase, updateKept, updateWaiting, waitingWords } from '../../src/shared/base'
+import { baseLine, baseName, doneSince, lookFirst, lookWords, notUsable, resolvedCount, toBase, updateKept, updateWaiting, waitingWords } from '../../src/shared/base'
+import { KEPT_OVER, updateOver } from '../../src/renderer/src/base-over'
 import { isChatProposal, proposalLine, toProposal } from '../../src/shared/draft'
 import { commandWords } from '../../src/shared/progress'
 
@@ -62,6 +63,73 @@ describe('the base line by the PR', () => {
     expect(baseLine(view([repo({ behind: 2 })], { state: 'stopped', repos: [] }))?.note).toBe('The last update stopped before it finished.')
     // A branch that moved on since: neither Push nor Undo, just where it stands now.
     expect(baseLine(view([repo({ behind: 1 })], { state: 'moved', repos: [] }))?.state).toBe('behind')
+  })
+
+  it('says so only while that update is the last word on the branch: brought up to date since, by whatever did it, it is over for good', () => {
+    const STARTED = '2026-01-02T10:00:00'
+    const WHY = 'The last update stopped: the resolution still has conflict markers in a.ts.'
+    const stopped = (over: Raw = {}): Raw => ({ state: 'failed', started: STARTED, error: 'the resolution still has conflict markers in a.ts.',
+      repos: [{ name: 'app', base: 'main', commits: 4 }], ...over })
+    const behind = view([repo({ behind: 4, conflicts: true })], stopped())
+    expect(doneSince(behind)).toBeNull()
+    expect(baseLine(behind)?.note).toBe(WHY)
+    // The base moved on and nothing was brought in: it is still that update the branch waits on.
+    expect(baseLine(view([repo({ behind: 6, conflicts: true })], stopped()))?.note).toBe(WHY)
+    // Merged by hand, or pushed from another computer: up to date, with that update still the last one Flow made.
+    const current = view([repo()], stopped())
+    expect(baseLine(current)).toEqual({ state: 'current', text: 'Up to date with main', action: null, note: null })
+    const over = doneSince(current)
+    expect(over).toBe(STARTED)
+    // Main moves on again: that is new work, and the old update's end says nothing about it.
+    const again = view([repo({ behind: 6 })], stopped())
+    expect(baseLine(again, { over })).toEqual({ state: 'behind', text: '6 commits behind main', action: { label: 'Update', does: 'update' }, note: null, kept: false })
+    // The same for one that kept what it resolved: nothing points at work made for a branch that has moved past it.
+    expect(baseLine(view([repo({ behind: 6 })], stopped({ state: 'kept', usable: false })), { over })).toMatchObject({ note: null, kept: false })
+    // Never seen up to date, and less behind than when that update began: the base was brought in since all the same.
+    const less = view([repo({ behind: 1 })], stopped())
+    expect(doneSince(less)).toBe(STARTED)
+    expect(baseLine(less)?.note).toBeNull()
+    // Across several repositories it is every one that update was about: one of them brought up to date, or less behind,
+    // says nothing of the other, which is where it may have stopped.
+    const two = (app: Raw, sdk: Raw, repos: Raw[] = [{ name: 'app', base: 'main', commits: 4 }, { name: 'sdk', base: 'main', commits: 3 }]) =>
+      view([repo(app), repo({ name: 'sdk', primary: false, ...sdk })], stopped({ repos }))
+    expect(doneSince(two({ behind: 4, conflicts: true }, { behind: 1 }))).toBeNull()
+    expect(doneSince(two({ behind: 4, conflicts: true }, { behind: 0 }))).toBeNull()
+    expect(baseLine(two({ behind: 4, conflicts: true }, { behind: 0 }), { multi: true })?.note).toBe(WHY)
+    expect(doneSince(two({ behind: 2 }, { behind: 0 }))).toBe(STARTED)
+    expect(doneSince(two({ behind: 0 }, { behind: 0 }))).toBe(STARTED)
+    // It stopped in the first and never reached the second: that one being behind is not its doing.
+    expect(doneSince(two({ behind: 0 }, { behind: 5 }, [{ name: 'app', base: 'main', commits: 4 }]))).toBe(STARTED)
+    // One that stopped before it reached any (the base could not be fetched) was about them all.
+    expect(doneSince(two({ behind: 0 }, { behind: 5 }, []))).toBeNull()
+    expect(doneSince(two({ behind: 0 }, { behind: 0 }, []))).toBe(STARTED)
+    // GitHub still says behind: not up to date yet, whatever was fetched here.
+    expect(doneSince(view([repo({ github: { conflicts: false, behind: true } })], stopped({ repos: [] })))).toBeNull()
+    // An update that stops after it is its own: said as before.
+    const next = view([repo({ behind: 6 })], stopped({ started: '2026-01-03T09:00:00' }))
+    expect(baseLine(next, { over })?.note).toBe(WHY)
+    // One that waits for Push or Undo, or runs, is never taken for over.
+    expect(doneSince(view([repo()], stopped({ state: 'waiting' })))).toBeNull()
+    expect(baseLine(view([repo()], stopped({ state: 'running' })), { over })?.state).toBe('running')
+    // An engine that does not say when an update began: as before.
+    expect(doneSince(view([repo()], stopped({ started: undefined })))).toBeNull()
+  })
+
+  it('the card keeps that an update is over, so its reason never comes back when the base moves on', () => {
+    const stopped = { state: 'failed', started: '2026-01-02T10:00:00', error: 'the resolution still has conflict markers in a.ts.', repos: [{ name: 'app', base: 'main', commits: 1 }] }
+    const at = (behind: number, update: Raw = stopped) => view([repo({ behind })], update)
+    const note = (card: string, v: ReturnType<typeof view>) => baseLine(v, { over: updateOver(card, v) })?.note ?? null
+    expect(note('shop', at(1))).toBe('The last update stopped: the resolution still has conflict markers in a.ts.')
+    expect(note('shop', at(0))).toBeNull()
+    expect(note('shop', at(3))).toBeNull()
+    // Another card with the same story has not been up to date since.
+    expect(note('cart', at(3))).not.toBeNull()
+    // The next update of this card that stops says why.
+    expect(note('shop', at(3, { ...stopped, started: '2026-01-03T09:00:00' }))).not.toBeNull()
+    // Kept for the cards seen last, never without end: the oldest go first (a card deleted since is among them).
+    for (let i = 0; i < KEPT_OVER + 1; i++) expect(note(`change-${i}`, at(0))).toBeNull()
+    expect(note('change-0', at(3))).not.toBeNull()
+    expect(note(`change-${KEPT_OVER}`, at(3))).toBeNull()
   })
 
   it('lists what Flow deleted or marked for the person first, in plain words', () => {

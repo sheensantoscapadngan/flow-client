@@ -2,6 +2,7 @@
 // tested on its own: the engine's app state, the address bar's path, where a link goes, the split's layout, and when
 // Claude is the one driving.
 import { toAppTabs, type AppTab } from './multi'
+import { noMachinePaths, noTicks } from './display'
 import type { LiveStatus, TaskStatus } from './types'
 import { testingWords, toWorking, type Working } from './progress'
 import type { RegistryEntry } from './intent'
@@ -154,12 +155,11 @@ export function toAppState(raw: EngineSlot | null | undefined): AppState {
   }
 }
 
-/** The engine's one-line reason, shorn of paths and ports and kept to 100 characters. */
+/** The engine's one-line reason, shorn of paths and ports, with Flow's own files and commands in words
+ * (shared/display.ts flowWords), and kept to 100 characters. */
 export function plainError(e: string | null | undefined): string {
   const line = (e ?? '').split('\n').find((l) => l.trim())?.trim() ?? ''
-  const clean = line
-    .replace(/https?:\/\/[^\s)]+/g, 'its address')
-    .replace(/(?:\/[\w.@-]+){2,}\/?/g, '')
+  const clean = noTicks(noMachinePaths(line.replace(/https?:\/\/[^\s)]+/g, 'its address')))
     .replace(/\s{2,}/g, ' ')
     .trim()
   if (!clean) return 'Something stopped it. The log says what.'

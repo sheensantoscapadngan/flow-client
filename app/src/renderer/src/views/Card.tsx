@@ -112,6 +112,7 @@ import { runGate } from '../../../shared/rungate'
 import { reviewerSince } from '../../../shared/rounds'
 import { baseLine, baseName, toBase, updateWaiting } from '../../../shared/base'
 import { BaseLineView, BaseNote, UpdateSheet } from '../components/BaseUpdate'
+import { updateOver } from '../base-over'
 import { mod } from '../os'
 import { FailedReviews } from '../components/FailedReviews'
 import { LogView } from '../components/LogView'
@@ -574,7 +575,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Against its base branch (design.md section 36): a quiet line by the PR once there is code, until it ends.
   const base = toBase(s.base)
   const line = ended || s.phase === 'planning' || s.replan?.open ? null
-    : baseLine(base, { running: runs(s).some((r) => r.command === 'update-base'), multi })
+    : baseLine(base, { running: runs(s).some((r) => r.command === 'update-base'), multi, over: updateOver(name, base) })
   // Push or Undo of what Flow resolved: the sheet closes at once and the base line says it is under way.
   // Use it or Discard of what a stopped update kept, the same way.
   const baseAct = (does: 'push' | 'undo' | 'accept') => {

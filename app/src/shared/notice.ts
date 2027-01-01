@@ -189,13 +189,25 @@ function itemAsks(s: TaskStatus): Ask[] {
     .map((i) => (i.kind === 'step' ? { key: `step:${i.key}@${ran.get(i.key) ?? ''}` } : { key: `${i.kind}:${i.key}`, words: i.title }))
 }
 
+const STOPPED = 'stopped:'
+
+/** A run that stopped, as what it asks: each attempt its own (`started`: when its command began). The card's tile
+ * carries the same two (its `next.stopped`, its progress), so whether the stop still stands shows without its page. */
+export const stopKey = (st: { command?: string; why?: string } | null | undefined, started: string | null | undefined): string =>
+  `${STOPPED}${st?.command ?? ''}:${st?.why ?? ''}@${started ?? ''}`
+
+/** Whether what is asked is a run that stopped: told while that stop is the card's, and over once it is gone from the
+ * card, at work or at rest (main/notices.ts). */
+export const isStop = (a: Ask): boolean => a.key.startsWith(STOPPED)
+
+/** Whether a command that runs now (its name, when it began) is a new attempt of the run a stop's key is of. */
+export const newAttempt = (key: string, command: string, started: string | null): boolean =>
+  started !== null && key.startsWith(`${STOPPED}${command}:`) && !key.endsWith(`@${started}`)
+
 /** What the panel leads with when that is not one of the things listed: a run that stopped (each attempt its own), a
  * stop the card settles with a button, a decision not followed, or the person's turn at this step. */
 function leadAsks(s: TaskStatus, v: { state: NextState; primary: NextAct | ReviewAct | null }, listed: boolean, turn: string): Ask[] {
-  if (v.state === 'stopped') {
-    const st = stoppedOf(s)
-    return [{ key: `stopped:${st?.command ?? ''}:${st?.why ?? ''}@${toWorking(s.working)?.commandStarted ?? ''}` }]
-  }
+  if (v.state === 'stopped') return [{ key: stopKey(stoppedOf(s), toWorking(s.working)?.commandStarted) }]
   if (v.primary?.kind === 'follow') return [{ key: `follow:${v.primary.decision}` }]
   if (listed && (!v.primary || v.primary.kind === 'tab' || v.primary.kind === 'step')) return []
   const holding = (s.needs_you ?? []).filter((n) => n.blocks !== false)

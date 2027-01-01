@@ -830,7 +830,8 @@ import type { DoneView } from './done'
 
 export interface TaskSummary {
   name: string
-  next?: { action: string; why: string; state?: string } | null
+  /** `stopped`: why its last command stopped, while none of its commands runs (shared/stages.ts EngineNext). */
+  next?: { action: string; why: string; state?: string; stopped?: { command: string; why: string } | null } | null
   kind: 'build' | 'review'
   pr: PrRef | null
   title: string

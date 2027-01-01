@@ -41,7 +41,7 @@ import { parseRef } from '../../../../shared/codeproof'
 import type { CodeRef } from '../../../../shared/behaviour'
 import { outcomeOf, outcomeTitle, rowReason } from '../../../../shared/decided'
 import { useDisplay } from '../../names'
-import { couldnt } from '../../../../shared/errors'
+import { couldnt, sentence } from '../../../../shared/errors'
 import { itemTitle, pageEntity, pageItems, pageOf } from '../../../../shared/page'
 import { decisionReadItem, type ReadItem } from '../../../../shared/readmarks'
 import { timeAgo } from '../../api'
@@ -504,7 +504,7 @@ function Meta({ d, onConversation }: { d: RecDecision; onConversation?: (f: From
   // A recorded decision is checked against the repo's earlier ones; say so while that runs, or when it could not.
   // A discussion's `pending` is a change not made yet, which its chip says (shared/decided.ts).
   if (d.pending && d.source !== 'discuss') parts.push(<span key="check" data-testid="decision-pending">Checking it against earlier decisions…</span>)
-  else if (d.check?.verdict === 'failed') parts.push(<span key="check" title={d.check.error ?? undefined}>Not checked against earlier decisions</span>)
+  else if (d.check?.verdict === 'failed') parts.push(<span key="check" title={sentence(d.check.error) || undefined}>Not checked against earlier decisions</span>)
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-muted">
       {parts.map((p, i) => <span key={i} className="inline-flex items-center gap-1.5">{i > 0 && <span aria-hidden className="text-faint">·</span>}{p}</span>)}
