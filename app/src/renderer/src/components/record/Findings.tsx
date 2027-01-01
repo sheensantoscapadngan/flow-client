@@ -19,7 +19,7 @@ import { MediaViewer, OpenableImage } from '../Media'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { restatedBy } from '../../../../shared/also'
 import { behaviourModel, changeChoices, type ChangeChoice, type ChoiceMatches } from '../../../../shared/behaviour'
-import { displayText, displayTitle } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { couldnt } from '../../../../shared/errors'
 import { behaviourLeftLine, byRound, carriedLine, changedLine, clearDefects, commentsWait, findingSections, findingsModel, hasRounds, likelihoodWord, noneLeftLine, otherPlaces, ownFindingOf, picturesRemovable, rowLeftLine, sameAsTitle, scenarioParts, sectionOf, stepsToReach, tallyLine, withoutPicture, type FindingRow, type FindingSection, type FindingsModel, type Left } from '../../../../shared/findings'
 import { decisionRequest, EXPLAIN_SIMPLY, repliesLine, type CardRecord } from '../../../../shared/record'
@@ -92,6 +92,7 @@ export function Findings({ s, v, model, record, toast, onChanged, onComments, to
   together?: string[] | null
   onTogether?: (ids: string[] | null) => void
 }) {
+  const { displayText, displayTitle } = useDisplay()
   const task = s.task!.name
   // Decided at any step: every row here is confirmed (a review's raw candidates never reach the card), so it stays
   // decidable while a review runs again, after one stopped part-way, and once the code has moved on; what comes after
@@ -387,6 +388,7 @@ export function FindingChoices({ s, v, model, keys, heading, toast, onChanged }:
  * work row there, with a link to each row (its detail opens) and how many it waits on. `under`: below the rows still to
  * decide here. */
 function LeftOnBehaviour({ task, left, under }: { task: string; left: Left; under: boolean }) {
+  const { displayText } = useDisplay()
   const open = usePublished(task)?.open ?? null
   return (
     <div className="flex flex-col gap-1 text-[13px] text-muted" data-testid="findings-on-behaviour" data-count={left.behaviour}>
@@ -469,6 +471,7 @@ function Row({ task, r: row, v, editable, mixed, open, asking, replies, canNote,
   onAsk: () => void
   onDecide: (c: 'comment' | 'drop' | 'undecided', note?: string, said?: string) => void
 }) {
+  const { displayText, displayTitle } = useDisplay()
   const { run, forTarget } = useIntent(task)
   const mine = forTarget(row.key)
   const r = shownRow(row, mine.at(-1))
@@ -670,6 +673,7 @@ function useFindingPlaces(r: FindingRow, v: ReviewView) {
  * tests, why, the fix); each failing test a small card of what it expected and what it got. Raw lines behind Details;
  * where it is in the code is behind the row's `</>` control. */
 function RowDetail({ task, r }: { task: string; r: FindingRow }) {
+  const { displayText } = useDisplay()
   const [details, setDetails] = useState(false)
   const { run } = useIntent(task)
   // What you attached to a finding of your own.
@@ -755,6 +759,7 @@ function Line({ label, testid, children }: { label: string; testid: string; chil
 
 /** A failing test: its name, then what it expected and what it got, two lines each until clicked. */
 function TestCard({ s }: { s: FindingScenario }) {
+  const { displayText } = useDisplay()
   const [all, setAll] = useState(false)
   const p = scenarioParts(s)
   const long = p.expected.length + p.got.length > 160

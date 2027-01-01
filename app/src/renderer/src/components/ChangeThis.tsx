@@ -5,7 +5,7 @@
 import { Check, CirclePause, Loader2, PencilLine, TriangleAlert } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { changeLine, offerNote, stillSaid, type ChangeLine, type ProposedChange } from '../../../shared/changethis'
-import { displayText } from '../../../shared/display'
+import { useDisplay } from '../names'
 import { reworded } from '../../../shared/worddiff'
 import { dismissChange, makeChange, undoChange, useChangeTurns, useOffer } from '../changeThis'
 import { Button } from '../ui/button'
@@ -30,6 +30,7 @@ const act = 'flex-none cursor-pointer font-medium text-text underline-offset-2 o
 /** One change's line: what it is, what becomes of it, and the one thing to do about it. `onRead` opens its
  * conversation; without it (in that conversation) the line says only where the change stands. */
 function Line({ task, l, onRead }: { task: string; l: ChangeLine; onRead?: () => void }) {
+  const { displayText } = useDisplay()
   const pub = usePublished(task)
   const [error, setError] = useState<string | null>(null)
   const does = async (how: () => Promise<string | null>) => {
@@ -68,12 +69,15 @@ export function ItemChanges({ task, lines, onRead, className }: { task: string; 
   return <div className={cn('mt-1.5 flex flex-col gap-1', className)} data-testid="item-changes">{lines.map((l) => <Line key={l.id} task={task} l={l} onRead={onRead} />)}</div>
 }
 
-const List = ({ title, items, testid }: { title: string; items: string[]; testid: string }) => items.length ? (
-  <div data-testid={testid}>
-    <div className="text-[12px] text-muted">{title}</div>
-    <ul className="m-0 list-disc pl-4 marker:text-faint">{items.map((x, i) => <li key={i}>{displayText(x)}</li>)}</ul>
-  </div>
-) : null
+function List({ title, items, testid }: { title: string; items: string[]; testid: string }) {
+  const { displayText } = useDisplay()
+  return items.length ? (
+    <div data-testid={testid}>
+      <div className="text-[12px] text-muted">{title}</div>
+      <ul className="m-0 list-disc pl-4 marker:text-faint">{items.map((x, i) => <li key={i}>{displayText(x)}</li>)}</ul>
+    </div>
+  ) : null
+}
 
 /** The item as it is and as it would be, in its own form. */
 function Shape({ p }: { p: ProposedChange }) {
@@ -110,6 +114,7 @@ function Shape({ p }: { p: ProposedChange }) {
  * takes its place. Once answered it says where the change stands, with what it changes folded away.
  */
 export function ChangeOffer({ task, thread, about }: { task: string; thread: string; about: string[] }) {
+  const { displayText } = useDisplay()
   const pub = usePublished(task)
   const s = pub?.s
   const offer = useOffer(task, thread)

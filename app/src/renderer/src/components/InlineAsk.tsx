@@ -21,7 +21,7 @@ import { answersIn, type AskAt, type Asked, type AskPlace, type SavedAsk } from 
 import { plain, type BehaviourRef, type RowKind } from '../../../shared/behaviour'
 import { toChat } from '../../../shared/chat'
 import { CHANGE_ADJUST, CHANGE_THIS, changeMessage } from '../../../shared/changethis'
-import { displayText } from '../../../shared/display'
+import { useDisplay } from '../names'
 import { passageKey, passageOf, passagePreface, repliesLine } from '../../../shared/record'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
@@ -675,6 +675,7 @@ function Markers({ root, task, place, passages, threads, open, onOpen }: {
   open: string | null
   onOpen: (from: Element, t: InlineTarget) => void
 }) {
+  const { displayText } = useDisplay()
   const wanted = useMemo(() => Object.entries(passages ?? {}).flatMap(([key, first]) => {
     const p = passageOf(first)
     return p && key !== open ? [{ key, ...p, n: threads?.[key] ?? 1 }] : []

@@ -126,6 +126,8 @@ const WORDS: Record<string, (f: Fields) => string> = {
   'not_needed.not_due': () => 'Not needed any more: nothing is left to do.',
   // Asked, never refused (design.md section 25 and 36): the app asks these itself first; from another client, the words.
   'ask.plan_unapproved': () => 'The plan has changes you haven’t approved. Approve the plan first, or go on with what’s built anyway.',
+  // The plan review asks something before the build (bin/flow plan_review_asks): its rows on Decisions take the answers.
+  'ask.plan_answers': (f) => `The plan review asks you ${Number(f.n) === 1 ? 'one thing' : Number(f.n) > 1 ? `${Number(f.n)} things` : 'something'} first. Answer on Decisions, and the build follows.`,
   'ask.update_waiting': () => 'The last update from the base branch is waiting for you. Push it or undo it first.',
   'failed.untrusted_code': () => 'Flow runs this pull request’s code only once you choose Run their code.',
   'failed.worktree_gone': () => 'The change’s folder is gone. Reopen the card first.',

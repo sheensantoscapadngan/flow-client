@@ -6407,6 +6407,14 @@ def plan_answer_test():
     check("The plan review has not approved" in out and "flow plan-answer" in out and d["plan"]["review"]["needed"] == ["PLAN-1"],
           "a finding answered Change that the next round keeps open needs an answer again")
     check(d["plan"]["build_asked"] is None, "`flow approve --no-run` asked for no build, so none is kept")
+    # The review asking for an answer is no attempt that failed: the card has no "… failed: The plan review has not
+    # approved … PLAN-1 (…)" line with the terminal's words and the findings' ids, and the app is told why by a code.
+    last = (d.get("next") or {}).get("last") or {}
+    check(not last.get("error") and "PLAN-1" not in json.dumps(d.get("next") or {}),
+          "an approve the plan review answers with a question leaves no failed attempt on the card, and no finding's "
+          "id in what the card says next: %r" % (d.get("next"),))
+    check('flow-reason: {"code": "ask.plan_answers"' in out and '"n": 1' in out,
+          "the refusal says its reason by code, with how many things the review asks: %r" % out[-400:])
     r = subprocess.run([FLOW, "thread", "plan-review:PLAN-1", "--turn", "--message", "Is this real?"], cwd=e.repo,
                        env=dict(e.env, FAKE_THREAD_REPLY="It holds.\n\nHow to change the plan: reject an empty list before the "
                                 "export"),
@@ -8687,7 +8695,8 @@ def home_access_checks(e, base, port, token, started):
           "a page key is not a token for the API, and a cookie opens nothing")
     expires, sig = keyed["key"].split(".")
     forged = [home_request(base, "/?k=%s.%s" % (int(expires) + 999999, sig))[0],
-              home_request(base, "/?k=" + keyed["key"][:-2] + "00")[0],
+              # two other characters at its end, whatever it ends with
+              home_request(base, "/?k=" + keyed["key"][:-2] + ("00" if keyed["key"][-2:] != "00" else "11"))[0],
               home_request(base, "/k/%s.%s/" % (int(expires) + 1, sig))[0],
               home_request(base, "/k/nonsense/tasks/TEST-50/plan.md")[0]]
     check(forged == [401, 401, 401, 401], "a key with its expiry moved or its signature changed is refused")

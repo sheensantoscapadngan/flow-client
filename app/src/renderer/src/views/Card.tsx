@@ -8,7 +8,7 @@ import type { ToolId } from '../../../shared/models'
 import type { ActionOptions, DecisionChoice, TaskStatus } from '../../../shared/types'
 import { couldnt, offlineLine } from '../../../shared/errors'
 import { reasonLine } from '../../../shared/reasons'
-import { chatRefs } from '../../../shared/chatrefs'
+import { cardNames, chatRefs } from '../../../shared/chatrefs'
 import { BUILD_STAGES, nextView, offersTests, shownStage, steps, type NextAct, type NextNote } from '../../../shared/stages'
 import { passedOver, PR_NOW_LABEL, prNowLine } from '../../../shared/prnow'
 import { endOffer } from '../../../shared/done'
@@ -66,6 +66,7 @@ import { timeOf } from '../../../shared/timeline'
 import { DecidedBeforeHint, FromRecord, recordQuery, recordRepos } from '../components/record/Earlier'
 import { offerShot, setFocus as focusEntity, useCardRecord, type OpenView, type RecordView } from '../components/record/store'
 import { actOnRow, fixMessage } from '../components/record/Followed'
+import { CardNames, displayWith, useCardOnScreen } from '../names'
 import { recordOnlyNeeds } from '../../../shared/attention'
 import { decisionRequest, proveError, scenariosFor, type FollowedView, type RecBehaviour, type RecDecision } from '../../../shared/record'
 import type { FixOptions } from '../../../shared/address'
@@ -234,6 +235,8 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const { refresh, error } = status
   // While a run goes, its progress every second over the status (live.ts).
   const s = useLiveProgress(name, status.value, refresh)
+  // The card on screen from here on: what is built below reads with its names (names.tsx).
+  const showNames = useCardOnScreen(s ? cardNames(s) : null)
   // Flow unreachable: the card as it last was, its actions waiting. Said once reads keep failing, never for one
   // slow or failed read.
   const stale = status.note && Boolean(s)
@@ -560,6 +563,9 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   const left = buildLeft(s, pageOf(s))
   // The ids a reply may still name, shown by their names (shared/chatrefs.ts).
   const refs = chatRefs(s, record, choices.map((x) => x.c))
+  // What the card calls each of its ids: every text under it says the name where a sentence names an id (names.tsx).
+  const names = cardNames(s, record, choices.map((x) => x.c))
+  showNames(names)
   // The change's name in full: the heading wraps, and the top bar cuts it only when it runs out of room.
   const title = s.task?.title?.trim() || name
   // One chat (design.md section 25): it sends to the plan's conversation while the plan is open, the discussion after.
@@ -655,7 +661,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       const n = notFollowed.find((x) => x.d.id === a.decision)
       if (!n) return
       // Fix the code: Fix it's path, told the decision, what you'd see and what was seen instead.
-      if (a.kind === 'follow') return void fix(null, { message: fixMessage(n.d.chosen ?? n.d.title, n.f) })
+      if (a.kind === 'follow') return void fix(null, { message: fixMessage(n.d.chosen ?? n.d.title, n.f, displayWith(names).plainText) })
       // Change the decision: Decisions at that row, with Record a decision open to replace it.
       return (openView('decisions', n.d.id), actOnRow(n.d.id, 'flow-change'))
     }
@@ -740,6 +746,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   }
 
   return (
+    <CardNames names={names}>
     <BrowserSplit at={pane}
       pane={<BrowserPane task={name} kind="build" status={s} app={app}
         notice={s && !ended ? <RunTests s={s} retest={retest} place="pane" /> : null}
@@ -998,6 +1005,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
       </Sheet>
     )}
     </BrowserSplit>
+    </CardNames>
   )
 }
 

@@ -9689,3 +9689,51 @@ plan the person changed; `flow_settles_test`: Flow's answers, the person's for b
 theirs to change, the build going on, three rounds at most; `plan_answer_test`: no ask without Build),
 `app/tests/unit/stages.test.ts`, `planreview.test.ts`, `logic.test.ts`, `chatsteps.test.ts`,
 `app/tests/e2e/next.spec.mts`, `plan-review.spec.mts`, `progress.spec.mts`.
+
+## 57. A sentence that names an id says the thing's name (0.7.9)
+
+**The problem.** Flow's ids (a behaviour's `A6`, a test's `T8`, a finding's `PLAN-2`, a question's `Q1`) are how
+its files point at each other. Nobody using the app knows them. The app already took them out where they only label
+something ("T8: a coupon is applied once", "(BUG-1, T2)"), but a sentence that is *about* the thing kept its id, or lost
+its subject: a plan review wrote "A6 covers only an empty cart. T8 and T9 miss it", and the card showed that, or "covers
+only an empty cart. and miss it". And an approve that the plan review answered with a question was kept as an attempt that
+failed, so the card's Next panel read "… failed: The plan review has not approved this plan.md: … PLAN-1 (…);
+PLAN-2 (…", the terminal's words with every finding's id.
+
+**The rule.** Nothing a person reads names an id. Where a sentence names one, it says what the thing is and its
+short name: "the behavior “An empty cart shows a hint” covers only an empty cart". An id the card does not know reads as what it
+is ("a test", "another finding"), never as the id and never as a hole in the sentence.
+
+**Three places keep it.**
+
+- *Where the text is written.* The agents are told that a finding's title, what goes wrong, its consequence and its
+  suggestion, a question and its reasons, a test's name and what it saw are read by a person as written, so they name
+  the thing, never its id; the ids go in the fields made for them (`criteria`, `scenarios`). bin/flow `NO_IDS`,
+  `skills/writing-rules.md`, `skills/review-plan/SKILL.md`, `shared/review-common.md`.
+- *Where the text is shown.* A card has names (`Names`, id → short name; `shared/chatrefs.ts` `cardNames`: the ones
+  the card's chat knows, and the plan's behaviours by their own words), and every text of the card is shown with
+  them (`shared/display.ts` `displayText(text, names)` and the rest). A text gets its names in one of three ways,
+  in this order: given (`useDisplay()` in a view, `renderer/src/names.tsx`, which gives the card's under
+  `CardNames` and says "on no card" outside one); in force while something is built in one go from a card's status
+  or record (`withNames`: the record, the Next panel on the card and on a board's tile, the search entries); or the
+  card on screen (`cardShown`, said by the card's view from its first line, `useCardOnScreen`; the window shows one
+  card at a time), for what a view builds from `shared/` while it draws or on a click. A name is made with no names in force, so a name never holds another. A
+  letter and a number that is a real name where it stands ("cell A1", "A4 paper", "A1:B2") is left alone, and a
+  one-letter id is named only when the card has ids with that letter. What a person wrote, and what is or will be
+  on GitHub (a chat's title, a comment's body, a drafted comment), reads as written: the draft shows exactly what
+  is posted.
+- *What is an answer, not a failure.* The plan review asking the person something is a refusal with a reason
+  (`ask.plan_answers`, `lib/flowreasons.json`, bin/flow `plan_review_asks`), like every "not yet" Flow gives: no
+  failed attempt is kept, so no "failed" line, and the app words the reason itself ("The plan review asks you two
+  things first. Answer on Decisions, and the build follows."). The terminal still gets the ids to answer by.
+
+Code: `app/src/shared/display.ts` (`Names`, `withNames`, `cardShown`, `named`, `labels`), `shared/chatrefs.ts`
+(`cardNames`), `renderer/src/names.tsx` (`CardNames`, `useCardOnScreen`, `useDisplay`, `displayWith`), `views/Card.tsx`,
+`views/ReviewCard.tsx`, `shared/record.ts` (`cardRecord`), `shared/stages.ts` (`nextView`, `reviewNextView`),
+`shared/search.ts` (`cardDocs`), `shared/reasons.ts`; bin/flow (`plan_review_asks`, `NO_IDS`).
+
+Tests: `app/tests/e2e/ids-in-sentences.spec.mts` (puts a sentence that names the card's own ids after every
+sentence of every card's status and walkthrough, then walks both boards, every card and every tab with everything
+open: no id in what is read, and the sentence whole), `app/tests/unit/display.test.ts`, `names-guard.test.ts` (no
+view takes the display functions without the card's names), `tests/run.py` (`plan_answer_test`: no failed attempt
+and no id on the card, the reason by code), `tests/reasons_test.py`.

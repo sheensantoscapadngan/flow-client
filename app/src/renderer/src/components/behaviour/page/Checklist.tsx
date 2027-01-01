@@ -8,7 +8,7 @@
 import { ChevronRight } from 'lucide-react'
 import { useMemo } from 'react'
 import { checklistLines, needsLook, shownFirst, stepLine, type ChecklistLine } from '../../../../../shared/checklist'
-import { displayText } from '../../../../../shared/display'
+import { useDisplay } from '../../../names'
 import { beforeLabel, checkSays, isSaid, RESULT_WORD, type PageFrame, type PageObservation } from '../../../../../shared/page'
 import { frameGroups } from '../../../../../shared/session'
 import { Badge, Dot, type Tone } from '../../../ui/badge'
@@ -31,6 +31,7 @@ function Mark({ result }: { result: PageObservation['result'] | null }) {
 /** What a line's test checked beyond its line: each check when there are several, what it was to show, the input and
  * how long its step took when its terminal or call does not say so already. */
 function Checks({ line, said }: { line: ChecklistLine; said: string[] }) {
+  const { displayText } = useDisplay()
   const one = line.obs.length === 1
   return (
     <div className="flex flex-col gap-1.5 text-[12px] text-muted" data-testid="check-line-checks">
@@ -75,6 +76,7 @@ function Opened({ task, line, play, replay, said }: { task: string; line: Checkl
 export function Checklist({ task, obs, frames, names, view, name, replay = false, said = NOTHING }: {
   task: string; obs: PageObservation[]; frames: PageFrame[]; names?: (scenario: string) => string; view: string; name: string; replay?: boolean; said?: string[]
 }) {
+  const { displayText } = useDisplay()
   const { lines, shown } = useMemo(() => shownFirst(checklistLines(obs, frames, names)), [obs, frames, names])
   // The line open, and whether the person opened it (it plays) or it opened with the detail, at rest: a behaviour's
   // only test, or the test that failed, which leads.

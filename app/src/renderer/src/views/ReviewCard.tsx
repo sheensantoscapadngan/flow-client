@@ -51,7 +51,9 @@ import { spansRepos, toCardRepos } from '../../../shared/multi'
 import { reviewSince } from '../../../shared/rounds'
 import { decisionRequest, type RecDecision } from '../../../shared/record'
 import { couldnt, offlineLine } from '../../../shared/errors'
-import { displayText, displayTitle, noTicks } from '../../../shared/display'
+import { noTicks } from '../../../shared/display'
+import { CardNames, displayWith, useCardOnScreen, useDisplay } from '../names'
+import { cardNames } from '../../../shared/chatrefs'
 import '../components/record/Slots'
 import { Decisions } from '../components/record/Decisions'
 import { HowBuilt, useHowBuilt } from '../components/behaviour/HowBuilt'
@@ -159,6 +161,8 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   const { refresh, error } = status
   // While a run goes, its progress every second over the status (live.ts).
   const s = useLiveProgress(name, status.value, refresh)
+  // The card on screen from here on: what is built below reads with its names (names.tsx).
+  const showNames = useCardOnScreen(s ? cardNames(s) : null)
   // Flow unreachable: the card as it last was, its actions waiting. Said once reads keep failing, never for one
   // slow or failed read.
   const stale = status.note && Boolean(s)
@@ -235,6 +239,10 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   const openRef = useRef<OpenView>(() => {})
   const openView = useCallback<OpenView>((v, id) => openRef.current(v, id), [])
   const record = useCardRecord(name, s, openView)
+  // What the review calls each of its ids: every text under it says the name where a sentence names an id (names.tsx).
+  const names = cardNames(s, record)
+  showNames(names)
+  const { displayText } = displayWith(names)
   // How it's built (the choices made while building, the system diagrams): a tab once there are any.
   const builtRead = useHowBuilt(name, 'review', s, record)
   // Until the walkthrough's first read is known, a card opened on How it's built stays there rather than jumping to
@@ -421,6 +429,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
   }
 
   return (
+    <CardNames names={names}>
     <BrowserSplit at={pane}
       pane={<BrowserPane task={name} kind="review" status={s} app={app}
         notice={ended ? null : <RunTests s={s} retest={retest} place="pane" />}
@@ -639,6 +648,7 @@ export function ReviewCard({ name, show, onBack, onDeleted, toast }: { name: str
       </InlineAsk>
     )}
     </BrowserSplit>
+    </CardNames>
   )
 }
 
@@ -696,6 +706,7 @@ function RunCodeAction({ saved, busy, onRun, onCancel }: { saved: CardIntent | n
 /** No way to run the app, on a review: set it up in the pane, or say the review does without. A line
  * in the Next panel: it does not hold the review. */
 function NoStackReview({ name, title, onSetUp, onNotNeeded }: { name: string; title: string; onSetUp: () => void; onNotNeeded: () => void }) {
+  const { displayTitle } = useDisplay()
   if (useStackSetupUnderway(name))
     return (
       <button type="button" onClick={onSetUp} data-testid="setup-underway"

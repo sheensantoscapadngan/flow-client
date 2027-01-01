@@ -26,7 +26,8 @@ import { planFindingKey, planReviewSection, planReviewWalk } from './planreview'
 import { onlyChangesPending } from './change'
 import { cardNeeds, nothingNeeded, openOf, planFindingsOpen, questionsOpen } from './open'
 import { afterPrLine, openedEarly, PR_NOW_LABEL, prNowLine, prNowWaiting } from './prnow'
-import { engineLine } from './display'
+import { cardNames } from './chatrefs'
+import { engineLine, withNames } from './display'
 import { refusedModelStop, type RefusedModel, type SwitchModelAct, type ToolId } from './models'
 import { reviewsOwed, testsOnly, testsOnlyNote } from './owes'
 import { privateNote } from './private'
@@ -660,9 +661,14 @@ function notesOf(stage: BuildStage, ctx: NextContext, skip: Set<string>): NextNo
  * (shared/prnow.ts) joins whatever the panel says: one line of what isn't done, settled by one click while it is
  * offered; "Opening the pull request" while it opens; and once it opened the PR, one quiet line while what was still
  * running goes on. A pull request that only waits its turn is not opening yet: the panel says what goes on, and the
- * pull request is one line of its list, with what it waits for and Cancel (shared/running.ts waitingRun).
+ * pull request is one line of its list, with what it waits for and Cancel (shared/running.ts waitingRun). Its
+ * sentences are made with the card's names (shared/display.ts withNames), on a board as on the card.
  */
 export function nextView(s: TaskStatus, ctx: NextContext = {}, ended: string | null = null): NextView {
+  return withNames(cardNames(s), () => nextViewOf(s, ctx, ended))
+}
+
+function nextViewOf(s: TaskStatus, ctx: NextContext = {}, ended: string | null = null): NextView {
   const v = openNextView(s, ctx, ended)
   return ctx.closed === 'closed' && !ended && !s.replan?.open ? closedView(v, 'Its pull request was closed without merging.', 'This change') : v
 }
@@ -966,8 +972,13 @@ export interface ReviewNextView {
  * one thing the person does next on the pull request, or what it waits for. It never posts: each comment and reply
  * goes up from its own Post on Comments, so the panel says what is left to look at and leads there. `merge` and
  * `closed` are the review's end, when the person can merge it, GitHub merged it, or it was closed without merging.
+ * Its sentences are made with the card's names (shared/display.ts withNames).
  */
 export function reviewNextView(s: TaskStatus, v: ReviewView, ctx: ReviewNextContext = {}, ended: string | null = null): ReviewNextView {
+  return withNames(cardNames(s), () => reviewNextViewOf(s, v, ctx, ended))
+}
+
+function reviewNextViewOf(s: TaskStatus, v: ReviewView, ctx: ReviewNextContext = {}, ended: string | null = null): ReviewNextView {
   const view = reviewStepView(s, v, ctx, ended)
   if (ended) return view
   const last = withLast(view, s, ctx.plainError)

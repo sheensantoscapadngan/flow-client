@@ -462,7 +462,7 @@ describe('what needs the person’s answer, in one place', () => {
     const rec = record([decision({ id: 'discuss:D2', source: 'discuss', title: 'Name the export button Download', chosen: 'change',
       why: 'The button says Download. Answers review comment r1234567890.' } as never)])
     const v = attentionOf(rec, NONE, 'build')
-    const said = [...v.open, ...v.conflicts.map((l) => l.e), ...v.look.map((l) => l.e), ...v.rest].flatMap((e) => [e.d.title, e.d.chosen ?? '', e.d.why].map(displayText))
+    const said = [...v.open, ...v.conflicts.map((l) => l.e), ...v.look.map((l) => l.e), ...v.rest].flatMap((e) => [e.d.title, e.d.chosen ?? '', e.d.why].map((t) => displayText(t)))
     expect(said.join(' ')).not.toMatch(/\br\d{6,}\b/)
     expect(said.flatMap(engineWords)).toEqual([])
   })

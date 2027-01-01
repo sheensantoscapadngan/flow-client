@@ -11,7 +11,7 @@
 import { ArrowLeft, MessageSquare, MessageSquarePlus, PencilLine } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseRef } from '../../../../../shared/codeproof'
-import { displayText } from '../../../../../shared/display'
+import { useDisplay } from '../../../names'
 import { toEarlier } from '../../../../../shared/earlier-run'
 import { framesBeside, itemAsk, itemGroup, itemTitle, pageEntity, picturesOf, RESULT_WORD, rowMedia, rowObservations, checkSays, isSaid, rowSaid, rowSaw, rowSeenOn, rowTests, stepItem, testsOf, partWaits, unseenTag, unseenWhy, type Page, type PageDetail, type PageFrame, type PageItem, type PageObservation, type PageRow, type PageUnseen } from '../../../../../shared/page'
 import type { CardRecord, RecDecision } from '../../../../../shared/record'
@@ -68,6 +68,7 @@ export function ItemPane({ task, view, page, items, at, record, watch, ended, on
   /** Back to the page. */
   onClose: () => void
 }) {
+  const { displayText } = useDisplay()
   const item = items.find((x) => x.key === at) ?? null
   const self = useRef<HTMLElement>(null)
   // Esc goes back to the page, after anything opened over the detail (the viewer, the code, a thread); Esc in one of its
@@ -157,6 +158,7 @@ function Label({ children }: { children: ReactNode }) {
 }
 
 function RowBody({ task, view, page, row, record, watch, ended }: { task: string; view: string; page: Page; row: PageRow; record: CardRecord | null; watch: boolean; ended: boolean }) {
+  const { displayText } = useDisplay()
   const proof = useProof()
   const obs = rowObservations(page, row)
   const media = rowMedia(page, row)
@@ -250,6 +252,7 @@ const captionsOf = (g: FrameGroup): string[] => (g.kind === 'run' ? g.run.captio
 /** Every frame full width with its caption, unless that was said already (`said`, or a picture above it); a click on a
  * picture opens it, and the rest in order, in the viewer (a pair's Before and After each their own). */
 function Frames({ task, frames, replay, said = [] }: { task: string; frames: PageFrame[]; replay?: boolean; said?: string[] }) {
+  const { displayText } = useDisplay()
   const [zoom, setZoom] = useState<Zoomed | null>(null)
   const groups = useMemo(() => frameGroups(frames), [frames])
   if (!frames.length) return null
@@ -278,6 +281,7 @@ function Frames({ task, frames, replay, said = [] }: { task: string; frames: Pag
  * it was said above it (`said`); a row's one check that adds nothing to the row is not listed. `label`: its heading. With
  * `pictures`, its recording first (on the first check it shows, when checks share one), then its frames. */
 function ObservationList({ task, obs, pictures = true, replay, said = [], label }: { task: string; obs: PageObservation[]; pictures?: boolean; replay?: boolean; said?: string[]; label?: string }) {
+  const { displayText } = useDisplay()
   const alone = obs.length === 1
   const shown = obs.map((o) => ({ o, says: checkSays(o, said, alone) }))
     .filter(({ o, says }) => says.saw || says.what || says.seenOn || o.input || stepLine(o) || o.source === 'you' || (pictures && (o.video || o.frames.length > 0)))
@@ -327,6 +331,7 @@ function Detail({ ids, page }: { ids: string[]; page: Page }) {
 }
 
 function DetailItem({ d }: { d: PageDetail }) {
+  const { displayText } = useDisplay()
   const places = useRefPlaces(d.refs)
   return (
     <div className="flex flex-col gap-1.5 text-[13px]" {...places.row}>

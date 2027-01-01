@@ -16,7 +16,8 @@ import { usePublished, type RecordView } from './record/store'
 import { dividerText, planTimeline, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
 import { DRAFT_SESSION } from '../../../shared/chats'
 import type { StreamLine } from '../../../shared/types'
-import { answerMessage, displayText, nameIds } from '../../../shared/display'
+import { answerMessage, nameIds } from '../../../shared/display'
+import { useDisplay } from '../names'
 import { queuedText } from '../../../shared/planquestions'
 import type { ToolId } from '../../../shared/models'
 import { signedOutText } from '../../../shared/signins'
@@ -1082,6 +1083,7 @@ function BrowserShots({ t }: { t: ChatTurn }) {
 }
 
 function Notes({ notes, onLink, task }: { notes: Note[]; onLink?: LinkHandler; task: string }) {
+  const { displayText } = useDisplay()
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
       {notes.map((n) =>

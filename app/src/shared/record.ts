@@ -4,7 +4,8 @@
 // yet, and turns them into what the views show: the header summary, the Decisions and Evidence views, the chips in
 // Behaviour rows, and the Record page's search and timelines.
 import { outcomeOf, rowReason } from './decided'
-import { displayText, isInternalName, nameOf, plainText } from './display'
+import { cardNames } from './chatrefs'
+import { displayText, isInternalName, nameOf, plainText, withNames } from './display'
 import { toCardRepos, type CardRepo } from './multi'
 import type { Decision, DecisionOutcome, Exchange, Finding, OpenDecision, QuestionAnswer, Restated, Scenario, TaskStatus } from './types'
 import type { KeptResult } from './tests'
@@ -900,8 +901,13 @@ function deriveDecisions(s: TaskStatus, behaviours: RecBehaviour[]): RecDecision
 
 // ------------------------------------------------------------------------------------------------ the card's record
 
-/** The task's record: the engine's when it wrote one, else what the app derives from the status. */
+/** The task's record: the engine's when it wrote one, else what the app derives from the status. Its sentences are
+ * made with the card's names (shared/display.ts withNames). */
 export function cardRecord(s: TaskStatus): CardRecord {
+  return withNames(cardNames(s), () => recordOf(s))
+}
+
+function recordOf(s: TaskStatus): CardRecord {
   return toRecord((s as { record?: unknown }).record) ?? deriveRecord(s)
 }
 

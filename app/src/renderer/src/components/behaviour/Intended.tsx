@@ -1,7 +1,7 @@
 // Before the build (design.md sections 17 and 18): the plan's intended behaviour, as one list of its acceptance
 // criteria, then the test scenarios that will show them. Its decisions about code are the How it's built tab's.
 import { behaviourRef, type Intended, type PlannedScenario } from '../../../../shared/behaviour'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { Badge } from '../../ui/badge'
 import { EmptyState } from '../../ui/feedback'
 import { Askable } from './context'
@@ -20,6 +20,7 @@ const RESULT: Record<string, { label: string; tone: 'ready' | 'failed' | 'needs'
 
 /** The plan's test scenarios, each with its result as the one chip once it has one. */
 function Scenarios({ items }: { items: PlannedScenario[] }) {
+  const { displayText } = useDisplay()
   return (
     <div className="divide-y divide-border rounded-[10px] border border-border bg-surface" data-testid="planned-scenarios">
       {items.map((t, i) => (

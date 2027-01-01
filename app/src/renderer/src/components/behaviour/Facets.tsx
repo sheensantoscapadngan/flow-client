@@ -5,7 +5,7 @@
 import { ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { rowFacets, type BehaviourRef, type Facet } from '../../../../shared/behaviour'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import type { CardRecord } from '../../../../shared/record'
 import { cn } from '../../ui/cn'
 import { usePublished } from '../record/store'
@@ -48,6 +48,7 @@ export function facetSummary(items: Facet[]): string {
  * rule the change keeps (`kept`) is under "Still holds"; `plain` names facets whose before and now the row already says.
  */
 function FacetGroups({ items, record, kept, plain }: { items: Facet[]; record: CardRecord; kept?: (f: Facet) => boolean; plain?: Set<string> }) {
+  const { displayText } = useDisplay()
   const tagOf = (f: Facet) => (f.kind === 'rules' && kept?.(f) ? 'Still holds' : TAG[f.kind] ?? 'What it touches')
   const groups = TAGS.map((t) => ({ tag: t, items: items.filter((f) => tagOf(f) === t) })).filter((g) => g.items.length)
   return (

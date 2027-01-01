@@ -16,7 +16,7 @@ import {
   type InventoryRow,
   type RiskRow
 } from '../../../../shared/behaviour'
-import { displayText } from '../../../../shared/display'
+import { useDisplay } from '../../names'
 import { Badge, type Tone } from '../../ui/badge'
 import { cn } from '../../ui/cn'
 import { Askable, rowAttrs } from './context'
@@ -31,6 +31,7 @@ import type { HttpSide } from '../../../../shared/exchange'
 
 /** One of the four questions (or Risks, Worth raising): its title, its one-line answer, then its parts. */
 export function Question({ id, title, meta, answer, children, testid, className }: { id: string; title: string; meta?: ReactNode; answer?: ReactNode; children: ReactNode; testid?: string; className?: string }) {
+  const { displayText } = useDisplay()
   return (
     <section id={`b-${id}`} data-part={title} data-testid={testid ?? `q-${id}`} className={cn('mt-8 scroll-mt-14 first:mt-6', className)}>
       <h2 className="m-0 text-[15px] font-semibold">
