@@ -33,6 +33,7 @@ import { LineSection } from '../components/Line'
 import { openSettings } from './settings-open'
 import { runStep, SetupChecklist, SetupProgress, SignIn, signInStep } from './Setup'
 import { THIS_MACHINE, thisMachine } from '../os'
+import { sentence } from '../../../shared/errors'
 
 /** Which Flow the app runs: the one it came with (by its commit), or a developer's checkout. */
 function engineLine(info: MachineInfo): string {
@@ -197,7 +198,7 @@ function ThisMacHead({ info, entry, busy }: { info: MachineInfo; entry: MachineE
   const doctor = shownChecks(info)
   const status: { words: string; tone: HealthTone | 'neutral' } = busy ? { words: 'Checking…', tone: 'neutral' }
     : doctor.length ? summary(doctor)
-    : { words: info.source === 'fixtures' ? 'Demo data. Nothing here is checked.' : info.source === 'none' && info.note ? info.note : `Flow could not check ${thisMachine}.`, tone: 'neutral' }
+    : { words: info.source === 'fixtures' ? 'Demo data. Nothing here is checked.' : (info.source === 'none' && sentence(info.note)) || `Flow could not check ${thisMachine}.`, tone: 'neutral' }
   const engine = (info.engine || info.source !== 'fixtures') ? <Engine info={info} /> : null
   return <MachineHead local name={THIS_MACHINE} tone={status.tone} status={status.words} statusTestid="machine-summary" facts={[...machineFacts(entry), engine]} />
 }

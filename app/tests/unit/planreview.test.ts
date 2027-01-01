@@ -145,7 +145,7 @@ describe('the Next panel when the plan review asks for changes', () => {
     expect(due.primary).toEqual({ kind: 'action', label: 'Revise the plan', action: 'revise-plan' })
     expect(due.secondary).toMatchObject({ kind: 'tab', tab: 'decisions' })
     const failed = nextView(revise(plan({}, { answers, needed: [], due: true, revise: { round: 2, status: 'failed', error: 'Claude stopped.' } })))
-    expect(failed).toMatchObject({ says: "Flow couldn't revise the plan with your answers: claude stopped.", primary: { label: 'Try again', action: 'revise-plan' } })
+    expect(failed).toMatchObject({ says: "Flow couldn't revise the plan with your answers: Claude stopped.", primary: { label: 'Try again', action: 'revise-plan' } })
   })
 
   it('says Flow is revising the plan while it does', () => {

@@ -280,6 +280,14 @@ def ls_test():
           and data["slots"][0]["worktree"] == root and data["slots"][0]["url"].startswith("http://slot1.localhost:")
           and data["slots"][0]["api"].startswith("http://localhost:") and data["slots"][1]["worktree"] is None
           and len(data["slots"]) == s.p.slots, "ls --json gives the stack, each slot's URLs, state and holder")
+    check(data["ready"] == {}, "ls --json says no app has come up before flow stack saw one ready")
+    s.note_ready(1)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        flowstack.cmd_ls(s, root, None, ["--json"])
+    ready = json.loads(buf.getvalue())["ready"]
+    check(list(ready) == [root] and ready[root] == s.ready_times()[root] > 0,
+          "and then when each worktree's app last came up, by the worktree")
     s.set_holder(2, "/w/gone")
     fake.calls = []
     buf = io.StringIO()
@@ -2385,14 +2393,24 @@ def health_test():
               "the web answering is not enough: a worker whose ping fails and a broker still starting are not ready")
         check(has([" ".join(c) for c in fake.calls], "docker exec celery-container sh -c celery -A app inspect ping"),
               "a service's health command runs in that service's container")
+        s.set_holder(1, "/w/health")
         _, log = quiet(s.wait_for_app)
         check("not ready" in log and "celery" in log and "flow stack logs celery" in log,
               "waiting gives up at the timeout, naming what is not ready and whose logs to read")
+        check(s.ready_times() == {} and flowstack.ready_times(s.p) == {},
+              "a wait that gave up notes nothing about the app coming up")
         fake.ping, fake.states[2]["Health"] = 0, "healthy"
+        before = time.time()
         ok, log = quiet(s.wait_for_app)
         check(ok and "slot 1: ready" in log and "migrate" in log,
               "once the worker answers and the broker is healthy, the slot is ready; a one-shot service that "
               "finished cleanly counts")
+        noted = flowstack.ready_times(s.p)
+        check(list(noted) == ["/w/health"] and before <= noted["/w/health"] <= time.time(),
+              "and flow stack notes when it saw that worktree's app ready, whoever started it (%r)" % noted)
+        s.ready_file().write_text("not json")
+        check(flowstack.ready_times(s.p) == {}, "a note that cannot be read is no time the app came up")
+        s.ready_file().unlink()
         fake.states[3]["ExitCode"] = 1
         fake.states.append({"Service": "beats", "State": "restarting", "Health": ""})
         failing = {r["check"]: r["detail"] for r in s.health_report() if not r["ok"]}

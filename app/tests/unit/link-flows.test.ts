@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { joinCommand, joinScript, LINK_OFF, nameTaken, relayDownload, type LinkView } from '../../src/shared/link'
+import { joinCommand, joinScript, LINK_OFF, linkLine, nameTaken, relayDownload, type LinkView } from '../../src/shared/link'
 import { linkArgs } from '../../src/main/link'
 import { LinkFlowError } from '../../src/main/link-flows'
 import { fakeLink, FLOW_KEY, QUICK } from '../helpers/fake-link'
@@ -1060,6 +1060,27 @@ describe("keeping a machine's own remote access on this app's version", () => {
     const v = await w.flows.state()
     expect(v.hosts.find((h) => h.host === HOST)?.update).toEqual({ state: 'failed', words: `Flow couldn't update remote access on ${HOST}. Nothing changed there.` })
     expect(v.work).toMatchObject({ done: true, error: `Flow couldn't update remote access on ${HOST}. Nothing changed there.`, detail: 'flow-link: the download does not match its checksum' })
+  }, 30_000)
+
+  it('says an update did not go through only while the machine is still behind: on this version since, however it got there, it says so no more', async () => {
+    const failed = `Flow couldn't update remote access on ${HOST}. Nothing changed there.`
+    const update = async () => (await w.flows.state()).hosts.find((h) => h.host === HOST)?.update ?? null
+    w.script(old({ update: { host: HOST, fail: 'the download does not match its checksum' } }))
+    await w.flows.state()
+    await updates()
+    // Still behind, and looked at again: it stands.
+    expect(await update()).toEqual({ state: 'failed', words: failed })
+    // Not reachable for a while: nothing is known of its version now, and it stands.
+    w.script({ hosts: { [HOST]: { version: '0.1.0', state: 'unreachable' } } })
+    expect(await update()).toEqual({ state: 'failed', words: failed })
+    // Another computer's Flow updated it since (this one tries once in a run): it is on this version.
+    w.script({ hosts: { [HOST]: { version: '0.1.0' } } })
+    expect(await update()).toBeNull()
+    expect(linkLine(await w.flows.state(), HOST)).toMatchObject({ tone: 'quiet' })
+    // Behind again later is not that update's doing: nothing of it comes back.
+    w.script({ hosts: { [HOST]: { version: '0.0.9' } } })
+    expect(await update()).toBeNull()
+    expect(w.ran()).toEqual(['update-apply'])
   }, 30_000)
 
   it('leaves alone a machine someone is working on, one that is not connected, and one that is current or newer', async () => {

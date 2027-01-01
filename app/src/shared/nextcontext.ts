@@ -3,7 +3,7 @@
 // one the person is notified with are the same one. No Node, no DOM: the main process and the pages both read it.
 import { attentionContext, attentionOf, recordOnlyNeeds } from './attention'
 import { behaviourModel, changeChoices, matchChoices, needsAnswer, withMeaning, type ChangeChoice, type ChoiceMatches, type Walkthrough } from './behaviour'
-import { displayText } from './display'
+import { displayText, engineClause, sentenceCase } from './display'
 import type { Tally } from './findings'
 import { untestedNoStack } from './logic'
 import { conflictsOpen, decisionsOpen, openOf, openParts, tabCount } from './open'
@@ -71,15 +71,11 @@ export function findingsHere(s: TaskStatus, record: CardRecord | null, m: Found)
 export const reviewTally = (s: TaskStatus, record: CardRecord | null, m: Found): Tally | null =>
   m && { ...m.tally, left: findingsHere(s, record, m) + m.left.behaviour }
 
-/** The engine's words on a change's panel, plain: no ids, no `flow` commands, no file of Flow's by its name. */
+/** The engine's words on a change's panel, plain: what the panel has its own words for said in them, then no ids, no
+ * `flow` commands, no path or file of Flow's by its name (shared/display.ts engineClause). */
 export function plainStop(why: string): string {
-  return displayText(why)
-    .replace(/\s*\(`flow [^`]+`\)/g, '')
+  return sentenceCase(engineClause(why
     .replace(/, or more work in `flow plan`/, ', or keep planning')
-    .replace(/:?\s*settle them in `flow plan`/, '')
-    .replace(/`flow discuss`/g, 'discuss')
-    .replace(/then `flow finish`/g, 'then Finish')
-    .replace(/`flow (\w+)`/g, '$1')
-    .replace(/plan\.md/g, 'The plan')
-    .replace(/^./, (c) => c.toUpperCase())
+    .replace(/:?(?:(?<!\s)\s+)?settle them in `flow plan`/, '')
+    .replace(/then `flow finish`/g, 'then Finish')))
 }

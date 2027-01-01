@@ -2,7 +2,7 @@
 // test offers (Replay, or why it can't be replayed), and, for the pane's replay tab, where the replay is, the toolbar's
 // words and the step list. A test's steps in a page play in Flow's browser, its commands in a terminal of the tab's own. Kept free of Electron and React so it is tested on its own. The engine's shapes
 // are app/docs/shapes-replay.md; nothing here shows a test's id, a port, a host or a slot.
-import { displayText, nameOf } from './display'
+import { displayText, engineLine, nameOf } from './display'
 import { runDay } from './earlier-run'
 import type { Waits } from './intent'
 import type { ReasonCode } from './reasons'
@@ -334,7 +334,7 @@ export function replayPhase(view: ReplayView | null, ask: ReplayAsk, now: number
   }
   const gone = Boolean(term?.gone)
   const cut = { step, of, reason: null, code: null, stepName: null, differs: null, gone }
-  if (gone && !last) return { kind: 'ended', why: 'setup', message: term?.error ?? 'What it said is in the terminal.', ...cut }
+  if (gone && !last) return { kind: 'ended', why: 'setup', message: (term?.error && engineLine(term.error)) || 'What it said is in the terminal.', ...cut }
   if (gone && last?.state === 'playing') return { kind: 'ended', why: 'stopped', message: step ? `Replay stopped at step ${step} of ${of}.` : 'Replay stopped before the first step.', ...cut }
   if (playing || last?.state === 'playing') return step > 0 ? { kind: 'playing', step, of } : { kind: 'setting-up', app: playing?.settingUp === 'app', waits: playing?.waits ?? null }
   if (last) {

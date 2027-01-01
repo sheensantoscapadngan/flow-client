@@ -536,6 +536,90 @@ describe('settled, switched off, and the icon', () => {
     expect(w.there.size).toBe(0)
   })
 
+  // A run that stopped, as the card's tile carries it and as its page asks it (shared/notice.ts stopKey).
+  const STOP = { command: 'run', why: 'failed' }
+  const at = (commandStarted: string, command = 'run') => ({ command, commandStarted }) as TaskSummary['working']
+  const stoppedAt = (name: string, over: Partial<TaskSummary> = {}) =>
+    card(name, { needsYou: 1, next: { action: 'run', why: '', state: 'stopped', stopped: STOP }, working: at('10:00'), ...over })
+  const saysStopped = (w: ReturnType<typeof world>, name: string, ...more: string[]) =>
+    w.asks.set(name, { state: 'stopped', says: 'The build stopped: the tool could not start.', asks: [...more.map((key) => ({ key })), { key: 'stopped:run:failed@10:00' }] })
+
+  it('one that told of a run that stopped stays, said once, while other work runs on the card and the stop still stands', async () => {
+    const w = await going(['cart'])
+    saysStopped(w, 'cart')
+    w.notices.listed([stoppedAt('cart')])
+    await w.pass()
+    // Flow sets a test up by itself, then a command that says nothing of its own runs: the stop is still the card's.
+    const during = [
+      stoppedAt('cart', { settingUp: 1 }),
+      stoppedAt('cart', { next: { action: 'run', why: '', state: 'running', stopped: STOP } }),
+      card('cart', { running: true, next: { action: 'run', why: '', state: 'running', stopped: null }, working: at('10:00') }),
+      card('cart', { running: true, next: { action: 'run', why: '', state: 'running', stopped: null }, working: at('10:20', 'doc') })
+    ]
+    for (const tile of during) {
+      w.notices.listed([tile])
+      await w.pass(30_000)
+      expect([...w.there.keys()], JSON.stringify(tile.next)).toEqual(['card:cart'])
+      w.notices.listed([stoppedAt('cart')])
+      await w.pass()
+    }
+    expect(w.shown.map((s) => s.body)).toEqual(['The build stopped: the tool could not start.'])
+    expect([...w.there.keys()]).toEqual(['card:cart'])
+  })
+
+  it('and goes once that stop is gone from the card, at work or at rest, whoever started that; where the card comes to rest is told', async () => {
+    const w = await going(['cart'])
+    saysStopped(w, 'cart', 'finding:F1')
+    w.notices.listed([stoppedAt('cart')])
+    await w.pass()
+    expect([...w.there.keys()]).toEqual(['card:cart'])
+    // Built again from a terminal, or from another computer: no click here, and a new attempt of it runs.
+    w.notices.listed([card('cart', { running: true, next: { action: 'run', why: '', state: 'running', stopped: null }, working: at('11:00') })])
+    expect(w.there.size).toBe(0)
+    // It went through this time. The finding still waits, and is said in the card's words now.
+    w.asksFor('cart', '1 finding needs your decision.', 'finding:F1')
+    w.notices.listed([waits('cart', 1, { next: { action: 'needs-you', why: '', state: 'needs_you', stopped: null } })])
+    await w.pass()
+    expect(w.shown.map((s) => s.body)).toEqual(['The build stopped: the tool could not start.', '1 finding needs your decision.'])
+    // What asks something else stays through a run: only a stop can be over while the card works.
+    w.notices.listed([working('cart')])
+    expect([...w.there.keys()]).toEqual(['card:cart'])
+    // Gone at rest too, with nothing run in between (the stop was settled elsewhere); the same one back later is new.
+    const again = await going(['export'])
+    saysStopped(again, 'export')
+    again.notices.listed([stoppedAt('export')])
+    await again.pass()
+    again.notices.listed([card('export', { phase: 'finished', next: { action: 'done', why: '', state: 'ready', stopped: null }, working: at('10:00') })])
+    expect(again.there.size).toBe(0)
+    await again.pass()
+    again.notices.listed([stoppedAt('export')])
+    await again.pass()
+    expect(again.shown.map((s) => s.body)).toEqual(['The build stopped: the tool could not start.', 'The build stopped: the tool could not start.'])
+  })
+
+  it('nor does it stay when the run was never seen: at rest without that stop, the card says what it asks now', async () => {
+    const w = await going(['cart'])
+    w.asks.set('cart', { state: 'stopped', says: 'The build stopped: the tool could not start.', asks: [{ key: 'finding:F1' }, { key: 'stopped:run:failed@10:00' }] })
+    w.notices.listed([card('cart', { needsYou: 1, next: { action: 'run', why: '', state: 'stopped' } })])
+    await w.pass()
+    // Built again while this computer slept: the next list has it at rest, its finding still to decide.
+    w.asksFor('cart', '1 finding needs your decision.', 'finding:F1')
+    w.notices.listed([waits('cart')])
+    await w.pass()
+    expect(w.shown.map((s) => s.body)).toEqual(['The build stopped: the tool could not start.', '1 finding needs your decision.'])
+    expect([...w.there.keys()]).toEqual(['card:cart'])
+    // The same stop, still there after a look at it elsewhere: said once.
+    const again = world()
+    again.notices.listed([working('cart')])
+    await again.pass()
+    again.asks.set('cart', { state: 'stopped', says: 'The build stopped: the tool could not start.', asks: [{ key: 'stopped:run:failed@10:00' }] })
+    for (const why of ['', 'again']) {
+      again.notices.listed([card('cart', { needsYou: 1, next: { action: 'run', why, state: 'stopped' } })])
+      await again.pass()
+    }
+    expect(again.shown).toHaveLength(1)
+  })
+
   it('a click goes on to the thing while it still waits, else just to the card', async () => {
     const w = await going(['cart'])
     w.asksFor('cart', 'A.', 'finding:F1')

@@ -2,7 +2,8 @@
 """Stand-in for `flow stack` (FLOW_STACK_BIN) that runs a real little web app per slot, so the desktop app's browser
 pane and lib/flowpreview.py can be tested without Docker.
 
-State lives in $FAKE_STACK_DIR: `slots.json` (slot -> worktree, pid, port). Files there steer it:
+State lives in $FAKE_STACK_DIR: `slots.json` (slot -> worktree, pid, port) and `ready.json` (worktree -> when `up` last
+waited for its app and saw it ready, which `ls --json` gives as `ready`, as flow stack's does). Files there steer it:
   no-setup   no repository has a stack profile (a worktree with a .fake-no-stack file has none either)
   fail       `up` fails after starting, with this file's text as the reason
   slots      how many slots (default 3)
@@ -76,6 +77,20 @@ def running(row):
     except OSError:
         return False
     return True
+
+
+def ready_times():
+    try:
+        return json.loads((D / "ready.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def note_ready(root):
+    """As flow stack notes it (lib/flowstack.py note_ready): when it last saw this worktree's app ready."""
+    tmp = D / ("ready.json.tmp%d" % os.getpid())
+    tmp.write_text(json.dumps(dict(ready_times(), **{root: time.time()})))
+    os.replace(str(tmp), str(D / "ready.json"))
 
 
 def say(msg):
@@ -160,7 +175,8 @@ def main(argv):
             if r["running"]:
                 r["pages"] = json.loads(flag("pages").replace("{slot}", str(r["number"])))
         if "--json" in args:
-            out = {"stack": "acme", "reloads": flag("reloads", "true") != "false", "slots": listed}
+            out = {"stack": "acme", "reloads": flag("reloads", "true") != "false", "slots": listed,
+                   "ready": ready_times()}
             if flag("kind", ""):
                 out.update(kind=flag("kind", ""), try_commands=["acme --help", "acme list"])
             print(json.dumps(out))
@@ -197,6 +213,8 @@ def main(argv):
         row = rows.get(slot)
         if running(row) and row["worktree"] == root:
             say("slot %d is already running this worktree" % slot)
+            if "--no-wait" not in args:
+                note_ready(root)
             print(url(slot))
             return 0
         if running(row):
@@ -230,6 +248,7 @@ def main(argv):
         if "--no-wait" not in args:
             say("waiting for the app (migrations and first-time bundling can take a few minutes)")
             time.sleep(delay)
+            note_ready(root)
         print(url(slot))
         return 0
     target = slot or mine

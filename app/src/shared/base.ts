@@ -4,6 +4,7 @@
 // first. An update that stopped keeps what it had resolved: the same sheet shows it with why it stopped, to use or
 // discard. The status's `base` comes from lib/flowupdate.py view(): each repository as last fetched (the service
 // fetches on the PR lookup's quiet cadence), and the update running, waiting for the person, or last ended.
+import { engineReason } from './display'
 
 export interface BaseRepo {
   name: string
@@ -47,6 +48,8 @@ export type UpdateState = 'running' | 'stopped' | 'waiting' | 'push_failed' | 'm
 
 export interface BaseUpdate {
   state: UpdateState
+  /** When it began, as the engine wrote it: what names this update among the card's (null from an engine without it). */
+  started: string | null
   method: 'merge' | 'rebase'
   error: string | null
   /** What the merge check raised on the merge (they are in Decisions). */
@@ -94,6 +97,7 @@ export function toBase(v: unknown): BaseView | null {
   const state = u && STATES.includes(u.state as UpdateState) ? (u.state as UpdateState) : null
   const update: BaseUpdate | null = u && state ? {
     state,
+    started: str(u.started),
     method: u.method === 'rebase' ? 'rebase' : 'merge',
     error: str(u.error),
     findings: num(u.findings) ?? 0,
@@ -126,7 +130,8 @@ export interface BaseLine {
   text: string
   /** Update or Resolve brings the base in; Review opens what Flow did. */
   action: { label: string; does: 'update' | 'review' } | null
-  /** The last update stopped, or the base is gone: why, in one line under the line. */
+  /** The last update stopped and the branch still waits on it (doneSince), or the base is gone: why, in one line under
+   * the line. */
   note: string | null
   /** That update kept what it had resolved: the note opens it. */
   kept?: boolean
@@ -183,15 +188,42 @@ export function waitingWords(u: BaseUpdate, base: string): string {
   return `The merge from ${base} needs a look`
 }
 
+/** How an update ends short of bringing the base in: what it then says is about the branch as it left it. */
+const SHORT: UpdateState[] = ['failed', 'stopped', 'kept']
+
+/**
+ * The update that ended short and was done since, named by when it began; else null. Each repository that update was
+ * about (the ones in its record; all of them when it stopped before it reached any) is judged as it stands now: it
+ * has everything of its base, or is less behind than when that update began, so the base was brought in after that
+ * update stopped, by hand or by a push (another update of Flow's is a record of its own). One repository brought up
+ * to date says nothing of another. Once that shows, what the update ended on is over for good: the base moving on
+ * again later is new work, not that update's, so the card keeps the answer (renderer/src/base-over.ts) and gives it
+ * back to baseLine as `over`.
+ */
+export function doneSince(v: BaseView | null): string | null {
+  const u = v?.update
+  if (!v || !u?.started || !SHORT.includes(u.state)) return null
+  const rows = v.repos.filter((r) => !r.error && r.base)
+  const about = u.repos.length ? u.repos : rows.map((r) => ({ name: r.name, commits: 0 }))
+  const brought = (x: { name: string; commits: number }) => {
+    const r = rows.find((row) => row.name === x.name)
+    if (!r || r.behind === null) return false
+    return r.behind < x.commits || (r.behind === 0 && !r.conflicts && !r.github?.behind && !r.github?.conflicts)
+  }
+  return about.length > 0 && about.every(brought) ? u.started : null
+}
+
 /**
  * The quiet line by the PR (design.md section 36), or null when there is nothing to say: no base found, a plan not
  * built yet, a change that has ended. `running`: Flow is bringing the base in now. A multi-repository change names
- * the repository when only some are behind.
+ * the repository when only some are behind. `over`: the update the card knows was done since (doneSince), which says
+ * nothing any more.
  */
-export function baseLine(v: BaseView | null, opts: { running?: boolean; multi?: boolean } = {}): BaseLine | null {
+export function baseLine(v: BaseView | null, opts: { running?: boolean; multi?: boolean; over?: string | null } = {}): BaseLine | null {
   if (!v) return null
   const base = baseName(v)
-  const u = v.update
+  const over = doneSince(v) ?? opts.over
+  const u = v.update && over && v.update.started === over && SHORT.includes(v.update.state) ? null : v.update
   if (opts.running || u?.state === 'running') return { state: 'running', text: `Bringing in ${base}…`, action: null, note: null }
   const waiting = updateWaiting(v)
   if (waiting) return { state: 'waiting', text: waitingWords(waiting, base), action: { label: 'Review', does: 'review' }, note: null }
@@ -200,10 +232,13 @@ export function baseLine(v: BaseView | null, opts: { running?: boolean; multi?: 
   if (gone) return { state: 'gone', text: `${gone.base} isn’t there any more${opts.multi && v.repos.length > 1 ? ` in ${gone.name}` : ''}`, action: null, note: gone.gone }
   const rows = v.repos.filter((r) => !r.error && r.base)
   if (!rows.length) return null
-  // The last try ended without bringing it in: said once under the line, until the next try.
+  // The last try ended without bringing it in: said once under the line, until the next try, or until the branch is
+  // brought up to date another way (`over`).
   const kept = u?.state === 'kept'
-  const note = (u?.state === 'failed' || kept) && u?.error ? `The last update stopped: ${u.error.replace(/\.$/, '')}.`
-    : u?.state === 'stopped' || kept ? 'The last update stopped before it finished.' : null
+  const why = (u?.state === 'failed' || kept) && u?.error ? engineReason(u.error) : ''
+  // An error that was only where its log is leaves the line without its reason.
+  const note = why ? `The last update stopped: ${why}.`
+    : (u?.state === 'failed' && u.error) || u?.state === 'stopped' || kept ? 'The last update stopped before it finished.' : null
   const where = (xs: BaseRepo[]) => (opts.multi && xs.length < rows.length ? ` in ${names(xs.map((r) => r.name))}` : '')
   const conflicting = rows.filter((r) => r.conflicts || r.github?.conflicts)
   if (conflicting.length)

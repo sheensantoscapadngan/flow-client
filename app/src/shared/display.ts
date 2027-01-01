@@ -246,11 +246,11 @@ function labels(s: string, known: Names | null): string {
   return s
     // A review comment's GitHub id: the sentence that only names it ("Answers review comment r1234567890."), else the id
     // and the word before it ("(comment r1234567890)"). The lib's flowrecord.py without_comment_ids, for older records.
-    .replace(/\s*\b(?:Answers|Addresses|For|Re:?) (?:a |the )?(?:review )?comment r\d{6,}\b\.?/gi, '')
-    .replace(/\s*\(?\b(?:review )?(?:comment )?r\d{6,}\b\)?/g, '')
+    .replace(/(?<!\s)\s*\b(?:Answers|Addresses|For|Re:?) (?:a |the )?(?:review )?comment r\d{6,}\b\.?/gi, '')
+    .replace(/(?<!\s)\s*\(?\b(?:review )?(?:comment )?r\d{6,}\b\)?/g, '')
     // "(BUG-1)", "[BUG-1, CDX-1]", "(T2 to T6)", "(see BUG-2)": the whole bracket, when only IDs and the words that
     // join them are in it, and the space before it
-    .replace(new RegExp(String.raw`\s*[([]${LINK}${LABEL_KEY}(?:${LINK}${LABEL_KEY})*${LINK}[)\]]`, 'g'), '')
+    .replace(new RegExp(String.raw`(?<!\s)\s*[([]${LINK}${LABEL_KEY}(?:${LINK}${LABEL_KEY})*${LINK}[)\]]`, 'g'), '')
     // "**T1:** text", "**A2**: text": an id in emphasis of its own is a label, whatever its mark
     .replace(new RegExp(String.raw`(\*\*|__)\s*${LABEL_KEY}\s*[:.]?\s*\1\s*[:.]?\s*`, 'g'), '')
     // "Q1: answer", "T1. name", "T2 · waiting" at the start of the text or a line; and "T1 name", which with the
@@ -272,16 +272,16 @@ function labels(s: string, known: Names | null): string {
 function rest(s: string): string {
   return s
     // "for BUG-1", "on BUG-1@8bcf29", "for BUG-1, CDX-2": the IDs and the little word before them
-    .replace(new RegExp(String.raw`\s+(?:for|on|in|of|from|about|see)\s+${KEY}(?:${LINK}${KEY})*\b`, 'gi'), '')
+    .replace(new RegExp(String.raw`(?<!\s)\s+(?:for|on|in|of|from|about|see)\s+${KEY}(?:${LINK}${KEY})*\b`, 'gi'), '')
     // what is left: the bare ID
-    .replace(new RegExp(String.raw`\s*\b${KEY}\b`, 'g'), ' ')
+    .replace(new RegExp(String.raw`(?<!\s)\s*\b${KEY}\b`, 'g'), ' ')
     // a commit hash
-    .replace(/\s*\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, '')
-    .replace(/\s+([.,;:!?)])/g, '$1')
+    .replace(/(?<!\s)\s*\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, '')
+    .replace(/(?<!\s)\s+([.,;:!?)])/g, '$1')
     // a bracket an ID started: "(T2 is decided)" → "(is decided)"
     .replace(/([([])\s+/g, '$1')
     // punctuation the IDs leave behind: "decided: ," or "a, ." 
-    .replace(/[,;:](?:\s*[,;:])*\s*(?=[.!?]|\s*$)/g, '')
+    .replace(/[,;:](?:\s*[,;:])*\s*(?=[.!?]|$)/g, '')
     .replace(/([,;:])(?:\s*[,;:])+/g, '$1')
     // a bracket an ID ended: "(still says so, T7)" → "(still says so)"
     .replace(/[,;:]\s*\)/g, ')')
@@ -298,29 +298,257 @@ export function plainText(text: string | null | undefined, names?: Names | null)
   return noTicks(displayText(text, names))
 }
 
-// Flow's own files and commands, as the engine's terminal lines name them, in the words the app uses.
-const FILE_WORDS: [RegExp, string][] = [
-  [/\b(?:the )?plan\.md\b/g, 'the plan'], [/\b(?:the )?findings\.md\b/g, 'the findings'],
-  [/\b(?:the )?deviations\.md\b/g, 'what the build changed from the plan'], [/\b(?:the )?test-report\.md\b/g, 'the test report'], [/\b(?:the )?test-record\.json\b/g, 'the test record'],
-  [/\b(?:the )?finish-report\.md\b/g, 'the final check'], [/\b(?:the )?walkthrough\.md\b/g, 'the walkthrough'],
-  [/\b(?:the )?(?:progress|state)\.json\b/g, 'its progress']
+// ------------------------------------------------------------------------------------------------ Flow's own words
+
+// Nothing the app shows a person names a path into Flow's own folders, a file of Flow's by its file name, or a `flow`
+// command (design.md section 57): the engine writes its lines for a terminal, where those are what to open and type,
+// and the app has a button for each. flowWords is the one place that takes them out; every other wording of engine
+// text (engineLine, the errors of shared/errors.ts, plainStop, noPaths, the browser pane's plainError, plainReason)
+// is built on it, and tests/unit/flow-words-guard.test.ts walks the engine's messages through all of them. What is
+// the person's own stays as they know it: their repository's paths and files, and their app's routes.
+
+// One segment of a path: it never ends on the sentence's own full stop or comma.
+const SEG = String.raw`[\w.@%+=,-]*[\w@%+=-]`
+// Where a path starts: not inside a word, a URL ("https://example.com/orders/42") or a relative path ("src/cart.ts").
+const AT = String.raw`(?<![\w.:/~@\\-])`
+// The segments after the first, with a line number when there is one. "Application Support", where the app keeps
+// its own copy of Flow, is the one folder taken with its space.
+const TAIL = String.raw`(?:\/(?:Application Support|${SEG}))+\/?(?::\d+(?::\d+)?)?`
+// A path on this machine: under the home folder or one of a machine's own top folders, or to a log file wherever it
+// is. Anything else that starts with a slash is not one: "/orders/42", "/api/v1/orders" and "/healthz/ready" are an
+// app's routes, and stay in every wording. This is the one definition; what takes a path out or says it in words
+// (a pointer, noMachinePaths, pathWords) goes by it.
+const MACHINE = String.raw`${AT}(?:(?:~|\/(?:Users|home|private|tmp|var|opt|Volumes|root|Library|Applications|etc|usr|mnt|srv))${TAIL}|(?:\/${SEG})+\/[\w.@%+=,-]*\.log\b)`
+// In a pointer the path may have spaces in it ("/Users/tester/My Projects/shop/logs/run-1.log"): the words after a
+// space go with it while a slash still follows them. Anywhere else a path ends at a space.
+const POINTED_PATH = String.raw`${MACHINE}(?:(?: ${SEG})+${TAIL})*`
+
+// Flow's reviews, as their stages and reports are named ("review-security"); a lane the person added is "lane-…".
+const REVIEWS = String.raw`(?:plan|bugs|security|impact|robustness|conventions|maintainability|usability|integration|writing|cross-repo|merge|lane-[a-z0-9-]+)`
+
+/**
+ * A file of Flow's: its file name, and the words for it. By `where` it is worded: a name only Flow has, alone and at
+ * the end of a path on this machine (the default); `alone`, a name said alone as ever ("plan.md is not complete"),
+ * which at the end of a path is Flow's only under Flow's folders, since a repository has such files too; `flow`, a
+ * name anyone has (config.json, a log), only at the end of a path under Flow's folders.
+ */
+type FlowFile = { name: string; words: string | ((name: string) => string); where?: 'alone' | 'flow' }
+const review = (name: string) => {
+  const lane = name.replace(/^review-/, '').replace(/[@.].*$/, '')
+  return lane === 'merge' ? 'the merge check' : `the ${lane.replace(/^lane-/, '').replace(/-/g, ' ')} review`
+}
+const FLOW_FILES: FlowFile[] = [
+  // a card's folder
+  { name: String.raw`plan-review(?:-[0-9a-f]{4,40})?\.md`, words: 'the plan review' },
+  { name: String.raw`plan\.md`, words: 'the plan', where: 'alone' },
+  { name: String.raw`findings\.md`, words: 'the findings' },
+  { name: String.raw`deviations\.md`, words: 'what the build changed from the plan' },
+  { name: String.raw`test-report\.(?:md|html)`, words: 'the test report' },
+  { name: String.raw`test-record\.json`, words: 'the test record' },
+  { name: String.raw`before-report\.md`, words: 'the report on how it was before' },
+  { name: String.raw`finish-report\.md`, words: 'the final check' },
+  { name: String.raw`autofix-report\.md`, words: 'the review fixes report' },
+  { name: String.raw`autofix\/round-\d+\/report\.md`, words: 'the review fixes report' },
+  { name: String.raw`implement-report\.md`, words: 'the build report' },
+  { name: String.raw`walkthrough\.md`, words: 'the walkthrough' },
+  { name: String.raw`(?:progress|state)\.json`, words: 'its progress', where: 'alone' },
+  { name: String.raw`pr\.md`, words: 'the pull request description' },
+  { name: String.raw`triage-notes\.md`, words: 'the notes on the findings' },
+  { name: String.raw`discuss-notes\.md`, words: 'the notes from the discussion' },
+  { name: String.raw`ui-feedback\.md`, words: 'the notes on the screens' },
+  { name: String.raw`review-${REVIEWS}(?:@[\w.-]+)?\.md`, words: review },
+  // Flow's settings and this machine's
+  { name: String.raw`machine\.json`, words: 'this machine’s settings' },
+  { name: String.raw`STACK\.md`, words: 'the notes on how the app runs' },
+  { name: String.raw`config(?:\.example)?\.json`, words: 'Flow’s settings', where: 'flow' },
+  { name: String.raw`repo\.json`, words: 'the repository’s settings', where: 'flow' },
+  { name: String.raw`stack\.json`, words: 'how the app runs', where: 'flow' },
+  { name: String.raw`hosts\.json`, words: 'Flow’s list of machines', where: 'flow' },
+  { name: String.raw`\.fix-backups`, words: 'Flow’s backups', where: 'flow' },
+  { name: String.raw`install\.sh`, words: 'the install script', where: 'flow' },
+  { name: String.raw`report\.md`, words: 'the report', where: 'flow' },
+  { name: String.raw`home\.log`, words: 'Flow’s log', where: 'flow' },
+  { name: String.raw`browser\.log`, words: 'the browser’s log', where: 'flow' },
+  { name: String.raw`[\w.@%+=,-]+\.log`, words: 'its log', where: 'flow' }
 ]
+const wordsOf = (f: FlowFile, name: string) => (typeof f.words === 'function' ? f.words(name) : f.words)
+// The names said alone, and the word before one: "this plan.md" reads "this plan", "its plan.md" "its plan",
+// "plan.md" alone "the plan". Never the tail of a path ("docs/plan.md" is the repository's own).
+const ALONE = FLOW_FILES.filter((f) => f.where !== 'flow')
+const ANY_ALONE = ALONE.map((f) => f.name).join('|')
+const DET = String.raw`(?:\b([Tt]he|[Tt]his|[Tt]hat|[Ii]ts|[Tt]heir|[Yy]our|[Oo]ur|[Aa]n?) )?`
+const FILE_ALONE = ALONE.map((f) => ({ f, re: new RegExp(String.raw`(?<![\w/.@~-])${DET}(${f.name})(?![\w-]|\.\w|\/)`, 'g') }))
+const FILE_AT_END = FLOW_FILES.map((f) => ({ f, end: new RegExp(String.raw`(?:^|\/)(${f.name})$`) }))
+const HAS_FILE = /\.(?:md|json|html)\b/
+
+// Flow's own folders, in words; and the copy of Flow the app runs.
+const FLOW_DIRS: [RegExp, string][] = [
+  [/\/\.config\/flow(?:\/|$)/, 'Flow’s settings'],
+  [/\/\.(?:cache|local\/state)\/flow(?:\/|$)/, 'Flow’s own files']
+]
+const ENGINE = /\/engine\/[0-9a-f]{6,40}\/bin\/flow$/
+
+// "see", and what it may say before the path: "see /a/b", "see the log at /a/b", "see its report in /a/b".
+const SEE = String.raw`see(?: (?:the|its|their))?(?: full)?(?: (?:logs?|report|output|details))?(?: (?:at|in|under))?:?`
+const SEE_NAMED = String.raw`see (?:the|its|their)(?: full)? (?:logs?|report|output|details)(?: (?:at|in|under))?:?`
+const POINTED = String.raw`\`?${POINTED_PATH}\`?(?: for (?:the )?(?:details|more|why|the rest))?`
+// The start of a run of spaces, so a long run is looked at once and not from each of its spaces.
+const GAP = String.raw`(?<![ \t])[ \t]*`
+// A pointer to a path on this machine, which goes whole, whatever the file is: it is where to look from a terminal,
+// and the app has its own button for a log and a report.
+const POINTERS: [RegExp, string][] = [
+  // brackets of its own: "(see /a/b/x.log)", "(log: /a/b/x.log)", and a file of Flow's by name, "(see STACK.md)"
+  [new RegExp(String.raw`${GAP}\((?:${SEE}|(?:the |its )?(?:logs?|details)(?: (?:is|are))?(?: (?:at|in))?:?)[ \t]+${POINTED}\)`, 'gi'), ''],
+  [new RegExp(String.raw`${GAP}\(see[ \t]+\`?(?:${ANY_ALONE})\`?\)`, 'g'), ''],
+  // a sentence of its own: "… try again. See /a/b/x.log."
+  [new RegExp(String.raw`(^|[.!?\u2026]["')\u201d]*[ \t]+|\n[ \t]*)${SEE}[ \t]+${POINTED}[ \t]*(?:[.!?]+(?=\s|$)|$)`, 'gi'), '$1'],
+  // the end of a clause: "; see /a/b/x.log", ", see …", ": see …"
+  [new RegExp(String.raw`${GAP}(?:[;,:]|(?<=[ \t])[-\u2013\u2014])[ \t]*${SEE}[ \t]+${POINTED}`, 'gi'), ''],
+  // with no mark, only where it names what is there: "see the log at /a/b/x.log"
+  [new RegExp(String.raw`(?:${GAP}\b(?:and|or|then|so|please)\b)*${GAP}\b${SEE_NAMED}[ \t]+${POINTED}`, 'gi'), '']
+]
+const PATH_RE = new RegExp(MACHINE, 'g')
+const PATH_NAMED = new RegExp(`${DET}(${MACHINE})`, 'g')
+const ONLY_OURS = new RegExp(String.raw`^(?:${MACHINE}|${ANY_ALONE})$`)
+
+/** Words after the word that stood before the name: "this plan.md" is "this plan", "the plan.md" "the plan"; words
+ * that say whose it is ("Flow’s settings") stand alone. */
+function afterWord(det: string | undefined, words: string): string {
+  if (!det) return words
+  if (/^(?:the|an?)$/i.test(det)) return /^[A-Z]/.test(det) && /^[a-z]/.test(words) ? words[0].toUpperCase() + words.slice(1) : words
+  const noun = /^(?:the|its) (.+)$/.exec(words)
+  return noun ? `${det} ${noun[1]}` : words
+}
+
+/** A path on this machine in words when it is Flow's: the copy of Flow the app runs, a file of Flow's, a folder of
+ * Flow's own. Null for any other (the person's repository, their worktree), which stays as written. */
+function pathWords(path: string): string | null {
+  const bare = path.replace(/:\d+(?::\d+)?$/, '').replace(/\/$/, '')
+  if (ENGINE.test(bare)) return 'Flow'
+  const own = FLOW_DIRS.find(([re]) => re.test(bare))
+  for (const { f, end } of FILE_AT_END) {
+    const m = (own || !f.where) && end.exec(bare)
+    if (m) return wordsOf(f, m[1])
+  }
+  return own ? own[1] : null
+}
+
+/** Paths and file names in words, with no pointer taken out: the step flowWords runs on a sentence and on what a
+ * code span holds. */
+function filesInWords(s: string): string {
+  let t = s.includes('/') ? s.replace(PATH_NAMED, (m, det: string | undefined, path: string) => {
+    const words = pathWords(path)
+    return words == null ? m : afterWord(det, words)
+  }) : s
+  if (!HAS_FILE.test(t)) return t
+  for (const { f, re } of FILE_ALONE) t = t.replace(re, (_m, det: string | undefined, name: string) => afterWord(det, wordsOf(f, name)))
+  return t
+}
+
+// The engine's lines that name a command with no code marks, each whole, in the app's words. Only these exact ones:
+// "flow" is a word people use ("the flow of the page").
+const SAID: [RegExp, string][] = [
+  [/\bflow stack could not start a slot\. If every slot is in use, free one or take one over yourself with `flow stack up[^`]*`, then rerun\.?/g,
+    'Flow could not start the app. If other cards’ apps are running, stop one, then try again.'],
+  [/\bflow stack could not start a slot\b/g, 'Flow could not start the app'],
+  [/\bflow stack reset failed\b/g, 'Flow could not reset the app’s data'],
+  [/\b(?:Flow did not start: )?flow home did not start\b/g, 'Flow did not start'],
+  [/\bflow doctor did not answer\b/g, 'Flow’s check of this machine did not answer'],
+  [/\bthere is no task in (?:~|\/)\S*[\w-]/g, 'this card’s folder is no longer there'],
+  [/^flow ([\w-]+)(?: [^:\n]*)? (failed|printed no JSON): /, 'Flow $1 failed: '],
+  [/,? or approve anyway with `flow approve[^`\n]*`/g, ''],
+  [/\bconnect it with `flow connections connect[^`\n]*`/g, 'connect it in Settings']
+]
+
+/**
+ * Engine or process text with what is Flow's own said in words, for any place the app shows it, also in the middle
+ * of a sentence (nothing is capitalised, nothing else is cut): a pointer to a path on this machine goes whole ("the
+ * plan review failed; see /Users/tester/work/shop-coupons/logs/plan-review-20270101-101500.log" reads "the plan
+ * review failed"), a path to one of Flow's files or into Flow's own folders is said in words
+ * ("~/.config/flow/machine.json" reads "this machine’s settings"), a file only Flow has named alone too ("this
+ * plan.md" reads "this plan"), and a `flow …` command in code marks is the step it is ("run `flow approve` first"
+ * reads "run approve first"; "(`flow finish`)" goes). What is the person's stays as written: their paths
+ * ("/Users/tester/src/shop/src/cart.ts", "src/cart.ts:12"), their files ("config.json", "docs/plan.md") and their
+ * app's routes ("/orders/42").
+ */
+export function flowWords(text: string | null | undefined): string {
+  if (!text) return ''
+  let t = text
+  for (const [re, words] of SAID) t = t.replace(re, words)
+  t = t
+    // a bracket that starts on a command is what to type in a terminal: "(`flow revise-plan`, or …)"
+    .replace(/(?<![ \t])[ \t]*\(`flow [^`\n]+`[^()\n]*\)/g, '')
+    .replace(/`flow ([\w-]+)[^`\n]*`/g, '$1')
+  if (t.includes('/') || t.includes('(see')) for (const [re, words] of POINTERS) t = t.replace(re, words)
+  // a code span that is one of Flow's paths or files loses its marks, and is worded with the sentence
+  t = filesInWords(t.replace(/`([^`\n]+)`/g, (m, inner: string) => {
+    const said = filesInWords(inner)
+    return said === inner ? m : ONLY_OURS.test(inner) ? inner : `\`${said}\``
+  }))
+  return t === text ? text : tidied(t)
+}
+
+/** What taking something out leaves behind, mended: "( )", " .", ": .", "..", a mark at the end. */
+function tidied(t: string): string {
+  return t
+    .replace(/\([ \t]*\)/g, '')
+    .replace(/(?<![ \t])[ \t]+([.,;:!?)])/g, '$1')
+    .replace(/([([])[ \t]+/g, '$1')
+    .replace(/([,;:])(?:[ \t]+[,;:])+/g, '$1')
+    .replace(/[,;:][ \t]*(?=[.!?](?:\s|$))/g, '')
+    .replace(/(?<!\.)\.\.(?!\.)/g, '.')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/(?<![ \t])[ \t]+$/, '')
+    .replace(/[,;:]$/, '')
+    .replace(/(?<![ \t])[ \t]+$/, '')
+    .replace(/^[ \t]+/, '')
+    // nothing but marks is nothing
+    .replace(/^[\s.,;:!?()-]+$/, '')
+}
+
+/** What is left of a text with every path on this machine out of it, for a line that never shows one (a progress
+ * row, the browser pane's reason): Flow's own in words first (flowWords), then the rest gone. An app's routes stay:
+ * "GET /orders/42 returns 404". */
+export function noMachinePaths(text: string | null | undefined): string {
+  const said = flowWords(text)
+  const t = said.replace(PATH_RE, '')
+  return (t === said ? t : t.replace(/(?<![ \t])[ \t]+([.,;:!?)])/g, '$1').replace(/[ \t]{2,}/g, ' ')).trim()
+}
+
+/**
+ * A line the engine wrote for its terminal, for the middle of a sentence of the app's: Flow's own paths, files and
+ * commands in words (flowWords), IDs out as displayText takes them, no backticks. Nothing is capitalised.
+ */
+export function engineClause(text: string | null | undefined, names?: Names | null): string {
+  // an ID in a code span is still an ID: "`rec:1`"
+  const held = flowWords(text).replace(/`([^`\n]+)`/g, (m, inner: string) => (isInternalName(inner) ? inner : m))
+  return noTicks(displayText(held, names)).replace(/\s{2,}/g, ' ').trim()
+}
 
 /**
  * A line the engine wrote for its terminal, for the app: IDs out, a `flow …` command said as the step it is ("run
  * `flow approve` first" → "run approve first"; "(`flow finish`)" goes), Flow's own files in words ("plan.md is not
- * complete" → "The plan is not complete"), no backticks, first letter up.
+ * complete" → "The plan is not complete"), no path into Flow's folders, no backticks, first letter up.
  */
 export function engineLine(text: string | null | undefined, names?: Names | null): string {
-  const held = (text ?? '')
-    .replace(/\s*\(`flow [^`]+`\)/g, '')
-    .replace(/`flow ([\w-]+)[^`]*`/g, '$1')
-    // an ID in a code span is still an ID: "`rec:1`"
-    .replace(/`([^`\n]+)`/g, (m, inner: string) => (isInternalName(inner) ? inner : m))
-  let t = displayText(held, names)
-  for (const [re, words] of FILE_WORDS) t = t.replace(re, words)
-  return sentenceCase(noTicks(t).replace(/\s{2,}/g, ' ').trim())
+  return sentenceCase(engineClause(text, names))
 }
+
+/**
+ * Why something stopped, as the engine or a program said it, where a sentence of the app's carries on with it
+ * ("Cleanup stopped: …", "It ended with: …"): its first line with anything in it as engineClause says it, without a
+ * process's number, short, and with no mark at its end (the sentence ends itself). The first letter stays as written.
+ */
+export function engineReason(text: string | null | undefined, names?: Names | null): string {
+  const line = (text ?? '').split('\n').find((l) => l.trim()) ?? ''
+  const t = engineClause(line.replace(/(?<!\s)\s*\(pid \d+\)/g, ''), names).replace(/(?<![.:;,\s])[.:;,\s]+$/, '')
+  return t.length > 200 ? `${t.slice(0, 197).trimEnd()}…` : t
+}
+
+/** What a program's output ended on: its last line with anything in it, without the "flow: " the engine starts its
+ * own errors with. For a line that says why a command stopped, from the end of what it printed. */
+export const lastSaid = (output: string | null | undefined): string =>
+  ((output ?? '').split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '').replace(/^flow: /, '')
 
 /** A code span's words without its backticks, for a title people wrote (a PR's): nothing else is taken out. */
 export function noTicks(text: string): string {
@@ -384,7 +612,7 @@ const ONLY_COULDNT = /^(?:flow|it|the test)\b[^,]*\b(?:can['’]?t|cannot|couldn
  */
 export function plainReason(note: string | null | undefined, names?: Names | null): string | null {
   if (!note) return null
-  const text = displayText(note, names)
+  const text = displayText(flowWords(note), names)
     .replace(/`[^`\n]*`/g, '`')
     .replace(/\s*\([^()]+\)/g, '')
     .replace(/\s*(?:…|\.\.\.)\s*/g, '. ')

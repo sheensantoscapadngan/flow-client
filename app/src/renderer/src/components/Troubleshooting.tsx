@@ -7,6 +7,7 @@ import { flow } from '../api'
 import { Button } from '../ui/button'
 import { DisclosureRow, PANEL, Section } from './MachinePage'
 import { OS, thisMachine } from '../os'
+import { plainError } from '../../../shared/errors'
 
 const ROW = 'flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-[13px]'
 
@@ -35,7 +36,7 @@ export function Troubleshooting() {
     setError(null)
     const r = await flow().support.save()
     setSaving(false)
-    if (!r.ok) return setError(r.error ?? 'The logs were not saved.')
+    if (!r.ok) return setError((r.error && plainError(r.error)) || 'The logs were not saved.')
     // Closing the save dialog saves nothing and leaves the row as it was.
     if (r.value) setSaved(r.value)
   }
@@ -44,7 +45,7 @@ export function Troubleshooting() {
     setError(null)
     const r = await flow().support.diagnostics()
     setCopying(false)
-    if (!r.ok) return setError(r.error ?? 'The diagnostics were not copied.')
+    if (!r.ok) return setError((r.error && plainError(r.error)) || 'The diagnostics were not copied.')
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }

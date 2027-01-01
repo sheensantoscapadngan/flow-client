@@ -6,7 +6,7 @@
 import { displayText } from '../shared/display'
 import type { Inbox, InboxPr } from '../shared/inbox'
 import { cardNeedsYou, commentsWaiting, whatNeedsYou } from '../shared/needsyou'
-import { cardWords, firstWords, manyWords, newAsks, prWords, replyWords, TEST_WORDS, type ReplyTo, type Ask, type CardAsk, type InFront, type NoticeKind, type NoticePlace, type NoticeSettings, type Words } from '../shared/notice'
+import { cardWords, firstWords, isStop, manyWords, newAttempt, stopKey, newAsks, prWords, replyWords, TEST_WORDS, type ReplyTo, type Ask, type CardAsk, type InFront, type NoticeKind, type NoticePlace, type NoticeSettings, type Words } from '../shared/notice'
 import { underWay } from '../shared/running'
 import { columnOf } from '../shared/stages'
 import type { TaskSummary } from '../shared/types'
@@ -260,6 +260,7 @@ export class Notices {
     if (!c) this.cards.set(t.name, (c = { at: null, told: [], timer: null, since: 0, settling: null, first: false, seen: false, clicked: 0, started: false, ran: false, stopped: false, tries: 0, firstTests: null }))
     c.first ||= first
     this.early(t, c, first)
+    this.stopOver(t, c)
     if (underWay(t)) {
       if (c.timer) clearTimeout(c.timer)
       // Read again when it comes to rest, wherever that is: a flicker finds the same asks, all told.
@@ -269,6 +270,25 @@ export class Notices {
     const at = signature(t, commentsWaiting(this.good, t))
     if (at === c.at || at === c.settling) return
     this.settle(t.name, c, at)
+  }
+
+  /** A run that stopped is told of while that stop is the card's. Once the tile carries another stop or none, at work
+   * or at rest, whoever did that, what told of it goes, and what it told is forgotten: where the card comes to rest is
+   * told in its words then, the same stop come back included. Work running while the same stop stands changes nothing.
+   * While a command of the card's runs the engine says nothing of a stop, so it is gone then only when what runs is a
+   * new attempt of the command that stopped; any other leaves it to where the card rests. */
+  private stopOver(t: TaskSummary, c: CardState) {
+    const shown = this.shownFor(`card:${t.name}`)
+    const told = shown?.asks?.find(isStop)
+    // A tile that never says why its card stopped: judged when the card is read at rest (settled).
+    if (!shown?.asks || !told || !t.next || !('stopped' in t.next)) return
+    const now = t.next.stopped
+    const gone = now ? stopKey(now, t.working?.commandStarted) !== told.key
+      : !t.running || Boolean(t.working && newAttempt(told.key, t.working.command, t.working.commandStarted))
+    if (!gone) return
+    const keys = new Set(shown.asks.map((a) => a.key))
+    c.told = c.told.filter((a) => !keys.has(a.key))
+    this.gone(`card:${t.name}`)
   }
 
   /** The first tests of a change still being built are in: told once, at once, though it asks nothing. Not what was
@@ -322,15 +342,18 @@ export class Notices {
       return
     }
     c.tries = 0
-    const fresh = c.started && c.ran ? ask.asks : newAsks(ask.asks, c.told)
     const held = new Set(ask.asks.map((a) => a.key))
+    const shown = this.shownFor(`card:${key}`)
+    // What is shown tells of a run that stopped, and the card is not at that stop any more (it ran again unseen): all
+    // it asks now is news, as after a run that was seen.
+    const over = Boolean(shown?.asks?.some((a) => isStop(a) && !held.has(a.key)))
+    const fresh = (c.started && c.ran) || over ? ask.asks : newAsks(ask.asks, c.told)
     const rest = ask.asks.filter((a) => !fresh.includes(a))
     const silent = c.first || c.seen || this.inFront(key)
     c.told = silent ? ask.asks : rest
     Object.assign(c, { first: false, seen: false, started: false, ran: false, stopped: false })
     this.queue = this.queue.filter((w) => w.ref !== `card:${key}`)
-    const shown = this.shownFor(`card:${key}`)
-    if (shown?.asks && !shown.asks.some((a) => held.has(a.key))) this.gone(`card:${key}`)
+    if (shown?.asks && (over || !shown.asks.some((a) => held.has(a.key)))) this.gone(`card:${key}`)
     if (silent || !fresh.length) return
     this.enqueue({ ref: `card:${key}`, kind: 'cards', title: nameOf(t), words: cardWords(t.title, ask.says), asks: ask.asks,
       place: { at: 'card', name: key, kind: t.kind === 'review' ? 'review' : 'build', go: true } })

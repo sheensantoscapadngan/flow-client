@@ -264,7 +264,7 @@ describe('checks in plain words', () => {
     expect(words(ready.find((d) => d.id === 'signin.gh')!)).toMatchObject({ title: 'GitHub account', text: 'Signed in.', group: 'Accounts' })
   })
   it("falls back to doctor's message for an id it does not know, or a problem only doctor can name", () => {
-    expect(words(S1('warn', 'gizmo', 'the gizmo is loose', 'gizmo.loose', false))).toEqual({ title: 'the gizmo is loose', text: '', group: 'Gizmo', own: false })
+    expect(words(S1('warn', 'gizmo', 'the gizmo is loose', 'gizmo.loose', false))).toEqual({ title: 'The gizmo is loose', text: '', group: 'Gizmo', own: false })
     expect(words(ready.find((d) => d.id === 'security.firewall')!)).toEqual({ title: 'Firewall', text: 'Off', group: 'Security', own: true,
       detail: 'Turn it on in System Settings → Network → Firewall.' })
   })

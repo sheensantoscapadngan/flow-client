@@ -68,6 +68,11 @@
 
   "ask.plan_unapproved": {"fields": ["command"], "terminal": "The plan has changes you haven't approved. To go on with what's built, run `flow {command} --anyway`. To approve the plan first, run `flow approve`."},
   "ask.plan_answers": {"fields": ["n"], "terminal": "The plan review asks for your answer before the build. Answer its findings with `flow plan-answer`, then the build follows."},
+  "ask.plan_questions": {"fields": ["n"], "terminal": "The plan still has open decisions. Settle them in `flow plan` first."},
+  "ask.findings_first": {"fields": ["n"], "terminal": "High-severity findings still need a decision. Settle them in `flow discuss`."},
+  "ask.fixes_first": {"fields": ["n"], "terminal": "Fixes you decided are not made yet. `flow discuss` makes them."},
+  "ask.edits_unreviewed": {"fields": [], "terminal": "Edits to the code have not been reviewed yet. End the session that made them, and flow reviews them."},
+  "ask.uncommitted": {"fields": ["repo", "n"], "terminal": "A repository has uncommitted edits Flow hasn't seen. Commit them or undo them, then update again."},
   "ask.update_waiting": {"fields": [], "terminal": "The last update from the base branch is waiting for you. Push it with `flow update-base --push`, or undo it with `flow update-base --undo`."},
 
   "failed.untrusted_code":{"fields": [], "terminal": "Flow runs this pull request's code only once you choose Run their code."},

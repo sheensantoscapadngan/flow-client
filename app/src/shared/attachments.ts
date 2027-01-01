@@ -3,6 +3,7 @@
 // chip the moment it is pasted, dropped or picked, uploads to the card at once, and is `ready` with the id the engine
 // gave it, or `failed` with the engine's own words for why. This file is the pure part: the list's changes, what a box
 // refuses before anything is uploaded, and why what is written cannot go yet.
+import { flowWords } from './display'
 import type { Attachment } from './chat'
 
 export interface AttachedFile {
@@ -57,7 +58,7 @@ export const uploaded = (files: AttachedFile[], key: string, a: Pick<Attachment,
   patched(files, key, { id: a.id, kind: a.kind, size: a.size, state: 'ready' })
 
 export const failedWith = (files: AttachedFile[], key: string, e: unknown): AttachedFile[] =>
-  patched(files, key, { state: 'failed', error: String((e as Error)?.message ?? e) })
+  patched(files, key, { state: 'failed', error: flowWords(String((e as Error)?.message ?? e)) || undefined })
 
 export const without = (files: AttachedFile[], key: string): AttachedFile[] => files.filter((f) => f.key !== key)
 

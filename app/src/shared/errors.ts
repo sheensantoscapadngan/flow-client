@@ -1,6 +1,6 @@
 // What flow's app API says when it refuses, as one sentence a person can read: never its JSON, a pid or a stack.
 import { sshProblem } from './machines'
-import { engineLine } from './display'
+import { engineReason, lastSaid } from './display'
 import { isReason, reasonLine } from './reasons'
 
 /** A reason that is a word for the app, never words to show: a code of lib/flowreasons.json (`failed.worktree_gone`),
@@ -16,6 +16,8 @@ const REASON_WORD = /^[a-z][a-z0-9]*(?:[._][a-z0-9]+)*$/
 const REFUSED: Record<string, string> = {
   no_chat: 'That chat isn’t one Flow knows here. If the card runs on another machine, its Flow may be older than this app’s: try again once it’s updated.'
 }
+
+const PROBLEM = 'Flow ran into a problem. Try again.'
 
 /** One sentence from an error answer: the app's words for its reason code (shared/reasons.ts), or for a refusal word
  * of the engine's that names an id (REFUSED), when it has one, never the engine's free text then; else the engine's
@@ -41,30 +43,40 @@ export function apiError(status: number, body: string): string {
   // An action an older engine doesn't know (Open the PR now before API level 19) is the same: too old, not a fault.
   if (status === 404 && (!error || /no such endpoint|unknown action/i.test(error)))
     return 'This copy of Flow is too old for that. Update Flow, then try again.'
-  if (!error && !reason) return status >= 500 ? 'Flow ran into a problem. Try again.' : `Flow did not accept that (${status}).`
-  return sentence(reason && reason !== error ? (error ? `${clause(error)}: ${clause(reason)}` : reason) : error)
+  if (!error && !reason) return status >= 500 ? PROBLEM : `Flow did not accept that (${status}).`
+  return sentence(reason && reason !== error ? (error ? `${clause(error)}: ${clause(reason)}` : reason) : error) || PROBLEM
 }
 
 /** The engine's words, tidied: the first line, no pid, no trailing period (the sentence adds one). */
 const clause = (s: string) =>
-  s.split('\n')[0].replace(/\s*\(pid \d+\)/g, '').replace(/\s+/g, ' ').trim().replace(/[.:;,]+$/, '')
+  s.split('\n')[0].replace(/(?<!\s)\s*\(pid \d+\)/g, '').replace(/\s+/g, ' ').trim().replace(/(?<![.:;,])[.:;,]+$/, '')
 
-/** Capitalised, ended, and short; no internal names (an ID, a decision's subject) and no code marks. */
-export function sentence(s: string): string {
-  let t = clause(engineLine(s.split('\n')[0]))
+/** The engine's or a program's words where a sentence of the app's carries on with them ("Cleanup stopped: …"): one
+ * short line with no internal names, no path or file of Flow's, no code marks and no mark at its end, the first letter
+ * as written (shared/display.ts engineReason). Empty when it said nothing. */
+export const reasonWords = (s: string | null | undefined): string => engineReason(s)
+
+/** Capitalised, ended, and short; no internal names (an ID, a decision's subject), no path or file of Flow's and no
+ * code marks. */
+export function sentence(s: string | null | undefined): string {
+  let t = reasonWords(s)
   if (!t) return ''
-  if (t.length > 200) t = `${t.slice(0, 197).trimEnd()}…`
   // A repository or a path keeps its own spelling at the start of a sentence too: "acme/api is no longer here."
   if (!/^[\w.@~-]*\/\S/.test(t)) t = t[0].toUpperCase() + t.slice(1)
   return /[.!?…]$/.test(t) ? t : `${t}.`
 }
+
+/** How a command that stopped ended, as one sentence, from the end of all it printed (a stream's exit `error`, a
+ * queued start's): its last line with anything in it. */
+export const endedWith = (output: string | null | undefined): string => sentence(lastSaid(output))
 
 /** An error as the renderer gets it from the main process, without Electron's "Error invoking remote method" wrapper. */
 export function plainError(e: unknown): string {
   const m = String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[\w-]+': (?:\w*Error: )?/, '').trim()
   // ssh's own words never reach the person: another machine that couldn't be reached says so plainly.
   const out = m.startsWith('{') ? apiError(0, m) : sentence(m)
-  return sshProblem(m.startsWith('{') ? out : m) ?? out
+  // Words that were only where a log is leave nothing to show: it says that it failed.
+  return sshProblem(m.startsWith('{') ? out : m) ?? (out || (m ? PROBLEM : ''))
 }
 
 /** A failed action as a toast says it: "Couldn't start the build: the worktree has uncommitted changes." */
@@ -72,8 +84,8 @@ export function couldnt(verb: string, e: unknown): string {
   // "Flow approve stopped: <why>" says the verb twice; the reason is what is left.
   const why = (e == null || e === '' ? '' : plainError(e)).replace(/^Flow \w+ (?:stopped|failed|refused)(?::\s*|\.$)/, '')
   if (!why) return `Couldn't ${verb}.`
-  // "The worktree…" reads on after the colon in lower case; "GitHub…" and "PR…" keep theirs.
-  const rest = /^[A-Z][a-z]*(?=[\s,.:;']|$)/.test(why) && !/^I\b/.test(why) ? why[0].toLowerCase() + why.slice(1) : why
+  // "The worktree…" reads on after the colon in lower case; "GitHub…", "PR…" and "Flow…" keep theirs.
+  const rest = /^[A-Z][a-z]*(?=[\s,.:;']|$)/.test(why) && !/^(?:I|Flow)\b/.test(why) ? why[0].toLowerCase() + why.slice(1) : why
   return `Couldn't ${verb}: ${rest}`
 }
 

@@ -19,6 +19,7 @@ import { Button } from '../ui/button'
 import { finishSession, resetSession, sendTurn, sessionLines, stopTurn, useChatSession } from './Chat'
 import { InlineAsk, useAskSource, useInlineAsk } from './InlineAsk'
 import { useCardEngine } from './Machines'
+import { couldnt } from '../../../shared/errors'
 
 /** What the first turn says for the person: the click is the request. */
 export const REPAIR_FIRST = 'Fix what the checks found.'
@@ -177,7 +178,7 @@ function RepairEnd({ task, onEnded, card }: { task: string; onEnded: () => void;
     if (!busy) return tryAgain()
     setWaiting('try')
   }
-  const line = undo.error ? `Couldn't undo: ${undo.error}`
+  const line = undo.error ? couldnt('undo', undo.error)
     : undone ? (card ? "Flow's settings are back as they were before this conversation." : 'Your settings are back as they were before this repair.')
       : stage.ended ? (card ? 'Ended. The card stays where it stopped. Say what is still wrong to start again.' : 'Checked again. Say what is still wrong to start another repair.')
         : tryAgain ? 'Fixed, Flow says. Try again runs the step that stopped.'

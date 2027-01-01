@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import {
   ADD_NEEDS, addError, addProgress, otherUser, capacityLine, flowLine, flowProblem, checkWords, CPU_HIGH, loadMeters, MEMORY_LOW, slotsLine, machineAction, machineName, machineState, placementRepos, plainWhyNot,
   names, problems, queuedLine, repairMachine, repairStage, repairTask, signIn, signInLines, reachProblem, roomDetails, runsOnLabel, placeLine, followingLine, toMachines, toPlacement, toQueue, waiting, queuedTileLine, linkFix, type MachineEntry,
-  type Placement
+  updateFailureStands, type Placement
 } from '../../src/shared/machines'
 
 const GB = 2 ** 30
@@ -163,6 +163,13 @@ describe('the registry', () => {
     // Nothing to say, and nothing for this Mac.
     expect(at(null)).toBeNull()
     expect(flowLine(here, [here])).toBeNull()
+    // What a click's update ended on holds while the machine is as that left it: not once it is on this Mac's Flow or a
+    // newer one, however it got there, nor while another update of it runs. A look at its version, or an update about
+    // to start, ends nothing: the machine is still behind. Nothing said of its Flow changes nothing.
+    const stands = (state: NonNullable<MachineEntry['update']>['state']) => updateFailureStands(at({ state, to: '0.5.8' }))
+    expect((['other', 'waiting', 'away', 'failed', 'due', 'checking'] as const).map(stands)).toEqual([true, true, true, true, true, true])
+    expect((['current', 'newer', 'updating'] as const).map(stands)).toEqual([false, false, false])
+    expect(updateFailureStands(null)).toBe(true)
     // From a Flow older than flow home's updates: the commit alone, the same or another with Update now.
     const older = m({ flow: { commit: 'b'.repeat(40) } })
     expect(flowLine(older, [here, older])?.words).toBe('Not the same version as on this Mac')
