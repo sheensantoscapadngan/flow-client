@@ -20,9 +20,9 @@ every repository or for one, in the app's Settings or with `flow lanes`:
 
 | Choice | What runs | For |
 |---|---|---|
-| Thorough | every review below | production code |
+| Thorough | every review below | changes that carry more risk |
 | Standard, the default | bugs, the second look at bugs, simplicity, security, impact, robustness, and across repositories | most changes: what breaks, and what it can break elsewhere |
-| Quick | bugs | prototypes |
+| Quick | bugs | small changes |
 
 You can also add reviews of your own: a name, and what to look for in plain words.
 

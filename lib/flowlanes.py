@@ -39,11 +39,11 @@ BUILTIN_IDS = [x["id"] for x in BUILTIN]
 RUNS_ON = ("main", "second")
 
 PRESETS = [
-    {"id": "thorough", "name": "Thorough", "says": "Every lane. For production code.", "lanes": BUILTIN_IDS},
+    {"id": "thorough", "name": "Thorough", "says": "Every lane. For changes that carry more risk.", "lanes": BUILTIN_IDS},
     {"id": "standard", "name": "Standard", "says": "What breaks, and what it can break elsewhere.",
      "lanes": ["review-bugs", "review-bugs-codex", "gate", "review-security", "review-impact", "review-robustness",
                "review-cross-repo"]},
-    {"id": "quick", "name": "Quick", "says": "Bugs only. For prototypes and hackathons.", "lanes": ["review-bugs"]},
+    {"id": "quick", "name": "Quick", "says": "Bugs only. For small changes.", "lanes": ["review-bugs"]},
 ]
 # What runs for a person who never chose, and for a setting that names no lane that exists: the one place it is said.
 DEFAULT_PRESET = "standard"
