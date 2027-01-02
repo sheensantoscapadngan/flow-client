@@ -6643,7 +6643,7 @@ the Chat tab sits a quiet row: the open chats by their titles, **New chat**, and
   or to the review's own chat (Ask about this, a step's walk), and the plan reopened to change. The engine keeps it
   (section 38). What is under Closed only to read (Plan once approved, Earlier discussion) says **Read**; a finished
   card's chats are read, and none closes. With every chat closed the tab is the box alone, a review's too ("Ask about
-  the pull request. Sending starts a chat.").
+  the pull request. Sending starts a chat."); what is typed there goes along to the chat opened or made next.
 The title comes from the first message (status `chats`). A chat of the person's own can be renamed in place:
 double-click the chip, or ⋯ › Rename. The chat you were on is remembered per card (`flow.chat.<card>` in localStorage,
 read and written inside try/catch). An engine without chats gives the status no `chats`; then the row is not shown and
@@ -9859,11 +9859,12 @@ type and send. Any other chat is a click away, and everything typed and brought 
 quotes, the pictures, the files in the box.
 
 - *What the new chat is about* is a line over the box (components/ChatAboutRow.tsx): a chip for each repository, up to
-  three, or none. It starts as the chat used last, in either window (renderer/src/last-chat.ts keeps what that one is about),
-  or without one as the repository New change opens with, until the person picks;
-  a pick holds until they have gone on with another chat. A click on a chip picks another in its place, through the
-  list New chat has, where a link to a pull request or a branch works too. Someone with other machines has New chat's
-  line for which one it runs on, with the same rules (section 37); for anyone else nothing says machine.
+  three, or none. It starts as the chat used last, in either window (renderer/src/last-chat.ts keeps what that one is
+  about; on this computer once the machine it ran on was removed), or without one as the repository New change opens
+  with, until the person picks; a pick holds until they have gone on with another chat. A click on a chip picks another
+  in its place, through the list New chat has, where a link to a pull request or a branch works too. Someone with other
+  machines has New chat's line for which one it runs on, with the same rules (section 37); for anyone else nothing says
+  machine.
 - *The chats to go on with* fill the empty space above: the newest eight open ones, as Chat's list shows them. The
   title at the top is a search over every open chat, by its title, its repositories or its machine, with **New chat**
   first: there is none a person can't reach from here.
@@ -9875,7 +9876,7 @@ quotes, the pictures, the files in the box.
   the chat (`sendFromDraft` in Chat.tsx). When it can't be made, the question, the quotes and the pictures are back
   where they were, with why, and the window is back in sight if it was hidden. After Stop they are back at once, and a
   chat made all the same is deleted; the next question has one of its own. So is one whose first question was stopped
-  while its files uploaded, when the person goes on elsewhere with it.
+  while its files uploaded, when the person goes on elsewhere with it, unless they opened it in Flow.
 
 A file belongs to the chat it uploaded to, so the window keeps the bytes of what is put in its boxes while they may be
 wanted again, and uploads them to the chat the person takes them to. One still uploading goes along as well; in Flow's
@@ -9920,15 +9921,15 @@ itself; where it is, the second way asks.
 **The picture** is the same program's (`--picture`), of the window the person is in, which the app names through
 Accessibility (without that, its front one), with the sheets and menus that belong to it: the rest of the screen, and
 another app in front of it, are never in it. What is typed in a password box shows as its dots. With nothing highlighted
-it is taken at the press, as the person saw it, and the small window doesn't wait for it. It has
-at least a pixel for every point, so small text can be read, up to 2,000 on the long side. It is an attachment like a
-pasted one, and uploads when the message is sent, to whichever chat that is: the message shows as sent at once and goes
-when its picture is up (`before` in Chat.tsx's queue). When it can't be taken the card says so; if the question had gone
-already, it is back in its own chat's box with why, and the window is back in sight if the person had hidden it. A
-question that goes back with a picture that had not uploaded (Stop, an upload that failed) has it in the box again, as
-an attachment (`unsent`). A chat read again later, in Flow or after a restart, has its pictures from the chat's machine
-(`GET /api/chats/<id>/attachments/<id>`, pictures only); an older Flow there has their names. macOS is asked about the permission by a program that has just started, because
-one that is running may not hear that the person turned it on.
+it is taken at the press, as the person saw it, and the small window doesn't wait for it. It has at least a pixel for
+every point, so small text can be read, up to 2,000 on the long side. It is an attachment like a pasted one, and uploads
+when the message is sent, to whichever chat that is: the message shows as sent at once and goes when its picture is up
+(`before` in Chat.tsx's queue). When it can't be taken the card says so; if the question had gone already, it is back in
+its own chat's box with why, and the window is back in sight if the person had hidden it. A question that goes back with
+a picture that had not uploaded (Stop, an upload that failed) has it in the box again, as an attachment (`unsent`). A
+chat read again later, in Flow or after a restart, has its pictures from the chat's machine
+(`GET /api/chats/<id>/attachments/<id>`, pictures only); an older Flow there has their names. macOS is asked about the
+permission by a program that has just started, because one that is running may not hear that the person turned it on.
 
 **A screenshot of their own.** A region the person copies with macOS's own ⌘⌃⇧4 brings a small card at the top of the
 screen, where notifications appear: the screenshot, and "Ask Flow about this". A click on it, or the shortcut, opens the
@@ -9940,12 +9941,12 @@ Only a screenshot brings it. macOS tells no app that one was taken, but its scre
 starts at the keys, copies the picture, and ends some five seconds later with its thumbnail. The helper
 (`--screenshots`, kept running by main/screenshots.ts) sleeps until macOS says that the tool has started, looks at the
 clipboard until it ends, a minute at most (it stays for a whole screen recording), and sends on a clipboard that holds a
-picture and nothing else, as the tool leaves it. So an image copied from a page, which comes with its address, is none,
-and what is copied at any other time is never looked at. What the helper itself put back after reading highlighted text
-has a mark, so an old screenshot is no new one; and a screenshot that lands while it reads is left where it is. Where
-macOS may ask the person when an app reads the clipboard by itself, the helper doesn't read it, and there is no card.
-Main keeps a screenshot until it is asked about, closed or a minute old, and it is never logged. Settings turns this off
-by itself, and the helper with it.
+picture and nothing else, a PNG as the tool leaves it. So an image copied from a page, which comes with its address, is
+none, and what is copied at any other time is never looked at. What the helper itself put back after reading highlighted
+text has a mark, so an old screenshot is no new one; and a screenshot that lands while it reads is left where it is.
+Where macOS may ask the person when an app reads the clipboard by itself, the helper doesn't read it, and there is no
+card. Main keeps a screenshot until it is asked about, closed or a minute old, and it is never logged. Settings turns
+this off by itself, and the helper with it.
 
 **The window** (main/overlay.ts) is a panel, macOS's kind that takes the keyboard without bringing its app forward, on
 every desktop and over apps in full screen. It is made on the first press and kept. It shows once its page says the

@@ -460,11 +460,14 @@ export function takeDraft(task: string, session: string): Draft | null {
   return draft ?? null
 }
 
-/** What is typed and attached in one of a card's boxes goes to another, one not shown yet: a card's chats share its
- * files. */
+/** What is typed and attached in one of a card's boxes goes to another, one not shown yet, after what is there: a
+ * card's chats share its files. */
 export function moveDraft(task: string, from: string, to: string) {
   const draft = takeDraft(task, from)
-  if (draft) drafts.set(`${task}\u0000${to}`, draft)
+  const there = takeDraft(task, to)
+  if (!draft && !there) return
+  const all = [there, draft].flatMap((d) => d ?? [])
+  drafts.set(`${task}\u0000${to}`, { text: all.map((d) => d.text).filter(Boolean).join('\n\n'), files: all.flatMap((d) => d.files), coming: all.flatMap((d) => d.coming) })
 }
 
 /** Puts words and files in a conversation's box, after what is there; the files upload to that conversation. */

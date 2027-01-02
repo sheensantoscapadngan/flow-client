@@ -10,14 +10,16 @@ import { changeRows } from '../../../shared/chatchanges'
 import type { Attachment } from '../../../shared/chat'
 import { couldnt, plainError } from '../../../shared/errors'
 import { asksOfWindow, goesOn, MAX_QUOTE, withQuotes, type OverlayNeeds, type Quote, type Seen } from '../../../shared/overlay'
+import { otherMachines } from '../../../shared/terminal'
 import { flow, timeAgo, usePoll } from '../api'
 import { preparePicture, type Coming, type Prepared, type Upload } from '../attach'
 import { Chat, filesWait, hasDraft, Lightbox, nothingSaid, putInBox, sendFromDraft, sendTurn, takeDraft, underWay, useChatSession, type TurnOptions } from '../components/Chat'
 import { ChatAboutRow, ofRepo } from '../components/ChatAboutRow'
+import { useMachines } from '../components/Machines'
 import { Picker, type PickerItem } from '../components/Picker'
 import { chatSeen, lastChat, usedChat } from '../last-chat'
 import { THIS_MACHINE } from '../os'
-import { startingRepo } from '../picks'
+import { repoNamed, startingRepo } from '../picks'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
@@ -159,14 +161,20 @@ export function Overlay() {
   const [picked, setPicked] = useState<{ after: string | null; about: ChatAbout } | null>(null)
   const pick = picked && picked.after === (last?.id ?? null) ? picked.about : last?.about ?? null
   const from = all.find((c) => c.id === last?.id) ?? chats[0]
-  const about = useMemo(() => pick ?? (Array.isArray(list) && !from ? firstAbout() : aboutOf(from)), [pick, list, from])
+  const [machines] = useMachines()
+  /** As it is, or on this computer when its machine was removed since. */
+  const standing = (a: ChatAbout): ChatAbout => (!a.machine || !machines || otherMachines(machines).some((m) => m.id === a.machine) ? a
+    : { machine: null, repos: a.repos.map((r) => ({ ...r, path: repoNamed(r.github ?? '')?.path ?? null })) })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const about = useMemo(() => standing(pick ?? (Array.isArray(list) && !from ? firstAbout() : aboutOf(from))), [pick, list, from, machines])
   const used = (chat: RepoChat) => (usedChat(chat), setLast(lastChat()))
 
   /** Goes on in a chat, or in a new one, with what is typed and brought here. */
   const go = (to: string | null) => {
     setError(null)
-    // A chat made here whose first question was stopped has nothing in it: it goes with the question.
-    const empty = made && made.id === chat?.id && to !== made.id && !chat.turns && nothingSaid(...boxOf(made.id)) ? made.id : null
+    // A chat made here whose first question was stopped has nothing in it: it goes with the question, unless they have
+    // opened it in Flow, where they may be writing.
+    const empty = made && made.id === chat?.id && to !== made.id && !chat.turns && nothingSaid(...boxOf(made.id)) && !chatSeen(made.id) ? made.id : null
     takeAlong(chat?.id ?? null, to)
     setId(to)
     const next = all.find((c) => c.id === to)
@@ -249,7 +257,7 @@ export function Overlay() {
     // Sent before the chats were read: what it is about may not be known here yet.
     const of = list === undefined && !pick ? await flow().repoChats.list().then((l) => {
       const c = l?.find((c) => c.id === last?.id) ?? l?.find((c) => !c.closed)
-      return c ? aboutOf(c) : firstAbout()
+      return c ? standing(aboutOf(c)) : firstAbout()
     }, () => about) : about
     const r = await flow().repoChats.create(chatRepoRequest(of.repos, Boolean(of.machine)), of.machine)
       .catch((e: unknown) => ({ ok: false, error: String((e as Error)?.message ?? e), value: undefined }))

@@ -276,21 +276,20 @@ let largest = 60_000_000
 let putBackMark = NSPasteboard.PasteboardType("dev.flow.put-back")
 
 /// What the clipboard holds when it is a picture and nothing else, as a screenshot is. A picture copied from a page or a
-/// document comes with where it is from, a copied file with its name.
+/// document comes with where it is from, a copied file with its name; and many an app copies a TIFF alone, where the
+/// tool leaves a PNG.
 func lonePicture(_ board: NSPasteboard) -> NSPasteboardItem? {
     let items = board.pasteboardItems ?? []
     guard items.count == 1, let item = items.first else { return nil }
     let picture: Set<String> = ["public.png", "public.tiff", "Apple PNG pasteboard type", "NeXT TIFF v4.0 pasteboard type"]
-    return !item.types.isEmpty && item.types.allSatisfy({ picture.contains($0.rawValue) }) ? item : nil
+    return item.types.contains(.png) && item.types.allSatisfy({ picture.contains($0.rawValue) }) ? item : nil
 }
 
 func screenshot(_ board: NSPasteboard) -> Data? {
     // Where macOS may ask the person when an app reads the clipboard, a screenshot is not worth the question: only
     // "always allow" (2) is read. An app gets that wherever macOS has no such rule yet.
     if board.responds(to: Selector(("accessBehavior"))), let may = board.value(forKey: "accessBehavior") as? Int, may != 2 { return nil }
-    guard let item = lonePicture(board) else { return nil }
-    if let png = item.data(forType: .png) { return png }
-    return item.data(forType: .tiff).flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
+    return lonePicture(board)?.data(forType: .png)
 }
 
 /// How long the clipboard is looked at once the tool has started, and again from each screenshot: it stays for a whole

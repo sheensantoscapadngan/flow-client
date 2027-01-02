@@ -1,5 +1,5 @@
 // The chat used last, in either window, and what it is about: a new chat in the small one over other apps starts about
-// the same repositories (views/Overlay.tsx). And the chat Flow's own window showed last, once its answers were there to
+// the same repositories (views/Overlay.tsx). And when Flow's own window last showed each chat with its answers there to
 // read. Kept in the page's storage, which both windows share.
 import { aboutOf, type ChatAbout, type RepoChat } from '../../shared/chats'
 
@@ -36,10 +36,11 @@ export function lastChat(): LastChat | null {
   }
 }
 
-/** Flow's window has the chat in front of the person, with no answer on its way. */
-export const sawChat = (id: string) => keep(SEEN, { id, at: Date.now() })
-/** When that last was (ms); 0 when it is not the chat it showed last. */
-export function chatSeen(id: string): number {
-  const v = JSON.parse(kept(SEEN) ?? 'null') as { id: string; at: number } | null
-  return v?.id === id ? v.at : 0
+const seen = (): Record<string, number> => JSON.parse(kept(SEEN) ?? '{}') as Record<string, number>
+/** Flow's window has the chat in front of the person, with no answer on its way. Kept for the newest few dozen. */
+export function sawChat(id: string) {
+  const rest = Object.entries(seen()).filter(([k]) => k !== id).sort((a, b) => b[1] - a[1]).slice(0, 49)
+  keep(SEEN, Object.fromEntries([[id, Date.now()], ...rest]))
 }
+/** When that last was (ms); 0 for one it has not shown. */
+export const chatSeen = (id: string): number => seen()[id] ?? 0

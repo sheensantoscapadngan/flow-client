@@ -386,6 +386,14 @@ test("while a card's new chat is being made, what is typed next goes to it, and 
   await box().fill('')
   await closeAll()
   await expect(box()).toHaveValue('')
+  // What is typed there goes along to a chat of their own making too.
+  await box().fill('And until when?')
+  await page.getByTestId('chat-new').click()
+  await expect(chips()).toHaveCount(1)
+  await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  await expect(box()).toHaveValue('And until when?')
+  await box().fill('')
+  await closeAll()
 
   // On a card that remembers no chat, as one whose plan was just approved: the box is there because there is none.
   await page.evaluate(() => localStorage.clear())
@@ -402,6 +410,31 @@ test("while a card's new chat is being made, what is typed next goes to it, and 
   await box().press('Enter')
   await expect(chips().first()).toHaveAttribute('data-active', 'true')
   await expect(page.getByTestId('user-message')).toHaveText([/Is it logged\?/])
+  await expect(chips()).toHaveCount(1)
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
+
+  // Or they open that chat themselves: the question is in its box.
+  await closeAll()
+  await net({ 'intent:chat.new': { delay: 800, times: 1 } })
+  await box().fill('By whom?')
+  await box().press('Enter')
+  await page.getByTestId('stop-turn').click()
+  await expect(box()).toHaveValue('By whom?')
+  await expect(chips()).toHaveCount(1)
+  await chips().first().getByRole('button').first().click()
+  await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  await expect(box()).toHaveValue('By whom?')
+  await box().fill('')
+
+  // Sent there by a button elsewhere on the card, with more typed before the chat is made: one chat for both.
+  await closeAll()
+  await net({ 'intent:chat.new': { delay: 1500, times: 1 } })
+  await page.getByTestId('tab-behaviour').click()
+  await page.getByRole('button', { name: 'Prove it' }).first().click()
+  await expect(page.getByTestId('user-message')).toContainText('Nothing proves this yet')
+  await box().fill('On both plans?')
+  await box().press('Enter')
+  await expect(page.getByTestId('user-message')).toHaveText([/Nothing proves this yet/, /On both plans\?/], { timeout: 20_000 })
   await expect(chips()).toHaveCount(1)
   await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
 })

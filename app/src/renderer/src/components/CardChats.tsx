@@ -93,11 +93,17 @@ export function useCardChats(task: string, s: TaskStatus | undefined, place: Str
   const entry = [...strip.open, ...strip.closed].find((c) => c.id === current) ?? null
   // `choose` keeps a chat (or the box) as the one to show; `pick`, the row's and the card's, reads what is closed.
   const choose = (id: string) => {
+    // The box with no chat is out of reach once there is one: what is in it goes along.
+    if (current === DRAFT_CHAT && id !== DRAFT_CHAT) moveDraft(task, DRAFT_SESSION, [...strip.open, ...strip.closed].find((c) => c.id === id)?.session ?? chatSession(id))
     setReading(null)
     setPicked(id)
     writePicked(task, id)
   }
-  const pick = (id: string) => (making.delete(task), strip.closed.some((c) => c.id === id) ? setReading(id) : choose(id))
+  const pick = (id: string) => {
+    if (id !== DRAFT_CHAT) making.delete(task)
+    if (strip.closed.some((c) => c.id === id)) setReading(id)
+    else choose(id)
+  }
   const land = (c: CardChat) => setPending((p) => [...p.filter((x) => x.id !== c.id), c])
   // A new chat needs its id from Flow before it can show: the button says it is on its way meanwhile.
   const made = async (): Promise<CardChat | null> => {
