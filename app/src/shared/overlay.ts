@@ -1,6 +1,7 @@
 // Ask from anywhere (design.md section 59): a shortcut that works in every app opens a small window over it, holding
-// the text highlighted there, and the conversation in it is one of Chat's own. Here: what the window and Settings are
-// told, how a shortcut is written and read, and how highlighted text goes into a message. On a Mac only for now.
+// the text highlighted there, or a picture of the app's window when none is, and the conversation in it is one of
+// Chat's own. Here: what the window and Settings are told, how a shortcut is written and read, and how highlighted text
+// goes into a message. On a Mac only for now.
 
 /** Two keys, easy with one hand. */
 export const DEFAULT_SHORTCUT = 'Alt+Space'
@@ -16,19 +17,51 @@ export interface Quote {
 /** The longest text taken: pages of it, and still a message. */
 export const MAX_QUOTE = 20_000
 
-/** One press of the shortcut. */
-export interface OverlayOpen {
+/** The window the person was at: a picture of it can be taken while it is open. */
+export interface Seen {
+  id: number
+  app: string
+}
+
+/** What the helper found in the app in front (link/select/flow-select.swift). */
+export interface Brought {
   quote: Quote | null
-  /** macOS does not let Flow read highlighted text yet. */
+  /** macOS does not let Flow read highlighted text yet (Accessibility). */
   blocked: boolean
+  window: Seen | null
+  /** macOS lets Flow take a picture of it (Screen Recording). */
+  pictures: boolean
+}
+
+export const NOTHING: Brought = { quote: null, blocked: false, window: null, pictures: false }
+
+/** With nothing highlighted, the window itself is what the person asks about. */
+export const asksOfWindow = (b: Pick<Brought, 'quote' | 'window'>): boolean => !b.quote && b.window !== null
+
+/** One press of the shortcut. */
+export interface OverlayOpen extends Brought {
+  /** A screenshot the person had just taken: what they ask about, in place of the window. Asked for as a window's
+   * picture is, by this number. */
+  shot?: number | null
   /** The window was hidden: text from an earlier press that nothing was said about is let go. */
   fresh: boolean
+  /** When it was last hidden (ms); null when it never was. */
+  hidden: number | null
+}
+
+/** Whether a press goes on where the window is, or opens it ready for a new chat. It goes on while the window shows,
+ * and when the person is in the middle of something there: words or files not sent, a question or an answer on its way
+ * (`busy`), or an answer that came after they hid the window (`ended`), which they have not seen. */
+export function goesOn(o: { fresh: boolean; typed: boolean; busy: boolean; ended: number | null; hidden: number | null }): boolean {
+  return !o.fresh || o.typed || o.busy || (o.ended !== null && o.ended >= (o.hidden ?? 0))
 }
 
 export interface OverlaySettings {
   on: boolean
   /** As Electron writes one: "Alt+Space". */
   shortcut: string
+  /** A screenshot the person takes to the clipboard brings a card that offers to ask about it. */
+  screenshots: boolean
 }
 
 /** What Settings shows. */
@@ -37,7 +70,15 @@ export interface OverlayView extends OverlaySettings {
   working: boolean
   /** macOS lets Flow read highlighted text (Accessibility). */
   allowed: boolean
+  /** macOS lets Flow take a picture of a window (Screen Recording). */
+  pictures: boolean
 }
+
+/** What Flow needs macOS to let it do, each on a page of System Settings of its own. */
+export type OverlayNeeds = 'text' | 'pictures'
+
+/** What System Settings calls the page for pictures: macOS 15 named it anew. */
+export const recordingPage = (macos: string): string => (parseInt(macos, 10) >= 15 ? 'Screen & System Audio Recording' : 'Screen Recording')
 
 const MODS = ['Control', 'Alt', 'Shift', 'Command'] as const
 const SIGNS: Record<string, string> = { Control: '⌃', Alt: '⌥', Shift: '⇧', Command: '⌘' }
@@ -76,24 +117,29 @@ export function pressed(e: { code: string; altKey: boolean; ctrlKey: boolean; me
   return cleanShortcut([e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Command', key].filter(Boolean).join('+'))
 }
 
-/** What is kept in the app's settings, whatever is there: on with ⌥Space until the person says otherwise. */
+/** What is kept in the app's settings, whatever is there: on with ⌥Space, screenshots too, until the person says
+ * otherwise. */
 export function overlaySettings(v: unknown): OverlaySettings {
   const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
-  return { on: o.on !== false, shortcut: cleanShortcut(o.shortcut) ?? DEFAULT_SHORTCUT }
+  return { on: o.on !== false, shortcut: cleanShortcut(o.shortcut) ?? DEFAULT_SHORTCUT, screenshots: o.screenshots !== false }
 }
 
-/** The helper's answer (link/select/flow-select.swift); null when nothing was highlighted. */
-export function toQuote(out: string): Quote | null {
-  let o: unknown
+/** The helper's answer; nothing when it can't be read. */
+export function toBrought(out: string): Brought {
+  let o: Record<string, unknown> = {}
   try {
-    o = JSON.parse(out)
+    o = (JSON.parse(out) ?? {}) as Record<string, unknown>
   } catch {
-    return null
+    return NOTHING
   }
-  const { app, text } = (o ?? {}) as Record<string, unknown>
-  const words = typeof text === 'string' ? text.replace(/\r\n?/g, '\n').replace(/^\s*\n|\s+$/g, '') : ''
-  if (!words.trim()) return null
-  return { app: typeof app === 'string' ? app : '', text: words.slice(0, MAX_QUOTE), ...(words.length > MAX_QUOTE ? { cut: true } : {}) }
+  const app = typeof o.app === 'string' ? o.app : ''
+  const words = typeof o.text === 'string' ? o.text.replace(/\r\n?/g, '\n').replace(/^\s*\n|\s+$/g, '') : ''
+  return {
+    quote: words.trim() ? { app, text: words.slice(0, MAX_QUOTE), ...(words.length > MAX_QUOTE ? { cut: true } : {}) } : null,
+    blocked: o.allowed === false,
+    window: typeof o.window === 'number' && o.window > 0 ? { id: o.window, app } : null,
+    pictures: o.pictures === true
+  }
 }
 
 const UNNAMED = 'Highlighted text'

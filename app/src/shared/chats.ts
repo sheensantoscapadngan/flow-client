@@ -434,6 +434,44 @@ function okBranchName(name: string): boolean {
  * is read from Flow's own copy of it. */
 export const chatBranchPick = (list: ChatBranches | null, name: string): string | null => (name === unpickedBranch(list) ? null : name)
 
+// ------------------------------------------------------------------------------------------------ a new chat's
+
+/** A repository a new chat is to be about, and what it reads of it: `path` is a checkout on this computer. */
+export interface AboutRepo {
+  name: string
+  path: string | null
+  github: string | null
+  branch: string | null
+  pr: number | null
+}
+
+/** What a chat not made yet is about: its repositories, and the machine it runs on (null: this computer). */
+export interface ChatAbout {
+  repos: AboutRepo[]
+  machine: string | null
+}
+
+/** The same repositories as `chat`, on the same machine; about nothing yet without one. A folder on another machine
+ * means nothing to a new chat: there, each goes by its GitHub name (chatRepoRequest). */
+export function aboutOf(chat: Pick<RepoChat, 'repos' | 'machine'> | null | undefined): ChatAbout {
+  const machine = chat?.machine ?? null
+  const repos = (chat?.repos ?? []).map((r) => ({ name: r.name, path: machine ? null : r.repo, github: r.github, branch: r.branch, pr: r.pr?.number ?? null }))
+  return { repos: repos.filter((r) => r.path || r.github), machine }
+}
+
+/** How one reads on its chip, as repoChipLabel says a chat's. */
+export const aboutLabel = (r: AboutRepo) => `${r.github ?? r.name}${r.pr ? ` #${r.pr}` : r.branch ? ` · ${r.branch}` : ''}`
+
+/** The chats that have every word typed, in their title, their repositories or their machine; all of them for nothing
+ * typed. In the order given. */
+export function findChats<T extends Pick<RepoChat, 'title' | 'repos' | 'machine'>>(chats: T[], query: string): T[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  return chats.filter((c) => {
+    const text = [c.title, ...c.repos.map(repoChipLabel), c.machine ?? ''].join(' ').toLowerCase()
+    return words.every((w) => text.includes(w))
+  })
+}
+
 /** A chat's title from its first message, as the engine makes it (lib/flowchats.py title_from): the first line with
  * words, cut to about 60 characters; for one that is only text highlighted in another app (overlay.ts withQuotes), that
  * text. */

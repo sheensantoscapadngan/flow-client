@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanShortcut, MAX_QUOTE, overlaySettings, pressed, readQuotes, shortcutLabel, toQuote, withQuotes } from '../../src/shared/overlay'
+import { asksOfWindow, cleanShortcut, goesOn, MAX_QUOTE, NOTHING, overlaySettings, pressed, readQuotes, shortcutLabel, toBrought, withQuotes } from '../../src/shared/overlay'
 import { TurnSharer } from '../../src/main/turnshare'
 import type { StreamLine } from '../../src/shared/types'
 
@@ -8,8 +8,8 @@ const key = (code: string, mods: Partial<Record<'altKey' | 'ctrlKey' | 'metaKey'
 
 describe('the shortcut', () => {
   it('is ⌥Space, and on, until the person says otherwise', () => {
-    expect(overlaySettings(undefined)).toEqual({ on: true, shortcut: 'Alt+Space' })
-    expect(overlaySettings({ on: false, shortcut: 'rm -rf' })).toEqual({ on: false, shortcut: 'Alt+Space' })
+    expect(overlaySettings(undefined)).toEqual({ on: true, shortcut: 'Alt+Space', screenshots: true })
+    expect(overlaySettings({ on: false, shortcut: 'rm -rf', screenshots: false })).toEqual({ on: false, shortcut: 'Alt+Space', screenshots: false })
     expect(shortcutLabel('Alt+Space')).toBe('⌥Space')
   })
   it('is read from the key\'s place, whatever ⌥ makes it type, in one order', () => {
@@ -23,9 +23,42 @@ describe('the shortcut', () => {
   })
 })
 
+describe('the window the person was at', () => {
+  const said = { app: 'Notes', text: '', allowed: true, window: 42, pictures: true }
+  const brought = (o: object) => toBrought(JSON.stringify({ ...said, ...o }))
+  it('is what they ask about when nothing was highlighted, with or without macOS\'s permissions', () => {
+    expect(brought({})).toEqual({ quote: null, blocked: false, window: { id: 42, app: 'Notes' }, pictures: true })
+    expect(asksOfWindow(brought({}))).toBe(true)
+    expect(asksOfWindow(brought({ pictures: false }))).toBe(true)
+    expect(asksOfWindow(brought({ allowed: false }))).toBe(true)
+    expect(asksOfWindow(brought({ text: 'Orders ship free.' }))).toBe(false)
+  })
+  it('is none when the app in front has no window', () => {
+    expect(brought({ window: 0 }).window).toBeNull()
+    expect(asksOfWindow(brought({ window: 0 }))).toBe(false)
+  })
+})
+
+describe('what a press opens', () => {
+  const at = (o: Partial<Parameters<typeof goesOn>[0]>) => goesOn({ fresh: true, typed: false, busy: false, ended: null, hidden: 1000, ...o })
+  it('is a new chat, once the person is done with the last one', () => {
+    expect(at({})).toBe(false)
+    // The answer was there before they hid the window.
+    expect(at({ ended: 900 })).toBe(false)
+  })
+  it('is where they were while the window shows, and in the middle of something', () => {
+    expect(at({ fresh: false })).toBe(true)
+    expect(at({ typed: true })).toBe(true)
+    expect(at({ busy: true })).toBe(true)
+    expect(at({ ended: 1200 })).toBe(true)
+  })
+})
+
 describe('the highlighted text', () => {
+  const toQuote = (out: string) => toBrought(out).quote
   it('is none when nothing was highlighted, or the helper said nothing it can read', () => {
     for (const out of ['', 'nope', '{"app":"Notes","text":""}', '{"app":"Notes","text":" \\n "}']) expect(toQuote(out)).toBeNull()
+    expect(toBrought('nope')).toEqual(NOTHING)
   })
   it('keeps its lines, and a very long one says it was cut', () => {
     expect(toQuote('{"app":"Notes","text":"\\none\\r\\n  two\\n"}')).toEqual({ app: 'Notes', text: 'one\n  two' })

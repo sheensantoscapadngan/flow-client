@@ -9,7 +9,7 @@
 // An engine without chats gives the status no `chats`, and the row is not shown.
 import { ChevronDown, MessageSquarePlus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { cardStrip, chatActions, chatChanged, chatSession, chatStrip, currentChat, DRAFT_CHAT, pickedKey, stillPending, toCardChats, type CardChat, type StripChat, type StripPlace } from '../../../shared/chats'
+import { cardStrip, chatActions, chatChanged, chatSession, chatStrip, currentChat, DRAFT_CHAT, DRAFT_SESSION, pickedKey, stillPending, toCardChats, type CardChat, type StripChat, type StripPlace } from '../../../shared/chats'
 import { couldnt } from '../../../shared/errors'
 import type { TaskStatus } from '../../../shared/types'
 import { ask } from '../ask'
@@ -18,7 +18,7 @@ import type { Toast } from '../intent'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { MoreMenu, useMenu } from '../ui/menu'
-import { sendFromDraft } from './Chat'
+import { moveDraft, sendFromDraft } from './Chat'
 import type { Attachment } from '../../../shared/chat'
 
 function readPicked(task: string): string | null {
@@ -68,6 +68,10 @@ export function useToChat(want: { chat?: string } | null, chats: CardChats) {
   }, [want, id])
 }
 
+/** The chat being made for what was sent from a card's box with none, by card. After Stop it is made all the same: the
+ * next message goes there. */
+const making = new Map<string, Promise<CardChat | null>>()
+
 /** A card's chats from its status, with what was just done here standing in until the status agrees. */
 export function useCardChats(task: string, s: TaskStatus | undefined, place: StripPlace, toast: Toast): CardChats {
   const { run } = useIntent(task, toast)
@@ -89,11 +93,17 @@ export function useCardChats(task: string, s: TaskStatus | undefined, place: Str
   const entry = [...strip.open, ...strip.closed].find((c) => c.id === current) ?? null
   // `choose` keeps a chat (or the box) as the one to show; `pick`, the row's and the card's, reads what is closed.
   const choose = (id: string) => {
+    // The box with no chat is out of reach once there is one: what is in it goes along.
+    if (current === DRAFT_CHAT && id !== DRAFT_CHAT) moveDraft(task, DRAFT_SESSION, [...strip.open, ...strip.closed].find((c) => c.id === id)?.session ?? chatSession(id))
     setReading(null)
     setPicked(id)
     writePicked(task, id)
   }
-  const pick = (id: string) => (strip.closed.some((c) => c.id === id) ? setReading(id) : choose(id))
+  const pick = (id: string) => {
+    if (id !== DRAFT_CHAT) making.delete(task)
+    if (strip.closed.some((c) => c.id === id)) setReading(id)
+    else choose(id)
+  }
   const land = (c: CardChat) => setPending((p) => [...p.filter((x) => x.id !== c.id), c])
   // A new chat needs its id from Flow before it can show: the button says it is on its way meanwhile.
   const made = async (): Promise<CardChat | null> => {
@@ -107,16 +117,26 @@ export function useCardChats(task: string, s: TaskStatus | undefined, place: Str
     if (c) choose(c.id)
   }
   const start = async (text: string, files: Attachment[]) => {
-    let id: string | null = null
+    // The box stays until its message has a chat: after Stop it is back there.
+    choose(DRAFT_CHAT)
     await sendFromDraft(task, text, files, async () => {
-      const c = await made()
-      id = c?.id ?? null
-      return c ? chatSession(c.id) : null
+      const on = making.get(task) ?? made()
+      making.set(task, on)
+      const c = await on
+      if (!c) making.delete(task)
+      return c ? { task, session: chatSession(c.id), id: c.id } : null
+    }, {
+      made: ({ session, id }) => {
+        making.delete(task)
+        // What was typed since goes along.
+        moveDraft(task, DRAFT_SESSION, session)
+        choose(id)
+      }
     })
-    if (id) choose(id)
   }
   // Closed, reopened and renamed at once; a failure puts it back and says why, with Try again.
   const close = (id: string) => {
+    making.delete(task)
     run('chat.close', { chat: id }, { status: chatChanged(id, { closed: true }) })
     if (current === id) choose(strip.open.find((c) => c.id !== id)?.id ?? DRAFT_CHAT)
   }

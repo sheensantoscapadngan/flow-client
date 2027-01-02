@@ -1,7 +1,7 @@
 // Settings' Ask from anywhere (design.md section 59), on a Mac: the shortcut that opens Flow over any app, other keys
-// for it, and macOS's permission to read highlighted text. This Mac's own.
+// for it, and macOS's permissions to read highlighted text and to take a picture of a window. This Mac's own.
 import { useEffect, useState } from 'react'
-import { pressed, shortcutLabel, type OverlaySettings, type OverlayView } from '../../../shared/overlay'
+import { pressed, shortcutLabel, type OverlayNeeds, type OverlaySettings, type OverlayView } from '../../../shared/overlay'
 import { flow } from '../api'
 import { thisMachine } from '../os'
 import { Button } from '../ui/button'
@@ -63,7 +63,7 @@ export function AskAnywhere() {
             <Checkbox className="mt-0.5" checked={view.on} onChange={(e) => set({ on: e.target.checked })} data-testid="ask-anywhere-on" />
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="font-medium">Open Flow over any app with a shortcut</span>
-              <span className="text-[12px] text-muted">Highlight text in any app and press {keys} to ask about it there. The conversation is in Chat too.</span>
+              <span className="text-[12px] text-muted">Press {keys} in any app to ask about the text you highlighted or, with none, the window you’re looking at. The conversation is in Chat too.</span>
             </span>
           </label>
         </li>
@@ -76,17 +76,36 @@ export function AskAnywhere() {
             <Button size="sm" onClick={() => setRecording(!recording)} data-testid="ask-anywhere-change">{recording ? 'Cancel' : 'Change'}</Button>
           </li>
         )}
-        {view.on && !view.allowed && (
-          <li className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 text-[13px]" data-testid="ask-anywhere-allow">
-            <span className="size-1.5 flex-none rounded-full bg-needs" aria-hidden />
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="font-medium">Flow can’t read highlighted text yet</span>
-              <span className="text-[12px] text-muted">Turn on Flow under Accessibility in System Settings. It reads what you highlighted only when you press the shortcut.</span>
-            </span>
-            <Button size="sm" onClick={() => void flow().overlay.allow()}>Open System Settings</Button>
+        {view.on && (
+          <li className="flex min-w-0 items-start px-4 py-2.5 text-[13px]">
+            <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+              <Checkbox className="mt-0.5" checked={view.screenshots} onChange={(e) => set({ screenshots: e.target.checked })} data-testid="ask-anywhere-screenshots" />
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="font-medium">Offer to ask about a screenshot</span>
+                <span className="text-[12px] text-muted">Press ⌘⌃⇧4 and select a part of the screen: a card at the top of the screen asks Flow about it, and {keys} does too. Flow looks at the clipboard only while macOS takes a screenshot.</span>
+              </span>
+            </label>
           </li>
         )}
+        {view.on && !view.allowed && <Missing needs="text" title="Flow can’t read highlighted text yet"
+          how="Turn on Flow under Accessibility in System Settings. It reads what you highlighted only when you press the shortcut." />}
+        {view.on && !view.pictures && <Missing needs="pictures" title="Flow can’t take a picture of a window yet"
+          how={`Turn on Flow under ${flow().overlay.recordingPage} in System Settings. It takes one only for a question you ask with the shortcut, of the window you’re looking at.`} />}
       </ul>
     </Section>
+  )
+}
+
+/** Something macOS does not let Flow do yet, and the way to its page of System Settings. */
+function Missing({ needs, title, how }: { needs: OverlayNeeds; title: string; how: string }) {
+  return (
+    <li className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 text-[13px]" data-testid={`ask-anywhere-allow-${needs}`}>
+      <span className="size-1.5 flex-none rounded-full bg-needs" aria-hidden />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="font-medium">{title}</span>
+        <span className="text-[12px] text-muted">{how}</span>
+      </span>
+      <Button size="sm" onClick={() => void flow().overlay.allow(needs)}>Open System Settings</Button>
+    </li>
   )
 }

@@ -6643,7 +6643,7 @@ the Chat tab sits a quiet row: the open chats by their titles, **New chat**, and
   or to the review's own chat (Ask about this, a step's walk), and the plan reopened to change. The engine keeps it
   (section 38). What is under Closed only to read (Plan once approved, Earlier discussion) says **Read**; a finished
   card's chats are read, and none closes. With every chat closed the tab is the box alone, a review's too ("Ask about
-  the pull request. Sending starts a chat.").
+  the pull request. Sending starts a chat."); what is typed there goes along to the chat opened or made next.
 The title comes from the first message (status `chats`). A chat of the person's own can be renamed in place:
 double-click the chip, or ⋯ › Rename. The chat you were on is remembered per card (`flow.chat.<card>` in localStorage,
 read and written inside try/catch). An engine without chats gives the status no `chats`; then the row is not shown and
@@ -8302,7 +8302,8 @@ those lines with raw words and checks only the app's reach the turn.
 really conflicts with it, said in visible words where it was clicked, with Cancel (a disabled button shows no
 tooltip, so a reason is never only a hover title). A card's requests wait through their intent (`savedLine`); the
 clicks that wait on the app's own reads and runs say so the same way (shared/waiting.ts):
-- **Repair and Fix it with Flow.** Try again clicked while Flow answers goes when the reply ends; Undo stops the reply
+- **Repair and Fix it with Flow.** Try again clicked while Flow answers goes when the reply ends, and any message
+  waiting behind it is answered (a conversation with one waiting is never idle, Chat.tsx `emit`); Undo stops the reply
   first (undoing throws its work away), then puts the settings back. Done already waited for the reply the same way.
 - **Merge** clicked while GitHub is asked whether it can merge says "Merging as soon as GitHub says it can." It merges
   once the check says it can, or says plainly why not ("Not merged: it can't merge yet. It is waiting for an
@@ -9854,19 +9855,52 @@ goes: Esc, the same keys again, ⌘W or the close button. All of them hide it: w
 and an answer carries on. There is no Linux version yet: where an app may take a shortcut and read a selection differs
 by desktop, and it is a piece of work of its own.
 
-**The conversation is Chat's.** The window has no chats of its own. It opens the chat used last, in either place
-(renderer/src/last-chat.ts), and its top offers the newest others and a new one, about the same repositories and on
-the same machine. What it shows is the same view as Chat (components/Chat.tsx), with `over`: no pane beside it, so a
-file opens in Flow beside the chat, and Esc is the window's. What a chat settled on to build says so above the box and
-is built in Flow, where the choices for it are.
+**Which chat.** What a person reads in another app is most often a new subject, so a press opens ready for a new chat:
+type and send. Any other chat is a click away, and everything typed and brought goes along to it: the words, the
+quotes, the pictures, the files in the box.
+
+- *What the new chat is about* is a line over the box (components/ChatAboutRow.tsx): a chip for each repository, up to
+  three, or none. It starts as the chat used last, in either window (renderer/src/last-chat.ts keeps what that one is
+  about; on this computer once the machine it ran on was removed), or without one as the repository New change opens
+  with, until the person picks; a pick holds until they have gone on with another chat. A click on a chip picks another
+  in its place, through the list New chat has, where a link to a pull request or a branch works too. Someone with other
+  machines has New chat's line for which one it runs on, with the same rules (section 37); for anyone else nothing says
+  machine.
+- *The chats to go on with* fill the empty space above: the newest eight open ones, as Chat's list shows them. The
+  title at the top is a search over every open chat, by its title, its repositories or its machine, with **New chat**
+  first: there is none a person can't reach from here.
+- *In the middle of something* a press opens that chat instead (shared/overlay.ts `goesOn`): a question from this
+  window or its answer is on its way, such an answer came after the window was hidden and they haven't read it in Flow
+  since, or something typed there was not sent. An answer counts as there once it is whole, not when Flow has finished
+  up after it.
+- *Nothing is made until the first message goes.* It shows as sent at once, with its pictures, while the engine makes
+  the chat (`sendFromDraft` in Chat.tsx). When it can't be made, the question, the quotes and the pictures are back
+  where they were, with why, and the window is back in sight if it was hidden. After Stop they are back at once, and a
+  chat made all the same is deleted; the next question has one of its own. So is one whose first question was stopped
+  while its files uploaded, when the person goes on elsewhere with it, unless they opened it in Flow.
+
+A file belongs to the chat it uploaded to, so the window keeps the bytes of what is put in its boxes while they may be
+wanted again, and uploads them to the chat the person takes them to. One still uploading goes along as well; in Flow's
+own chats it starts again when the person comes back to its box.
+
+**The conversation is Chat's.** The window has no chats of its own. What it shows is the same view as Chat
+(components/Chat.tsx), with `over`: no pane beside it, so a file opens in Flow beside the chat, and Esc is the
+window's. What a chat settled on to build says so above the box and is built in Flow, where the choices for it are.
+However much a person brings, the box stays in the window: the cards over it scroll by themselves.
 
 **What a press brings.**
 
 - *Text highlighted*: a quote with the app it came from. Another press adds another quote while the window shows, or
   while something typed waits to be sent; after the window was hidden with nothing typed, an old quote is let go.
-- *Nothing highlighted*: the window, as it was.
-- *macOS's permission missing*: the window all the same, with a line that says what to turn on. Typing and pasting
-  work without it.
+- *Nothing highlighted*: a picture of the window in front, since that is then what the person is asking about. It is a
+  card above the box that opens large, so what goes with the question is there to see before it does. Another press at
+  the same window takes a new one in its place. A picture alone asks nothing: it goes with words.
+- *Text highlighted*, and the window wanted too: a button under the quote adds its picture, as the window is then.
+- *A screenshot just taken* (⌘⌃⇧4, below): that, in place of the window's picture, since it says more closely what they
+  are asking about.
+- *One of macOS's permissions missing* (Accessibility for the text, Screen Recording for a picture): the window all the
+  same, with a line that says what to turn on. Typing and pasting work without them. Pictures are asked for when one was
+  wanted, until the person says not to ask again.
 
 A quote goes into the message as a Markdown quote under "From <app>:", after the person's words, and the message shows
 it as a quote (shared/overlay.ts `withQuotes`, `readQuotes`). Their words come first because a chat is titled by its
@@ -9884,6 +9918,36 @@ The helper answers then and stays another second, so a copy that comes late stil
 press, hiding the window or copying something in it ends that, since the clipboard is the person's own again
 (main/select.ts). What was read goes to the window only, never to a log. macOS can be set to ask the person when an app reads the clipboard by
 itself; where it is, the second way asks.
+
+**The picture** is the same program's (`--picture`), of the window the person is in, which the app names through
+Accessibility (without that, its front one), with the sheets and menus that belong to it: the rest of the screen, and
+another app in front of it, are never in it. What is typed in a password box shows as its dots. With nothing highlighted
+it is taken at the press, as the person saw it, and the small window doesn't wait for it. It has at least a pixel for
+every point, so small text can be read, up to 2,000 on the long side. It is an attachment like a pasted one, and uploads
+when the message is sent, to whichever chat that is: the message shows as sent at once and goes when its picture is up
+(`before` in Chat.tsx's queue). When it can't be taken the card says so; if the question had gone already, it is back in
+its own chat's box with why, and the window is back in sight if the person had hidden it. A question that goes back with
+a picture that had not uploaded (Stop, an upload that failed) has it in the box again, as an attachment (`unsent`). A
+chat read again later, in Flow or after a restart, has its pictures from the chat's machine
+(`GET /api/chats/<id>/attachments/<id>`, pictures only); an older Flow there has their names. macOS is asked about the
+permission by a program that has just started, because one that is running may not hear that the person turned it on.
+
+**A screenshot of their own.** A region the person copies with macOS's own ⌘⌃⇧4 brings a small card at the top of the
+screen, where notifications appear: the screenshot, and "Ask Flow about this". A click on it, or the shortcut, opens the
+window with the screenshot above the box. The card never has the keyboard and asks for nothing: it goes after a few
+seconds (not from under the pointer), and for a minute the shortcut still brings the screenshot. Closing it with its ✕
+lets the screenshot go. With Flow hidden (⌘H) the card shows alone, as the window does.
+
+Only a screenshot brings it. macOS tells no app that one was taken, but its screenshot tool runs only around one: it
+starts at the keys, copies the picture, and ends some five seconds later with its thumbnail. The helper
+(`--screenshots`, kept running by main/screenshots.ts) sleeps until macOS says that the tool has started, looks at the
+clipboard until it ends, a minute at most (it stays for a whole screen recording), and sends on a clipboard that holds a
+picture and nothing else, a PNG as the tool leaves it. So an image copied from a page, which comes with its address, is
+none, and what is copied at any other time is never looked at. What the helper itself put back after reading highlighted
+text has a mark, so an old screenshot is no new one; and a screenshot that lands while it reads is left where it is.
+Where macOS may ask the person when an app reads the clipboard by itself, the helper doesn't read it, and there is no
+card. Main keeps a screenshot until it is asked about, closed or a minute old, and it is never logged. Settings turns
+this off by itself, and the helper with it.
 
 **The window** (main/overlay.ts) is a panel, macOS's kind that takes the keyboard without bringing its app forward, on
 every desktop and over apps in full screen. It is made on the first press and kept. It shows once its page says the
@@ -9907,8 +9971,11 @@ or the permission is missing. Keys every app lives by are refused: a letter, ⇧
 doesn't always say when another app has the same keys, and then both open; the line under the shortcut says what to
 do.
 
-Tests: `tests/unit/overlay.test.ts` (shortcuts, quotes, turns in two windows), `tests/unit/select.test.ts` (what the
-helper answers), `tests/unit/chat.test.ts` (a turn draws again when another takes its place), `tests/chats_test.py`
-(titles), `tests/e2e/overlay.spec.mts` and `chat-reload.spec.mts` on the demo data. A demo or test run takes no
+Tests: `tests/unit/overlay.test.ts` (shortcuts, quotes, what a press opens, turns in two windows),
+`tests/unit/chats.test.ts` (what a new chat is about, finding one), `tests/unit/select.test.ts` (what the helper
+answers, and its pictures), `tests/unit/screenshot-taken.test.ts` (the screenshots it sends),
+`tests/unit/chat.test.ts` (a turn draws again when another takes its place), `tests/chats_test.py` (titles),
+`tests/e2e/overlay.spec.mts`, `screenshots.spec.mts` and `chat-reload.spec.mts` on the demo data. A demo or test run takes no
 shortcut, reads nothing of the person's and shows no window. `tests/e2e/overlay-real.spec.mts` does, when asked with
-`FLOW_APP_OVERLAY=real`: it takes the keyboard for a few seconds.
+`FLOW_APP_OVERLAY=real`: it takes the keyboard for a few seconds, and brings a window of its own to the front to press
+the shortcut at and take a picture of.

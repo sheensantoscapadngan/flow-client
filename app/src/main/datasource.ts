@@ -243,6 +243,8 @@ export interface DataSource {
   /** A file in a chat's own folder (design.md section 37), as an HTTP response: `chat` is the card's chat (`main`,
    * `c1`...) with `name` its card, or `repo` with `name` a repository chat's id. Absent where the engine cannot. */
   chatFile?(name: string, chat: string, path: string, range: string | null): Promise<Response>
+  /** A picture sent in the repository chat `name`, by its attachment's id. Absent where the engine cannot. */
+  chatPicture?(name: string, id: string): Promise<Response>
   /** The change, file by file, as `flow diff --json` lists it (shared/diff.ts reads it); with `since`, only what
    * changed after that commit (the one a reviewer last reviewed). */
   diff(name: string, since?: string | null): Promise<PatchEntry[]>

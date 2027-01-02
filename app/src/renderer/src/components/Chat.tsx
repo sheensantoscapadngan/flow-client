@@ -4,8 +4,8 @@
 // read 4 files, ran 2 commands"), which opens to the calls; then the answer. Messages typed while Claude works wait
 // in a queue and go out in order; Stop (or Esc) interrupts the turn and the session goes on.
 import { Check, Copy, FileText, Map as MapIcon, RotateCcw, TextQuote, X } from 'lucide-react'
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
-import { chatKey, fileStamps, turnFiles } from '../../../shared/chat-files'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
+import { chatKey, fileStamps, parseChat, turnFiles } from '../../../shared/chat-files'
 import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
 import { MediaViewer, type Zoomed } from './Media'
 import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, turnSignature, workSummary, type Attachment, type ChatRef, type ChatTurn, type Note, type Step } from '../../../shared/chat'
@@ -34,10 +34,10 @@ import { Reasoning } from '../ai-elements/reasoning'
 import { Shimmer } from '../ai-elements/shimmer'
 import { Tool } from '../ai-elements/tool'
 import { plainError } from '../../../shared/errors'
-import { fileUrl, flow, timeAgo, WRITTEN_ONCE } from '../api'
+import { fileUrl, flow, sentUrl, timeAgo, WRITTEN_ONCE } from '../api'
 import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
 import { askDock } from './ask-dock'
-import { fileKey, useAttachments, type Upload } from '../attach'
+import { fileKey, notUp, useAttachments, type Coming, type Upload } from '../attach'
 import { blocked, sentOf, type AttachedFile } from '../../../shared/attachments'
 import { onComposerFiles } from '../composer'
 import { Button } from '../ui/button'
@@ -58,13 +58,17 @@ interface Queued {
   answers?: string
   /** Taken out of the queue (its ✕, or Cancel on its row): what else goes with it (the answer taken back). */
   onUnqueue?: () => void
-  /** Done before the message goes, with the message showing as sent meanwhile (a pasted pull request joins the chat):
-   * answers why it could not be, and the message is then back in the box. */
+  /** Done before the message goes, with the message showing as sent meanwhile (a pasted pull request joins the chat, a
+   * picture uploads and gets its id in `files`): answers why it could not be, and the message is then back in the box. */
   before?: () => Promise<string | null>
+  /** Uploads its own files meanwhile: of `files`, the ones with no id yet, for a message that goes back to the box. */
+  unsent?: (files: Attachment[]) => Coming[]
+  /** What `before` answered kept it from going, and nobody had stopped it: it is back in the box. */
+  onRefused?: () => void
 }
 
 /** What sendTurn takes beside the words: an answer to a plan question, and what taking it out of the queue undoes. */
-export type TurnOptions = Pick<Queued, 'answers' | 'onUnqueue' | 'before'>
+export type TurnOptions = Pick<Queued, 'answers' | 'onUnqueue' | 'before' | 'unsent' | 'onRefused'>
 
 interface Session {
   task: string
@@ -96,6 +100,8 @@ interface Session {
   remote?: { id: string; joined: boolean }
   /** The other window's turn ran while this one's message waited for it: the transcript has it. */
   missed?: boolean
+  /** Stop, while a message's own files upload: Flow has nothing of it yet. */
+  halt?: () => void
   /** The transcript is to be read whole again once the read under way ends. */
   reread?: boolean
   listeners: Set<() => void>
@@ -105,6 +111,8 @@ interface Session {
 interface Snapshot {
   lines: StreamLine[]
   running: boolean
+  /** The turn that runs was sent by the other window. */
+  theirs: boolean
   answered: boolean
   finishing: boolean
   stopping: boolean
@@ -222,7 +230,7 @@ function sessionOf(task: string, session: string): Session {
   const key = `${task}\u0000${session}`
   let s = sessions.get(key)
   if (!s) {
-    const snapshot: Snapshot = { lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], current: null, failed: [], returned: [], loaded: false }
+    const snapshot: Snapshot = { lines: [], running: false, theirs: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], current: null, failed: [], returned: [], loaded: false }
     s = { task, session, lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], current: null, failed: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
     sessions.set(key, s)
     const ss = s
@@ -238,6 +246,8 @@ function sessionOf(task: string, session: string): Session {
       .then((lines) => {
         // A turn that started before the transcript arrived streams its own lines; keep those.
         if (!ss.lines.length && !ss.running) ss.lines = lines
+        // What was said before them is read once it ends.
+        else if (session === 'repo' && lines.length) ss.missed = true
         ss.loaded = true
         emit(ss)
         if (session === 'repo') void joinRunning(ss)
@@ -248,7 +258,9 @@ function sessionOf(task: string, session: string): Session {
 }
 
 function emit(s: Session) {
-  s.snapshot = { lines: s.lines, running: s.running, answered: s.answered, finishing: s.finishing, stopping: s.stopping, after: s.after, error: s.error, queue: s.queue, current: s.current, failed: s.failed, returned: s.returned, loaded: s.loaded }
+  // A message that waits goes next: it is never idle between two of them, so what waits for its replies waits for all.
+  const running = s.running || (s.queue.length > 0 && !s.stopped)
+  s.snapshot = { lines: s.lines, running, theirs: s.remote !== undefined, answered: s.answered, finishing: s.finishing, stopping: s.stopping, after: s.after, error: s.error, queue: s.queue, current: s.current, failed: s.failed, returned: s.returned, loaded: s.loaded }
   for (const l of s.listeners) l()
 }
 
@@ -292,7 +304,8 @@ async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Pro
 
 async function runTurn(s: Session, q: Queued) {
   // The person's words show at once; flow's turn_start for them is folded into this one.
-  s.lines = [...s.lines, { type: 'user_message', text: q.text, at: new Date().toISOString(), attachments: q.files }]
+  let said: StreamLine = { type: 'user_message', text: q.text, at: new Date().toISOString(), attachments: q.files }
+  s.lines = [...s.lines, said]
   s.stopped = false
   s.current = q
   if (q.answers) s.failed = s.failed.filter((k) => k !== q.answers)
@@ -300,7 +313,9 @@ async function runTurn(s: Session, q: Queued) {
     s.running = true
     s.error = null
     emit(s)
-    const why = await q.before()
+    const ready = q.before()
+    const why = await (q.unsent ? Promise.race([ready, new Promise<null>((done) => (s.halt = () => done(null)))]) : ready)
+    s.halt = undefined
     if (why || s.stopped) {
       s.running = s.stopping = s.stopped = false
       s.current = null
@@ -309,14 +324,21 @@ async function runTurn(s: Session, q: Queued) {
       s.returned = [...s.returned, q, ...s.queue]
       s.queue = []
       emit(s)
+      catchUp(s)
+      if (why) q.onRefused?.()
       return { ok: false, error: why ?? undefined }
     }
+    const shown = said
+    said = { ...shown, attachments: q.files.map((f) => ({ ...f })) }
+    s.lines = s.lines.map((l) => (l === shown ? said : l))
+    emit(s)
   }
   // A card's chat may drive Flow's browser: the pane's page goes with the turn, and its browser steps open the pane's
   // live tab (chat-browser.ts).
   let heard = false
+  let began = false
   const sent = await stream(s, (onLine) => {
-    const turn = watchTurn(s.task, s.session, (l) => ((heard = true), onLine(l)))
+    const turn = watchTurn(s.task, s.session, (l) => ((heard = true), (began ||= l.type === 'flow' && l.event === 'turn_start'), onLine(l)))
     const at = drivesBrowser(s.session) ? paneAddress(s.task) : undefined
     return flow().turn(s.task, s.session, q.text, q.files, turn.onLine, at, askDock.askedAt(s.task, s.session)).finally(turn.end)
   })
@@ -331,6 +353,13 @@ async function runTurn(s: Session, q: Queued) {
   if ((r.unsent || (!r.ok && !heard && !s.stopped)) && s.lines[s.lines.length - 1]?.type === 'user_message') {
     s.lines = s.lines.slice(0, -1)
     if (!q.answers) s.returned = [...s.returned, q]
+  } else if (s.missed && heard && !began && s.lines.includes(said)) {
+    // It ended before its turn began (the code it reads could not be had), so the transcript, which is read again now,
+    // has nothing of it: it is back in the box as well.
+    const at = s.lines.indexOf(said)
+    if (!s.stopped) s.error ??= toChat(s.lines.slice(at)).at(-1)?.error ?? null
+    s.lines = s.lines.slice(0, at)
+    s.returned = [...s.returned, q]
   }
   emit(s)
   if (s.stopped) {
@@ -364,24 +393,90 @@ export function sendTurn(task: string, session: string, text: string, files: Att
   return runTurn(s, q)
 }
 
+/** A chat made for a message: where it goes, and what goes with it when that differs (files that upload to the chat). */
+export interface MadeChat {
+  task: string
+  session: string
+  files?: Attachment[]
+  options?: TurnOptions
+}
+
 /**
  * Sends from the box with no chat yet (shared/chats.ts DRAFT_SESSION): the message shows at once as sent, with the
- * chat working, while `create` makes the chat (an engine round trip); then it goes to that chat as its first message.
- * Answers the new chat's session, or null when none was made: the message is back in the box to send again.
+ * chat working, while `create` makes the chat (an engine round trip); then it goes to that chat as its first message,
+ * and `made` hears of it in the same breath, so the chat shows with the message in it. Answers the chat, or null when
+ * there is none: the message is back in the box to send again, as `back` says it when it is more than was typed.
+ * After Stop a chat that is made all the same is `unused`.
  */
-export async function sendFromDraft(task: string, text: string, files: Attachment[], create: () => Promise<string | null>): Promise<string | null> {
+export async function sendFromDraft<T extends MadeChat>(task: string, text: string, files: Attachment[], create: () => Promise<T | null>, o: {
+  made?: (chat: T) => void
+  back?: (stopped: boolean) => Pick<Queued, 'text' | 'files' | 'unsent'>
+  unused?: (chat: T) => void
+} = {}): Promise<T | null> {
   const d = sessionOf(task, DRAFT_SESSION)
-  const q = { key: `q${keys++}`, text, files }
+  d.stopped = false
   d.lines = [...d.lines, { type: 'user_message', text, at: new Date().toISOString(), attachments: files }]
   d.running = true
   emit(d)
-  const session = await create()
-  d.running = false
+  // Stop is for every message on its way here.
+  const before = d.halt
+  const halted = new Promise<null>((done) => (d.halt = () => (before?.(), done(null))))
+  const making = create()
+  const chat = await Promise.race([making, halted])
+  if (!chat) void making.then((late) => late && o.unused?.(late))
+  const stopped = d.stopped
+  d.halt = undefined
+  d.running = d.stopping = false
   d.lines = []
-  if (!session) d.returned = [...d.returned, q]
-  else void sendTurn(task, session, text, files)
+  if (!chat) d.returned = [...d.returned, { key: `q${keys++}`, text, files, ...o.back?.(stopped) }]
+  else {
+    void sendTurn(chat.task, chat.session, text, chat.files ?? files, chat.options)
+    o.made?.(chat)
+  }
   emit(d)
-  return session
+  return chat
+}
+
+/** A question sent from this window, or its answer, is on its way in a conversation, or a question waits to go or to be
+ * back in its box. Flow finishing up after an answer that is there is neither. */
+export function underWay(task: string, session: string): boolean {
+  const s = sessions.get(`${task}\u0000${session}`)
+  return Boolean(s && ((s.running && !s.answered && !s.remote) || s.queue.length || s.returned.length))
+}
+
+/** Nothing was ever said in a conversation this window has read: its only question came back to the box. */
+export function nothingSaid(task: string, session: string): boolean {
+  const s = sessions.get(`${task}\u0000${session}`)
+  return Boolean(s?.loaded && !s.lines.length && !s.running && !s.queue.length)
+}
+
+/** A file put in some box may still be wanted there: it waits in one, or is in a message that can come back to one. */
+export const filesWait = () => [...drafts.values()].some((d) => d.files.length || d.coming.length)
+  || [...sessions.values()].some((s) => s.running || s.queue.length || s.returned.length)
+
+/** Takes what is typed and attached in a conversation's box out of it, for another one's (putInBox). */
+export function takeDraft(task: string, session: string): Draft | null {
+  const key = `${task}\u0000${session}`
+  const draft = drafts.get(key)
+  drafts.delete(key)
+  return draft ?? null
+}
+
+/** What is typed and attached in one of a card's boxes goes to another, one not shown yet, after what is there: a
+ * card's chats share its files. */
+export function moveDraft(task: string, from: string, to: string) {
+  const draft = takeDraft(task, from)
+  const there = takeDraft(task, to)
+  if (!draft && !there) return
+  const all = [there, draft].flatMap((d) => d ?? [])
+  drafts.set(`${task}\u0000${to}`, { text: all.map((d) => d.text).filter(Boolean).join('\n\n'), files: all.flatMap((d) => d.files), coming: all.flatMap((d) => d.coming) })
+}
+
+/** Puts words and files in a conversation's box, after what is there; the files upload to that conversation. */
+export function putInBox(task: string, session: string, text: string, files: Coming[]) {
+  const s = sessionOf(task, session)
+  s.returned = [...s.returned, { key: `q${keys++}`, text, files: [], unsent: () => files }]
+  emit(s)
 }
 
 /** The queued messages Stop sent back, taken once by the box. */
@@ -433,6 +528,7 @@ export async function stopTurn(task: string, session: string) {
   s.stopping = true
   s.stopped = true
   emit(s)
+  if (s.halt) return s.halt()
   // Not an intent: a repository's chat (no card) stops the same way.
   const r = await flow().stopTurn(task, session)
   if (!r.ok) {
@@ -626,7 +722,9 @@ function Divider({ label, at }: { label: string; at: number | null }) {
     </div>
   )
 }
-const drafts = new Map<string, { text: string; files: AttachedFile[] }>()
+/** What is typed and attached in a conversation's box: the files there, and those still on their way. */
+interface Draft { text: string; files: AttachedFile[]; coming: Coming[] }
+const drafts = new Map<string, Draft>()
 /** Something is typed or attached in a conversation's box, not sent. */
 export const hasDraft = (task: string, session: string) => drafts.has(`${task}\u0000${session}`)
 /** A card's reading column, the same as its head and tabs: 880 wide with 24 px sides. */
@@ -660,12 +758,14 @@ export function Chat({
   placeholder,
   choose,
   over,
+  upload: uploadTo,
   className
 }: {
   task: string
   session: string
   title?: string
-  empty?: string
+  /** What an empty conversation says; or what it offers in its place, which scrolls by itself from its top. */
+  empty?: string | { offer: ReactNode }
   suggestions?: string[]
   pending?: Pending | null
   /** IDs the card knows (finding keys, behaviour, decision and scenario IDs), the panel each opens and its name
@@ -708,6 +808,8 @@ export function Chat({
   /** In the small window over other apps (views/Overlay.tsx): Esc is the window's own, so only the button stops an
    * answer, and with no pane beside the chat its files open in Flow's own window. */
   over?: { openFile: (path: string) => void }
+  /** Where a file put in the box goes, when that is not the conversation's own place: the same function each time. */
+  upload?: Upload
   className?: string
 }) {
   const snap = useSession(task, session)
@@ -743,11 +845,19 @@ export function Chat({
   const kept = drafts.get(`${task}\u0000${session}`)
   const [draft, setDraft] = useState(kept?.text ?? '')
   // A repository chat keeps its files itself; a card's chats share the card's.
-  const upload = useCallback<Upload>((file) => (session === 'repo' ? flow().repoChats.upload(task, file) : flow().upload(task, file)), [task, session])
+  const upload = useCallback<Upload>((file) => (uploadTo ? uploadTo(file) : session === 'repo' ? flow().repoChats.upload(task, file) : flow().upload(task, file)), [task, session, uploadTo])
   const { files, setFiles, add, remove, removeLast } = useAttachments(upload, kept?.files ?? [])
+  // Files that were still on their way when the person left start again; they show from the first frame.
+  const again = useRef(kept?.coming ?? [])
+  useLayoutEffect(() => {
+    const list = again.current
+    again.current = []
+    if (list.length) add(list)
+  }, [add])
   useEffect(() => {
     const ready = files.filter((f) => f.state === 'ready')
-    if (draft || ready.length) drafts.set(`${task}\u0000${session}`, { text: draft, files: ready })
+    const coming = notUp(files)
+    if (draft || ready.length || coming.length) drafts.set(`${task}\u0000${session}`, { text: draft, files: ready, coming })
     else drafts.delete(`${task}\u0000${session}`)
   }, [task, session, draft, files])
   const [dragging, setDragging] = useState(false)
@@ -782,7 +892,8 @@ export function Chat({
     if (!snap.returned.length) return
     const back = takeReturned(task, session)
     setDraft((d) => [d.trim(), ...back.map((q) => queuedText(q.text).trim())].filter(Boolean).join('\n\n'))
-    setFiles((fs) => [...fs, ...back.flatMap((q) => q.files.map((f) => ({ key: fileKey(), id: f.id, name: f.name, kind: f.kind, size: f.size, preview: f.preview, state: 'ready' as const })))])
+    setFiles((fs) => [...fs, ...back.flatMap((q) => q.files.filter((f) => f.id).map((f) => ({ key: fileKey(), id: f.id, name: f.name, kind: f.kind, size: f.size, preview: f.preview, state: 'ready' as const })))])
+    add(back.flatMap((q) => q.unsent?.(q.files.filter((f) => !f.id)) ?? []))
     box.current?.focus()
   }, [snap.returned, task, session])
 
@@ -870,9 +981,10 @@ export function Chat({
         {/* A grid, so the scroller's 100% height has a size to fill even in a panel that grows with its words: without
             it a long thread ran on under the box, its last answer or failure out of sight. */}
         <div className={cn('relative grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', compact && !turns.length && 'hidden')}>
-        {/* In a card the chat is the page's reading column, edge to edge with the tabs. */}
+        {!turns.length && typeof empty === 'object' ? <div className="min-h-0 overflow-y-auto">{empty.offer}</div> : (
+        // In a card the chat is the page's reading column, edge to edge with the tabs.
         <ConversationContent className={bare ? COLUMN : 'mx-auto w-full max-w-[760px]'}>
-          {!turns.length && !timeline?.length && <ConversationEmptyState className="py-16" description={empty ?? 'Nothing said yet.'} />}
+          {!turns.length && !timeline?.length && <ConversationEmptyState className="py-16" description={typeof empty === 'string' ? empty : 'Nothing said yet.'} />}
           {(timeline ?? turns.map((turn): TimelineEntry => ({ kind: 'turn', turn }))).map((e) => {
             if (e.kind === 'divider') return <Divider key={e.id} label={e.label} at={e.at} />
             const t = e.turn
@@ -885,6 +997,7 @@ export function Chat({
           {snap.error && <p className="m-0 text-[12px] text-failed" data-testid="chat-error">{snap.error}</p>}
           {atEnd}
         </ConversationContent>
+        )}
         </div>
 
       {closed ? (
@@ -1145,25 +1258,33 @@ function UserText({ text }: { text: string }) {
   )
 }
 
+/** A file as it went with a message: a picture to open large, anything else by its name. So is a picture that can't be
+ * read (an older Flow on that machine). */
+function SentFile({ f, task, onView }: { f: Attachment; task: string; onView: (v: { src: string; name: string }) => void }) {
+  const at = useContext(ChatFilesContext)
+  const place = at && parseChat(at.chat)
+  const kept = !f.id ? '' : task ? fileUrl(task, `attachments/${f.id}`, WRITTEN_ONCE) : place?.kind === 'repo' ? sentUrl(place.id, f.id) : ''
+  const src = f.kind === 'image' ? f.preview ?? kept : ''
+  const [unread, setUnread] = useState('')
+  return src && src !== unread ? (
+    <button type="button" className="size-20 cursor-zoom-in overflow-hidden rounded-lg border border-border bg-surface-2"
+      onClick={() => onView({ src, name: f.name })} title={f.name} data-testid="sent-image">
+      <img src={src} alt={f.name} className="size-full object-cover" draggable={false} onError={() => setUnread(src)} />
+    </button>
+  ) : (
+    <span className="inline-flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-[12px]" title={f.name} data-testid="sent-file">
+      <FileText className="size-3.5 shrink-0 text-muted" />
+      <span className="truncate">{f.name}</span>
+    </span>
+  )
+}
+
 function UserMessage({ text, files, at, task, onView }: { text: string; files: Attachment[]; at: number | null; task: string; onView: (v: { src: string; name: string }) => void }) {
   return (
     <Message from="user" data-testid="user-message">
       {files.length > 0 && (
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
-          {files.map((f) => {
-            const src = f.preview ?? (task && f.kind === 'image' ? fileUrl(task, `attachments/${f.id}`, WRITTEN_ONCE) : '')
-            return f.kind === 'image' && src ? (
-              <button key={f.id} type="button" className="size-20 cursor-zoom-in overflow-hidden rounded-lg border border-border bg-surface-2"
-                onClick={() => onView({ src, name: f.name })} title={f.name} data-testid="sent-image">
-                <img src={src} alt={f.name} className="size-full object-cover" draggable={false} />
-              </button>
-            ) : (
-              <span key={f.id} className="inline-flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-[12px]" title={f.name} data-testid="sent-file">
-                <FileText className="size-3.5 shrink-0 text-muted" />
-                <span className="truncate">{f.name}</span>
-              </span>
-            )
-          })}
+          {files.map((f, i) => <SentFile key={f.id || i} f={f} task={task} onView={onView} />)}
         </div>
       )}
       {text && <UserText text={text} />}
@@ -1343,7 +1464,7 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
-function Lightbox({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
+export function Lightbox({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.stopPropagation(), onClose())
     window.addEventListener('keydown', key, true)

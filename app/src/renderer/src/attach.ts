@@ -15,7 +15,7 @@ export interface Prepared {
   preview?: string
 }
 
-const dataUrl = (blob: Blob) =>
+export const dataUrl = (blob: Blob) =>
   new Promise<string>((ok, fail) => {
     const r = new FileReader()
     r.onload = () => ok(String(r.result))
@@ -56,8 +56,28 @@ export async function prepare(f: File): Promise<Prepared> {
   return { name: finalName, type, bytes: await blob.arrayBuffer(), kind: 'image', preview: await dataUrl(blob) }
 }
 
+/** A picture Flow has as bytes: one it took is the size to send already, one of the person's (`fit`) is made to fit as
+ * any image they add. */
+export async function preparePicture(bytes: Uint8Array<ArrayBuffer>, name: string, fit: boolean): Promise<Prepared> {
+  const type = bytes[0] === 0xff ? 'image/jpeg' : 'image/png'
+  const file = new File([bytes], `${name}.${type === 'image/png' ? 'png' : 'jpg'}`, { type })
+  return fit ? prepare(file) : { name: file.name, type, bytes: await file.arrayBuffer(), kind: 'image', preview: await dataUrl(file) }
+}
+
 /** What uploads one prepared file: to the card, a repository chat, or flow's own keep for a card not made yet. */
 export type Upload = (file: { name: string; type: string; bytes: ArrayBuffer }) => Promise<{ ok: boolean; error?: string; value?: Attachment }>
+
+/** A file that is not there yet (a picture still being taken): it shows, and holds the message, from now on. */
+export interface Coming {
+  name: string
+  type: string
+  file: Promise<File>
+}
+
+// What each file is that has not uploaded, by its key in its box.
+const sources = new Map<string, Coming>()
+/** The files of a box still on their way, or that could not go: another box takes them from here. */
+export const notUp = (files: AttachedFile[]): Coming[] => files.flatMap((f) => (f.state === 'ready' ? [] : sources.get(f.key) ?? []))
 
 let fileKeys = 0
 /** A key for a file in a box's list. */
@@ -72,7 +92,7 @@ export function useAttachments(upload: Upload, initial: AttachedFile[] = [], rul
   const [files, setFiles] = useState<AttachedFile[]>(initial)
   const doing = useRef({ upload, rule, files })
   doing.current = { upload, rule, files }
-  const add = useCallback((list: File[]) => {
+  const add = useCallback((list: (File | Coming)[]) => {
     let count = held(doing.current.files)
     for (const f of list) {
       const key = fileKey()
@@ -80,13 +100,15 @@ export function useAttachments(upload: Upload, initial: AttachedFile[] = [], rul
       setFiles((fs) => added(fs, key, f, refused))
       if (refused) continue
       count += 1
+      sources.set(key, 'file' in f ? f : { name: f.name, type: f.type, file: Promise.resolve(f) })
       void (async () => {
         try {
-          const p = await prepare(f)
+          const p = await prepare('file' in f ? await f.file : f)
           setFiles((fs) => patched(fs, key, { name: p.name, kind: p.kind, preview: p.preview }))
           const r = await doing.current.upload({ name: p.name, type: p.type, bytes: p.bytes })
           if (!r.ok || !r.value) throw new Error(r.error ?? `${p.name} was not accepted.`)
           const a = r.value
+          sources.delete(key)
           setFiles((fs) => uploaded(fs, key, a))
         } catch (e) {
           setFiles((fs) => failedWith(fs, key, e))
@@ -94,7 +116,7 @@ export function useAttachments(upload: Upload, initial: AttachedFile[] = [], rul
       })()
     }
   }, [])
-  const remove = useCallback((key: string) => setFiles((fs) => without(fs, key)), [])
-  const removeLast = useCallback(() => setFiles((fs) => fs.slice(0, -1)), [])
+  const remove = useCallback((key: string) => (sources.delete(key), setFiles((fs) => without(fs, key))), [])
+  const removeLast = useCallback(() => setFiles((fs) => (sources.delete(fs.at(-1)?.key ?? ''), fs.slice(0, -1))), [])
   return { files, setFiles, add, remove, removeLast }
 }

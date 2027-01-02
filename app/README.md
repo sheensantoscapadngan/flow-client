@@ -59,7 +59,8 @@ Every package carries small programs built from `link/`, which `npm run package`
 - `Flow` (Swift, `link/sign/flow-sign.swift`), in the Mac apps only: the Touch ID helper. The file is named `Flow`
   because Touch ID's prompt shows the name of the program that asks.
 - `flow-select` (Swift, `link/select/flow-select.swift`), in the Mac apps only: reads the text highlighted in the app
-  in front when the person presses the shortcut (design.md section 59). It is no part of remote access.
+  in front, and takes a picture of its window, when the person presses the shortcut, and sends on the screenshots they
+  copy (design.md section 59). It is no part of remote access.
 - `assets.json` beside them: flow-link's version, the address this app version's release is downloaded from, the
   SHA-256 of the two files a Linux server downloads from that release (`flow-link-linux-x86_64` and
   `flow-link-linux-aarch64`, static, in `build/link/release/`), and the relay server's own downloads, copied from

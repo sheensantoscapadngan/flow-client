@@ -42,7 +42,7 @@ function useCmdEnter(run: () => void) {
 
 /** The repository search New change uses (the ones used recently first), and the one picked; `preselect` picks the
  * one used last at once. */
-function useRepoSearch(preselect: boolean) {
+export function useRepoSearch(preselect: boolean) {
   const [repo, setRepo] = useState<Repo | null>(() => (preselect ? startingRepo() : null))
   const [query, setQuery] = useState('')
   const { search, home, reading, last } = useRepos(query)
@@ -57,7 +57,7 @@ function useRepoSearch(preselect: boolean) {
 
 /** One repository picker over useRepoSearch. A chat's (`onLink`) also offers what a typed link names, a pull request
  * or a branch, before the repository itself. */
-function RepoField({ s, value, taken, testid, label = 'Repository', onPick, onLink, disabled }: {
+export function RepoField({ s, value, taken, testid, label = 'Repository', onPick, onLink, disabled, onClose }: {
   s: ReturnType<typeof useRepoSearch>
   value: Repo | null
   taken: Set<string>
@@ -66,6 +66,7 @@ function RepoField({ s, value, taken, testid, label = 'Repository', onPick, onLi
   onPick: (r: Repo) => void
   onLink?: (l: ChatLink) => void
   disabled?: boolean
+  onClose?: () => void
 }) {
   const link = onLink ? chatLink(s.query) : null
   const sections = useMemo(() => repoSections(s.search, s.query, s.home, { taken, reading: s.searching }), [s.search, s.query, s.home, s.searching, taken])
@@ -73,7 +74,7 @@ function RepoField({ s, value, taken, testid, label = 'Repository', onPick, onLi
     label: link.pr ? `${link.repo} #${link.pr}` : `${link.repo} · ${link.branch}` }] }] : []
   return (
     <Picker label={label} testid={testid} placeholder={onLink ? 'Repository, or a pull request’s link' : 'Search repositories or paste a GitHub link'} className="min-w-0 flex-1"
-      value={value && <RepoValue repo={value} testid={`${testid}-value`} />} disabled={disabled}
+      value={value && <RepoValue repo={value} testid={`${testid}-value`} />} disabled={disabled} onClose={onClose}
       query={s.query} onQuery={s.setQuery} sections={[...named, ...sections]} loading={s.searching} empty="No repositories match"
       onPick={(key) => {
         if (key === 'link' && link) return onLink?.(link)
@@ -204,7 +205,7 @@ const TOO_MANY = `A chat is about up to ${MAX_CHAT_REPOS} repositories. Remove o
  * picks another, in the quiet line New change has. Nothing shows for someone with no other machine. A machine that
  * didn't answer when last asked is offered all the same: starting the chat tries it, and says why if it can't.
  */
-function ChatOn({ machines, value, onChange, disabled }: { machines: TermMachine[]; value: string | null; onChange: (m: string | null) => void; disabled?: boolean }) {
+export function ChatOn({ machines, value, onChange, disabled }: { machines: TermMachine[]; value: string | null; onChange: (m: string | null) => void; disabled?: boolean }) {
   const { open, setOpen, toggle, menu, list } = useMenu({ width: 320 })
   if (!machines.length) return null
   const here = THIS_MACHINE.replace(/^This/, 'this')

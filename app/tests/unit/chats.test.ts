@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cardChatEmpty, cardStrip, chatActions, chatChanged, chatRepoRequest, chatSession, chatStrip, currentChat, DRAFT_CHAT, EARLIER_CHAT, flowRoundLine, flowsOwnTurn,
+  aboutLabel, aboutOf, cardChatEmpty, cardStrip, chatActions, chatChanged, chatRepoRequest, chatSession, chatStrip, currentChat, DRAFT_CHAT, EARLIER_CHAT, findChats, flowRoundLine, flowsOwnTurn,
   isChatSession, NEW_CHAT_TITLE, PLAN_CHAT, REVIEW_CHAT, sameBrief, stillPending, titleFrom, toCardChats, toRepoChat, toRepoChats,
   turnProposal, type CardChat, type StripPlace
 } from '../../src/shared/chats'
@@ -232,5 +232,30 @@ describe('chats about a repository', () => {
     expect(turnProposal([...lines, { type: 'flow', event: 'proposal', notes: 'untitled' }])).toEqual({ title: 'PDF invoices', notes: 'n' })
     expect(sameBrief({ title: 'a', notes: 'b' }, { title: 'a', notes: 'b' })).toBe(true)
     expect(sameBrief({ title: 'a', notes: 'b' }, null)).toBe(false)
+  })
+
+  const about = (o: object) => toRepoChats([{ id: 'rc-1', title: 'Invoices', repos: [], ...o }])[0]
+  it('starts a new one about the same repositories, and never on a folder of another machine', () => {
+    const app = { name: 'app', repo: '/src/app', github: 'acme/app', branch: null, pr: null }
+    const here = aboutOf(about({ repos: [app, { ...app, name: 'api', repo: null, github: 'acme/api', branch: 'next' }] }))
+    expect(here.machine).toBeNull()
+    expect(chatRepoRequest(here.repos)).toEqual([{ repo: '/src/app' }, { github: 'acme/api', branch: 'next' }])
+    expect(here.repos.map(aboutLabel)).toEqual(['acme/app', 'acme/api · next'])
+    const there = aboutOf({ ...about({ repos: [app, { ...app, name: 'notes', repo: '/src/notes', github: null }] }), machine: 'build-box' })
+    expect(there.machine).toBe('build-box')
+    expect(chatRepoRequest(there.repos, true)).toEqual([{ github: 'acme/app' }])
+    expect(aboutOf(null)).toEqual({ repos: [], machine: null })
+  })
+
+  it('finds chats by every word typed, in their title, repositories or machine', () => {
+    const app = { name: 'app', repo: '/src/app', github: 'acme/app', branch: null, pr: null }
+    const chats = [about({ id: 'rc-1', title: 'How do invoice totals add up?', repos: [app] }),
+      { ...about({ id: 'rc-2', title: 'A weekly digest', repos: [app, { ...app, name: 'api', github: 'acme/api' }] }), machine: 'build-box' }]
+    const found = (q: string) => findChats(chats, q).map((c) => c.id)
+    expect(found('')).toEqual(['rc-1', 'rc-2'])
+    expect(found(' ACME/api ')).toEqual(['rc-2'])
+    expect(found('app totals')).toEqual(['rc-1'])
+    expect(found('build-box digest')).toEqual(['rc-2'])
+    expect(found('digest totals')).toEqual([])
   })
 })

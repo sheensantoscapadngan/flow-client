@@ -45,7 +45,7 @@ const app = ['src/renderer/src', 'src/shared'].flatMap((dir) =>
 const inApp = (label: string) => new RegExp(`['"\`>}]\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*['"\`<{]`).test(app)
 
 /** Labels of macOS itself, named where the docs say how to tell which Mac you have and what to turn on: not the app's. */
-const MACOS = ['About This Mac', 'Chip', 'Processor', 'Accessibility']
+const MACOS = ['About This Mac', 'Chip', 'Processor', 'Accessibility', 'Screen Recording', 'Screen & System Audio Recording']
 
 describe('the README and the docs beside it', () => {
   it.each(docs)('%s: every link inside the repository resolves', (file) => {
