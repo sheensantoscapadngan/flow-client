@@ -14,7 +14,7 @@ import { behaviourModel, behaviourRef, freshness, hasWalkthrough, repoRef, under
 import { builtPartsOf, builtReadItems, choiceKey, codeKeysOf, contractKey, contractName, deviationKey, flowKey, FLOWS_INTRO_KEY, hasTouched, hasTouches, INVENTORY_KEY, type BuiltParts } from '../../../../shared/builtread'
 import { howItWorksPending, type BuildChoice, type Deviation, type HowItWorksPending } from '../../../../shared/built'
 import { useDisplay } from '../../names'
-import { followedOf, type CardRecord } from '../../../../shared/record'
+import { followedOf, whyLabel, type CardRecord } from '../../../../shared/record'
 import { testsSeen } from '../../../../shared/tests'
 import { attentionContext, attentionOf, reasonLabel } from '../../../../shared/attention'
 import { Badge } from '../../ui/badge'
@@ -361,7 +361,7 @@ function Choice({ c, task, record, look, change }: { c: BuildChoice; task: strin
       {read.changes}
       {c.instead && <div className="mt-0.5 text-[12px] text-muted" data-testid="choice-instead">Rather than <Inline text={c.instead} /></div>}
       {c.why && (
-        <div className="mt-1.5 text-[13px]" data-testid="choice-why"><span className="text-muted">Why: </span><Inline text={c.why} /></div>
+        <div className="mt-1.5 text-[13px]" data-testid="choice-why"><span className="text-muted">{whyLabel(c)}</span><Inline text={c.why} /></div>
       )}
       {c.precedent && (
         <div className="mt-2 flex">

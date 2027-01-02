@@ -246,9 +246,13 @@ One decision from several sources is one entry. In order:
    follow the answer.
 2. **Words.** The same question in the same words (a person's answer given again), or alike words about the same
    behaviour that chose the same (`flowcarry` `build_choice`), or a Flow restatement of a person's answer by rare
-   shared words, each the other's clear best match.
+   shared words, each the other's clear best match. The person's answers to two different items they were asked about
+   are never one, and each place the build left the plan stays its own entry: never one with another, nor by words the
+   person's answer said again.
 3. **The pass.** Pairs the links and words leave apart that share an `about` item or a code file are asked in the
    background (`same_decisions_pass`, skills/same-finding, Decisions mode, model setting `check-decision-same-as`).
+
+When the person gave no reason, the lead shows Flow's, marked as Flow's (`why_by: "flow"`), and never a deviation's.
 
 The lead of a group is the newest of the person's answers, else the earliest of Flow's. Flow's members go to the
 lead's `also`; an older answer of the person's is superseded by the lead. A `disagree` pair is a conflict on the

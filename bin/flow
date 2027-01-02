@@ -6138,7 +6138,12 @@ def warm_turn(t, args):
             # Its group's agent, started now with no message: the first question pays no start.
             warm_session(t, "thread", parts[0], pass_extra(t, pass_kind(t, target), parts[0]))
         elif not parts:
-            prepared("thread_opening", lambda: thread_opening(t, *target))
+            prepared("thread_opening", lambda: thread_opening(t, args.key, *target))
+            path = thread_file(t, args.key)
+            if live_on() and not path.exists():
+                # Its own agent, started now with no message, as a pass group's is.
+                tool = thread_tool(t, path, args.key, target)
+                warm_session(t, "thread", first_session(t, args.key), thread_extra(t, tool))
     elif args.command == "chat" and getattr(args, "id", None):
         if chat_powers(t) == "edit":
             prepared("turn_findings", lambda: turn_findings(t))
@@ -6285,6 +6290,8 @@ def turn_timing(t, stream, clock, spawned, first_event, first_text, runner, brow
               "live": bool(live), "prepared": MESSAGE_AT != PROCESS_START}
     if live and live.get("fallback"):
         fields["fallback"] = True
+    if getattr(stream, "brief", None):
+        fields["brief"] = stream.brief
     stream.flow("timing", **fields)
     if getattr(t, "dir", None) is not None:
         emit(t, "turn_timing", conversation=stream.kind, code=code, **fields)
@@ -14144,7 +14151,7 @@ def record_entity(t, key):
     task, sep, eid = key.partition("/")
     if not sep or task != t.dir.name:
         return None
-    rec = status_json(t).get("record") or {}
+    rec = card_status(t).get("record") or {}
     for kind, field in (("decision", "decisions"), ("evidence", "evidence")):
         for e in rec.get(field) or []:
             if isinstance(e, dict) and e.get("id") == eid:
@@ -14158,10 +14165,102 @@ def record_entity(t, key):
     raise Gone("no decision or evidence %s in this card's record (`flow status --json` lists them under record)" % eid)
 
 
-def record_thread_prompt(t, kind, e):
+def card_status(t):
+    """The card's status, read once for a conversation's first turn (its target and its brief both read it)."""
+    if getattr(t, "_status_read", None) is None:
+        t._status_read = status_json(t)
+    return t._status_read
+
+
+def passage_key(where, text):
+    """The key of the conversation about a passage (the app's shared/record.ts passageKey, the same hash: cyrb53 over
+    where it is and its words)."""
+    fold = lambda x: " ".join(re.split(r"[\s\ufeff]+", x)).strip()  # noqa: E731 - JavaScript's \s, as the app folds
+    mask, h1, h2 = 0xffffffff, 0xdeadbeef, 0x41c6ce57
+    units = ("%s\0%s" % (fold(where), fold(text))).encode("utf-16-le", "surrogatepass")
+    for i in range(0, len(units), 2):
+        c = units[i] | units[i + 1] << 8
+        h1, h2 = ((h1 ^ c) * 2654435761) & mask, ((h2 ^ c) * 1597334677) & mask
+    h1 = (((h1 ^ h1 >> 16) * 2246822507) & mask) ^ (((h2 ^ h2 >> 13) * 3266489909) & mask)
+    h2 = (((h2 ^ h2 >> 16) * 2246822507) & mask) ^ (((h1 ^ h1 >> 13) * 3266489909) & mask)
+    n, out = 4294967296 * (2097151 & h2) + h1, ""
+    while n:
+        n, d = divmod(n, 36)
+        out = "0123456789abcdefghijklmnopqrstuvwxyz"[d] + out
+    return "ask:%s" % out.rjust(8, "0")
+
+
+def behaviour_asked(record, key):
+    """The id of the behaviour a passage's conversation `key` is about (the app keys a behaviour's by its id:
+    shared/page.ts itemThread, shared/changethis.ts threadKey), or None: a highlight, a diagram, anything else."""
+    return next((b["id"] for b in record.get("behaviours") or [] if passage_key("behaviour %s" % b["id"], "") == key), None)
+
+
+def code_after(t, name, files):
+    """Whether one of the change's `files` was written after the card's file `name`."""
+    at = t.p(name).stat().st_mtime
+    return any(p.exists() and p.stat().st_mtime > at for p in (Path(t.worktree) / f for f in files))
+
+
+def asked_for(t):
+    """What the person asked the change for, as it was written: their request, or the ticket and their notes on it."""
+    if t.state.get("request"):
+        return t.state["request"]
+    ticket = t.p("ticket.md").read_text().strip() if t.p("ticket.md").exists() else ""
+    notes = "The user's own notes on it:\n%s" % t.state["notes"] if t.state.get("notes") else ""
+    return "\n\n".join(x for x in (ticket, notes) if x)
+
+
+def thread_brief(t, key, entity):
+    """What opens a conversation about a decision or a behaviour of the person's own built change: the linked brief
+    (lib/flowbriefs.py linked_brief), so the agent starts from what the card's record holds instead of reading the
+    plan, the deviations and the code again for every item. (text, None), or (None, why not): the opening then tells
+    the agent to read the files itself, as it does for everything else. Never fails the turn."""
+    fb = briefs_lib()
+    try:
+        if t.kind != "build" or not approved(t) or replanning(t) or not fresh(t, "implement"):
+            # Nothing built, or built from another plan than the one plan.md holds now.
+            raise fb.NoBrief("not_built")
+        status = card_status(t)
+        decision = entity[1] if entity else None
+        behaviour = None if entity else behaviour_asked(status.get("record") or {}, key)
+        if decision is None and behaviour is None:
+            raise fb.NoBrief("not_an_item")
+        if not t.p("deviations.md").exists():
+            raise fb.NoBrief("no_deviations")
+        said = last_json(t.p("deviations.md")).get("deviations") or []
+        report = last_json(t.p("test-report.md")).get("scenarios") or [] if t.p("test-report.md").exists() else []
+        files = [m["path"] for m in t.manifest() if m["status"] != "D"]
+        return fb.linked_brief(status, record_lib().plan_data(t.dir), [d for d in said if isinstance(d, dict)],
+                               t.worktree, behaviour=behaviour, decision=decision,
+                               moved=code_after(t, "deviations.md", files),
+                               left=fb.found_not_fixed(t.p("deviations.md").read_text()),
+                               tests=[x for x in report if isinstance(x, dict)],
+                               test_code=[f for f in files if suites_lib().is_test(f)], request=asked_for(t)), None
+    except fb.NoBrief as e:
+        return None, e.reason
+    except Exception as e:  # noqa: BLE001 - a brief is a head start: without one the agent reads the files
+        print("flow: no brief for this conversation: %r" % e, file=sys.stderr)
+        return None, "error"
+
+
+# How an agent uses a linked brief. What it says is where the reading may stop, never that it must.
+BRIEF_RULE = (
+    "Flow has put what the card's record links to this below, as it is now. It is what is linked, not everything "
+    "there is. A line marked BUILT DIFFERENTLY says where the build left the plan, so it holds over the plan's words "
+    "beside it: when your answer rests on one of those, say what is different, in plain words. Answer from it when it "
+    "settles the question. When it does not, or you are not sure, read the plan, the deviations, the code and the "
+    "tests before you answer, as far as the question needs: never guess, and never leave out something the user would "
+    "want to know. When they ask what would break or change, first find what uses the code below and read that, in as "
+    "few steps as you can, and stop once you know who it affects and how. Then answer for each part of what it says, "
+    "its exceptions too. What is linked is Flow's bookkeeping: never speak of links to the user. Say what the code "
+    "does only from code you have seen. ")
+
+
+def record_thread_prompt(t, kind, e, brief=None):
     """The opening of a thread about one decision or piece of evidence: what it is, where the card stands (planning,
     built, or someone else's PR), and that the conversation only helps the user understand and decide."""
-    keep = ("id", "question", "options", "chosen", "recommended", "why", "who", "source", "about", "status", "kind") \
+    keep = ("id", "question", "options", "chosen", "recommended", "why", "why_by", "who", "source", "about", "status", "kind") \
         if kind == "decision" else ("id", "kind", "name", "scenario", "proves", "result", "observed", "expected", "fresh",
                                     "media", "section", "url")
     where = thread_where(t)
@@ -14173,7 +14272,9 @@ def record_thread_prompt(t, kind, e):
                                                          indent=1)),
         where,
         "Context:\n" + context_lines(t, intent_lines(t)),
-        ("Read the code and the files it rests on before you answer, and answer plainly: why it was chosen over the "
+        (BRIEF_RULE + "Answer plainly: why it was chosen over the alternatives, what would change with another choice, or "
+         "where the code does it, whichever they ask." if brief else
+         "Read the code and the files it rests on before you answer, and answer plainly: why it was chosen over the "
          "alternatives, what would change with another choice, and where the code does it." if kind == "decision" else
          "Read what it rests on (the test report, the screenshots, the code) before you answer, and answer plainly: "
          "what exactly it shows, what it does not cover, and whether it is still current for the code as it is.")
@@ -14181,7 +14282,8 @@ def record_thread_prompt(t, kind, e):
         + (DECIDE_RULE if kind == "decision" and decidable(t, e) else SETTLED_HERE)
         # An open decision is answered with its options' buttons (record/Decisions.tsx OpenDecision).
         + (" " + choose_rule(" or ".join("“%s”" % o for o in e.get("options") or []))
-           if kind == "decision" and e.get("status") == "open" and e.get("options") else "")])
+           if kind == "decision" and e.get("status") == "open" and e.get("options") else "")]
+        + ([brief] if brief else []))
 
 
 # What a thread with nothing of its own to record says about what the person settles there (a walkthrough item, a
@@ -14221,18 +14323,20 @@ def thread_where(t):
     return "Nothing is built yet: the card is planning, and the plan is %s." % t.p("plan.md")
 
 
-def passage_thread_prompt(t):
+def passage_thread_prompt(t, brief=None):
     """The opening of a thread about a passage the user highlighted on their card (any tab: the behaviour, the
-    record, the activity, the PR); their first message quotes it and says where it is."""
+    record, the activity, the PR), or about one of its behaviours (`brief`: thread_brief); their first message quotes
+    it and says where it is."""
     return "\n\n".join([
         "Passage thread: the user highlighted a passage on their card in the Flow desktop app and wants to ask about "
         "it; their message quotes it and says where on the card it is. Each of your replies ends the turn; they answer "
         "in the app.",
         thread_where(t),
         "Context:\n" + context_lines(t, intent_lines(t)),
-        "Read what the passage rests on (the plan, the code, the test report, the walkthrough) before you answer, and "
-        "answer plainly and briefly. Do not edit any file. " + (CHANGE_RULE + " " if changeable(t) else "")
-        + SETTLED_HERE])
+        (BRIEF_RULE + "Answer" if brief else
+         "Read what the passage rests on (the plan, the code, the test report, the walkthrough) before you answer, and "
+         "answer") + " plainly and briefly. Do not edit any file. " + (CHANGE_RULE + " " if changeable(t) else "")
+        + SETTLED_HERE] + ([brief] if brief else []))
 
 
 # How a conversation about anything the card shows of the person's own change changes it (thread_tool, propose_change).
@@ -14854,12 +14958,15 @@ def thread_target(t, key):
     return plan_f, item, entity, passage, review, f
 
 
-def thread_opening(t, plan_f, item, entity, passage, review, f):
-    """A thread's first turn's prompt, before the person's words: what it is about, and how to answer."""
-    opening = item_thread_prompt(t, item) if item else record_thread_prompt(t, *entity) if entity \
-        else passage_thread_prompt(t) if passage else review_thread_prompt(t, *review) if review \
+def thread_opening(t, key, plan_f, item, entity, passage, review, f):
+    """A thread's first turn's prompt, before the person's words: what it is about, and how to answer. With whether a
+    decision's or a behaviour's opens with its brief (thread_brief), for the turn's log: "linked", why not, or None
+    for a thread that has none."""
+    brief, why = thread_brief(t, key, entity) if passage or entity and entity[0] == "decision" else (None, None)
+    opening = item_thread_prompt(t, item) if item else record_thread_prompt(t, *entity, brief=brief) if entity \
+        else passage_thread_prompt(t, brief) if passage else review_thread_prompt(t, *review) if review \
         else plan_review_thread_prompt(t, plan_f) if plan_f else thread_prompt(t, f)
-    return opening + "\n\n" + PLAIN_BY_DEFAULT + "\n\n" + NO_IDS + "\n\n" + PLAIN_WORDS
+    return opening + "\n\n" + PLAIN_BY_DEFAULT + "\n\n" + NO_IDS + "\n\n" + PLAIN_WORDS, "linked" if brief else why
 
 
 # A thread's turns edit nothing.
@@ -15143,6 +15250,23 @@ def warm_session(t, kind, session, extra):
         return False
 
 
+def first_session(t, key):
+    """The session of thread `key`'s first turn, the same each time it is asked for, so the agent started early
+    (warm_turn) is the one the first message goes to, whichever command sends it. The next one in order when that id
+    was used before (the card's folder was made again, its thread was removed)."""
+    for n in range(100):
+        sid = str(uuid.uuid5(uuid.NAMESPACE_URL, "flow-thread:%s:%s:%d" % (t.dir, key, n)))
+        if not (t.p(CONVERSATIONS) / ("thread-%s.jsonl" % sid)).exists() and sessions_lib().session_file(sid) is None:
+            return sid
+    return str(uuid.uuid4())
+
+
+def thread_extra(t, tool):
+    """The arguments a thread's own agent runs with (`tool`: thread_tool): the same for the one started early and for
+    each turn sent to it."""
+    return THREAD_TOOLS + (decide_args(t, tool["name"], tool["about"]) if tool else [])
+
+
 def cmd_thread(t, args):
     t.require()
     if unblock_lib().scenario_of(args.key):
@@ -15167,7 +15291,8 @@ def cmd_thread(t, args):
         # A finding of the person's own opens with its pictures, as images the agent sees.
         attached = attach_lib().kept(item["pictures"]) + attached
     if first:
-        info = {"key": args.key, "session_id": str(uuid.uuid4()), "created": now()}
+        info = {"key": args.key, "session_id": str(uuid.uuid4()) if args.new else first_session(t, args.key),
+                "created": now()}
         if passage:
             info["opened"] = (words or "")[:4000]
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -15185,7 +15310,7 @@ def cmd_thread(t, args):
         prompt = passed
     elif first:
         with timed("opening"):
-            opening = prepared("thread_opening", lambda: thread_opening(t, *target))
+            opening, stream.brief = prepared("thread_opening", lambda: thread_opening(t, args.key, *target))
         prompt = opening + "\n\nThe user: " + (words or ATTACHED_ONLY)
     elif change and not info.get("change_rule"):
         # Begun before what it is about could be changed from here: told once.
@@ -15198,8 +15323,7 @@ def cmd_thread(t, args):
     # finding's buttons. A turn that went to a pass group's agent has the group's tool (pass_extra).
     group = agent_of(t, info["session_id"])["session"] if passed else None
     tool = thread_tool(t, path, args.key, target, group)
-    extra = pass_extra(t, pass_kind(t, target), group) if group else \
-        THREAD_TOOLS + (decide_args(t, tool["name"], tool["about"]) if tool else [])
+    extra = pass_extra(t, pass_kind(t, target), group) if group else thread_extra(t, tool)
     with (decide_asking(t, tool, args.key) if tool else contextlib.nullcontext()) as asked:
         # findings.md is written while the agent starts (what was read ahead, else read now): never before the
         # person's message reaches it.
@@ -29537,10 +29661,11 @@ def decisions_view(t, plan, run, points):
             r.get("text"), {"file": "plan.md", "anchor": "Plan review responses"}, review_at)
     impl_at = (t.state["stages"].get("implement") or {}).get("finished")
     for i, d in enumerate(run["deviations"], 1):
-        # What the running app would show differently, when the deviation says (lib/flowrecord.py follow_decisions).
+        # What the running app would show differently, when the deviation says (lib/flowrecord.py follow_decisions), and
+        # the plan's criteria and decisions it says it touches.
         add("deviation:%d" % i, "deviation", d.get("summary") or "", "deviated", d.get("reason"),
             {"file": "deviations.md"}, impl_at,
-            **({"expect": d["expect"]} if isinstance(d.get("expect"), list) else {}))
+            **{k: d[k] for k in ("expect", "about") if isinstance(d.get(k), list)})
     for e in run["loop"]["ledger"]:
         if e["decision"] in ("deferred", "rejected", "out_of_scope"):
             add(e["key"], "review_fix_loop", e.get("title") or e["key"], e["decision"], e["reason"],

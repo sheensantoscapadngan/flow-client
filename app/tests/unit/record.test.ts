@@ -525,6 +525,11 @@ describe('the Record page', () => {
     expect(d.line).toBe('7 days, for every emailed link, because people open emails late; one rule for every link is easier to explain.')
     expect(answerLine({ chosen: 'Never', why: 'Because fewer tickets' })).toBe('Never, because fewer tickets')
     expect(answerLine({ chosen: 'Never', why: '' })).toBe('Never')
+    // Flow's own reason for a choice the person gave none for is never worded as theirs.
+    expect(answerLine({ chosen: 'Never', why: 'Fewer tickets', whyBy: 'flow' })).toBe('Never. Flow’s reason: Fewer tickets')
+    const borrowed = { chosen: 'Never', options: ['Never', '7 days'], why: 'Fewer tickets.', whyBy: 'flow' as const, source: 'plan' }
+    expect(decisionSentence(borrowed)).toBe('Chose ‘Never’ over ‘7 days’. Flow’s reason: Fewer tickets')
+    expect(decisionSentence({ ...borrowed, whyBy: undefined })).toBe('Chose ‘Never’ over ‘7 days’ because fewer tickets')
     expect(searchRecord(all, 'your invite to acme', { kind: 'behaviour' })[0].title).toBe('Email: Your invite to Acme')
     expect(behaviourTitle({ statement: 'email Your invite', kind: 'rules' })).toBe('email Your invite')
     // The record's built names read as sentences on real cards (the two-repository live run).
@@ -965,6 +970,10 @@ describe('ask about this', () => {
 describe('a highlighted passage', () => {
   it('has one thread per place and words, however the page wraps them', () => {
     const k = passageKey('Evidence', 'Empty name, v1 · Test · holds')
+    // The engine finds the behavior a conversation is about by making the same keys (bin/flow passage_key): one list
+    // for both (tests/sessions_test.py), so neither can change alone.
+    for (const [where, text, key] of JSON.parse(readFileSync(new URL('../../../tests/fixtures/passage-keys.json', import.meta.url), 'utf8')) as [string, string, string][])
+      expect(passageKey(where, text)).toBe(key)
     expect(k).toMatch(/^ask:[0-9a-z]{6,24}$/)
     expect(passageKey('Evidence', 'Empty  name,\n v1 · Test · holds')).toBe(k)
     expect(passageKey('Decisions', 'Empty name, v1 · Test · holds')).not.toBe(k)

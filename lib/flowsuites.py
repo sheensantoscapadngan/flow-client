@@ -180,6 +180,13 @@ def scripts(w, names):
     return out
 
 
+def is_test(path):
+    """Whether a file is part of a repository's automated tests, by its path: named as a test, or code in a folder of them."""
+    folders, file = path.split("/")[:-1], path.rsplit("/", 1)[-1]
+    return not NOT_CODE.search(file) and bool(
+        TEST_FILE.search(file) or any(f.lower() in TEST_FOLDERS[:4] + ("__tests__",) for f in folders))
+
+
 def test_files(w, names):
     """Test files with nothing beside them that says how they run: by their names at the top, and in a test folder
     the ones that can be run as they are too."""
