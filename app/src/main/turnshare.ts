@@ -17,8 +17,9 @@ export class TurnSharer {
   private running = new Map<string, SharedTurn>()
   /** Over once every turn of the chat so far is. */
   private last = new Map<string, Promise<unknown>>()
-  /** Messages waiting for the turn before them, with the window that sent each. */
-  private waiting = new Set<{ from: number; name: string; drop: () => void }>()
+  /** The turns not over yet, with the window that sent each, and how to give back one that still waits for the turn
+   * before it. */
+  private sent = new Set<{ from: number | null; name: string; drop?: () => void }>()
 
   constructor(private windows: () => Peer[]) {}
 
@@ -32,15 +33,24 @@ export class TurnSharer {
    * the other window's answer it waits for. */
   async stop<T>(from: number, name: string, session: string, go: () => Promise<T>): Promise<T | void> {
     if (session !== 'repo') return go()
-    const own = [...this.waiting].filter((w) => w.from === from && w.name === name)
-    if (own.length) return own.forEach((w) => w.drop())
-    this.tell(from, { name, session, stop: true })
+    const waiting = [...this.sent].filter((x) => x.name === name && x.drop)
+    const own = waiting.filter((x) => x.from === from)
+    if (own.length) return own.forEach((x) => x.drop!())
+    // A window whose own message waits has nothing stopped: that one goes out next.
+    const told = this.windows().filter((w) => w.id !== from && !waiting.some((x) => x.from === w.id))
+    const tell = (stop: boolean) => told.forEach((w) => w.send('turn-share', { name, session, stop }))
+    tell(true)
     try {
       return await go()
     } catch (e) {
-      this.tell(from, { name, session, stop: false })
+      tell(false)
       throw e
     }
+  }
+
+  /** A window's page was loaded again: what it had sent is no longer its own, and it hears of it as the others do. */
+  left(window: number) {
+    for (const x of this.sent) if (x.from === window) x.from = null
   }
 
   /** Tells every window but `from` (null: every one). */
@@ -53,19 +63,18 @@ export class TurnSharer {
     // Only a chat about repositories is in both windows; a card's conversations have their own order (the engine's).
     if (turn.session !== 'repo') return go(onLine)
     const before = this.last.get(turn.name)
+    const sent: { from: number | null; name: string; drop?: () => void } = { from, name: turn.name }
+    this.sent.add(sent)
     const run = (async () => {
       if (before) {
-        let drop!: () => void
-        const dropped = new Promise<true>((yes) => (drop = () => yes(true)))
-        const waits = { from, name: turn.name, drop }
-        this.waiting.add(waits)
+        const dropped = new Promise<true>((yes) => (sent.drop = () => yes(true)))
         const unsent = await Promise.race([before.then(() => false), dropped])
-        this.waiting.delete(waits)
+        sent.drop = undefined
         if (unsent) return UNSENT
         // The window that sent the one before hears that it ended first, so it follows this one from its start.
         await new Promise((next) => setImmediate(next))
       }
-      const tell = (v: TurnShare) => this.tell(from, v)
+      const tell = (v: TurnShare) => this.tell(sent.from, v)
       // The window that sent it too: its page may have been loaded again meanwhile, and follows the turn as the others do.
       const end = (how: { ok: boolean; error?: string }) => this.tell(null, { ...turn, end: how })
       this.running.set(turn.id, turn)
@@ -80,7 +89,7 @@ export class TurnSharer {
         end({ ok: false, error: String((e as Error)?.message ?? e) })
         throw e
       }
-    })()
+    })().finally(() => this.sent.delete(sent))
     // A message given back leaves the turn it waited for running: the next one waits for that.
     const last = Promise.allSettled([before, run])
     this.last.set(turn.name, last)

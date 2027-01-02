@@ -2,8 +2,9 @@
 // with the keyboard in it, and that app still the one in front. It takes the keyboard for a second or two and the
 // shortcut while it runs, so it runs only when asked: FLOW_APP_OVERLAY=real npm run test:e2e -- tests/e2e/overlay-real.spec.mts
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
@@ -111,4 +112,46 @@ test('with Flow hidden, Open in Flow opens its window in front', async () => {
   await expect.poll(flowInFront).toBe(true)
   await expect(page.getByTestId('repo-chat-heading')).toBeVisible()
   await app.evaluate(() => void (process.env.FLOW_APP_HIDDEN = '1'))
+})
+
+/** The windows macOS draws now, front first, with the process each is of: none of another desktop. */
+const drawn = (): { pid: number; layer: number; width: number }[] => JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e',
+  `ObjC.import('CoreGraphics'); ObjC.bindFunction('CFMakeCollectable', ['id', ['void *']]);
+  const all = ObjC.deepUnwrap($.CFMakeCollectable($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)));
+  JSON.stringify(all.map((w) => ({ pid: w.kCGWindowOwnerPID, layer: w.kCGWindowLayer, width: w.kCGWindowBounds.Width })))`]).toString())
+
+test('over another app in full screen', async () => {
+  // Another app: a page of its own, in full screen for as long as this takes.
+  const dir = mkdtempSync(join(tmpdir(), 'flow-full-screen-'))
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'full-screen', main: 'main.js' }))
+  writeFileSync(join(dir, 'main.js'), `const { app, BrowserWindow } = require('electron')
+app.setPath('userData', require('path').join(__dirname, 'data'))
+app.whenReady().then(() => {
+  const w = new BrowserWindow({ fullscreen: true })
+  w.on('enter-full-screen', () => require('fs').writeFileSync(require('path').join(__dirname, 'full'), ''))
+  w.loadURL('data:text/html,<h1>Full screen')
+  w.focus()
+})
+setTimeout(() => app.quit(), 20000)`)
+  const other = spawn(createRequire(import.meta.url)('electron') as unknown as string, [dir], { stdio: 'ignore' })
+  try {
+    await expect.poll(() => existsSync(join(dir, 'full')), { timeout: 15_000 }).toBe(true)
+    await expect.poll(() => drawn().some((w) => w.pid === other.pid)).toBe(true)
+    const flow = await app.evaluate(() => process.pid)
+    await press()
+    await expect.poll(small).toEqual([true, true])
+    const now = drawn()
+    // Drawn, and in front of the window in full screen, which is still there (macOS keeps its menu bar above both).
+    const flows = now.findIndex((w) => w.pid === flow && w.layer > 0)
+    expect(flows).toBeGreaterThanOrEqual(0)
+    expect(now.findIndex((w) => w.pid === other.pid && w.layer === 0)).toBeGreaterThan(flows)
+    expect(await flowInFront()).toBe(false)
+    await press()
+    await expect.poll(small).toEqual([false, false])
+  } finally {
+    const gone = new Promise((done) => other.once('exit', done))
+    other.kill()
+    await gone
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

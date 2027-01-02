@@ -541,8 +541,15 @@ app.whenReady().then(() => {
   polled('transcript', async (name: string, session: string) => (await ds()).transcript(name, session as SessionKind))
   const shared = new TurnSharer(() => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map((w) => w.webContents))
   ipcMain.handle('turns-now', () => shared.now())
+  const sends = new WeakSet<Electron.WebContents>()
+  /** A window that sends turns: loaded again, its page is a new one. */
+  const sender = (w: Electron.WebContents) => {
+    if (!sends.has(w)) w.on('did-navigate', () => shared.left(w.id))
+    sends.add(w)
+    return w
+  }
   ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown, at?: unknown, asked?: unknown, files?: unknown) =>
-    streamed(e.sender, id, (told) => shared.run(e.sender.id, { id, name, session }, { text: message, files: Array.isArray(files) ? files : [] }, told, async (onLine) => {
+    streamed(sender(e.sender), id, (told) => shared.run(e.sender.id, { id, name, session }, { text: message, files: Array.isArray(files) ? files : [] }, told, async (onLine) => {
       const ids = Array.isArray(attachments) ? attachments.filter((a): a is string => typeof a === 'string') : []
       const reply = notices?.turn(name, session, readAsked(asked))
       const heard = (l: StreamLine) => (reply?.line(l), onLine(l))

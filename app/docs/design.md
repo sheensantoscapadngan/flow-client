@@ -9842,8 +9842,9 @@ that says "nothing" may mean only its text box; then it presses ⌘C for the per
 clipboard back as it was, in every form it had. It presses the key that is C on the person's keyboard layout. It reads
 nothing while a password field has the keyboard, and copied files are not text; nor is the whole line VS Code and the
 editors made from it copy when nothing is highlighted, which they mark. Half a second is how long an app has to copy.
-The helper answers then and stays another second, so a copy that comes late still has the clipboard put back. What was
-read goes to the window only, never to a log. macOS can be set to ask the person when an app reads the clipboard by
+The helper answers then and stays another second, so a copy that comes late still has the clipboard put back; the next
+press, hiding the window or copying something in it ends that, since the clipboard is the person's own again
+(main/select.ts). What was read goes to the window only, never to a log. macOS can be set to ask the person when an app reads the clipboard by
 itself; where it is, the second way asks.
 
 **The window** (main/overlay.ts) is a panel, macOS's kind that takes the keyboard without bringing its app forward, on

@@ -172,7 +172,7 @@ function onShare(v: TurnShare) {
     s.queue = []
   }
   emit(s)
-  nextTurn(s)
+  if (!nextTurn(s)) catchUp(s)
 }
 
 /** The next message in the queue goes out. False when none waits. */
@@ -193,10 +193,9 @@ function emitSoon(s: Session) {
 }
 
 /** Takes what the other window sent while this one's own message waited or ran: the transcript has both in the order
- * they went, and yet another may run by now. */
+ * they went, and yet another may run by now. Asked at the end of every turn until it has been read (reload). */
 function catchUp(s: Session) {
   if (!s.missed) return
-  s.missed = false
   reload(s, true)
   void joinRunning(s)
 }
@@ -316,11 +315,13 @@ async function runTurn(s: Session, q: Queued) {
   // A card's chat may drive Flow's browser: the pane's page goes with the turn, and its browser steps open the pane's
   // live tab (chat-browser.ts).
   let heard = false
-  const r = await stream(s, (onLine) => {
+  const sent = await stream(s, (onLine) => {
     const turn = watchTurn(s.task, s.session, (l) => ((heard = true), onLine(l)))
     const at = drivesBrowser(s.session) ? paneAddress(s.task) : undefined
     return flow().turn(s.task, s.session, q.text, q.files, turn.onLine, at, askDock.askedAt(s.task, s.session)).finally(turn.end)
   })
+  // Flow never got it: whoever sent it hears so.
+  const r = sent.unsent ? { ...sent, ok: false } : sent
   s.current = null
   if (!r.ok && !s.stopped && q.answers) s.failed = [...s.failed, q.answers]
   // Flow never took the message (its Flow could not be reached, or refused it before a turn began): it is not left
@@ -519,6 +520,7 @@ function reload(s: Session, whole = false) {
     .transcript(s.task, s.session)
     .then((lines) => {
       if (!s.running && (whole || lines.length > s.lines.length)) {
+        if (whole) s.missed = false
         s.lines = lines
         emit(s)
       }

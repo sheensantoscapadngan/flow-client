@@ -112,6 +112,32 @@ describe('a turn in two windows', () => {
     await share.stop(2, 'c1', 'repo', async () => void (asked = true))
     expect(asked).toBe(true)
   })
+  it('on Stop does not tell a window whose own message waits: that one goes out next', async () => {
+    const { heard, share } = setup()
+    let done!: () => void
+    const first = share.run(1, turn('t1'), { text: 'a', files: [] }, () => {}, () => new Promise<void>((yes) => (done = yes)))
+    const second = share.run(2, turn('t2'), { text: 'b', files: [] }, () => {}, async () => 'sent')
+    await new Promise((r) => setTimeout(r, 5))
+    await share.stop(1, 'c1', 'repo', async () => done())
+    expect(heard.some(([, v]) => 'stop' in (v as object))).toBe(false)
+    await first
+    expect(await second).toBe('sent')
+  })
+  it('a window loaded again hears of the message it had waiting as the others do, and Stop there is for what runs', async () => {
+    const { heard, share } = setup()
+    let done!: () => void
+    const first = share.run(1, turn('t1'), { text: 'a', files: [] }, () => {}, () => new Promise<void>((yes) => (done = yes)))
+    const second = share.run(2, turn('t2'), { text: 'b', files: [] }, () => {}, async () => 'sent')
+    await new Promise((r) => setTimeout(r, 5))
+    share.left(2)
+    let asked = false
+    await share.stop(2, 'c1', 'repo', async () => void (asked = true))
+    expect(asked).toBe(true)
+    done()
+    await first
+    expect(await second).toBe('sent')
+    expect(heard.filter(([id, v]) => id === 2 && (v as { id?: string }).id === 't2').map(([, v]) => Object.keys(v as object).pop())).toEqual(['start', 'end'])
+  })
   it('leaves a card\'s own conversations as they were', async () => {
     const { heard, share } = setup()
     await share.run(1, turn('t1', 'discuss'), { text: 'a', files: [] }, () => {}, async (on) => on(line))

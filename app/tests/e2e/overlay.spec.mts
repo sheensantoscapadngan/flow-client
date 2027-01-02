@@ -146,12 +146,17 @@ test('messages sent in both windows go one after the other', async () => {
   await box(page).fill('One?')
   await box(page).press('Enter')
   await expect(over.getByTestId('chat')).toHaveAttribute('data-busy', 'true')
-  await box(page).fill('Two?')
-  await box(page).press('Enter')
-  await box(over).fill('Three?')
-  await box(over).press('Enter')
-  await expect.poll(async () => (await said(page).allInnerTexts()).filter((t) => /^(One|Two|Three)\?/.test(t)).length, { timeout: 30_000 }).toBe(3)
+  for (const [p, text] of [[page, 'Two?'], [over, 'Three?'], [page, 'Four?'], [over, 'Five?']] as const) {
+    await box(p).fill(text)
+    await box(p).press('Enter')
+  }
+  const sent = async (p: Page) => (await said(p).allInnerTexts()).flatMap((t) => /^(One|Two|Three|Four|Five)\?/.exec(t)?.[1] ?? [])
+  for (const p of [over, page]) await expect.poll(async () => [...(await sent(p))].sort(), { timeout: 30_000 }).toEqual(['Five', 'Four', 'One', 'Three', 'Two'])
   await settled()
+  const order = await sent(page)
+  expect(order[0]).toBe('One')
+  expect(order.indexOf('Two')).toBeLessThan(order.indexOf('Four'))
+  expect(order.indexOf('Three')).toBeLessThan(order.indexOf('Five'))
 })
 
 test('a link opens in the browser, and a file in Flow beside the chat', async () => {

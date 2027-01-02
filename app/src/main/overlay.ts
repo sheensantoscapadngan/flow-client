@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { cleanShortcut, overlaySettings, type OverlayOpen, type OverlaySettings, type OverlayView } from '../shared/overlay'
 import { linkPaths } from './link'
-import { readSelection } from './select'
+import { SelectionReader } from './select'
 
 /** macOS's page of the apps that may do what reading highlighted text takes. */
 const PRIVACY = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
@@ -50,6 +50,8 @@ export function wireOverlay(o: OverlayWire) {
   /** Flow's windows a press found hidden with the app (⌘H), until the person is back in Flow. */
   let aside: BrowserWindow[] = []
 
+  const selection = new SelectionReader(o.log)
+
   const settings = () => overlaySettings(o.settings.read())
   const allowed = () => o.test || systemPreferences.isTrustedAccessibilityClient(false)
   const view = (): OverlayView => ({ ...settings(), working, allowed: allowed() })
@@ -62,7 +64,7 @@ export function wireOverlay(o: OverlayWire) {
     const { link } = linkPaths({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath, packaged: app.isPackaged })
     const helper = join(dirname(link), 'flow-select')
     if (!existsSync(helper)) return (o.log('this copy of the app has no flow-select in it'), Promise.resolve(nothing))
-    return readSelection(helper, o.log)
+    return selection.read(helper)
   }
 
   const make = () => {
@@ -78,7 +80,9 @@ export function wireOverlay(o: OverlayWire) {
     w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
     // ⌘W hides it, as Esc does: closed, what is typed and waits to be sent would go with it.
     w.webContents.on('before-input-event', (e, k) => {
-      if (k.type !== 'keyDown' || !k.meta || k.shift || k.alt || k.control || k.key.toLowerCase() !== 'w') return
+      const key = k.type === 'keyDown' && k.meta && !k.shift && !k.alt && !k.control ? k.key.toLowerCase() : ''
+      if (key === 'c' || key === 'x') selection.end()
+      if (key !== 'w') return
       e.preventDefault()
       hide()
     })
@@ -140,6 +144,7 @@ export function wireOverlay(o: OverlayWire) {
   const hide = () => {
     if (late) clearTimeout(late)
     late = null
+    selection.end()
     win?.hide()
   }
   /** The shortcut: opens the window with what is highlighted; pressed in the window, hides it. */
