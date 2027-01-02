@@ -76,6 +76,17 @@ export function AskAnywhere() {
             <Button size="sm" onClick={() => setRecording(!recording)} data-testid="ask-anywhere-change">{recording ? 'Cancel' : 'Change'}</Button>
           </li>
         )}
+        {view.on && (
+          <li className="flex min-w-0 items-start px-4 py-2.5 text-[13px]">
+            <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+              <Checkbox className="mt-0.5" checked={view.screenshots} onChange={(e) => set({ screenshots: e.target.checked })} data-testid="ask-anywhere-screenshots" />
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="font-medium">Offer to ask about a screenshot</span>
+                <span className="text-[12px] text-muted">Press ⌘⌃⇧4 and select a part of the screen: a card at the top of the screen asks Flow about it, and {keys} does too. Flow looks at the clipboard only while you take one.</span>
+              </span>
+            </label>
+          </li>
+        )}
         {view.on && !view.allowed && <Missing needs="text" title="Flow can’t read highlighted text yet"
           how="Turn on Flow under Accessibility in System Settings. It reads what you highlighted only when you press the shortcut." />}
         {view.on && !view.pictures && <Missing needs="pictures" title="Flow can’t take a picture of a window yet"

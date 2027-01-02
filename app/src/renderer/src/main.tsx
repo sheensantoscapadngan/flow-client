@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { Overlay } from './views/Overlay'
+import { ShotCard } from './views/ShotCard'
 import { installEscape } from './ui/escape'
 import './styles.css'
 
@@ -18,7 +19,7 @@ installEscape()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {/* The small window over other apps is the same page, asked for by name (main/overlay.ts). */}
-    {location.hash === '#overlay' ? <Overlay /> : <App />}
+    {/* The small window over other apps, and a screenshot's card, are the same page, asked for by name (main/overlay.ts). */}
+    {location.hash === '#overlay' ? <Overlay /> : location.hash === '#screenshot' ? <ShotCard /> : <App />}
   </StrictMode>
 )

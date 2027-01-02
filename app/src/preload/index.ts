@@ -101,6 +101,14 @@ const api = {
     on: (cb: (v: TurnShare) => void) => listen('turn-share', cb),
     now: (): Promise<SharedTurn[]> => ipcRenderer.invoke('turns-now')
   },
+  /** The card a screenshot brings (main/shotcard.ts): its picture, and what is done with it. */
+  shotCard: {
+    take: (): Promise<{ png: Uint8Array; keys: string } | null> => ipcRenderer.invoke('shot-card'),
+    onTaken: (cb: () => void) => listen('shot-card-taken', cb),
+    ready: () => ipcRenderer.send('shot-card-ready'),
+    ask: () => ipcRenderer.send('shot-card-ask'),
+    hide: () => ipcRenderer.send('shot-card-hide')
+  },
   /** Ask from anywhere (shared/overlay.ts), on a Mac: Settings' side, and the small window's own. */
   overlay: {
     state: (): Promise<OverlayView> => ipcRenderer.invoke('overlay'),

@@ -40,6 +40,9 @@ export const asksOfWindow = (b: Pick<Brought, 'quote' | 'window'>): boolean => !
 
 /** One press of the shortcut. */
 export interface OverlayOpen extends Brought {
+  /** A screenshot the person had just taken: what they ask about, in place of the window. Asked for as a window's
+   * picture is, by this number. */
+  shot?: number | null
   /** The window was hidden: text from an earlier press that nothing was said about is let go. */
   fresh: boolean
 }
@@ -48,6 +51,8 @@ export interface OverlaySettings {
   on: boolean
   /** As Electron writes one: "Alt+Space". */
   shortcut: string
+  /** A screenshot the person takes to the clipboard brings a card that offers to ask about it. */
+  screenshots: boolean
 }
 
 /** What Settings shows. */
@@ -103,10 +108,11 @@ export function pressed(e: { code: string; altKey: boolean; ctrlKey: boolean; me
   return cleanShortcut([e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Command', key].filter(Boolean).join('+'))
 }
 
-/** What is kept in the app's settings, whatever is there: on with ⌥Space until the person says otherwise. */
+/** What is kept in the app's settings, whatever is there: on with ⌥Space, screenshots too, until the person says
+ * otherwise. */
 export function overlaySettings(v: unknown): OverlaySettings {
   const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
-  return { on: o.on !== false, shortcut: cleanShortcut(o.shortcut) ?? DEFAULT_SHORTCUT }
+  return { on: o.on !== false, shortcut: cleanShortcut(o.shortcut) ?? DEFAULT_SHORTCUT, screenshots: o.screenshots !== false }
 }
 
 /** The helper's answer; nothing when it can't be read. */

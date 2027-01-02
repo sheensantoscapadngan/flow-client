@@ -10,7 +10,7 @@ import type { Attachment } from '../../../shared/chat'
 import { couldnt, plainError } from '../../../shared/errors'
 import { asksOfWindow, MAX_QUOTE, withQuotes, type OverlayNeeds, type Quote, type Seen } from '../../../shared/overlay'
 import { flow, usePoll } from '../api'
-import { dataUrl, type Prepared } from '../attach'
+import { dataUrl, prepare, type Prepared } from '../attach'
 import { Chat, hasDraft, Lightbox, sendTurn, useChatSession } from '../components/Chat'
 import { lastChat, usedChat } from '../last-chat'
 import { Button } from '../ui/button'
@@ -35,16 +35,21 @@ interface Shot {
   now?: Prepared | null
 }
 
+/** The person's own screenshot, which has a number below any window's (main/overlay.ts). */
+const own = (of: Seen) => of.id < 0
+const nameOf = (of: Seen) => (own(of) ? 'Screenshot' : of.app || 'Window')
+
 function shoot(of: Seen): Shot {
   const taken = flow().overlay.picture(of.id).then(async (bytes): Promise<Prepared | null> => {
     if (!bytes?.length) return null
+    if (own(of)) return prepare(new File([bytes as Uint8Array<ArrayBuffer>], `${nameOf(of)}.png`, { type: 'image/png' }))
     const type = bytes[0] === 0xff ? 'image/jpeg' : 'image/png'
     const file = new Blob([bytes as Uint8Array<ArrayBuffer>], { type })
-    return { name: `${of.app || 'Window'}.${type === 'image/png' ? 'png' : 'jpg'}`, type, bytes: await file.arrayBuffer(), kind: 'image', preview: await dataUrl(file) }
+    return { name: `${nameOf(of)}.${type === 'image/png' ? 'png' : 'jpg'}`, type, bytes: await file.arrayBuffer(), kind: 'image', preview: await dataUrl(file) }
   }).catch(() => null)
   return { of, taken }
 }
-const notTaken = (of: Seen) => `Flow couldn’t take a picture of ${of.app || 'the window'}.`
+const notTaken = (of: Seen) => (own(of) ? 'Flow couldn’t read your screenshot.' : `Flow couldn’t take a picture of ${of.app || 'the window'}.`)
 
 /** The person said they don't want pictures: the line that asks for macOS's permission stays away (Settings has it). */
 const NO_PICTURES = 'flow.overlay.no-pictures'
@@ -94,11 +99,13 @@ export function Overlay() {
       if (!kept.length && !keptShots.length && !typed) setId((cur) => lastChat() ?? cur)
       const q = o.quote
       setQuotes(q && !kept.some((x) => x.text === q.text && x.app === q.app) ? [...kept, q] : kept)
-      const window = asksOfWindow(o) ? o.window : null
-      if (window && o.pictures) addShot(window, keptShots)
+      // A screenshot just taken says more closely what they ask about than the window does.
+      const window = asksOfWindow(o) && !o.shot ? o.window : null
+      if (o.shot) addShot({ id: o.shot, app: '' }, keptShots)
+      else if (window && o.pictures) addShot(window, keptShots)
       else setShots(keptShots)
       setOffer(q && o.pictures ? o.window : null)
-      setNeeds(o.blocked ? 'text' : window && !o.pictures && !localStorage.getItem(NO_PICTURES) ? 'pictures' : null)
+      setNeeds(o.blocked && !o.shot ? 'text' : window && !o.pictures && !localStorage.getItem(NO_PICTURES) ? 'pictures' : null)
       setViewing(null)
       setError(null)
       setPresses((n) => n + 1)
@@ -200,14 +207,14 @@ function Talk({ chat, quotes, shots, above, sent, back, refresh }: {
     const going = shots.filter((s) => s.now !== null)
     if (!going.length) return void sendTurn(chat.id, 'repo', withQuotes(quotes, text), files)
     // The message shows as sent at once; the pictures upload meanwhile, one still being taken too.
-    const pictures = going.map((s): Attachment => ({ id: '', name: `${s.of.app || 'Window'}.png`, kind: 'image', preview: s.now?.preview }))
+    const pictures = going.map((s): Attachment => ({ id: '', name: `${nameOf(s.of)}.png`, kind: 'image', preview: s.now?.preview }))
     const none = new Set<Attachment>()
     const up = Promise.all(going.map(async (s, i): Promise<string | null> => {
       const p = await s.taken
       if (!p) return (none.add(pictures[i]), notTaken(s.of))
       const r = await flow().repoChats.upload(chat.id, { name: p.name, type: p.type, bytes: p.bytes })
         .catch((e: unknown) => ({ ok: false, error: String((e as Error)?.message ?? e), value: undefined }))
-      if (!r.ok || !r.value) return r.error ? plainError(r.error) : `The picture of ${s.of.app || 'the window'} was not accepted.`
+      if (!r.ok || !r.value) return r.error ? plainError(r.error) : own(s.of) ? 'Your screenshot was not accepted.' : `The picture of ${s.of.app || 'the window'} was not accepted.`
       Object.assign(pictures[i], r.value, { preview: p.preview })
       return null
     }))
@@ -241,7 +248,7 @@ const lower = (t: string) => t.charAt(0).toLowerCase() + t.slice(1)
 
 /** A picture of the window, opened large by a click: what goes with the message is there to see before it does. */
 function ShotCard({ s, onOpen, onRemove }: { s: Shot; onOpen: (v: { src: string; name: string }) => void; onRemove: () => void }) {
-  const name = `Picture of ${s.of.app || 'the window'}`
+  const name = own(s.of) ? 'Your screenshot' : `Picture of ${s.of.app || 'the window'}`
   const src = s.now?.preview
   return (
     <div className="flex min-w-0 items-center gap-3 rounded-[10px] border border-border bg-surface-2 py-1.5 pr-1.5 pl-1.5" data-testid="overlay-shot" data-state={s.now === undefined ? 'taking' : s.now ? 'there' : 'failed'}>

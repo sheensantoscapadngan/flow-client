@@ -9830,6 +9830,8 @@ is built in Flow, where the choices for it are.
   card above the box that opens large, so what goes with the question is there to see before it does. Another press at
   the same window takes a new one in its place. A picture alone asks nothing: it goes with words.
 - *Text highlighted*, and the window wanted too: a button under the quote adds its picture, as the window is then.
+- *A screenshot just taken* (⌘⌃⇧4, below): that, in place of the window's picture, since it says more closely what they
+  are asking about.
 - *One of macOS's permissions missing* (Accessibility for the text, Screen Recording for a picture): the window all the
   same, with a line that says what to turn on. Typing and pasting work without them. Pictures are asked for when one was
   wanted, until the person says not to ask again.
@@ -9864,6 +9866,21 @@ an attachment (`unsent`). A chat read again later, in Flow or after a restart, h
 (`GET /api/chats/<id>/attachments/<id>`, pictures only); an older Flow there has their names. macOS is asked about the permission by a program that has just started, because
 one that is running may not hear that the person turned it on.
 
+**A screenshot of their own.** A region the person copies with macOS's own ⌘⌃⇧4 brings a small card at the top of the
+screen, where notifications appear: the screenshot, and "Ask Flow about this". A click on it, or the shortcut, opens the
+window with the screenshot above the box. The card never has the keyboard and asks for nothing: it goes after a few
+seconds (not from under the pointer), and for a minute the shortcut still brings the screenshot. It is not in the next
+screenshot, nor in a screen that is shared.
+
+Only a screenshot brings it. macOS tells no app that one was taken, but its screenshot tool runs only around one: it
+starts at the keys, copies the picture, and ends some five seconds later with its thumbnail. The helper
+(`--screenshots`, kept running by main/screenshots.ts) sleeps until macOS says that the tool has started, looks at the
+clipboard only until it ends, and sends on a clipboard that holds a picture and nothing else, as the tool leaves it.
+So an image copied from a page, which comes with its address, is none, and what is copied at any other time is never
+looked at. Where macOS is set to ask the person when an app reads the clipboard by itself, the helper doesn't read it, and
+there is no card. A screenshot is kept in memory until it is asked about or a minute old, and never logged. Settings
+turns this off by itself, and the helper with it.
+
 **The window** (main/overlay.ts) is a panel, macOS's kind that takes the keyboard without bringing its app forward, on
 every desktop and over apps in full screen. It is made on the first press and kept. It shows once its page says the
 box can be typed in, so no key is lost and nothing from the last press is seen; a page that doesn't say so shows after
@@ -9887,8 +9904,9 @@ doesn't always say when another app has the same keys, and then both open; the l
 do.
 
 Tests: `tests/unit/overlay.test.ts` (shortcuts, quotes, turns in two windows), `tests/unit/select.test.ts` (what the
-helper answers, and its pictures), `tests/unit/chat.test.ts` (a turn draws again when another takes its place), `tests/chats_test.py`
-(titles), `tests/e2e/overlay.spec.mts` and `chat-reload.spec.mts` on the demo data. A demo or test run takes no
+helper answers, and its pictures), `tests/unit/screenshot-taken.test.ts` (the screenshots it sends),
+`tests/unit/chat.test.ts` (a turn draws again when another takes its place), `tests/chats_test.py`
+(titles), `tests/e2e/overlay.spec.mts`, `screenshots.spec.mts` and `chat-reload.spec.mts` on the demo data. A demo or test run takes no
 shortcut, reads nothing of the person's and shows no window. `tests/e2e/overlay-real.spec.mts` does, when asked with
 `FLOW_APP_OVERLAY=real`: it takes the keyboard for a few seconds, and brings a window of its own to the front to press
 the shortcut at and take a picture of.
