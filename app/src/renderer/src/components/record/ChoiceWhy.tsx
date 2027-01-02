@@ -4,7 +4,7 @@
 // in hand, so it shows at once.
 import type { ReactNode } from 'react'
 import { useDisplay } from '../../names'
-import { followedOf, whoLabel, type CardRecord, type RecDecision } from '../../../../shared/record'
+import { FLOW_REASON, followedOf, whoLabel, type CardRecord, type RecDecision } from '../../../../shared/record'
 import { outcomeOf, rowReason } from '../../../../shared/decided'
 import { cn } from '../../ui/cn'
 import { FollowedChip } from './Followed'
@@ -41,7 +41,7 @@ export function ChoiceWhy({ d, record, against = false, onAsk, onChange, changes
         {f && !against && <FollowedChip f={f} className="mt-px" />}
       </div>
       <div className="text-[12px] text-muted" data-testid="choice-who">
-        {whoLabel(d)} chose this{why ? <>: {displayText(why)}</> : '.'}
+        {whoLabel(d)} chose this{why ? <>{d.whyBy ? `. ${FLOW_REASON}` : ': '}{displayText(why)}</> : '.'}
         {onAsk && (
           <>
             {' '}

@@ -3566,13 +3566,15 @@ of item, with one model, one similarity and one set of thresholds; the app rende
   decision says it once, quietly: "You kept both: this and ‘…’ stand together." It is never raised again while both
   decisions say what they said then; once either changed, it stands again. `docs/ux/decision-kept-both-*.png`.
 - **Questions answered once** (`question` kind's `answers`: lib/flowcarry.py `question_answer`; bin/flow
-  `questions_answered`). An open plan question this card already answered another way (a decision recorded from a
-  chat, a risk or point answered, a finding decided) is answered: the same question, or alike words about the same
-  criteria (tier b). The status gives it the `answer` with `answered_by`, so no stop, count or panel asks it; the Plan
-  panel says it once: "Answered already: <question> <answer> (you decided it on this change)." Approving writes the
-  answer into plan.md (`fill_answered_questions`), and the plan's conversation is told once to write it in and never
-  ask it (`plan_answered_told`). Alike words only (tier c) leave it open with **You answered this already: <answer>**
-  and **Use this answer**, which answers it in one click. `docs/ux/plan-question-answered-*.png`.
+  `questions_answered`). An open plan question this card already answered another way (a decision recorded from a chat,
+  a risk or point answered, a finding decided) is answered: the same question in the same words, or a decision of its
+  own about the plan's criteria in words well alike (tier b). Sharing a criterion is no sign by itself: several
+  questions of one plan shape the same behaviour, so the answer to another plan question counts only in the same words.
+  The status gives it the `answer` with `answered_by`, so no stop, count or panel asks it; the Plan panel says it once:
+  "Answered already: <question> <answer> (you decided it on this change)." Approving writes the answer into plan.md
+  (`fill_answered_questions`), and the plan's conversation is told once to write it in and never ask it
+  (`plan_answered_told`). Alike words only (tier c) leave it open with **You answered this already: <answer>** and **Use
+  this answer**, which answers it in one click. `docs/ux/plan-question-answered-*.png`.
 - **The chats are told** (bin/flow `answers_told`): every chat turn's prompt (main chat, other chats, the review chat,
   the main chat while Flow is busy) carries, once and again only when it changed, the person's answers one line each:
   those alike an open finding or an open plan question first, then the newest, 16 at most, and the plan questions
@@ -8482,6 +8484,42 @@ person reads. The main chat gets a finding's brief, once, when the person names 
 
 Briefs are not cached: one takes about 0.2 ms to build. What a pass's first turn reads (the items, the manifest, the
 diff: 230–250 ms on the test card) is read ahead by the prepared turn, so Send never waits for it.
+
+### A decision or a behaviour opens with what the record links to it (0.7.12)
+
+A question about a decision or a behaviour of the person's own built change is a thread of its own, and its opening used
+to say "read the files it rests on": the plan, the deviations, the walkthrough and the code, again for every item. Half
+of the wait for "why this?" was that reading. Its opening now carries a **linked brief** (`lib/flowbriefs.py`
+`linked_brief`, `bin/flow thread_brief`): the request the change was made for, as written, so nothing the person asked
+for is said to be Flow's choice; for a decision, who chose it, whose reason it is, what each answer meant, the answer it
+replaced or that replaced it, and whether testing saw it followed; then the behaviours it is about, as the plan asks for
+them and as built; the other decisions about them; what testing saw; and the code they name, as it is now.
+
+**Only recorded links, never words that look alike.** Each link is written by whoever knows it, when they know it: the
+plan gives each open decision an `about` (the criteria its answer decides), the build gives each deviation an `about`
+(the criteria and decisions someone would misread without knowing of it), and the walkthrough's rows name their
+criteria, evidence and code. A deviation stands right under each line it touches as `BUILT DIFFERENTLY`, so the plan's
+words are never read without it. What nothing links is not dropped: the other deviations, the change's other tests, the
+decisions about nothing, the files of automated tests the change wrote, and the bugs the build found and did not fix are
+listed as not linked, for the agent to check. Only what the record links to *other* behaviours stays out. What was only
+read in the code is never said as tested, an answer given again since or not yet in the code is said so, and a text cut
+short ends in "(cut)".
+
+**Without what it needs, no brief.** The opening is then the one from before briefs, and the agent reads the files
+itself. `NoBrief` says why in one short name, which the turn's timing keeps (`brief`: `linked`, or the reason) and the
+support log too: `deviations_unlinked` (a card built before builds said what they touch), `not_in_record` (nothing links
+the decision to a behaviour), `open` (the decision waits for an answer), `walkthrough_behind` (the part that names the
+code is older than the code), `no_code`, `code_moved`, `too_long`, `no_deviations`, `not_built` (a plan, or someone
+else's PR), `not_an_item` (a highlighted passage), `error`. The brief also says what it is: what is linked, not
+everything there is, with where to read when it does not settle the question. A behaviour's thread is found by its key,
+the same hash in the app and the engine (`tests/fixtures/passage-keys.json` holds both to it).
+
+Flow's own reason for a choice the person gave none for is marked as Flow's (`why_by: "flow"`, `fold_same`), in the
+brief and wherever the app shows it ("Flow's reason: …").
+
+Such a thread's agent starts when its box takes focus, as a pass's does (`first_session`: the same session id whichever
+command asks for it, so the first message goes to the agent started early). Past `max_live`, an agent started early that
+no message reached closes before one the person used, so opening box after box never closes their conversations.
 
 ### The tool summarises
 

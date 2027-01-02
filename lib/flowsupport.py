@@ -586,6 +586,8 @@ def run_lines(label, d, cutoff, scrub):
             for k in ("before_spawn", "first_event", "first_text", "total", "code"):
                 if isinstance(e.get(k), int) and not isinstance(e.get(k), bool):
                     row[k] = e[k]
+            if re.match(r"^[a-z_]{1,40}$", str(e.get("brief") or "")):
+                row["brief"] = e["brief"]  # whether it opened with a linked brief, or the short name of why not
             for k in ("steps", "meanwhile"):
                 steps = e.get(k) if isinstance(e.get(k), dict) else {}
                 row[k] = {s: v for s, v in steps.items() if re.match(r"^[a-z_]{1,40}$", str(s))

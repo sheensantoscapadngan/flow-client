@@ -127,6 +127,8 @@ export interface RecDecision {
   when?: string | null
   outcomes?: DecisionOutcome[]
   why: string
+  /** `why` is Flow's own reason for the choice: the person gave none (lib/flowattention.py fold_same). */
+  whyBy?: 'flow'
   who: Who
   at: string | null
   from: From | null
@@ -529,6 +531,7 @@ export function toDecision(v: unknown, cards = new Map<string, CardLink>()): Rec
     recommended: strOrNull(o.recommended ?? o.recommendation),
     ...decisionContext(o),
     why: str(o.why ?? o.reason),
+    ...(o.why_by === 'flow' ? { whyBy: 'flow' as const } : {}),
     who: toWho(o.who, source),
     at: strOrNull(o.at),
     from: toFrom(from),
@@ -1816,9 +1819,15 @@ function titleSentence(b: Pick<RecBehaviour, 'statement' | 'kind'> & { after?: s
   return plainText(t)
 }
 
+/** What leads Flow's own reason where the person gave none, so it never reads as theirs. */
+export const FLOW_REASON = 'Flow’s reason: '
+/** What leads a decision's reason where it stands on its own. */
+export const whyLabel = (d: Pick<RecDecision, 'whyBy'>) => (d.whyBy ? FLOW_REASON : 'Why: ')
+
 /** A decision's answer under its question: "7 days, because fewer support tickets". */
-export function answerLine(d: Pick<RecDecision, 'chosen' | 'why'>): string {
+export function answerLine(d: Pick<RecDecision, 'chosen' | 'why' | 'whyBy'>): string {
   if (d.chosen === null) return ''
+  if (d.whyBy && d.why) return `${displayText(d.chosen)}. ${FLOW_REASON}${displayText(d.why)}`
   const why = displayText(d.why).replace(/^because\s+/i, '')
   const chosen = displayText(d.chosen)
   return why ? `${chosen}, because ${/^[A-Z][a-z]/.test(why) ? why.charAt(0).toLowerCase() + why.slice(1) : why}` : chosen
@@ -2180,9 +2189,9 @@ export interface FeedGroup {
 
 const quoted = (s: string) => `‘${plainText(s).replace(/[.;]+$/, '')}’`
 const lowerFirst = (s: string) => (/^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s)
-const because = (why: string) => {
+const because = (why: string, by?: 'flow') => {
   const w = displayText(why).trim().replace(/^because\s+/i, '').replace(/\.$/, '')
-  return w ? ` because ${lowerFirst(w)}` : ''
+  return w && by ? `. ${FLOW_REASON}${w}` : w ? ` because ${lowerFirst(w)}` : ''
 }
 const andList = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`)
 /** A triage decision's options are the engine's words for what to do with a finding. */
@@ -2191,14 +2200,14 @@ const choiceWord = (d: Pick<RecDecision, 'source'>, s: string) => (d.source === 
 const FIX_WORD: Record<string, string> = { changed: 'Fixed it', fixed: 'Fixed it', deferred: 'Left it for later', drop: 'Dropped it', dropped: 'Dropped it' }
 
 /** "Chose ‘24 hours’ over ‘7 days’ because …", or "Changed ‘7 days’ to ‘24 hours’ because …" when it replaced one. */
-export function decisionSentence(d: Pick<RecDecision, 'chosen' | 'options' | 'why' | 'source'>, was?: Pick<RecDecision, 'chosen'> | null): string {
+export function decisionSentence(d: Pick<RecDecision, 'chosen' | 'options' | 'why' | 'whyBy' | 'source'>, was?: Pick<RecDecision, 'chosen'> | null): string {
   if (d.chosen === null) return ''
   // The review-fix loop decides what to do about a finding, round by round: "Fixed it", not "Chose ‘changed’ because round 1".
   if (d.source === 'review_fix_loop') return `${FIX_WORD[d.chosen.toLowerCase()] ?? displayText(d.chosen)}${/^round \d+$/i.test(d.why.trim()) ? '' : because(d.why)}`
   const chosen = quoted(choiceWord(d, d.chosen))
-  if (was?.chosen && was.chosen !== d.chosen) return `Changed ${quoted(choiceWord(d, was.chosen))} to ${chosen}${because(d.why)}`
+  if (was?.chosen && was.chosen !== d.chosen) return `Changed ${quoted(choiceWord(d, was.chosen))} to ${chosen}${because(d.why, d.whyBy)}`
   const others = d.options.filter((o) => o !== d.chosen).map((o) => quoted(choiceWord(d, o)))
-  return `Chose ${chosen}${others.length ? ` over ${andList(others)}` : ''}${because(d.why)}`
+  return `Chose ${chosen}${others.length ? ` over ${andList(others)}` : ''}${because(d.why, d.whyBy)}`
 }
 
 /** "Test ‘A second export is refused’ went out of date: the code changed after it ran". */
@@ -2585,13 +2594,13 @@ export function decidedBefore(r: RepoRecord, q: { question: string; options?: st
   const option = (q.options ?? []).map((o) => ({ o, n: contentWords(o).filter((w) => cw.includes(w)).length })).sort((a, b) => b.n - a.n)[0]
   const answer = option && option.n > 0 ? option.o : d.chosen!
   const where = d.card ? ` on ‘${d.card.title}’` : ''
-  return { d, answer, line: `Decided before${where}: ${displayText(d.chosen!)}${because(d.why)}` }
+  return { d, answer, line: `Decided before${where}: ${displayText(d.chosen!)}${because(d.why, d.whyBy)}` }
 }
 
 /** Why an earlier decision's answer is used here (Use this): "as decided before on ‘…’ because …", its reason on the
  * record, and said after the answer in the plan's conversation. */
 export function citedWhy(x: DecidedBefore): string {
-  return `as decided before${x.d.card ? ` on ‘${x.d.card.title}’` : ''}${because(x.d.why)}`
+  return `as decided before${x.d.card ? ` on ‘${x.d.card.title}’` : ''}${x.d.whyBy ? '' : because(x.d.why)}`
 }
 
 // ------------------------------------------------------------------------------------------------ ask about this
@@ -2632,7 +2641,7 @@ export function askQuote(kind: AskEntity, e: RecDecision | RecEvidence): { text:
   if (kind === 'decision') {
     const d = e as RecDecision
     const chosen = d.chosen === null ? `Open${d.recommended ? `; Flow recommends ${displayText(d.recommended)}` : ''}` : displayText(d.chosen)
-    return { text: [displayText(d.title), `→ ${chosen}${d.chosen !== null ? because(d.why) : ''}`].join('\n'), where: d.chosen === null ? 'An open decision' : 'A decision' }
+    return { text: [displayText(d.title), `→ ${chosen}${d.chosen !== null ? because(d.why, d.whyBy) : ''}`].join('\n'), where: d.chosen === null ? 'An open decision' : 'A decision' }
   }
   const v = e as RecEvidence
   const name = v.kind === 'observation' ? 'What you saw' : displayText(v.title)

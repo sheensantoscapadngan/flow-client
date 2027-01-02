@@ -1405,13 +1405,14 @@ def build_decisions(task_dir, status, walk, behaviours, asks=None):
         return user_turns(task_dir, "thread", info.get("session_id")) if isinstance(info, dict) and \
             info.get("session_id") else []
 
-    def about_of(subject, source):
+    def about_of(subject, source, named=None):
         if subject in known:
             return [subject]
         if source == "plan":
             q = pq.get(subject.split(":", 1)[-1]) or {}
             return [a for a in ids(q.get("about"))]
-        return []
+        # The criteria a deviation says it touches (the plan's decisions it names are for lib/flowbriefs.py linked_brief).
+        return [a for a in ids(named) if a in known] if source == "deviation" else []
 
     for d in status.get("decisions") or []:
         if not isinstance(d, dict):
@@ -1441,7 +1442,7 @@ def build_decisions(task_dir, status, walk, behaviours, asks=None):
         out.append({"id": did, "subject": subject, "question": d.get("question") or "", "options": options,
                     "chosen": d.get("answer"), "recommended": recommended, "why": d.get("reason") or "", "who": who,
                     "at": d.get("at"), "source": source, "ref": d.get("ref"), "from": origin,
-                    "about": about_of(subject, source), "pending": bool(d.get("pending")),
+                    "about": about_of(subject, source, d.get("about")), "pending": bool(d.get("pending")),
                     # What the plan's question, or a deviation, says the running app would show.
                     "expect_given": expect_list((pq.get(subject.split(":", 1)[-1]) or {}).get("expect")
                                                 if source == "plan" else d.get("expect")),
@@ -2457,7 +2458,7 @@ def index_cards(cards):
                           "merge_commit": c.get("merge_commit"), "live": bool(c.get("live")),
                           "lineage": [x for x in b.get("lineage") or [] if isinstance(x, dict) and x.get("uid")],
                           "decisions": [{k: decisions[i].get(k) for k in (
-                              "id", "uid", "question", "chosen", "why", "who", "at", "status", "supersedes",
+                              "id", "uid", "question", "chosen", "why", "why_by", "who", "at", "status", "supersedes",
                               "conflicts", "role", "kind")} for i in b.get("decisions") or [] if i in decisions],
                           "evidence": [{k: evidence[i].get(k) for k in (
                               "id", "uid", "kind", "name", "result", "fresh", "at", "observed", "media")}
@@ -2819,7 +2820,8 @@ def decided_before(cards, about, card, limit=DECIDED_BEFORE_MAX):
         if h["kind"] == "decision":
             if e.get("status") != "current" or not e.get("chosen") or uid in replaced or attention().weightless(e):
                 continue
-            why = " because %s" % e["why"] if e.get("why") else ""
+            why = (" (Flow's reason, the person gave none: %s)" if e.get("why_by") == "flow" else " because %s") % e["why"] \
+                if e.get("why") else ""
             text = "Decided on %s (%s): %s → %s%s" % (h["card"], when, e.get("question"), e.get("chosen"), why)
         elif h["kind"] == "behaviour":
             if e.get("status") == "dropped" or e.get("shows") or e.get("context"):
@@ -2898,7 +2900,7 @@ def recent(cards, entries, since=None, limit=RECENT_LIMIT):
     def brief(u):
         c, d = decisions.get(u) or ({}, {})
         return {"uid": u, "card": c.get("card") or u.split("/")[0], "card_title": c.get("title"),
-                **{k: d.get(k) for k in ("question", "chosen", "why", "who", "at", "status")}}
+                **{k: d.get(k) for k in ("question", "chosen", "why", "why_by", "who", "at", "status")}}
 
     items, pairs = [], set()
     for c in cards:

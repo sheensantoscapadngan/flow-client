@@ -27,6 +27,8 @@ export interface BuildChoice {
   instead: string | null
   why: string | null
   precedent: Precedent | null
+  /** `why` is Flow's own reason for a choice the person gave none for. */
+  whyBy?: 'flow'
   /** The record's decision, for its status (followed or not). */
   decision: RecDecision | null
   /** Where the choice is in this change, and where the code it copies is (`path:line`): opened beside it. */
@@ -71,7 +73,7 @@ export function buildChoices(rows: DecisionRow[] | null | undefined, record: Car
   for (const d of current) {
     // Where the build left the plan is a row of its own (deviationsOf): never listed a second time here.
     if (used.has(d.id) || d.source === 'deviation' || isProcess(d) || !aboutCode(d) || d.chosen === null) continue
-    out.push({ id: d.id, ref: null, choice: sentence(d.chosen), instead: rather(otherOption(d)), why: d.why.trim() || null, precedent: precedentOf(d.precedent ?? ''), decision: d, code: [], precedentCode: [] })
+    out.push({ id: d.id, ref: null, choice: sentence(d.chosen), instead: rather(otherOption(d)), why: d.why.trim() || null, ...(d.whyBy ? { whyBy: d.whyBy } : {}), precedent: precedentOf(d.precedent ?? ''), decision: d, code: [], precedentCode: [] })
   }
   return out
 }

@@ -497,12 +497,14 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
   // Taken back (Cancel while it waits for Flow's reply, or the queue's ✕), at once on the row (planAnswer.ts).
   const sendAnswer = (id: string, said: string, question: string) => void sendPlanAnswer(name, id, said, question, toast)
 
-  // An open decision answered in Decisions: the plan's go to its conversation; any other is recorded as chosen.
+  // An open decision answered in Decisions: the plan's go to its conversation while the plan is open. Once it is
+  // approved that chat is closed, so the answer is recorded as any other is, under the question's key (the engine's to_plan).
   const choose = (d: RecDecision, option: string) => void answerOpen(d, option, '').then((error) => error && toast(error))
   // With the reason a chat suggested it for (components/SuggestedChoice.tsx): why it was not recorded, or null.
   const answerOpen = async (d: RecDecision, option: string, why: string): Promise<string | null> => {
-    if (d.id.startsWith('plan:')) return (answer(d.id.slice(5), option, why), null)
-    const req = decisionRequest({ task: name, question: d.title, chosen: option, why, options: d.options, settles: d.question, about: d.about, conversation: d.from?.conversation ?? 'discuss', quote: d.from?.quote })
+    const planned = d.id.startsWith('plan:')
+    if (planned && planOpen) return (answer(d.id.slice(5), option, why), null)
+    const req = decisionRequest({ task: name, question: d.title, chosen: option, why, options: d.options, settles: planned ? null : d.question, subject: planned ? d.id : null, about: d.about, conversation: d.from?.conversation ?? 'discuss', quote: d.from?.quote })
     if ('error' in req) return req.error
     const r = await flow().recordDecision(req)
     refresh()
@@ -921,7 +923,7 @@ export function Card({ nav, onBack, onMerged, onDeleted, toast }: {
           // While it plans, a question an earlier card already answered says so here, with Use this.
           answerOpen={(d, answers) => stopCodes.has('open_decisions') && d.id.startsWith('plan:') ? (
             <DecidedBeforeHint repos={recordRepos(s)} task={name} about={recordQuery(s)} question={d.title} options={d.options}
-              onUse={(a, why) => answer(d.id.slice(5), a, why)}>
+              onUse={(a, why) => void answerOpen(d, a, why).then((error) => error && toast(error))}>
               {answers}
             </DecidedBeforeHint>
           ) : answers}

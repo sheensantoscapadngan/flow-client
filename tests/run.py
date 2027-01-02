@@ -15543,6 +15543,17 @@ def engine_review_test():
           "4. so the question stays open, never filled in (%s)" % view[0])
     got = fc.question_answer({"id": "Q1", "question": qtext}, [dict(answers[0], kind="decision", answer="30 days")])
     check(got and got[1] == fc.CARRIED, "4. a decision in the same words still answers it")
+    # Two of the plan's questions about the same behaviour are two questions: one's answer never fills in the other.
+    who, drop = "Who can start an export?", "Who can delete an export?"
+    for kind, about in (("question", ["A1"]), ("decision", ["A1", "plan:Q1"])):
+        got = fc.question_answer({"id": "Q2", "question": drop, "about": ["A1"]},
+                                 [{"kind": kind, "id": "plan:Q1", "question": who, "answer": "Only admins", "about": about,
+                                   "how": "decided"}])
+        check(got is None or got[1] == fc.EARLIER,
+              "4. the answer to another question about the same behaviour is offered at most (%s: %s)" % (kind, got))
+    got = fc.plan_findings_standing([{"id": "PR-9", "title": "Nobody says who can delete an export file", "severity": "high",
+                                      "criteria": ["A1"]}], [], [{"id": "Q1", "question": who, "about": ["A1"]}])
+    check(not got["asks"], "4. nor does a finding go under a question that only shares its behaviour (%s)" % got["asks"])
 
     # 5. Folding across sources: only checked repeats raise the severity, and a checked one leads.
     t = stand_in_task("review-fold-verified", files={"shop/total.js": SHOP_TOTAL})
@@ -15673,6 +15684,31 @@ def engine_review_test():
     out = fa.fold_same([one(walk), one(dict(said, chosen="In a background job"))], {})
     check(len(out) == 1 and out[0]["id"] == "rec:1" and out[0]["also"][0]["id"] == "walkthrough:C1",
           "10. the same answer is (%s)" % [x["id"] for x in out])
+    # The person's answers to two of the plan's questions about one behaviour both stand, however alike.
+    two = [dict(one(said), id="rec:%d" % i, subject="plan:Q%d" % i, question=q, chosen=c, about=["A1"], who="user")
+           for i, q, c in ((1, "Where does a finished export go?", "Send an email with a link"),
+                           (2, "What happens when an export fails?", "Send an email with the reason"))]
+    out = fa.fold_same(two, {})
+    check([d["id"] for d in out] == ["rec:1", "rec:2"] and not any(d["superseded_by"] for d in out),
+          "10. one question's answer never replaces another's (%s)" % [(d["id"], d["superseded_by"]) for d in out])
+    # Each place the build left the plan is an entry of its own, and never the person's answer said again.
+    left = [dict(one(walk), id="deviation:%d" % i, subject="deviation:%d" % i, source="deviation", question=q,
+                 chosen="deviated", about=a, why="the column is narrow")
+            for i, q, a in ((1, "The average shows one decimal, not two", ["A1"]), (2, "Exports run one at a time", ["A2"]),
+                            (3, "The export list has no date", []))]
+    mine = dict(one(said), question="How many decimals does the average show?", chosen="Two decimals", about=["A1"])
+    out = fa.fold_same([mine] + left, {})
+    check([d["id"] for d in out] == ["rec:1", "deviation:1", "deviation:2", "deviation:3"] and out[2]["about"] == ["A2"]
+          and not out[0].get("why") and out[0]["about"] == ["A1"],
+          "10. each place the build left the plan stays its own entry, about what it says (%s)"
+          % [(d["id"], d["about"], d.get("why")) for d in out])
+    # Whose reason: the person's own stays theirs; Flow's, shown where they gave none, says it is Flow's.
+    reasons = [fa.fold_same([dict(one(walk), why="exports take minutes"),
+                             dict(one(said), chosen="In a background job", why=theirs)], {})[0]
+               for theirs in ("", "support asked for it")]
+    check([(d["why"], d.get("why_by")) for d in reasons] == [("exports take minutes", "flow"), ("support asked for it", None)],
+          "10. a reason borrowed from the walkthrough's row is marked as Flow's, never the person's (%s)"
+          % [(d["why"], d.get("why_by")) for d in reasons])
 
     # 11. The same review's rewording carries before another review's identical words take the earlier answer.
     lines = SHOP_TOTAL.splitlines()

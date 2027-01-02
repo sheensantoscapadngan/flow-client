@@ -603,7 +603,10 @@ class Manager:
 
     def _cap(self, keep=None):
         cap = max(1, int(self.conf()["max_live"]))
-        idle = sorted((lp for s, lp in self.procs.items() if not lp.busy and s != keep), key=lambda lp: lp.used)
+        # One started early for a conversation not begun goes before one the person is talking to, however recent it is:
+        # opening one item after another never closes the conversations they use.
+        idle = sorted((lp for s, lp in self.procs.items() if not lp.busy and s != keep),
+                      key=lambda lp: (lp.turns > 0 or session_arg(lp.argv)[1] == "resume", lp.used))
         while len(self.procs) > cap and idle:
             lp = idle.pop(0)
             self.procs.pop(lp.session, None)
