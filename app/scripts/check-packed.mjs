@@ -12,7 +12,7 @@ const ARCH = ['ia32', 'x64', 'armv7l', 'arm64', 'universal'] // builder-util's A
 export function packedProblems({ resources, built, os, arch }) {
   const record = JSON.parse(readFileSync(join(built, 'stamp.json'), 'utf8'))
   const problems = []
-  for (const name of os === 'mac' ? ['flow-link', 'Flow'] : ['flow-link']) {
+  for (const name of os === 'mac' ? ['flow-link', 'Flow', 'flow-select'] : ['flow-link']) {
     const file = join(resources, 'link', name)
     if (!existsSync(file)) {
       problems.push(`link/${name} is not in the package.`)

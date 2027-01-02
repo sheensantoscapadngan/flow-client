@@ -56,6 +56,7 @@ function link(onLink?: LinkHandler) {
   return function A({ href = '', children, className: _c, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) {
     delete (rest as { node?: unknown }).node
     const chatLink = useChatLink()
+    const files = useContext(ChatFilesContext)
     // Sanitising prefixes in-page anchors with "user-content-".
     const m = /^#(?:user-content-)?flow\/([\w-]+)\/(.+)$/.exec(href)
     // An id the card has a name for shows the name, its whole words in the tooltip (shared/chat.ts linkIds).
@@ -68,7 +69,7 @@ function link(onLink?: LinkHandler) {
       )
     if (chatLink)
       return (
-        <a href={href} {...rest} title={chatLinkTitle(href) ?? rest.title} data-testid="chat-link" onClick={(e) => (e.preventDefault(), chatLink(href, e))}>
+        <a href={href} {...rest} title={chatLinkTitle(files, href) ?? rest.title} data-testid="chat-link" onClick={(e) => (e.preventDefault(), chatLink(href, e))}>
           {children}
         </a>
       )

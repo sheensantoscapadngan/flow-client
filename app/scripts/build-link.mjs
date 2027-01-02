@@ -4,6 +4,8 @@
 //
 //   mac-arm64/flow-link  mac-arm64/Flow   what electron-builder.yml puts in each Mac app's Contents/Resources/link.
 //   mac-x64/flow-link    mac-x64/Flow     Flow is link/sign/flow-sign.swift: Touch ID's prompt shows the file's name.
+//   mac-arm64/flow-select  mac-x64/flow-select   link/select/flow-select.swift: reads the text highlighted in the app in
+//                 front, for asking Flow from anywhere (src/main/overlay.ts). Not part of remote access; it ships here.
 //   linux-x64/flow-link  linux-arm64/flow-link   the same for the Linux packages' resources/link; static (musl).
 //   release/flow-link-linux-x86_64  release/flow-link-linux-aarch64   those two files again, as the release's assets:
 //                 a remote server downloads its one from the GitHub release and checks its SHA-256.
@@ -44,8 +46,10 @@ export const ASSETS = { x64: 'flow-link-linux-x86_64', arm64: 'flow-link-linux-a
 export const PROGRAMS = [
   { path: 'mac-arm64/flow-link', set: 'mac', format: 'macho', arch: 'arm64' },
   { path: 'mac-arm64/Flow', set: 'mac', format: 'macho', arch: 'arm64' },
+  { path: 'mac-arm64/flow-select', set: 'mac', format: 'macho', arch: 'arm64' },
   { path: 'mac-x64/flow-link', set: 'mac', format: 'macho', arch: 'x64' },
   { path: 'mac-x64/Flow', set: 'mac', format: 'macho', arch: 'x64' },
+  { path: 'mac-x64/flow-select', set: 'mac', format: 'macho', arch: 'x64' },
   { path: 'linux-x64/flow-link', set: 'linux', format: 'elf', arch: 'x64' },
   { path: 'linux-arm64/flow-link', set: 'linux', format: 'elf', arch: 'arm64' },
   { path: `release/${ASSETS.x64}`, set: 'linux', format: 'elf', arch: 'x64' },
@@ -255,6 +259,7 @@ function main(argv) {
   try {
     about = release()
     if (!existsSync(join(link, 'sign', 'flow-sign.swift'))) throw new Error('link/sign/flow-sign.swift is not there.')
+    if (!existsSync(join(link, 'select', 'flow-select.swift'))) throw new Error('link/select/flow-select.swift is not there.')
     manifest({ version: about.version, base: about.base, checksums: { x64: '0'.repeat(64), arm64: '0'.repeat(64) }, relay: readJson(join(link, 'relay.json')) })
   } catch (e) {
     fail(e.message)
@@ -289,7 +294,7 @@ function main(argv) {
   const cross = has.zig && has.zigbuild
   const needs = 'zig and cargo-zigbuild (brew install zig; cargo install --locked cargo-zigbuild)'
   if (host === 'mac' && asked.includes('linux') && !cross) fail(`the Linux programs are built with ${needs}.`)
-  if (host === 'mac' && !has.swiftc) fail('swiftc is not installed (xcode-select --install): it builds the Touch ID helper.')
+  if (host === 'mac' && !has.swiftc) fail('swiftc is not installed (xcode-select --install): it builds the Mac helpers.')
   const sets = asked.length ? asked : host === 'mac' ? ['mac', ...(cross ? ['linux'] : [])] : ['linux']
   if (!asked.length && host === 'mac' && !cross) say(`not building the Linux programs: that takes ${needs}.`)
   const dirs = Object.keys(RUST).filter((d) => sets.includes(d.split('-')[0]))
@@ -342,6 +347,7 @@ function main(argv) {
     if (dir.startsWith('linux')) place(join(out, dir, 'flow-link'), `release/${ASSETS[dir.slice('linux-'.length)]}`)
     // swiftc does not: the helper is compiled again only when its source (part of the stamp) or the file changed.
     if (SWIFT[dir] && !asBuilt(`${dir}/Flow`)) swift(SWIFT[dir], join(link, 'sign', 'flow-sign.swift'), (file) => place(file, `${dir}/Flow`))
+    if (SWIFT[dir] && !asBuilt(`${dir}/flow-select`)) swift(SWIFT[dir], join(link, 'select', 'flow-select.swift'), (file) => place(file, `${dir}/flow-select`))
   }
 
   // A stamp only for sources that stood still: what was compiled is then what the hash is of.
@@ -409,7 +415,7 @@ function tools() {
     swiftc: runs('swiftc', '--version') !== null, targets: targets === null ? null : targets.split('\n').map((t) => t.trim()).filter(Boolean) }
 }
 
-/** Compiles the Touch ID helper for one processor and hands the file to `keep`. Never with FLOW_SIGN_TESTING. */
+/** Compiles one of the Mac helpers for one processor and hands the file to `keep`. Never with FLOW_SIGN_TESTING. */
 function swift(target, source, keep) {
   const scratch = mkdtempSync(join(tmpdir(), 'flow-sign-'))
   try {
@@ -424,7 +430,7 @@ function swift(target, source, keep) {
         contents: [{ name: 'module.modulemap', type: 'file', 'external-contents': join(scratch, 'empty.modulemap') }] }] }))
       built = spawnSync('swiftc', ['-vfsoverlay', join(scratch, 'overlay.yaml'), ...argv], { encoding: 'utf8' })
     }
-    if (built.status !== 0) fail(`swiftc could not build the Touch ID helper for ${target}:\n${`${built.stderr}${built.stdout}`.trim() || built.error}`)
+    if (built.status !== 0) fail(`swiftc could not build ${source} for ${target}:\n${`${built.stderr}${built.stdout}`.trim() || built.error}`)
     keep(file)
   } finally {
     rmSync(scratch, { recursive: true, force: true })

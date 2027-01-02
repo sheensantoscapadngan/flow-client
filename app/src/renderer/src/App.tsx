@@ -10,7 +10,9 @@ import { hasFolder } from '../../shared/done'
 import type { CardRequest, DoctorItem, MachineInfo, StreamLine, TaskSummary } from '../../shared/types'
 import { chatOpen, type RepoChat } from '../../shared/chats'
 import type { CardRepoRequest } from '../../shared/multi'
-import { flow, usePoll, useRepeat } from './api'
+import { flow, READ_EACH_TIME, usePoll, useRepeat } from './api'
+import { openFromChat } from './chat-open'
+import { chatKey } from '../../shared/chat-files'
 import { useBoardPush } from './push'
 import { SAFETY_POLL_MS } from '../../shared/feed'
 import { NewCard, NewCardProgress, prefillNewCard } from './components/NewCard'
@@ -290,7 +292,11 @@ export function App() {
       setPalette(false)
       if (p.at === 'board' || p.at === 'pr') setNav({ view: 'board', kind: p.at === 'pr' ? 'review' : p.kind })
       if (p.at === 'pr') setPrWanted(p.key)
-      if (p.at === 'chat') setNav({ view: 'chats', id: p.id })
+      if (p.at === 'chat') {
+        setNav({ view: 'chats', id: p.id })
+        const chat = chatKey(p.id, 'repo')
+        if (chat && p.file) openFromChat(chat, { kind: 'file', chat, path: p.file, seen: READ_EACH_TIME })
+      }
       if (p.at === 'card') setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: p.go ? { next: true } : {} } : { view: 'card', name: p.name, ...(p.go ? { next: true } : p.tab ? { tab: p.tab, told: true } : {}) })
       if (p.at !== 'reply') return
       if (!p.asked) return setNav(p.kind === 'review' ? { view: 'review', name: p.name, show: { tab: 'conversation', chat: p.session } } : { view: 'card', name: p.name, tab: 'conversation', chat: p.session, told: true })

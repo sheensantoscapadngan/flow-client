@@ -434,9 +434,12 @@ function okBranchName(name: string): boolean {
  * is read from Flow's own copy of it. */
 export const chatBranchPick = (list: ChatBranches | null, name: string): string | null => (name === unpickedBranch(list) ? null : name)
 
-/** A chat's title from its first message, as the engine makes it: the first line, cut to about 60 characters. */
+/** A chat's title from its first message, as the engine makes it (lib/flowchats.py title_from): the first line with
+ * words, cut to about 60 characters; for one that is only text highlighted in another app (overlay.ts withQuotes), that
+ * text. */
 export function titleFrom(message: string): string {
-  const line = message.trim().split('\n')[0].trim()
+  const lines = message.split('\n').map((l) => l.trim()).filter((l) => /[^> ]/.test(l))
+  const line = (lines.length > 1 && /^(From .+|Highlighted text):$/.test(lines[0]) && lines[1].startsWith('>') ? lines[1] : lines[0] ?? '').replace(/^[> ]+/, '')
   if (line.length <= 60) return line || NEW_CHAT_TITLE
   const cut = line.slice(0, 60)
   const at = cut.lastIndexOf(' ')

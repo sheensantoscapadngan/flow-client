@@ -668,11 +668,12 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
  * What a turn shows, as one string: the chat draws a turn again only when this changes (Chat.tsx useTurns), so a long
  * transcript redraws only the turn that is streaming. Everything the turn's drawing reads that can change while its
  * steps stay the same belongs here: what it waits for (`getting`) and the tool's summarising (`summarising`), which
- * start and end without a new step, would otherwise never reach the status line.
+ * start and end without a new step, would otherwise never reach the status line. So do its start and what the person
+ * said: a transcript read again can have another turn in this one's place.
  */
 export function turnSignature(t: ChatTurn): string {
   const last = t.steps[t.steps.length - 1]
-  return [t.state, t.steps.length, last?.type === 'tool' ? last.call.status + (last.call.output?.length ?? 0) : last ? last.text.length + String(last.streaming) : '',
+  return [t.startedAt, t.user?.text, t.state, t.steps.length, last?.type === 'tool' ? last.call.status + (last.call.output?.length ?? 0) : last ? last.text.length + String(last.streaming) : '',
     t.notes.length, t.error, t.getting, t.summarising, t.durationMs, t.user?.attachments.length, t.steps.filter((x) => x.type === 'tool' && x.call.status === 'running').length].join('|')
 }
 

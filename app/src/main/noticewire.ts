@@ -31,6 +31,10 @@ export interface NoticeWire {
   machines: () => string[]
   settings: { read: () => unknown; write: (s: NoticeSettings) => void }
   openWindow: () => unknown
+  /** The small window over other apps (overlay.ts): the person is in another app, and no click brings it forward. */
+  aside: (w: BrowserWindow) => boolean
+  /** Whether the person has this chat in front of them there. */
+  watching: (chat: string) => boolean
 }
 
 export type WiredNotices = ReturnType<typeof wireNotices>
@@ -58,14 +62,14 @@ export function wireNotices(o: NoticeWire) {
   const shows = new Map<number, InFront>()
   const front = (): InFront | null => {
     const w = BrowserWindow.getFocusedWindow()
-    return w && !w.isDestroyed() ? shows.get(w.webContents.id) ?? { at: 'other' } : null
+    return w && !w.isDestroyed() && !o.aside(w) ? shows.get(w.webContents.id) ?? { at: 'other' } : null
   }
 
   // Where a click leads, until a window takes it: one made for it asks once its page is there.
   let wanted: NoticePlace | null = null
   const open = (place: NoticePlace | null) => {
     wanted = place
-    const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+    const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !o.aside(w))
     if (!win) return void o.openWindow()
     if (process.env.FLOW_APP_HIDDEN !== '1') {
       if (win.isMinimized()) win.restore()
@@ -157,6 +161,7 @@ export function wireNotices(o: NoticeWire) {
   follow()
 
   return {
+    open,
     windowListed: (tasks: TaskSummary[], asked: number) => watch.windowListed(tasks, asked),
     windowInbox: (i: Parameters<NoticeWatch['windowInbox']>[0]) => watch.windowInbox(i),
     /** This computer is set up, or not: nothing is asked of the person before. */
@@ -179,6 +184,7 @@ export function wireNotices(o: NoticeWire) {
           if (!to || how === 'stopped' || front()) return
           const good = ok && how === 'ok'
           if ('card' in to) return notices.replied(to, good)
+          if (o.watching(to.chat)) return
           const chats = await o.ds().then((d) => d.repoChats?.()).catch(() => null)
           notices.replied({ chat: to.chat, title: chats?.find((c) => c.id === to.chat)?.title || 'Chat' }, good)
         }
