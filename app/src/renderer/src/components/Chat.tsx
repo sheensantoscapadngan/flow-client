@@ -37,7 +37,7 @@ import { plainError } from '../../../shared/errors'
 import { fileUrl, flow, sentUrl, timeAgo, WRITTEN_ONCE } from '../api'
 import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
 import { askDock } from './ask-dock'
-import { fileKey, useAttachments, type Upload } from '../attach'
+import { fileKey, useAttachments, type Coming, type Upload } from '../attach'
 import { blocked, sentOf, type AttachedFile } from '../../../shared/attachments'
 import { onComposerFiles } from '../composer'
 import { Button } from '../ui/button'
@@ -62,11 +62,13 @@ interface Queued {
    * picture uploads and gets its id in `files`): answers why it could not be, and the message is then back in the box. */
   before?: () => Promise<string | null>
   /** Uploads its own files meanwhile: of `files`, the ones with no id yet, for a message that goes back to the box. */
-  unsent?: (files: Attachment[]) => Promise<File[]>
+  unsent?: (files: Attachment[]) => Coming[]
+  /** What `before` answered kept it from going, and nobody had stopped it: it is back in the box. */
+  onRefused?: () => void
 }
 
 /** What sendTurn takes beside the words: an answer to a plan question, and what taking it out of the queue undoes. */
-export type TurnOptions = Pick<Queued, 'answers' | 'onUnqueue' | 'before' | 'unsent'>
+export type TurnOptions = Pick<Queued, 'answers' | 'onUnqueue' | 'before' | 'unsent' | 'onRefused'>
 
 interface Session {
   task: string
@@ -298,7 +300,7 @@ async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Pro
 
 async function runTurn(s: Session, q: Queued) {
   // The person's words show at once; flow's turn_start for them is folded into this one.
-  const said: StreamLine = { type: 'user_message', text: q.text, at: new Date().toISOString(), attachments: q.files }
+  let said: StreamLine = { type: 'user_message', text: q.text, at: new Date().toISOString(), attachments: q.files }
   s.lines = [...s.lines, said]
   s.stopped = false
   s.current = q
@@ -319,16 +321,20 @@ async function runTurn(s: Session, q: Queued) {
       s.queue = []
       emit(s)
       catchUp(s)
+      if (why) q.onRefused?.()
       return { ok: false, error: why ?? undefined }
     }
-    s.lines = s.lines.map((l) => (l === said ? { ...said, attachments: q.files.map((f) => ({ ...f })) } : l))
+    const shown = said
+    said = { ...shown, attachments: q.files.map((f) => ({ ...f })) }
+    s.lines = s.lines.map((l) => (l === shown ? said : l))
     emit(s)
   }
   // A card's chat may drive Flow's browser: the pane's page goes with the turn, and its browser steps open the pane's
   // live tab (chat-browser.ts).
   let heard = false
+  let began = false
   const sent = await stream(s, (onLine) => {
-    const turn = watchTurn(s.task, s.session, (l) => ((heard = true), onLine(l)))
+    const turn = watchTurn(s.task, s.session, (l) => ((heard = true), (began ||= l.type === 'flow' && l.event === 'turn_start'), onLine(l)))
     const at = drivesBrowser(s.session) ? paneAddress(s.task) : undefined
     return flow().turn(s.task, s.session, q.text, q.files, turn.onLine, at, askDock.askedAt(s.task, s.session)).finally(turn.end)
   })
@@ -343,6 +349,13 @@ async function runTurn(s: Session, q: Queued) {
   if ((r.unsent || (!r.ok && !heard && !s.stopped)) && s.lines[s.lines.length - 1]?.type === 'user_message') {
     s.lines = s.lines.slice(0, -1)
     if (!q.answers) s.returned = [...s.returned, q]
+  } else if (s.missed && heard && !began && s.lines.includes(said)) {
+    // It ended before its turn began (the code it reads could not be had), so the transcript, which is read again now,
+    // has nothing of it: it is back in the box as well.
+    const at = s.lines.indexOf(said)
+    if (!s.stopped) s.error ??= toChat(s.lines.slice(at)).at(-1)?.error ?? null
+    s.lines = s.lines.slice(0, at)
+    s.returned = [...s.returned, q]
   }
   emit(s)
   if (s.stopped) {
@@ -796,7 +809,7 @@ export function Chat({
     const back = takeReturned(task, session)
     setDraft((d) => [d.trim(), ...back.map((q) => queuedText(q.text).trim())].filter(Boolean).join('\n\n'))
     setFiles((fs) => [...fs, ...back.flatMap((q) => q.files.filter((f) => f.id).map((f) => ({ key: fileKey(), id: f.id, name: f.name, kind: f.kind, size: f.size, preview: f.preview, state: 'ready' as const })))])
-    for (const q of back) void q.unsent?.(q.files.filter((f) => !f.id)).then((fs) => fs.length && add(fs))
+    add(back.flatMap((q) => q.unsent?.(q.files.filter((f) => !f.id)) ?? []))
     box.current?.focus()
   }, [snap.returned, task, session])
 

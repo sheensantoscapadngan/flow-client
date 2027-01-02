@@ -201,9 +201,10 @@ function Talk({ chat, quotes, shots, above, sent, back, refresh }: {
     if (!going.length) return void sendTurn(chat.id, 'repo', withQuotes(quotes, text), files)
     // The message shows as sent at once; the pictures upload meanwhile, one still being taken too.
     const pictures = going.map((s): Attachment => ({ id: '', name: `${s.of.app || 'Window'}.png`, kind: 'image', preview: s.now?.preview }))
+    const none = new Set<Attachment>()
     const up = Promise.all(going.map(async (s, i): Promise<string | null> => {
       const p = await s.taken
-      if (!p) return notTaken(s.of)
+      if (!p) return (none.add(pictures[i]), notTaken(s.of))
       const r = await flow().repoChats.upload(chat.id, { name: p.name, type: p.type, bytes: p.bytes })
         .catch((e: unknown) => ({ ok: false, error: String((e as Error)?.message ?? e), value: undefined }))
       if (!r.ok || !r.value) return r.error ? plainError(r.error) : `The picture of ${s.of.app || 'the window'} was not accepted.`
@@ -211,13 +212,12 @@ function Talk({ chat, quotes, shots, above, sent, back, refresh }: {
       return null
     }))
     void sendTurn(chat.id, 'repo', withQuotes(quotes, text), [...pictures, ...files], {
-      before: async () => {
-        const why = (await up).find((x) => x) ?? null
-        if (why) back()
-        return why
-      },
-      unsent: async (lost) => (await Promise.all(going.filter((_, i) => lost.includes(pictures[i])).map((s) => s.taken)))
-        .flatMap((p) => (p ? [new File([p.bytes], p.name, { type: p.type })] : []))
+      before: async () => (await up).find((x) => x) ?? null,
+      onRefused: back,
+      unsent: (lost) => going.flatMap((s, i) => (!lost.includes(pictures[i]) || none.has(pictures[i]) ? [] : [{
+        name: pictures[i].name, type: 'image/png',
+        file: s.taken.then((p) => (p ? new File([p.bytes], p.name, { type: p.type }) : Promise.reject(new Error(notTaken(s.of)))))
+      }]))
     })
   }
   const over = useMemo(() => ({ openFile: (path: string) => void flow().overlay.openChat(chat.id, path) }), [chat.id])

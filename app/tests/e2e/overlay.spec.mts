@@ -93,11 +93,13 @@ const quotes = () => over.getByTestId('overlay-quote')
 const picked = () => over.getByTestId('overlay-shot')
 const title = () => over.getByTestId('overlay-chat-title')
 const said = (p: Page) => p.getByTestId('user-message')
+/** What a window shows the person said, without the time: the other one has a message a moment later, or a minute. */
+const words = async (p: Page) => (await said(p).allInnerTexts()).map((t) => t.replace(/\s*\d+:\d+\s*[AP]M$/, ''))
 /** No answer runs in either window, and both show the same conversation. */
 async function settled() {
   for (const p of [over, page]) await expect(p.getByTestId('chat')).toHaveAttribute('data-busy', 'false', { timeout: 20_000 })
   await expect(async () => {
-    expect(await said(over).allInnerTexts()).toEqual(await said(page).allInnerTexts())
+    expect(await words(over)).toEqual(await words(page))
   }).toPass({ timeout: 10_000 })
 }
 
@@ -257,6 +259,20 @@ test('Stop gives a question back at once with its picture, whether it was upload
   await expect(chips()).toHaveCount(1)
   await uploads()
   await over.getByTestId('attachment-remove').click()
+  // One still being taken: it shows in the box as on its way, and the question waits for it there.
+  await pictures('T1-2-after.png', 1200)
+  await pressAt('Safari')
+  await box(over).fill('And this one?')
+  await box(over).press('Enter')
+  await expect(said(over).last()).toContainText('And this one?')
+  await stop()
+  await expect(box(over)).toHaveValue('And this one?', { timeout: 800 })
+  await expect(chips()).toHaveAttribute('data-state', 'uploading')
+  await box(over).press('Enter')
+  await expect(box(over)).toHaveValue('And this one?')
+  await expect(chips()).toHaveAttribute('data-state', 'ready')
+  await over.getByTestId('attachment-remove').click()
+  await pictures('T1-2-after.png')
   await box(over).fill('First?')
   await box(over).press('Enter')
   await uploads(1500)
@@ -271,6 +287,56 @@ test('Stop gives a question back at once with its picture, whether it was upload
   await uploads()
   await over.getByTestId('attachment-remove').click()
   await box(over).fill('')
+  await settled()
+})
+
+test('once a question was stopped, a picture of it that fails never brings the window back', async () => {
+  const shown = () => app.evaluate(() => (globalThis as { __back?: number }).__back)
+  const before = await shown()
+  await pictures(null, 1000)
+  await pressAt('Safari')
+  await box(over).fill('Not now')
+  await box(over).press('Enter')
+  await expect(said(over).last()).toContainText('Not now')
+  await over.getByTestId('chat').getByTestId('stop-turn').click()
+  await expect(box(over)).toHaveValue('Not now', { timeout: 800 })
+  await box(over).press('Escape')
+  await expect(chips()).toHaveAttribute('data-state', 'failed')
+  await expect(over.getByTestId('composer-note')).toHaveText('Flow couldn’t take a picture of Safari. Remove it to send.')
+  await over.waitForTimeout(200)
+  expect(await shown()).toBe(before)
+  await over.getByTestId('attachment-remove').click()
+  await box(over).fill('')
+})
+
+test('a question sent before its chat was read is never lost when its turn could not begin', async () => {
+  await app.evaluate(() => {
+    const g = globalThis as unknown as { __flowNet?: object; __flowFixtures: { turn: unknown }; __turn?: unknown }
+    g.__flowNet = { transcript: { delay: 800, times: 1 } }
+    g.__turn = g.__flowFixtures.turn
+    g.__flowFixtures.turn = async (_id: string, _s: string, _m: string, _f: string[], line: (l: object) => void) => {
+      line({ type: 'flow', event: 'read_branch', repo: 'shop', branch: 'main' })
+      await new Promise((done) => setTimeout(done, 1500))
+      line({ type: 'flow', event: 'exit', code: 1 })
+    }
+  })
+  await page.reload()
+  await page.getByTestId('nav-chat').click()
+  await box(page).fill('Which branch is this?')
+  await box(page).press('Enter')
+  await expect(said(page).last()).toContainText('Which branch is this?')
+  await expect(box(page)).toHaveValue('Which branch is this?', { timeout: 6000 })
+  await expect(page.getByTestId('chat-error')).toHaveText('Flow stopped before it finished.')
+  // What was said before is there, and the question once: in the box.
+  await expect(said(page).filter({ hasText: 'How do invoice totals add up? Show me.' })).toHaveCount(1)
+  await expect(said(page).filter({ hasText: 'Which branch is this?' })).toHaveCount(0)
+  await app.evaluate(() => {
+    const g = globalThis as unknown as { __flowFixtures: { turn: unknown }; __turn?: unknown }
+    g.__flowFixtures.turn = g.__turn
+  })
+  await box(page).fill('')
+  // The small window saw it run, and reads the chat again as well.
+  await over.reload()
   await settled()
 })
 
@@ -343,7 +409,8 @@ test('messages sent in both windows go one after the other', async () => {
     await box(p).fill(text)
     await box(p).press('Enter')
   }
-  const sent = async (p: Page) => (await said(p).allInnerTexts()).flatMap((t) => /^(One|Two|Three|Four|Five)\?/.exec(t)?.[1] ?? [])
+  // Under the text highlighted before, when one of them took it along.
+  const sent = async (p: Page) => (await said(p).allInnerTexts()).flatMap((t) => /^(One|Two|Three|Four|Five)\?/m.exec(t)?.[1] ?? [])
   for (const p of [over, page]) await expect.poll(async () => [...(await sent(p))].sort(), { timeout: 30_000 }).toEqual(['Five', 'Four', 'One', 'Three', 'Two'])
   await settled()
   const order = await sent(page)

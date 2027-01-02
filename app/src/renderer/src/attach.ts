@@ -59,6 +59,13 @@ export async function prepare(f: File): Promise<Prepared> {
 /** What uploads one prepared file: to the card, a repository chat, or flow's own keep for a card not made yet. */
 export type Upload = (file: { name: string; type: string; bytes: ArrayBuffer }) => Promise<{ ok: boolean; error?: string; value?: Attachment }>
 
+/** A file that is not there yet (a picture still being taken): it shows, and holds the message, from now on. */
+export interface Coming {
+  name: string
+  type: string
+  file: Promise<File>
+}
+
 let fileKeys = 0
 /** A key for a file in a box's list. */
 export const fileKey = (): string => `f${fileKeys++}`
@@ -72,7 +79,7 @@ export function useAttachments(upload: Upload, initial: AttachedFile[] = [], rul
   const [files, setFiles] = useState<AttachedFile[]>(initial)
   const doing = useRef({ upload, rule, files })
   doing.current = { upload, rule, files }
-  const add = useCallback((list: File[]) => {
+  const add = useCallback((list: (File | Coming)[]) => {
     let count = held(doing.current.files)
     for (const f of list) {
       const key = fileKey()
@@ -82,7 +89,7 @@ export function useAttachments(upload: Upload, initial: AttachedFile[] = [], rul
       count += 1
       void (async () => {
         try {
-          const p = await prepare(f)
+          const p = await prepare('file' in f ? await f.file : f)
           setFiles((fs) => patched(fs, key, { name: p.name, kind: p.kind, preview: p.preview }))
           const r = await doing.current.upload({ name: p.name, type: p.type, bytes: p.bytes })
           if (!r.ok || !r.value) throw new Error(r.error ?? `${p.name} was not accepted.`)
