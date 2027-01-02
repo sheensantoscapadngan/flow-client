@@ -79,7 +79,7 @@ for (const [arch, rel] of built) {
   const path = join(app, rel)
   if (!existsSync(path)) fail(`${rel} was not built.`)
   run('codesign', ['--verify', '--deep', '--strict', path])
-  for (const name of ['flow-link', 'Flow']) signedAsTheApp(path, join('Contents', 'Resources', 'link', name), arch)
+  for (const name of ['flow-link', 'Flow', 'flow-select']) signedAsTheApp(path, join('Contents', 'Resources', 'link', name), arch)
   if (notarize) {
     run('xcrun', ['stapler', 'validate', path])
     run('spctl', ['--assess', '--type', 'execute', '--verbose', path])

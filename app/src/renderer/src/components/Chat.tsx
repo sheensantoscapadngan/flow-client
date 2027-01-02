@@ -3,7 +3,7 @@
 // sends turns. A turn reads as: what the person said and attached; one quiet row for the work ("Worked for 12s ·
 // read 4 files, ran 2 commands"), which opens to the calls; then the answer. Messages typed while Claude works wait
 // in a queue and go out in order; Stop (or Esc) interrupts the turn and the session goes on.
-import { Check, Copy, FileText, Map as MapIcon, RotateCcw, X } from 'lucide-react'
+import { Check, Copy, FileText, Map as MapIcon, RotateCcw, TextQuote, X } from 'lucide-react'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
 import { chatKey, fileStamps, turnFiles } from '../../../shared/chat-files'
 import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
@@ -16,6 +16,8 @@ import { usePublished, type RecordView } from './record/store'
 import { dividerText, planTimeline, type TimelineEntry, type TimelineMarks } from '../../../shared/timeline'
 import { DRAFT_SESSION } from '../../../shared/chats'
 import type { StreamLine } from '../../../shared/types'
+import type { TurnShare } from '../../../shared/turnshare'
+import { readQuotes, type Quote } from '../../../shared/overlay'
 import { answerMessage, nameIds } from '../../../shared/display'
 import { useDisplay } from '../names'
 import { queuedText } from '../../../shared/planquestions'
@@ -89,6 +91,13 @@ interface Session {
   loaded: boolean
   /** A reload of the transcript is in flight. */
   reloading?: boolean
+  /** The turn another window sent, running now (shared/turnshare.ts); `joined`: this window came in the middle of it,
+   * so its lines are read from the transcript. */
+  remote?: { id: string; joined: boolean }
+  /** The other window's turn ran while this one's message waited for it: the transcript has it. */
+  missed?: boolean
+  /** The transcript is to be read whole again once the read under way ends. */
+  reread?: boolean
   listeners: Set<() => void>
   snapshot: Snapshot
 }
@@ -111,6 +120,103 @@ interface Snapshot {
 const sessions = new Map<string, Session>()
 let keys = 0
 
+// ---- a conversation in two windows: the turns the other one sends, drawn here as they run
+
+/** Turns that ended while this window was asking which run. */
+const ended = new Set<string>()
+let sharing = false
+function followShares() {
+  if (sharing) return
+  sharing = true
+  flow().turnShare?.on(onShare)
+}
+
+function onShare(v: TurnShare) {
+  const s = sessions.get(`${v.name}\u0000${v.session}`)
+  if ('stop' in v) {
+    if (s?.running) (s.stopped = s.stopping = v.stop), emit(s)
+    return
+  }
+  if ('end' in v) ended.add(v.id)
+  // Not read yet: what runs is asked for once it is (joinRunning).
+  if (!s?.loaded) return
+  if ('start' in v) {
+    // This window's own message waits for this turn (main/turnshare.ts).
+    if (s.running) return void (s.missed = true)
+    s.remote = { id: v.id, joined: false }
+    s.lines = [...s.lines, { type: 'user_message', text: v.start.text, at: v.start.at, attachments: v.start.files }]
+    s.running = true
+    s.answered = false
+    s.error = null
+    return emit(s)
+  }
+  if (s.remote?.id !== v.id) return
+  if ('line' in v) {
+    if (s.remote.joined) return
+    s.lines = [...s.lines, v.line]
+    if (v.line.type === 'flow' && v.line.event === 'answered') s.answered = true
+    return emitSoon(s)
+  }
+  const { joined } = s.remote
+  s.remote = undefined
+  s.running = s.answered = s.stopping = false
+  if (!v.end.ok) {
+    s.error = v.end.error ? plainError(v.end.error) : 'The turn did not finish'
+    // Never taken: the window that sent it has it back in its box.
+    if (!joined && s.lines[s.lines.length - 1]?.type === 'user_message') s.lines = s.lines.slice(0, -1)
+  }
+  if (joined) reload(s, true)
+  if (s.stopped) {
+    s.stopped = false
+    s.returned = [...s.returned, ...s.queue.filter((x) => !x.answers)]
+    s.queue = []
+  }
+  emit(s)
+  nextTurn(s)
+}
+
+/** The next message in the queue goes out. False when none waits. */
+function nextTurn(s: Session): boolean {
+  const next = s.queue[0]
+  if (!next) return false
+  s.queue = s.queue.slice(1)
+  void runTurn(s, next)
+  return true
+}
+
+const soon = new Set<Session>()
+/** Draws at most every 30 ms, as a turn of its own does. */
+function emitSoon(s: Session) {
+  if (soon.has(s)) return
+  soon.add(s)
+  setTimeout(() => (soon.delete(s), emit(s)), 30)
+}
+
+/** Takes what the other window sent while this one's own message waited or ran: the transcript has both in the order
+ * they went, and yet another may run by now. */
+function catchUp(s: Session) {
+  if (!s.missed) return
+  s.missed = false
+  reload(s, true)
+  void joinRunning(s)
+}
+
+/** A window that opens a chat in the middle of a turn the other one sent follows its transcript until it ends. */
+async function joinRunning(s: Session) {
+  const now = (await flow().turnShare?.now().catch(() => [])) ?? []
+  const t = now.find((x) => x.name === s.task && x.session === s.session)
+  if (!t || s.running || ended.has(t.id)) return
+  s.remote = { id: t.id, joined: true }
+  s.running = true
+  emit(s)
+  const timer = setInterval(() => {
+    if (s.remote?.id !== t.id) return clearInterval(timer)
+    void flow().transcript(s.task, s.session).then((lines) => {
+      if (s.remote?.id === t.id && lines.length > s.lines.length) (s.lines = lines), emit(s)
+    }).catch(() => {})
+  }, 1000)
+}
+
 function sessionOf(task: string, session: string): Session {
   const key = `${task}\u0000${session}`
   let s = sessions.get(key)
@@ -119,6 +225,7 @@ function sessionOf(task: string, session: string): Session {
     s = { task, session, lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], current: null, failed: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
     sessions.set(key, s)
     const ss = s
+    if (session === 'repo') followShares()
     // The box with no chat yet (shared/chats.ts DRAFT_SESSION) has nothing to read: sending starts a chat.
     if (session === DRAFT_SESSION) {
       s.loaded = true
@@ -132,6 +239,7 @@ function sessionOf(task: string, session: string): Session {
         if (!ss.lines.length && !ss.running) ss.lines = lines
         ss.loaded = true
         emit(ss)
+        if (session === 'repo') void joinRunning(ss)
       })
       .catch(() => ((ss.loaded = true), emit(ss)))
   }
@@ -209,7 +317,7 @@ async function runTurn(s: Session, q: Queued) {
   const r = await stream(s, (onLine) => {
     const turn = watchTurn(s.task, s.session, (l) => ((heard = true), onLine(l)))
     const at = drivesBrowser(s.session) ? paneAddress(s.task) : undefined
-    return flow().turn(s.task, s.session, q.text, q.files.map((f) => f.id), turn.onLine, at, askDock.askedAt(s.task, s.session)).finally(turn.end)
+    return flow().turn(s.task, s.session, q.text, q.files, turn.onLine, at, askDock.askedAt(s.task, s.session)).finally(turn.end)
   })
   s.current = null
   if (!r.ok && !s.stopped && q.answers) s.failed = [...s.failed, q.answers]
@@ -230,13 +338,10 @@ async function runTurn(s: Session, q: Queued) {
       s.queue = []
       emit(s)
     }
+    catchUp(s)
     return r
   }
-  const next = s.queue[0]
-  if (next) {
-    s.queue = s.queue.slice(1)
-    void runTurn(s, next)
-  }
+  if (!nextTurn(s)) catchUp(s)
   return r
 }
 
@@ -375,11 +480,7 @@ export async function finishSession(task: string, session: 'plan' | 'discuss' | 
   const r = await stream(s, (onLine) => flow().done(task, session, onLine))
   s.finishing = false
   // The box is never refused while Done runs: what was sent meanwhile goes out now, as the next turn.
-  const next = s.queue[0]
-  if (next) {
-    s.queue = s.queue.slice(1)
-    void runTurn(s, next)
-  }
+  nextTurn(s)
   emit(s)
   return r
 }
@@ -403,21 +504,29 @@ export function ChatDone({ task, session, onDone }: { task: string; session: 'pl
 
 /**
  * Takes the transcript again while nothing is in flight here, so turns made elsewhere (the plan review the primary
- * button starts, a turn from the terminal) show without a restart. Only a longer transcript replaces what is shown.
+ * button starts, a turn from the terminal) show without a restart. Only a longer transcript replaces what is shown,
+ * or any (`whole`): a turn followed from its middle has ended, and the transcript is all there is of it.
  */
-function reload(s: Session) {
-  if (s.running || s.reloading || s.session === DRAFT_SESSION) return
+function reload(s: Session, whole = false) {
+  if (s.running || s.session === DRAFT_SESSION) return
+  // What is being read may be from before the turn that just ended: it is read once more.
+  if (s.reloading) return void (s.reread ||= whole)
   s.reloading = true
   flow()
     .transcript(s.task, s.session)
     .then((lines) => {
-      if (!s.running && lines.length > s.lines.length) {
+      if (!s.running && (whole || lines.length > s.lines.length)) {
         s.lines = lines
         emit(s)
       }
     })
     .catch(() => {})
-    .finally(() => (s.reloading = false))
+    .finally(() => {
+      s.reloading = false
+      if (!s.reread) return
+      s.reread = false
+      reload(s, true)
+    })
 }
 
 /** Follows a session's transcript closely while a turn runs there that nobody sent from here (a kept edit Flow makes once
@@ -513,6 +622,8 @@ function Divider({ label, at }: { label: string; at: number | null }) {
   )
 }
 const drafts = new Map<string, { text: string; files: AttachedFile[] }>()
+/** Something is typed or attached in a conversation's box, not sent. */
+export const hasDraft = (task: string, session: string) => drafts.has(`${task}\u0000${session}`)
 /** A card's reading column, the same as its head and tabs: 880 wide with 24 px sides. */
 const COLUMN = 'mx-auto w-full max-w-[880px] px-6'
 
@@ -543,6 +654,7 @@ export function Chat({
   sendable,
   placeholder,
   choose,
+  over,
   className
 }: {
   task: string
@@ -588,6 +700,9 @@ export function Chat({
   /** What a reply's suggested answers are about, shown as buttons under it (SuggestedChoice.tsx). Without it, a thread
    * on a card takes the card's own, its item being the thread's. */
   choose?: ChooseHost | null
+  /** In the small window over other apps (views/Overlay.tsx): Esc is the window's own, so only the button stops an
+   * answer, and with no pane beside the chat its files open in Flow's own window. */
+  over?: { openFile: (path: string) => void }
   className?: string
 }) {
   const snap = useSession(task, session)
@@ -638,7 +753,8 @@ export function Chat({
   // Which version of each of its files the chat's turns know; the same while that holds, so only a file written or
   // named again redraws the places it shows.
   const stampsKey = useMemo(() => JSON.stringify([...fileStamps(chat, all)]), [chat, all])
-  const chatFiles = useMemo<ChatFilesValue | null>(() => (chat ? { chat, view: setZoom, stamps: new Map(JSON.parse(stampsKey)) } : null), [chat, stampsKey])
+  const away = over?.openFile
+  const chatFiles = useMemo<ChatFilesValue | null>(() => (chat ? { chat, view: setZoom, stamps: new Map(JSON.parse(stampsKey)), away } : null), [chat, stampsKey, away])
   const box = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
@@ -700,7 +816,7 @@ export function Chat({
     const el = root.current
     if (!el) return
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && busy && !viewing && !zoom && el.contains(document.activeElement)) stop()
+      if (e.key === 'Escape' && !over && busy && !viewing && !zoom && el.contains(document.activeElement)) stop()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -743,7 +859,8 @@ export function Chat({
           <strong className="text-[13px] font-medium">{title}</strong>
         </div>
       )}
-      <Conversation className="flex flex-col">
+      {/* Over another app the conversation is at its end as the window opens: only an answer being written scrolls. */}
+      <Conversation className="flex flex-col" resize={over && !busy ? 'instant' : 'smooth'}>
         <FollowLatest turns={turns} />
         {/* A grid, so the scroller's 100% height has a size to fill even in a panel that grows with its words: without
             it a long thread ran on under the box, its last answer or failure out of sight. */}
@@ -806,7 +923,7 @@ export function Chat({
               value={draft}
               onChange={setDraft}
               onSubmit={() => send()}
-              onStop={stop}
+              onStop={over ? undefined : stop}
               busy={busy}
               onPasteFiles={addFiles}
               onPasteText={onPasteText}
@@ -817,7 +934,7 @@ export function Chat({
             <PromptInputFooter>
               <PromptInputAddFiles onFiles={addFiles} />
               <span className={cn('min-w-0 flex-1 truncate px-1 text-[11px]', failed ? 'text-failed' : 'text-muted', !reason && 'text-right')} data-testid="composer-note">
-                {reason ?? (busy ? 'Esc to stop' : '')}
+                {reason ?? (over ? 'Esc to hide' : busy ? 'Esc to stop' : '')}
               </span>
               <PromptInputSubmit busy={busy} canSend={canSend} onSend={() => send()} onStop={stop} stopping={snap.stopping} />
             </PromptInputFooter>
@@ -860,7 +977,7 @@ export function Transcript({ lines, empty }: { lines: StreamLine[]; empty?: stri
 
 /**
  * A new turn brings the conversation to its foot, so what Claude says next, or why it failed, never lands under the
- * box out of sight; reading further up between turns is left alone.
+ * box out of sight; reading further up between turns is left alone. A conversation just read is at its foot at once.
  */
 function FollowLatest({ turns }: { turns: ChatTurn[] }) {
   const { scrollToBottom } = useStickToBottomContext()
@@ -868,8 +985,9 @@ function FollowLatest({ turns }: { turns: ChatTurn[] }) {
   const seen = useRef(last)
   useEffect(() => {
     if (last === seen.current) return
+    const read = !seen.current
     seen.current = last
-    void scrollToBottom()
+    void scrollToBottom(read ? 'instant' : undefined)
   }, [last, scrollToBottom])
   return null
 }
@@ -985,9 +1103,34 @@ function SignedOut({ tool, task, onRetry }: { tool: ToolId; task: string; onRetr
   )
 }
 
+/** Text from another app (shared/overlay.ts), and where it is from; a long one is folded until asked for. */
+function Quoted({ q }: { q: Quote }) {
+  const long = q.text.length > 400 || q.text.split('\n').length > 6
+  const [open, setOpen] = useState(!long)
+  return (
+    <span className="flex min-w-0 flex-col items-start gap-0.5 border-l-2 border-border-strong pl-2.5" data-testid="message-quote">
+      <span className="flex items-center gap-1 text-[11px] text-muted"><TextQuote className="size-3" aria-hidden />{q.app ? `From ${q.app}` : 'Highlighted text'}</span>
+      <span className={cn('max-w-full text-muted', !open && 'line-clamp-6')}>{q.text}</span>
+      {long && (
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+          className="cursor-pointer rounded text-[12px] text-muted underline-offset-2 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">
+          {open ? 'Show less' : 'Show all'}
+        </button>
+      )}
+    </span>
+  )
+}
+
 /** What the person said; a plan answer reads as the question it answers, then the answer. */
 function UserText({ text }: { text: string }) {
   const a = answerMessage(text)
+  const said = useMemo(() => readQuotes(text), [text])
+  if (!a && said.quotes.length) return (
+    <MessageContent className="flex flex-col gap-2 whitespace-pre-wrap break-words">
+      {said.quotes.map((q, i) => <Quoted key={i} q={q} />)}
+      {said.text && <span>{said.text}</span>}
+    </MessageContent>
+  )
   if (!a) return <MessageContent className="whitespace-pre-wrap break-words">{text}</MessageContent>
   return (
     <MessageContent className="whitespace-pre-wrap break-words" data-testid="answer-message">

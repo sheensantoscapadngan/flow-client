@@ -29,6 +29,7 @@ import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { Column } from '../ui/column'
 import { useHidden } from '../ui/stored'
+import { usedChat } from '../last-chat'
 import { Confirm } from '../ui/confirm'
 import { EmptyState, Skeleton } from '../ui/feedback'
 import { MoreMenu } from '../ui/menu'
@@ -227,6 +228,8 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   onGone: () => void
 }) {
   const snap = useChatSession(chat.id, 'repo')
+  // The one the window over other apps opens at (Overlay.tsx).
+  useEffect(() => usedChat(chat.id), [chat.id])
   // An older Flow keeps one proposal and no list: what the latest turn proposed, from its stream at once, or as the
   // chat keeps it; Not yet sets it aside. A proposal already in the transcript when the chat opened is the chat's to
   // say (answered since, or built), not the stream's.
@@ -299,6 +302,7 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   }
   const send = (text: string, files: Attachment[] = []) => {
     const pasted = links
+    usedChat(chat.id)
     setLinks(() => [])
     readNewer()
     if (text || files.length) {

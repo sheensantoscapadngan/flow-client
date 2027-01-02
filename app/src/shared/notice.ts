@@ -81,7 +81,8 @@ export type NoticePlace =
    * the page it was asked. A thread nobody said the place of: the card's Chat tab. */
   | { at: 'reply'; name: string; kind: 'build' | 'review'; session: string; asked: Asked | null }
   | { at: 'pr'; key: string }
-  | { at: 'chat'; id: string }
+  /** `file`: one of the chat's own files, opened beside it (from the small window over other apps). */
+  | { at: 'chat'; id: string; file?: string }
   | { at: 'board'; kind: 'build' | 'review' }
 
 /** The conversation a turn's reply is told of: a chat about repositories, or one on a card, down to its thread. */

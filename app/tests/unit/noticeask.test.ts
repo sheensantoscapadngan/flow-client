@@ -49,7 +49,7 @@ async function start(o: { kept?: unknown; os?: 'darwin' | 'linux'; cards?: TaskS
   electron.sent.length = 0
   const disk = { kept: o.kept }
   const wired = wireNotices({
-    record: true, watch: true, asks: os === 'darwin', machines: () => [], openWindow: () => {},
+    record: true, watch: true, asks: os === 'darwin', machines: () => [], openWindow: () => {}, aside: () => false, watching: () => false,
     // Its cards come as a window lists them.
     ds: async () => { throw new Error('Not here.') },
     feed: { watch: (key) => ({ key, healthy: true }) as never, unwatch: () => {}, onPush: () => () => {}, onState: () => () => {} },

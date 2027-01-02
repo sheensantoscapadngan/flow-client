@@ -131,6 +131,7 @@ describe('the check of what is in build/link', () => {
     put(join(link, 'src', 'main.rs'), 'fn main() {}\n')
     put(join(link, 'data', 'words.txt'), 'one\ntwo\n')
     put(join(link, 'sign', 'flow-sign.swift'), 'print("ok")\n')
+    put(join(link, 'select', 'flow-select.swift'), 'print("ok")\n')
     put(join(link, 'relay.json'), JSON.stringify(relay))
     for (const p of PROGRAMS) put(join(out, p.path), change[p.path] ?? (p.format === 'macho' ? macho(p.arch, p.path.endsWith('/Flow') ? 'helper' : 'link') : elf(p.arch)), 0o755)
     const checksums = { x64: sha256(readFileSync(join(out, 'release', ASSETS.x64))), arm64: sha256(readFileSync(join(out, 'release', ASSETS.arm64))) }
@@ -146,11 +147,11 @@ describe('the check of what is in build/link', () => {
     expect(b.problems(['mac'])).toEqual([])
     expect(b.problems(['linux'])).toEqual([])
     expect(expected(['linux'])).toEqual(['linux-x64/flow-link', 'linux-arm64/flow-link', 'release/flow-link-linux-x86_64', 'release/flow-link-linux-aarch64', 'assets.json'])
-    expect(expected(['mac'])).toEqual(['mac-arm64/flow-link', 'mac-arm64/Flow', 'mac-x64/flow-link', 'mac-x64/Flow', 'assets.json'])
+    expect(expected(['mac'])).toEqual(['mac-arm64/flow-link', 'mac-arm64/Flow', 'mac-arm64/flow-select', 'mac-x64/flow-link', 'mac-x64/Flow', 'mac-x64/flow-select', 'assets.json'])
   })
 
   it('fails once a source changed: flow-link\'s code, what it embeds, its dependencies, the helper, the relay, or the app\'s version', () => {
-    for (const source of ['src/main.rs', 'data/words.txt', 'Cargo.lock', 'Cargo.toml', 'sign/flow-sign.swift', 'relay.json']) {
+    for (const source of ['src/main.rs', 'data/words.txt', 'Cargo.lock', 'Cargo.toml', 'sign/flow-sign.swift', 'select/flow-select.swift', 'relay.json']) {
       const b = built()
       b.put(join(b.link, source), readFileSync(join(b.link, source), 'utf8') + '\n')
       expect(b.problems(), source).toEqual(['build/link was built from other sources: link/ or the app\'s version changed since.'])
@@ -166,7 +167,7 @@ describe('the check of what is in build/link', () => {
     b.put(join(b.link, 'target', 'release', 'flow-link'), 'x')
     b.put(join(b.link, 'tests', 'pipe.rs'), '// a test\n')
     b.put(join(b.link, 'src', '.DS_Store'), 'x')
-    expect(sourceFiles(b.link)).toEqual(['Cargo.lock', 'Cargo.toml', 'data/words.txt', 'relay.json', 'sign/flow-sign.swift', 'src/main.rs'])
+    expect(sourceFiles(b.link)).toEqual(['Cargo.lock', 'Cargo.toml', 'data/words.txt', 'relay.json', 'select/flow-select.swift', 'sign/flow-sign.swift', 'src/main.rs'])
     expect(b.problems()).toEqual([])
   })
 
@@ -233,11 +234,12 @@ describe('the check of what is in build/link', () => {
     // The Intel folder's files in the Apple silicon app.
     expect(packedProblems({ resources: pack('mac', 'arm64', 'mac-x64'), built: b.out, os: 'mac', arch: 'arm64' })).toEqual([
       'link/flow-link in the package is for x64 (macho), not for mac arm64.', 'link/flow-link in the package is not build/link/mac-arm64/flow-link.',
-      'link/Flow in the package is for x64 (macho), not for mac arm64.', 'link/Flow in the package is not build/link/mac-arm64/Flow.'
+      'link/Flow in the package is for x64 (macho), not for mac arm64.', 'link/Flow in the package is not build/link/mac-arm64/Flow.',
+      'link/flow-select in the package is for x64 (macho), not for mac arm64.', 'link/flow-select in the package is not build/link/mac-arm64/flow-select.'
     ])
     // Nothing copied at all (electron-builder only warns), and a program that lost its mode on the way.
     expect(packedProblems({ resources: join(b.out, 'nowhere'), built: b.out, os: 'mac', arch: 'x64' })).toEqual([
-      'link/flow-link is not in the package.', 'link/Flow is not in the package.', 'link/assets.json is not in the package.'
+      'link/flow-link is not in the package.', 'link/Flow is not in the package.', 'link/flow-select is not in the package.', 'link/assets.json is not in the package.'
     ])
     const plain = pack('linux', 'x64')
     chmodSync(join(plain, 'link', 'flow-link'), 0o644)

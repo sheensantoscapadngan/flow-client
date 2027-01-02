@@ -51,13 +51,15 @@ updates itself from `release/latest-linux.yml` and `latest-linux-arm64.yml`), a 
 tools run there. The AppImage uses the static AppImage runtime (`toolsets.appimage` in `electron-builder.yml`), so it
 needs neither libfuse2 nor anything else from the system to open.
 
-Every package carries two small programs built from `link/`, which `npm run package` builds first
+Every package carries small programs built from `link/`, which `npm run package` builds first
 (`scripts/build-link.mjs --all`, into `build/link/`, git-ignored):
 
 - `flow-link` (Rust), for the package's own processor, in `Contents/Resources/link` (on Linux `resources/link`). It
   reaches a machine from anywhere.
 - `Flow` (Swift, `link/sign/flow-sign.swift`), in the Mac apps only: the Touch ID helper. The file is named `Flow`
   because Touch ID's prompt shows the name of the program that asks.
+- `flow-select` (Swift, `link/select/flow-select.swift`), in the Mac apps only: reads the text highlighted in the app
+  in front when the person presses the shortcut (design.md section 59). It is no part of remote access.
 - `assets.json` beside them: flow-link's version, the address this app version's release is downloaded from, the
   SHA-256 of the two files a Linux server downloads from that release (`flow-link-linux-x86_64` and
   `flow-link-linux-aarch64`, static, in `build/link/release/`), and the relay server's own downloads, copied from
@@ -270,6 +272,7 @@ Environment variables, for tests and side-by-side runs:
 | `FLOW_APP_BROWSER_ENDPOINT` | with fixtures, a Chrome debugging endpoint (`http://127.0.0.1:<port>`) for the live pane |
 | `FLOW_APP_SLOT_URL` | with fixtures, what Preview loads for a demo slot (otherwise a stand-in page the app serves on a free local port) |
 | `FLOW_APP_NOTICES` | tests: `quick` watches the boards for notifications, with short waits; `ask` also acts as a Mac where nobody answered Flow's question yet |
+| `FLOW_APP_OVERLAY` | tests: `real` takes the shortcut, reads highlighted text and shows the small window on this Mac (design.md section 59), which a demo or test run never does |
 | `FLOW_APP_UPDATE_FAKE` | outside a package, a stand-in updater: each check finds this version (or nothing, with `none`) |
 | `FLOW_APP_UPDATE_FAKE_MS`, `FLOW_APP_UPDATE_FIRST_MS` | how long the stand-in's check takes; when the first check runs (default 10 s) |
 | `FLOW_APP_LINK` | tests: the folder with remote access's program (`flow-link`, `assets.json`, and `Flow` on a Mac), in place of the app's own. A demo or test run has remote access only when this is set |

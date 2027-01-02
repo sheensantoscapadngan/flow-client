@@ -215,6 +215,8 @@ describe('chats about a repository', () => {
     expect(long.length).toBeLessThanOrEqual(61)
     expect(long.endsWith('…')).toBe(true)
     expect(titleFrom('  ')).toBe(NEW_CHAT_TITLE)
+    expect(titleFrom('Is this right?\n\nFrom Notes:\n\n> Orders ship free.')).toBe('Is this right?')
+    expect(titleFrom('From Notes:\n\n>\n> Orders ship free.\n> Always.')).toBe('Orders ship free.')
   })
 
   it('finds what the latest turn proposed, and nothing once the person speaks again', () => {

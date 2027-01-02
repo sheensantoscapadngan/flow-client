@@ -21,9 +21,10 @@ extraResources:
   - from: build/engine
     to: flow
     filter: ['**/*', '.bundled']
-  # flow-link for the processor being packaged (and on a Mac the Touch ID helper, a file named Flow), and
+  # flow-link for the processor being packaged (and on a Mac the Touch ID helper, a file named Flow, and flow-select,
+  # which reads highlighted text), and
   # assets.json, which says where a remote machine downloads its own flow-link and what its SHA-256 must be
-  # (scripts/build-link.mjs). electron-builder signs the two Mac programs with the app.
+  # (scripts/build-link.mjs). electron-builder signs the Mac programs with the app.
   - from: build/link/${os}-${arch}
     to: link
   - from: build/link/assets.json

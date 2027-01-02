@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest'
+import { cleanShortcut, MAX_QUOTE, overlaySettings, pressed, readQuotes, shortcutLabel, toQuote, withQuotes } from '../../src/shared/overlay'
+import { TurnSharer } from '../../src/main/turnshare'
+import type { StreamLine } from '../../src/shared/types'
+
+const key = (code: string, mods: Partial<Record<'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey', boolean>> = {}) =>
+  ({ code, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...mods })
+
+describe('the shortcut', () => {
+  it('is ⌥Space, and on, until the person says otherwise', () => {
+    expect(overlaySettings(undefined)).toEqual({ on: true, shortcut: 'Alt+Space' })
+    expect(overlaySettings({ on: false, shortcut: 'rm -rf' })).toEqual({ on: false, shortcut: 'Alt+Space' })
+    expect(shortcutLabel('Alt+Space')).toBe('⌥Space')
+  })
+  it('is read from the key\'s place, whatever ⌥ makes it type, in one order', () => {
+    expect(pressed(key('KeyK', { altKey: true }))).toBe('Alt+K')
+    expect(pressed(key('Space', { metaKey: true, ctrlKey: true }))).toBe('Control+Command+Space')
+    expect(pressed(key('F5'))).toBe('F5')
+    expect(cleanShortcut('Command+Alt+J')).toBe('Alt+Command+J')
+  })
+  it('is never one every app needs: a letter, a capital, or ⌘ with one key', () => {
+    for (const e of [key('KeyK'), key('KeyK', { shiftKey: true }), key('KeyC', { metaKey: true }), key('AltLeft', { altKey: true })]) expect(pressed(e)).toBeNull()
+  })
+})
+
+describe('the highlighted text', () => {
+  it('is none when nothing was highlighted, or the helper said nothing it can read', () => {
+    for (const out of ['', 'nope', '{"app":"Notes","text":""}', '{"app":"Notes","text":" \\n "}']) expect(toQuote(out)).toBeNull()
+  })
+  it('keeps its lines, and a very long one says it was cut', () => {
+    expect(toQuote('{"app":"Notes","text":"\\none\\r\\n  two\\n"}')).toEqual({ app: 'Notes', text: 'one\n  two' })
+    const long = toQuote(JSON.stringify({ app: 'Notes', text: 'a'.repeat(MAX_QUOTE + 1) }))!
+    expect(long.cut).toBe(true)
+    expect(long.text).toHaveLength(MAX_QUOTE)
+  })
+  it('goes into the message as a quote that says where it is from, after the words that title the chat', () => {
+    expect(withQuotes([{ app: 'Notes', text: 'one\n\ntwo' }], ' Is this right? ')).toBe('Is this right?\n\nFrom Notes:\n\n> one\n>\n> two')
+    expect(withQuotes([{ app: '', text: 'one' }], '')).toBe('Highlighted text:\n\n> one')
+    expect(withQuotes([], 'Hello')).toBe('Hello')
+  })
+  it('reads back as it was put in, so the message shows it as a quote', () => {
+    const quotes = [{ app: 'Notes', text: 'one\n\n  two\n> three\nFrom Mail:' }, { app: '', text: 'four' }, { app: 'Mail: Inbox', text: 'five' }]
+    for (const text of ['Is this right?', 'First:\n\n> mine\n\nthen this', ''])
+      for (const some of [quotes, quotes.slice(0, 1), quotes.slice(1)]) expect(readQuotes(withQuotes(some, text))).toEqual({ text, quotes: some })
+  })
+  it('leaves every other message as it is', () => {
+    for (const text of ['Hello', 'From here on:\n\nno quote', '> quoted by hand', 'From Notes:\n\n> one\n\nand then my words', '']) expect(readQuotes(text)).toEqual({ text, quotes: [] })
+  })
+})
+
+describe('a turn in two windows', () => {
+  const setup = () => {
+    const heard: [number, unknown][] = []
+    const peer = (id: number) => ({ id, send: (_c: string, v: unknown) => void heard.push([id, v]) })
+    return { heard, share: new TurnSharer(() => [peer(1), peer(2)]) }
+  }
+  const turn = (id: string, session = 'repo') => ({ id, name: 'c1', session })
+  const line = { type: 'flow', event: 'answered' } as StreamLine
+
+  it('tells the other window its start, lines and end, and never the one that sent it', async () => {
+    const { heard, share } = setup()
+    const own: StreamLine[] = []
+    await share.run(1, turn('t1'), { text: 'Hi', files: [] }, (l) => own.push(l), async (on) => on(line))
+    expect(own).toEqual([line])
+    expect(heard.every(([id]) => id === 2)).toBe(true)
+    expect(heard.map(([, v]) => Object.keys(v as object).pop())).toEqual(['start', 'line', 'end'])
+    expect(share.now()).toEqual([])
+  })
+  it('runs two messages to one chat one after the other, the second after a failed first too', async () => {
+    const { heard, share } = setup()
+    let fail!: (e: Error) => void
+    const order: string[] = []
+    const first = share.run(1, turn('t1'), { text: 'a', files: [] }, () => {}, () => new Promise<void>((_, no) => (order.push('a'), (fail = no))))
+    const second = share.run(2, turn('t2'), { text: 'b', files: [] }, () => {}, async () => void order.push('b'))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(order).toEqual(['a'])
+    expect(share.now().map((t) => t.id)).toEqual(['t1'])
+    fail(new Error('no'))
+    await expect(first).rejects.toThrow('no')
+    await second
+    expect(order).toEqual(['a', 'b'])
+    expect(heard).toContainEqual([2, { ...turn('t1'), end: { ok: false, error: 'no' } }])
+  })
+  it('tells the other window of Stop before it is sent, and takes it back when nothing stopped', async () => {
+    const { heard, share } = setup()
+    await share.stop(1, 'c1', 'repo', async () => void expect(heard).toEqual([[2, { name: 'c1', session: 'repo', stop: true }]]))
+    await expect(share.stop(2, 'c1', 'repo', async () => { throw new Error('no') })).rejects.toThrow('no')
+    expect(heard.slice(1)).toEqual([[1, { name: 'c1', session: 'repo', stop: true }], [1, { name: 'c1', session: 'repo', stop: false }]])
+  })
+  it('leaves a card\'s own conversations as they were', async () => {
+    const { heard, share } = setup()
+    await share.run(1, turn('t1', 'discuss'), { text: 'a', files: [] }, () => {}, async (on) => on(line))
+    await share.stop(1, 'c1', 'discuss', async () => {})
+    expect(heard).toEqual([])
+  })
+})

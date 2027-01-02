@@ -32,6 +32,8 @@ import { thisMachine } from '../shared/platform'
 import { CatchUp } from './catchup'
 import { Feed, FeedHolds } from './feed'
 import { wireNotices, type WiredNotices } from './noticewire'
+import { wireOverlay, type WiredOverlay } from './overlay'
+import { TurnSharer } from './turnshare'
 import { readAsked } from '../shared/askdock'
 import { IMAGE_TYPES, MAX_IMAGE, offlineSource, type ChatOp, type DataSource, type SessionKind, type Upload } from './datasource'
 import { FixtureSource } from './fixtures'
@@ -92,6 +94,8 @@ interface Settings {
   bases?: Record<string, string>
   /** Notifications (shared/notice.ts NoticeSettings): this computer's own. */
   notices?: unknown
+  /** Ask from anywhere (shared/overlay.ts OverlaySettings): this Mac's own. */
+  overlay?: unknown
 }
 
 const windowColor = () => (nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#ffffff')
@@ -206,6 +210,10 @@ async function own(): Promise<DataSource> {
 
 /** Notifications, once the app is ready (noticewire.ts). */
 let notices: WiredNotices | null = null
+/** Ask from anywhere, on a Mac (overlay.ts). */
+let overlay: WiredOverlay | null = null
+/** Flow's own windows: the small one over other apps is not one a click or the Dock icon brings forward. */
+const mainWindows = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && !overlay?.is(w))
 
 // Every machine's cards as one (design.md section 13): set up once the app is ready (homes.ts, mergedSource).
 let merge: ((base: DataSource) => DataSource) | null = null
@@ -289,6 +297,13 @@ function createWindow() {
   // On Linux a window never shown gets about one frame a second (X11 draws no unmapped window), so a test's every
   // click waits on it: the hidden window is shown there off the screen and without the keyboard.
   else if (process.platform !== 'darwin') win.once('ready-to-show', () => (win.setPosition(-10_000, -10_000), win.showInactive()))
+  openPage(win)
+  return win
+}
+
+/** The app's page in a window of Flow's own, and what every such window does; `hash` says which one it is (none: the
+ * main one). */
+function openPage(win: BrowserWindow, hash = '') {
   // The window's own errors, in the same log as the main process's.
   win.webContents.on('console-message', (e) => {
     if (e.level === 'error') logError(logFile(), 'renderer', `${e.message} (${e.sourceId}:${e.lineNumber})`)
@@ -311,9 +326,8 @@ function createWindow() {
     e.preventDefault()
     if (/^https?:/.test(url)) shell.openExternal(url)
   })
-  if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
-  else win.loadFile(join(__dirname, '../renderer/index.html'))
-  return win
+  if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL + (hash && `#${hash}`))
+  else void win.loadFile(join(__dirname, '../renderer/index.html'), hash ? { hash } : undefined)
 }
 
 function streamTo(sender: Electron.WebContents, id: string) {
@@ -525,8 +539,10 @@ app.whenReady().then(() => {
     return s.progress ? s.progress(name) : null
   })
   polled('transcript', async (name: string, session: string) => (await ds()).transcript(name, session as SessionKind))
-  ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown, at?: unknown, asked?: unknown) =>
-    streamed(e.sender, id, async (onLine) => {
+  const shared = new TurnSharer(() => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map((w) => w.webContents))
+  ipcMain.handle('turns-now', () => shared.now())
+  ipcMain.handle('turn', (e, id: string, name: string, session: string, message: string, attachments: unknown, at?: unknown, asked?: unknown, files?: unknown) =>
+    streamed(e.sender, id, (told) => shared.run(e.sender.id, { id, name, session }, { text: message, files: Array.isArray(files) ? files : [] }, told, async (onLine) => {
       const ids = Array.isArray(attachments) ? attachments.filter((a): a is string => typeof a === 'string') : []
       const reply = notices?.turn(name, session, readAsked(asked))
       const heard = (l: StreamLine) => (reply?.line(l), onLine(l))
@@ -538,9 +554,9 @@ app.whenReady().then(() => {
       }
       void reply?.end(true)
       return {}
-    }))
+    })))
   ipcMain.handle('copy-text', (_e, text: unknown) => clipboard.writeText(String(text ?? '')))
-  ipcMain.handle('stop-turn', (_e, name: string, session: string) => result(async () => (await ds()).stopTurn(name, session as SessionKind)))
+  ipcMain.handle('stop-turn', (e, name: string, session: string) => result(() => shared.stop(e.sender.id, name, session, async () => (await ds()).stopTurn(name, session as SessionKind))))
   ipcMain.handle('warm-turn', (_e, name: string, session: string) => result(async () => (await ds()).warmTurn?.(name, session as SessionKind)))
   ipcMain.handle('models', (_e, machine: string | null) =>
     result(async () => {
@@ -1264,8 +1280,14 @@ app.whenReady().then(() => {
   notices = wireNotices({
     record: demo() || testRun, watch: !testRun || quick, asks: process.platform === 'darwin' && (asked || !(demo() || testRun)),
     times: quick ? { settle: 400, burst: 300, wake: 300, soon: 50, again: Array<number>(30).fill(500) } : undefined,
-    ds, feed, machines: () => homes.machines(), openWindow: createWindow,
+    ds, feed, machines: () => homes.machines(), openWindow: createWindow, aside: (w) => overlay?.is(w) ?? false, watching: (chat) => overlay?.shows(chat) ?? false,
     settings: { read: () => readSettings().notices, write: (n) => writeSettings({ ...readSettings(), notices: n }) }
+  })
+  if (process.platform === 'darwin') overlay = wireOverlay({
+    test: (demo() || testRun) && process.env.FLOW_APP_OVERLAY !== 'real', preload: join(__dirname, '../preload/index.js'),
+    color: windowColor, openPage, windows: mainWindows, log: (line) => logError(logFile(), 'overlay', line),
+    settings: { read: () => readSettings().overlay, write: (s) => writeSettings({ ...readSettings(), overlay: s }) },
+    openChat: (id, file) => notices?.open({ at: 'chat', id, ...(file ? { file } : {}) })
   })
   // Setup says when it is done as the window asks where it stands; without one there is nothing to wait for.
   if (!setsUp) notices.setUp(true)
@@ -1350,7 +1372,7 @@ app.whenReady().then(() => {
 
   createWindow()
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (mainWindows().length === 0) createWindow()
   })
 })
 

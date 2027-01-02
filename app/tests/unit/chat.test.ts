@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { answerText, chatBusy, linkIds, liveStatus, refusalWords, splitTurn, toChat, workSummary, type ChatTurn, type Step } from '@shared/chat'
+import { answerText, chatBusy, linkIds, liveStatus, refusalWords, splitTurn, toChat, turnSignature, workSummary, type ChatTurn, type Step } from '@shared/chat'
 import { reasonLine } from '@shared/reasons'
 
 const FIX = join(__dirname, '..', '..', 'fixtures')
@@ -336,6 +336,22 @@ describe('flow\'s own lines', () => {
     expect([t.state, answerText(t), t.notes, chatBusy([t])]).toEqual(['done', 'A header row only.', [], false])
     const [after] = toChat([...lines, { type: 'flow', event: 'timing' }, { type: 'flow', event: 'turn_end', code: 0 }])
     expect([after.state, after.notes]).toEqual(['done', []])
+  })
+})
+
+describe('what makes a turn draw again', () => {
+  const turn = (text: string, at: string) => [
+    { type: 'flow', event: 'turn_start', text, at },
+    { type: 'assistant', message: { id: `m${text}`, content: [{ type: 'text', text: 'Yes.' }] } },
+    { type: 'flow', event: 'turn_end', code: 0, at }
+  ]
+  const first = (...lines: ReturnType<typeof turn>) => turnSignature(toChat(lines)[0])
+
+  it('is another message in its place, or the same one sent at another time, even with an answer of the same size', () => {
+    const was = first(...turn('Two?', '2027-01-02T09:00:00Z'))
+    expect(first(...turn('Three?', '2027-01-02T09:00:00Z'))).not.toBe(was)
+    expect(first(...turn('Two?', '2027-01-02T09:05:00Z'))).not.toBe(was)
+    expect(first(...turn('Two?', '2027-01-02T09:00:00Z'))).toBe(was)
   })
 })
 
