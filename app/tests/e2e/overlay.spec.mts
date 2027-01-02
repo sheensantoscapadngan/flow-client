@@ -1,8 +1,9 @@
 // Ask from anywhere (design.md section 59) on the demo data: what a press of the shortcut opens, with text it is given
-// in place of another app's. The shortcut itself, reading another app's text and floating over it are macOS's, and a
-// test run takes nothing from the person's Mac. Views go to docs/ux/overlay-*.png in light and dark.
+// in place of another app's, and one of the demo's screens in place of its window. The shortcut itself, reading another
+// app and floating over it are macOS's, and a test run takes nothing from the person's Mac. Views go to
+// docs/ux/overlay-*.png in light and dark.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeApp } from '../helpers/close-app.mts'
@@ -19,9 +20,17 @@ let userData: string
 test.skip(process.platform !== 'darwin', 'On a Mac only for now')
 // Answers are slow enough (a second or two) for a busy machine to see them run.
 
-interface Brought { quote: { app: string; text: string } | null; blocked: boolean }
-const press = (quote: Brought['quote'], blocked = false) =>
-  app.evaluate((_e, o) => (globalThis as unknown as { __flowOverlay: { open: (o: Brought) => void } }).__flowOverlay.open(o), { quote, blocked })
+interface Brought { quote: { app: string; text: string } | null; blocked: boolean; window: { id: number; app: string } | null; pictures: boolean }
+type Pressed = { __flowOverlay: { open: (o: Brought) => void; pictures: (take: (window: number) => Promise<Uint8Array | null>) => void } }
+const press = (quote: Brought['quote'], blocked = false, window: Brought['window'] = null, pictures = true) =>
+  app.evaluate((_e, o) => (globalThis as unknown as Pressed).__flowOverlay.open(o), { quote, blocked, window, pictures })
+/** A press with nothing highlighted, at a window of this app. */
+const pressAt = (name: string, id = 7) => press(null, false, { id, app: name })
+/** What a picture of a window is from here on: this file, after a moment; none at all without one. */
+const pictures = (file: string | null, after = 0) => app.evaluate((_e, [b64, ms]) => (globalThis as unknown as Pressed).__flowOverlay.pictures(async () => {
+  await new Promise((done) => setTimeout(done, ms))
+  return b64 === null ? null : new Uint8Array(Buffer.from(b64, 'base64'))
+}), [file && readFileSync(join(root, 'fixtures', 'behaviour', 'members-csv', 'test-shots', file)).toString('base64'), after] as const)
 
 test.beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'flow-app-overlay-'))
@@ -32,19 +41,31 @@ test.beforeAll(async () => {
     env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '0.4', FLOW_APP_DEMO_FILES: '1' } as Record<string, string>
   })
   await app.evaluate(({ shell, BrowserWindow }) => {
-    const g = globalThis as { __external?: string[]; __hidden?: number }
+    const g = globalThis as { __external?: string[]; __hidden?: number; __back?: number }
     g.__external = []
     g.__hidden = 0
+    g.__back = 0
     shell.openExternal = async (u: string) => void g.__external!.push(u)
     const hide = BrowserWindow.prototype.hide
     BrowserWindow.prototype.hide = function () {
       g.__hidden!++
       hide.call(this)
     }
+    BrowserWindow.prototype.showInactive = () => void g.__back!++
   })
   page = await app.firstWindow()
   await page.getByTestId('nav-chat').click()
   await expect(page.getByTestId('repo-chat-heading')).toHaveText('How do invoice totals add up?')
+  await app.evaluate(({ ipcMain }) => {
+    const g = globalThis as { __uploads?: { after: number; refused: string } }
+    const real = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => unknown> })._invokeHandlers.get('repo-chat-upload')!
+    ipcMain.removeHandler('repo-chat-upload')
+    ipcMain.handle('repo-chat-upload', async (...a) => {
+      const how = { after: 0, refused: '', ...g.__uploads }
+      await new Promise((done) => setTimeout(done, how.after))
+      return how.refused && (a[2] as { name: string }).name.startsWith(how.refused) ? { ok: false, error: 'The disk is full.' } : real(...a)
+    })
+  })
   const opened = app.waitForEvent('window')
   await press({ app: 'Notes', text: 'Orders over 50 ship free.\nDoes that include returns?' })
   over = await opened
@@ -64,8 +85,12 @@ async function shot(name: string) {
   await over.emulateMedia({ colorScheme: 'light' })
 }
 
+/** How uploads to a chat go from here on: after a moment, refused for files named so. */
+const uploads = (after = 0, refused = '') => app.evaluate((_e, v) => void ((globalThis as { __uploads?: unknown }).__uploads = v), { after, refused })
+
 const box = (p: Page) => p.getByTestId('composer-input')
 const quotes = () => over.getByTestId('overlay-quote')
+const picked = () => over.getByTestId('overlay-shot')
 const title = () => over.getByTestId('overlay-chat-title')
 const said = (p: Page) => p.getByTestId('user-message')
 /** No answer runs in either window, and both show the same conversation. */
@@ -116,6 +141,174 @@ test('the question and its answer show here and in Flow as they run, the text as
   await shot('answer')
 })
 
+test('with nothing highlighted, a picture of the window comes along, and goes with the question', async () => {
+  await pictures('T1-2-after.png')
+  await pressAt('Safari')
+  await expect(quotes()).toHaveCount(0)
+  await expect(picked()).toHaveAttribute('data-state', 'there')
+  await expect(picked()).toContainText('Picture of Safari')
+  await expect(box(over)).toBeFocused()
+  await expect(box(over)).toHaveAttribute('placeholder', 'Ask about this')
+  await shot('picture')
+  // What goes along can be looked at first.
+  await over.getByTestId('overlay-shot-open').click()
+  await expect(over.getByTestId('lightbox')).toBeVisible()
+  await over.keyboard.press('Escape')
+  await expect(over.getByTestId('lightbox')).toHaveCount(0)
+  await expect(box(over)).toBeFocused()
+  // A picture alone asks nothing.
+  await box(over).press('Enter')
+  await expect(picked()).toHaveCount(1)
+  await box(over).fill('Why are there two totals here?')
+  await box(over).press('Enter')
+  await expect(picked()).toHaveCount(0)
+  for (const p of [over, page]) {
+    await expect(said(p).last()).toContainText('Why are there two totals here?')
+    await expect(said(p).last().getByTestId('sent-image')).toBeVisible()
+  }
+  await settled()
+})
+
+test('a question sent while the picture is being taken shows as sent at once, and waits for it', async () => {
+  await pictures('T1-2-after.png', 1500)
+  await pressAt('Safari')
+  await expect(picked()).toHaveAttribute('data-state', 'taking')
+  await box(over).fill('And on this one?')
+  await box(over).press('Enter')
+  await expect(said(over).last()).toContainText('And on this one?', { timeout: 1000 })
+  await expect(said(over).last().getByTestId('sent-file')).toHaveText('Safari.png')
+  await expect(said(over).last().getByTestId('sent-image')).toBeVisible()
+  await expect(said(page).last().getByTestId('sent-image')).toBeVisible()
+  await settled()
+})
+
+test('a picture that can\'t be taken says so, and never holds the question back', async () => {
+  await pictures(null)
+  await pressAt('Safari')
+  await expect(picked()).toHaveText('Flow couldn’t take a picture of Safari.')
+  await box(over).fill('What about refunds?')
+  await box(over).press('Enter')
+  await expect(said(over).last()).toContainText('What about refunds?')
+  await expect(said(over).last().getByTestId('sent-file')).toHaveCount(0)
+  await settled()
+  // One that fails after the question went and the window was hidden: the question is back in the box, with why, and the
+  // window back in sight.
+  await pictures(null, 800)
+  await pressAt('Safari')
+  await box(over).fill('And credit notes?')
+  await box(over).press('Enter')
+  await expect(said(over).last()).toContainText('And credit notes?')
+  await box(over).press('Escape')
+  await expect(box(over)).toHaveValue('And credit notes?')
+  await expect(over.getByTestId('chat-error')).toHaveText('Flow couldn’t take a picture of Safari.')
+  await expect.poll(() => app.evaluate(() => (globalThis as { __back?: number }).__back)).toBe(1)
+  await expect(picked()).toHaveCount(0)
+  await box(over).fill('')
+})
+
+/** The window counts as on the screen, or not: in a test run it never is. */
+const inSight = (yes: boolean) => app.evaluate(({ BrowserWindow }, v) => {
+  const g = globalThis as { __visible?: () => boolean }
+  g.__visible ??= BrowserWindow.prototype.isVisible
+  BrowserWindow.prototype.isVisible = v ? () => true : g.__visible
+}, yes)
+const chips = () => over.getByTestId('attachment-chip')
+
+test('a question that could not go has its pictures in its own chat\'s box again, each once', async () => {
+  const here = await title().innerText()
+  await pictures('T1-2-after.png')
+  await uploads(300, 'Mail')
+  await pressAt('Safari')
+  await box(over).fill('Which one is right?')
+  await pressAt('Mail', 8)
+  await expect(picked()).toHaveCount(2)
+  await inSight(true)
+  await box(over).press('Enter')
+  // Another chat is picked meanwhile: nothing of the question is there.
+  await over.getByTestId('overlay-chat').click()
+  await over.getByTestId('overlay-pick').filter({ hasText: 'Could people download' }).click()
+  await over.waitForTimeout(600)
+  await expect(chips()).toHaveCount(0)
+  await expect(picked()).toHaveCount(0)
+  await expect(box(over)).toHaveValue('')
+  await uploads()
+  await inSight(false)
+  await over.getByTestId('overlay-chat').click()
+  await over.getByTestId('overlay-pick').filter({ hasText: here }).click()
+  await expect(box(over)).toHaveValue('Which one is right?')
+  await expect(over.getByTestId('chat-error')).toContainText('The disk is full.')
+  await expect(chips()).toHaveCount(2)
+  for (const i of [0, 1]) await expect(chips().nth(i)).toHaveAttribute('data-state', 'ready')
+  await box(over).press('Enter')
+  await expect(said(over).last().getByTestId('sent-image')).toHaveCount(2)
+  await settled()
+})
+
+test('Stop gives a question back at once with its picture, whether it was uploading or waiting its turn', async () => {
+  const stop = () => over.getByTestId('chat').getByTestId('stop-turn').click()
+  await pictures('T1-2-after.png')
+  await uploads(4000)
+  await pressAt('Safari')
+  await box(over).fill('Is this one right?')
+  await box(over).press('Enter')
+  await expect(said(over).last()).toContainText('Is this one right?')
+  await stop()
+  await expect(box(over)).toHaveValue('Is this one right?', { timeout: 1500 })
+  await expect(chips()).toHaveCount(1)
+  await uploads()
+  await over.getByTestId('attachment-remove').click()
+  await box(over).fill('First?')
+  await box(over).press('Enter')
+  await uploads(1500)
+  await pressAt('Safari')
+  await box(over).fill('Then this?')
+  await box(over).press('Enter')
+  await expect(over.getByTestId('queued')).toHaveCount(1)
+  await stop()
+  await expect(box(over)).toHaveValue('Then this?')
+  await expect(chips()).toHaveCount(1)
+  await expect(chips()).toHaveAttribute('data-state', 'ready')
+  await uploads()
+  await over.getByTestId('attachment-remove').click()
+  await box(over).fill('')
+  await settled()
+})
+
+test('the chat read again later still shows its pictures', async () => {
+  await page.reload()
+  await page.getByTestId('nav-chat').click()
+  const sent = said(page).filter({ hasText: 'Why are there two totals here?' }).getByTestId('sent-image').locator('img')
+  await expect(sent).toHaveAttribute('src', /^flow-file:\/\/sent\//)
+  await expect.poll(() => sent.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(100)
+  await expect(said(page).filter({ hasText: 'Why are there two totals here?' }).getByTestId('sent-file')).toHaveCount(0)
+})
+
+test('one picture of each window at most, and one is a click away with highlighted text', async () => {
+  await pictures('T1-2-after.png')
+  await pressAt('Safari')
+  await pressAt('Safari')
+  await expect(picked()).toHaveCount(1)
+  await box(over).fill('Compare')
+  await pressAt('Safari')
+  await expect(picked()).toHaveCount(1)
+  await pressAt('Mail', 8)
+  await expect(picked()).toHaveCount(2)
+  await over.getByTestId('overlay-shot-remove').first().click()
+  await over.getByTestId('overlay-shot-remove').first().click()
+  await expect(picked()).toHaveCount(0)
+  await expect(box(over)).toBeFocused()
+  await box(over).fill('')
+  await press({ app: 'Notes', text: 'Orders over 50 ship free.' }, false, { id: 9, app: 'Notes' })
+  await expect(quotes()).toHaveCount(1)
+  await expect(picked()).toHaveCount(0)
+  await over.getByTestId('overlay-add-picture').click()
+  await expect(picked()).toHaveAttribute('data-state', 'there')
+  await expect(over.getByTestId('overlay-add-picture')).toHaveCount(0)
+  await shot('quote-picture')
+  await over.getByTestId('overlay-shot-remove').click()
+  await over.getByTestId('overlay-quote-remove').click()
+})
+
 test('Esc hides the window and the answer carries on', async () => {
   const hidden = () => app.evaluate(() => (globalThis as { __hidden?: number }).__hidden)
   await box(over).fill('And in winter?')
@@ -136,7 +329,7 @@ test('a message sent in Flow shows here too, and Stop here gives back what waits
   await box(page).fill('And for vouchers?')
   await box(page).press('Enter')
   await expect(page.getByTestId('queued')).toHaveCount(1)
-  await over.getByTestId('chat').getByRole('button', { name: /stop/i }).click()
+  await over.getByTestId('chat').getByTestId('stop-turn').click()
   await expect(box(page)).toHaveValue('And for vouchers?')
   await settled()
   await box(page).fill('')
@@ -200,6 +393,17 @@ test('without macOS\'s permission it opens all the same, and says what to turn o
   await expect(box(over)).toBeFocused()
   await shot('blocked')
   await press(null)
+  await expect(over.getByTestId('overlay-blocked')).toHaveCount(0)
+  // Pictures have a permission of their own, asked for when one was wanted, until the person says not to.
+  await press({ app: 'Notes', text: 'Orders over 50 ship free.' }, false, { id: 9, app: 'Notes' }, false)
+  await expect(over.getByTestId('overlay-blocked')).toHaveCount(0)
+  await expect(over.getByTestId('overlay-add-picture')).toHaveCount(0)
+  await press(null, false, { id: 7, app: 'Safari' }, false)
+  await expect(over.getByTestId('overlay-blocked')).toContainText(/Screen (Recording|& System Audio Recording)/)
+  await shot('blocked-pictures')
+  await over.getByTestId('overlay-no-pictures').click()
+  await press(null, false, { id: 7, app: 'Safari' }, false)
+  await expect(picked()).toHaveCount(0)
   await expect(over.getByTestId('overlay-blocked')).toHaveCount(0)
 })
 

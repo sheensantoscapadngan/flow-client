@@ -1,8 +1,9 @@
 // Ask from anywhere (design.md section 59) as macOS does it: the shortcut taken, the small window over the app in front
 // with the keyboard in it, and that app still the one in front. It takes the keyboard for a second or two and the
 // shortcut while it runs, so it runs only when asked: FLOW_APP_OVERLAY=real npm run test:e2e -- tests/e2e/overlay-real.spec.mts
+// A press takes a picture of the window in front, so that is always one this test opened, never the person's.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -16,9 +17,38 @@ let app: ElectronApplication
 let page: Page
 let userData: string
 
-/** Flow is the app in front. The person may go from one app to another meanwhile, so which other one is, is theirs. */
-const flowInFront = async () => execFileSync('lsappinfo', ['info', '-only', 'pid', execFileSync('lsappinfo', ['front']).toString().trim()]).toString()
-  .trim().endsWith(`=${await app.evaluate(() => process.pid)}`)
+/** Another app, with one window of one color: what it does is asked of it by a word on its standard input. */
+interface Other { at: ChildProcess; dir: string; end: () => Promise<void> }
+async function another(how: 'window' | 'full screen'): Promise<Other> {
+  const dir = mkdtempSync(join(tmpdir(), 'flow-other-app-'))
+  const full = how === 'full screen'
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'other-app', main: 'main.js' }))
+  writeFileSync(join(dir, 'main.js'), `const { app, BrowserWindow } = require('electron')
+const ready = () => require('fs').writeFileSync(require('path').join(__dirname, 'ready'), '')
+app.setPath('userData', require('path').join(__dirname, 'data'))
+app.whenReady().then(async () => {
+  const w = new BrowserWindow({ width: 900, height: 600, fullscreen: ${full} })
+  w.on('enter-full-screen', ready)
+  await w.loadURL('data:text/html,<title>Orders</title><body style="background:rgb(0,90,200)">')
+  process.stdin.on('data', () => (app.focus({ steal: true }), w.focus()))
+  if (!${full}) ready()
+})
+setTimeout(() => app.quit(), 90000)`)
+  const at = spawn(createRequire(import.meta.url)('electron') as unknown as string, [dir], { stdio: ['pipe', 'ignore', 'ignore'] })
+  await expect.poll(() => existsSync(join(dir, 'ready')), { timeout: 15_000 }).toBe(true)
+  return { at, dir, end: async () => {
+    const gone = new Promise((done) => at.once('exit', done))
+    at.kill()
+    await gone
+    rmSync(dir, { recursive: true, force: true })
+  } }
+}
+let other: Other
+
+/** The process of the app in front. */
+const front = () => Number(/=(\d+)/.exec(execFileSync('lsappinfo', ['info', '-only', 'pid', execFileSync('lsappinfo', ['front']).toString().trim()]).toString())?.[1])
+/** Flow is the app in front. */
+const flowInFront = async () => front() === (await app.evaluate(() => process.pid))
 type Driven = { __press: () => void }
 const press = () => app.evaluate(() => (globalThis as unknown as Driven).__press())
 /** [visible, has the keyboard] of the small window, and of Flow's own. */
@@ -42,16 +72,19 @@ test.beforeAll(async () => {
   })
   const taken = await page.evaluate(() => (window as unknown as { flow: { overlay: { set: (p: object) => Promise<{ working: boolean }> } } }).flow.overlay.set({}))
   expect(taken.working).toBe(true)
+  other = await another('window')
 })
 
 // Each starts with the person in the other app.
 test.beforeEach(async () => {
   await app.evaluate(({ app }) => app.hide())
-  await expect.poll(flowInFront).toBe(false)
+  other.at.stdin!.write('front\n')
+  await expect.poll(front).toBe(other.at.pid)
 })
 
 test.afterAll(async () => {
   if (app) await closeApp(app)
+  await other?.end()
   rmSync(userData, { recursive: true, force: true })
 })
 
@@ -61,6 +94,23 @@ test('a press shows the window with the keyboard in it, over the app in front, w
   const over = app.windows().find((w) => w.url().includes('#overlay'))!
   await expect(over.getByTestId('composer-input')).toBeFocused()
   expect(await flowInFront()).toBe(false)
+  const may = await page.evaluate(() => (window as unknown as { flow: { overlay: { state: () => Promise<{ pictures: boolean }> } } }).flow.overlay.state())
+  console.log(`pictures: ${may.pictures ? 'taken' : 'macOS does not allow them here'}`)
+  if (may.pictures) {
+    // The other app's window and nothing over it: the small window was in front of its middle.
+    const img = over.getByTestId('overlay-shot-open').locator('img')
+    await expect(img).toBeVisible()
+    const seen = await img.evaluate(async (el: HTMLImageElement) => {
+      await el.decode()
+      const c = new OffscreenCanvas(el.naturalWidth, el.naturalHeight).getContext('2d')!
+      c.drawImage(el, 0, 0)
+      const at = (x: number, y: number) => [...c.getImageData(Math.round(el.naturalWidth * x), Math.round(el.naturalHeight * y), 1, 1).data]
+      return { wide: el.naturalWidth / el.naturalHeight, points: [at(0.5, 0.5), at(0.1, 0.9), at(0.9, 0.3)] }
+    })
+    expect(seen.wide).toBeCloseTo(1.5, 1)
+    // A color is as the display shows it, so near it is enough.
+    for (const [r, g, b] of seen.points) expect(r < 90 && g > 50 && g < 130 && b > 150).toBe(true)
+  } else await expect(over.getByTestId('overlay-blocked')).toBeVisible()
   await press()
   await expect.poll(small).toEqual([false, false])
   expect(await flowInFront()).toBe(false)
@@ -121,22 +171,9 @@ const drawn = (): { pid: number; layer: number; width: number }[] => JSON.parse(
   JSON.stringify(all.map((w) => ({ pid: w.kCGWindowOwnerPID, layer: w.kCGWindowLayer, width: w.kCGWindowBounds.Width })))`]).toString())
 
 test('over another app in full screen', async () => {
-  // Another app: a page of its own, in full screen for as long as this takes.
-  const dir = mkdtempSync(join(tmpdir(), 'flow-full-screen-'))
-  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'full-screen', main: 'main.js' }))
-  writeFileSync(join(dir, 'main.js'), `const { app, BrowserWindow } = require('electron')
-app.setPath('userData', require('path').join(__dirname, 'data'))
-app.whenReady().then(() => {
-  const w = new BrowserWindow({ fullscreen: true })
-  w.on('enter-full-screen', () => require('fs').writeFileSync(require('path').join(__dirname, 'full'), ''))
-  w.loadURL('data:text/html,<h1>Full screen')
-  w.focus()
-})
-setTimeout(() => app.quit(), 20000)`)
-  const other = spawn(createRequire(import.meta.url)('electron') as unknown as string, [dir], { stdio: 'ignore' })
+  const other = await another('full screen')
   try {
-    await expect.poll(() => existsSync(join(dir, 'full')), { timeout: 15_000 }).toBe(true)
-    await expect.poll(() => drawn().some((w) => w.pid === other.pid)).toBe(true)
+    await expect.poll(() => drawn().some((w) => w.pid === other.at.pid)).toBe(true)
     const flow = await app.evaluate(() => process.pid)
     await press()
     await expect.poll(small).toEqual([true, true])
@@ -144,14 +181,11 @@ setTimeout(() => app.quit(), 20000)`)
     // Drawn, and in front of the window in full screen, which is still there (macOS keeps its menu bar above both).
     const flows = now.findIndex((w) => w.pid === flow && w.layer > 0)
     expect(flows).toBeGreaterThanOrEqual(0)
-    expect(now.findIndex((w) => w.pid === other.pid && w.layer === 0)).toBeGreaterThan(flows)
+    expect(now.findIndex((w) => w.pid === other.at.pid && w.layer === 0)).toBeGreaterThan(flows)
     expect(await flowInFront()).toBe(false)
     await press()
     await expect.poll(small).toEqual([false, false])
   } finally {
-    const gone = new Promise((done) => other.once('exit', done))
-    other.kill()
-    await gone
-    rmSync(dir, { recursive: true, force: true })
+    await other.end()
   }
 })

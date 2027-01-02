@@ -327,7 +327,7 @@ export class Homes {
 const PER_CARD = new Set<keyof DataSource>([
   'task', 'progress', 'transcript', 'turn', 'upload', 'stopTurn', 'done', 'action', 'intent', 'cancelIntent', 'stopEntry', 'fix', 'decide', 'decideBatch', 'rename', 'dismissStop', 'lineFirst', 'readMarks', 'markRead', 'keepChoice', 'readMeaning', 'editDraft', 'refreshPr',
   'mergeCheck', 'merge', 'markDone', 'reopen', 'doneBrowser', 'deleteCheck', 'deleteCard',
-  'relatedPr', 'file', 'chatFile', 'diff', 'appAction', 'appLog', 'appMocks', 'doc', 'commentDraft', 'ownFinding', 'keepPoint', 'fileAt', 'repairUndo',
+  'relatedPr', 'file', 'chatFile', 'chatPicture', 'diff', 'appAction', 'appLog', 'appMocks', 'doc', 'commentDraft', 'ownFinding', 'keepPoint', 'fileAt', 'repairUndo',
   'address', 'addressDecide', 'addressRedraft', 'addressPushBack', 'addressUndo', 'logins', 'saveLogins', 'addressPost', 'tryRun', 'tryStop', 'prAdd', 'prDrop', 'postReplies', 'postComments', 'raiseFinding',
   // Replaying a test (design.md section 41) runs on the card's machine, with its own browser and stack.
   'replay', 'replayStart', 'replayTerminal', 'replayStop', 'replayStandIn',

@@ -6,6 +6,7 @@
 // it", or by its third turn), several in the chats FLOW_APP_DEMO_CHANGES=1 adds, changed by what is said ("start 1 and
 // 2", call 2 "…", drop 3, add "…"), and Build this makes each picked change's card through New change's own stand-in
 // (fixtures.ts repoChatBuild).
+import type { Attachment } from '../shared/chat'
 import type { CardChat, ChatBranches, ChatBrief, ChatPr, ChatRepo, ChatRepoRequest, NewerCommits, PullLookup, RepoChat } from '../shared/chats'
 import { chatLink, NEW_CHAT_TITLE, titleFrom, toNewer, toPullLookup } from '../shared/chats'
 import { MAX_CHANGES, offeredAtTop, OLD_CHANGE, repoKey, type ChatChange, type ChatStart, type StartChange, type TopOffer } from '../shared/chatchanges'
@@ -605,7 +606,7 @@ export class DemoChats {
   }
 
   /** The chat's turn, streamed; the pass after the answer then says what it left of the chat's changes. */
-  async repoTurn(id: string, message: string, push: (l: StreamLine) => void, stopped: () => boolean): Promise<void> {
+  async repoTurn(id: string, message: string, attachments: Attachment[], push: (l: StreamLine) => void, stopped: () => boolean): Promise<void> {
     const c = this.repo(id)
     // Sending to a closed chat reopens it (bin/flow repo_chat_turn).
     c.closed = false
@@ -633,7 +634,7 @@ export class DemoChats {
       const why = missing.name === 'secret' ? 'no_access' : missing.name === 'offline' ? 'network' : 'no_pr'
       return push({ type: 'flow', event: 'exit', code: 1, at: now(), reason: { code: 'failed.repo_unread', fields: { why, repo: missing.github, pr: missing.pr?.number } } })
     }
-    keep({ type: 'flow', event: 'turn_start', at: now(), text: message })
+    keep({ type: 'flow', event: 'turn_start', at: now(), text: message, ...(attachments.length ? { attachments } : {}) })
     try {
       const first = c.repos[0]
       const reading = c.repos.filter((r) => r.branch || r.pr).map((r) => (r.pr ? `${r.github} #${r.pr.number} at its newest commit` : `${r.branch} of ${r.github ?? r.name}`))

@@ -6,7 +6,7 @@ import type { MachineLine } from '../shared/line'
 import type { TestingSettings } from '../shared/unblock'
 import type { UpdateView } from '../shared/update'
 import type { LinkView } from '../shared/link'
-import type { OverlayOpen, OverlaySettings, OverlayView } from '../shared/overlay'
+import { recordingPage, type OverlayNeeds, type OverlayOpen, type OverlaySettings, type OverlayView } from '../shared/overlay'
 import type { SharedTurn, TurnShare } from '../shared/turnshare'
 import type { LiveProgress } from '../main/datasource'
 import type { ModelCheck, ModelsPatch, ModelsView, ToolId } from '../shared/models'
@@ -107,15 +107,20 @@ const api = {
     set: (patch: Partial<OverlaySettings>): Promise<OverlayView> => ipcRenderer.invoke('overlay-set', patch),
     /** Settings waits for new keys, or is done. */
     recording: (on: boolean): Promise<void> => ipcRenderer.invoke('overlay-recording', on),
-    /** macOS's own page for letting Flow read highlighted text. */
-    allow: (): Promise<void> => ipcRenderer.invoke('overlay-allow'),
+    /** macOS's own page for letting Flow read highlighted text, or take a picture of a window. */
+    allow: (needs: OverlayNeeds): Promise<void> => ipcRenderer.invoke('overlay-allow', needs),
+    recordingPage: recordingPage(process.getSystemVersion()),
     /** What the last press brought, once. */
     take: (): Promise<OverlayOpen | null> => ipcRenderer.invoke('overlay-take'),
+    /** The window of the last press, as it is on the screen; null when there is no picture of it. */
+    picture: (window: number): Promise<Uint8Array | null> => ipcRenderer.invoke('overlay-picture', window),
     onOpen: (cb: () => void) => listen('overlay-open', cb),
     /** What it brought is there and the box can be typed in: the window shows now. */
     ready: () => ipcRenderer.send('overlay-ready'),
     shows: (chat: string | null) => ipcRenderer.send('overlay-chat', chat),
     hide: (): Promise<void> => ipcRenderer.invoke('overlay-hide'),
+    /** A question could not go after all: a window hidden meanwhile is back in sight. True when it was hidden. */
+    back: (): Promise<boolean> => ipcRenderer.invoke('overlay-back'),
     /** The chat in Flow's own window, with one of its files beside it (`file`). */
     openChat: (id: string, file?: string): Promise<void> => ipcRenderer.invoke('overlay-open-chat', id, file)
   },

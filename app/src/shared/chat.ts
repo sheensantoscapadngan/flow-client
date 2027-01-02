@@ -674,7 +674,7 @@ export function toChat(input: readonly Raw[]): ChatTurn[] {
 export function turnSignature(t: ChatTurn): string {
   const last = t.steps[t.steps.length - 1]
   return [t.startedAt, t.user?.text, t.state, t.steps.length, last?.type === 'tool' ? last.call.status + (last.call.output?.length ?? 0) : last ? last.text.length + String(last.streaming) : '',
-    t.notes.length, t.error, t.getting, t.summarising, t.durationMs, t.user?.attachments.length, t.steps.filter((x) => x.type === 'tool' && x.call.status === 'running').length].join('|')
+    t.notes.length, t.error, t.getting, t.summarising, t.durationMs, t.user?.attachments.map((a) => a.id + (a.preview ? '+' : '')).join(), t.steps.filter((x) => x.type === 'tool' && x.call.status === 'running').length].join('|')
 }
 
 /** Whether the last turn is still going. */

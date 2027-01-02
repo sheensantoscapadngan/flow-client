@@ -59,7 +59,8 @@ function home(chats: RepoChat[], kind: 'service' | 'fixtures' = 'service') {
     turn: async (name: string, session: string, message: string) => void calls.push(`turn ${name} ${session} ${message}`),
     stopTurn: async (name: string, session: string) => void calls.push(`stop ${name} ${session}`),
     warmTurn: async (name: string, session: string) => void calls.push(`warm ${name} ${session}`),
-    chatFile: async (name: string, id: string, path: string) => (calls.push(`file ${name} ${id} ${path}`), new Response('bytes'))
+    chatFile: async (name: string, id: string, path: string) => (calls.push(`file ${name} ${id} ${path}`), new Response('bytes')),
+    chatPicture: async (name: string, id: string) => (calls.push(`picture ${name} ${id}`), new Response('bytes'))
   } as unknown as DataSource
   return { src, calls, chats, set up(v: boolean) { up = v } }
 }
@@ -268,6 +269,9 @@ describe('what a chat elsewhere made', () => {
     const req = chatFileRequest(fileUrl(there, 'pages/chart.png'))!
     expect((await chatFileResponse(ds, req, null)).status).toBe(200)
     expect(box.calls).toEqual(['file rc-7 repo pages/chart.png'])
+    // A picture sent in it too.
+    await ds.chatPicture!(there.slice('repo-chat:'.length), 'a1')
+    expect(box.calls.pop()).toBe('picture rc-7 a1')
     expect(mac.calls).toEqual([])
     // This computer's own chat keeps reading from this computer.
     await chatFileResponse(ds, chatFileRequest(fileUrl('repo-chat:rc-1', 'chart.png'))!, null)

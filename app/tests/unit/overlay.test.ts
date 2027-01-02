@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanShortcut, MAX_QUOTE, overlaySettings, pressed, readQuotes, shortcutLabel, toQuote, withQuotes } from '../../src/shared/overlay'
+import { asksOfWindow, cleanShortcut, MAX_QUOTE, NOTHING, overlaySettings, pressed, readQuotes, shortcutLabel, toBrought, withQuotes } from '../../src/shared/overlay'
 import { TurnSharer } from '../../src/main/turnshare'
 import type { StreamLine } from '../../src/shared/types'
 
@@ -23,9 +23,27 @@ describe('the shortcut', () => {
   })
 })
 
+describe('the window the person was at', () => {
+  const said = { app: 'Notes', text: '', allowed: true, window: 42, pictures: true }
+  const brought = (o: object) => toBrought(JSON.stringify({ ...said, ...o }))
+  it('is what they ask about when nothing was highlighted, with or without macOS\'s permissions', () => {
+    expect(brought({})).toEqual({ quote: null, blocked: false, window: { id: 42, app: 'Notes' }, pictures: true })
+    expect(asksOfWindow(brought({}))).toBe(true)
+    expect(asksOfWindow(brought({ pictures: false }))).toBe(true)
+    expect(asksOfWindow(brought({ allowed: false }))).toBe(true)
+    expect(asksOfWindow(brought({ text: 'Orders ship free.' }))).toBe(false)
+  })
+  it('is none when the app in front has no window', () => {
+    expect(brought({ window: 0 }).window).toBeNull()
+    expect(asksOfWindow(brought({ window: 0 }))).toBe(false)
+  })
+})
+
 describe('the highlighted text', () => {
+  const toQuote = (out: string) => toBrought(out).quote
   it('is none when nothing was highlighted, or the helper said nothing it can read', () => {
     for (const out of ['', 'nope', '{"app":"Notes","text":""}', '{"app":"Notes","text":" \\n "}']) expect(toQuote(out)).toBeNull()
+    expect(toBrought('nope')).toEqual(NOTHING)
   })
   it('keeps its lines, and a very long one says it was cut', () => {
     expect(toQuote('{"app":"Notes","text":"\\none\\r\\n  two\\n"}')).toEqual({ app: 'Notes', text: 'one\n  two' })

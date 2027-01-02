@@ -1090,6 +1090,14 @@ export class FixtureSource implements DataSource {
     return { id: path.split('/').pop()!, name: file.name, kind, size: file.bytes.length, path }
   }
 
+  /** Uploads as a turn's start names them. */
+  private sentFiles(ids: string[]): Attachment[] {
+    return ids.flatMap((id) => {
+      const f = this.files.get(id)
+      return f ? [{ id, name: f.name, kind: f.kind, size: f.bytes.length }] : []
+    })
+  }
+
   async stopTurn(name: string, session: string) {
     if (session === 'repair') return this.repairDemo.stop(name)
     this.stops.add(`${name}\u0000${session}`)
@@ -1101,7 +1109,7 @@ export class FixtureSource implements DataSource {
     const stopKey = `${name}\u0000${session}`
     if (session === 'repo') {
       this.stops.delete(stopKey)
-      return this.chatsDemo.repoTurn(name, message, onLine, () => this.stops.delete(stopKey))
+      return this.chatsDemo.repoTurn(name, message, this.sentFiles(attachments), onLine, () => this.stops.delete(stopKey))
     }
     const c = this.card(name)
     const refused = this.chatDemo.refuses(name, session, this.status(c))
@@ -1162,8 +1170,7 @@ export class FixtureSource implements DataSource {
       }
     }
     const files = attachments.flatMap((id) => (this.files.has(id) ? [{ id, ...this.files.get(id)! }] : []))
-    push({ type: 'flow', event: 'turn_start', at: new Date().toISOString(), text: message,
-      attachments: files.map((f) => ({ id: f.id, name: f.name, kind: f.kind, size: f.bytes.length })) })
+    push({ type: 'flow', event: 'turn_start', at: new Date().toISOString(), text: message, attachments: this.sentFiles(attachments) })
     if (files.length)
       // Images go to Claude as image blocks, other files by path (design.md section 12).
       this.sent.push({ session, message: { type: 'user', message: { role: 'user', content: [
@@ -2334,6 +2341,12 @@ export class FixtureSource implements DataSource {
   async walkthrough(name: string): Promise<unknown> {
     const target = this.taskPath(name, 'walkthrough.json')
     return target ? JSON.parse(this.multi.walkthrough(name, readFileSync(target, 'utf8'))) : null
+  }
+
+  /** Uploads are in memory here. */
+  async chatPicture(_name: string, id: string) {
+    const f = this.files.get(id)
+    return f ? new Response(f.bytes as Uint8Array<ArrayBuffer>, { headers: { 'Content-Type': f.type } }) : new Response('Not found', { status: 404 })
   }
 
   /** A file in a demo chat's own folder: fixtures/chat-files/<card>/<chat>/ or fixtures/chat-files/<repo chat id>/. */

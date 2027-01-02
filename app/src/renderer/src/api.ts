@@ -35,6 +35,9 @@ export function fileUrl(home: FileHome, path: string, seen: string | null | unde
   return seen ? `${url}?seen=${encodeURIComponent(seen)}` : url
 }
 
+/** A picture sent in a repository chat, by its attachment's id. */
+export const sentUrl = (chat: string, id: string) => `${FILES_SCHEME}://sent/${encodeURIComponent(chat)}/${encodeURIComponent(id)}`
+
 /** Where a piece of evidence's file loads from (a behaviour's history across cards): the record's store once its card
  * is finished, its folder while live; either way with when the evidence was seen (`seen`, as fileUrl). */
 export function mediaUrl(card: CardLink | null, path: string, seen: string | null): string | null {

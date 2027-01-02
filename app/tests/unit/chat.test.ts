@@ -353,6 +353,12 @@ describe('what makes a turn draw again', () => {
     expect(first(...turn('Two?', '2027-01-02T09:05:00Z'))).not.toBe(was)
     expect(first(...turn('Two?', '2027-01-02T09:00:00Z'))).toBe(was)
   })
+  it('is another when a picture sent with it is there to see, or has its place on disk', () => {
+    const [said, ...rest] = turn('Two?', '2027-01-02T09:00:00Z')
+    const withPicture = (id: string, preview?: string) => first({ ...said, attachments: [{ id, name: 'Notes.png', kind: 'image', preview }] } as unknown as typeof said, ...rest)
+    const drawn = [withPicture(''), withPicture('', 'data:,'), withPicture('a1', 'data:,')]
+    expect(new Set(drawn).size).toBe(3)
+  })
 })
 
 describe('IDs as links', () => {

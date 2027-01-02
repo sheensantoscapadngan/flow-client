@@ -144,12 +144,16 @@ On a Mac, highlight text in any app, such as a message somebody sent you, and pr
 over that app with the text in it. Ask your question, and Flow answers there, with your code at hand. Esc hides the
 window, and the answer carries on.
 
+With nothing highlighted, a picture of the window you are looking at comes along instead. Take it out if you don't need
+it: nothing is sent until you press Enter.
+
 It is the chat you used last, so you can go on with it in Flow too. Press the shortcut again with other text
 highlighted to add that, or pick another chat at the top of the window.
 
-The first time, turn on Flow under **Accessibility** in macOS's System Settings, so it can read the text you
-highlight. It does that only when you press the shortcut. In Flow's **Settings** you can choose other keys or turn it
-off.
+The first time, turn on Flow in macOS's System Settings: under **Accessibility**, so it can read the text you
+highlight, and under **Screen Recording** (**Screen & System Audio Recording** from macOS 15), so it can take the
+picture. It does either only when you use the shortcut.
+In Flow's **Settings** you can choose other keys or turn it off.
 
 ## Use another machine
 

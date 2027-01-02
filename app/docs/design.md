@@ -9826,9 +9826,13 @@ is built in Flow, where the choices for it are.
 
 - *Text highlighted*: a quote with the app it came from. Another press adds another quote while the window shows, or
   while something typed waits to be sent; after the window was hidden with nothing typed, an old quote is let go.
-- *Nothing highlighted*: the window, as it was.
-- *macOS's permission missing*: the window all the same, with a line that says what to turn on. Typing and pasting
-  work without it.
+- *Nothing highlighted*: a picture of the window in front, since that is then what the person is asking about. It is a
+  card above the box that opens large, so what goes with the question is there to see before it does. Another press at
+  the same window takes a new one in its place. A picture alone asks nothing: it goes with words.
+- *Text highlighted*, and the window wanted too: a button under the quote adds its picture, as the window is then.
+- *One of macOS's permissions missing* (Accessibility for the text, Screen Recording for a picture): the window all the
+  same, with a line that says what to turn on. Typing and pasting work without them. Pictures are asked for when one was
+  wanted, until the person says not to ask again.
 
 A quote goes into the message as a Markdown quote under "From <app>:", after the person's words, and the message shows
 it as a quote (shared/overlay.ts `withQuotes`, `readQuotes`). Their words come first because a chat is titled by its
@@ -9846,6 +9850,19 @@ The helper answers then and stays another second, so a copy that comes late stil
 press, hiding the window or copying something in it ends that, since the clipboard is the person's own again
 (main/select.ts). What was read goes to the window only, never to a log. macOS can be set to ask the person when an app reads the clipboard by
 itself; where it is, the second way asks.
+
+**The picture** is the same program's (`--picture`), of the window the person is in, which the app names through
+Accessibility (without that, its front one), with the sheets and menus that belong to it: the rest of the screen, and
+another app in front of it, are never in it. What is typed in a password box shows as its dots. With nothing highlighted
+it is taken at the press, as the person saw it, and the small window doesn't wait for it. It has
+at least a pixel for every point, so small text can be read, up to 2,000 on the long side. It is an attachment like a
+pasted one, and uploads when the message is sent, to whichever chat that is: the message shows as sent at once and goes
+when its picture is up (`before` in Chat.tsx's queue). When it can't be taken the card says so; if the question had gone
+already, it is back in its own chat's box with why, and the window is back in sight if the person had hidden it. A
+question that goes back with a picture that had not uploaded (Stop, an upload that failed) has it in the box again, as
+an attachment (`unsent`). A chat read again later, in Flow or after a restart, has its pictures from the chat's machine
+(`GET /api/chats/<id>/attachments/<id>`, pictures only); an older Flow there has their names. macOS is asked about the permission by a program that has just started, because
+one that is running may not hear that the person turned it on.
 
 **The window** (main/overlay.ts) is a panel, macOS's kind that takes the keyboard without bringing its app forward, on
 every desktop and over apps in full screen. It is made on the first press and kept. It shows once its page says the
@@ -9870,7 +9887,8 @@ doesn't always say when another app has the same keys, and then both open; the l
 do.
 
 Tests: `tests/unit/overlay.test.ts` (shortcuts, quotes, turns in two windows), `tests/unit/select.test.ts` (what the
-helper answers), `tests/unit/chat.test.ts` (a turn draws again when another takes its place), `tests/chats_test.py`
+helper answers, and its pictures), `tests/unit/chat.test.ts` (a turn draws again when another takes its place), `tests/chats_test.py`
 (titles), `tests/e2e/overlay.spec.mts` and `chat-reload.spec.mts` on the demo data. A demo or test run takes no
 shortcut, reads nothing of the person's and shows no window. `tests/e2e/overlay-real.spec.mts` does, when asked with
-`FLOW_APP_OVERLAY=real`: it takes the keyboard for a few seconds.
+`FLOW_APP_OVERLAY=real`: it takes the keyboard for a few seconds, and brings a window of its own to the front to press
+the shortcut at and take a picture of.

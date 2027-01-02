@@ -5,7 +5,7 @@
 // in a queue and go out in order; Stop (or Esc) interrupts the turn and the session goes on.
 import { Check, Copy, FileText, Map as MapIcon, RotateCcw, TextQuote, X } from 'lucide-react'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
-import { chatKey, fileStamps, turnFiles } from '../../../shared/chat-files'
+import { chatKey, fileStamps, parseChat, turnFiles } from '../../../shared/chat-files'
 import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
 import { MediaViewer, type Zoomed } from './Media'
 import { answerText, chatBusy, linkIds, liveStatus, splitTurn, toChat, turnShots, turnSignature, workSummary, type Attachment, type ChatRef, type ChatTurn, type Note, type Step } from '../../../shared/chat'
@@ -34,7 +34,7 @@ import { Reasoning } from '../ai-elements/reasoning'
 import { Shimmer } from '../ai-elements/shimmer'
 import { Tool } from '../ai-elements/tool'
 import { plainError } from '../../../shared/errors'
-import { fileUrl, flow, timeAgo, WRITTEN_ONCE } from '../api'
+import { fileUrl, flow, sentUrl, timeAgo, WRITTEN_ONCE } from '../api'
 import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
 import { askDock } from './ask-dock'
 import { fileKey, useAttachments, type Upload } from '../attach'
@@ -58,13 +58,15 @@ interface Queued {
   answers?: string
   /** Taken out of the queue (its ✕, or Cancel on its row): what else goes with it (the answer taken back). */
   onUnqueue?: () => void
-  /** Done before the message goes, with the message showing as sent meanwhile (a pasted pull request joins the chat):
-   * answers why it could not be, and the message is then back in the box. */
+  /** Done before the message goes, with the message showing as sent meanwhile (a pasted pull request joins the chat, a
+   * picture uploads and gets its id in `files`): answers why it could not be, and the message is then back in the box. */
   before?: () => Promise<string | null>
+  /** Uploads its own files meanwhile: of `files`, the ones with no id yet, for a message that goes back to the box. */
+  unsent?: (files: Attachment[]) => Promise<File[]>
 }
 
 /** What sendTurn takes beside the words: an answer to a plan question, and what taking it out of the queue undoes. */
-export type TurnOptions = Pick<Queued, 'answers' | 'onUnqueue' | 'before'>
+export type TurnOptions = Pick<Queued, 'answers' | 'onUnqueue' | 'before' | 'unsent'>
 
 interface Session {
   task: string
@@ -96,6 +98,8 @@ interface Session {
   remote?: { id: string; joined: boolean }
   /** The other window's turn ran while this one's message waited for it: the transcript has it. */
   missed?: boolean
+  /** Stop, while a message's own files upload: Flow has nothing of it yet. */
+  halt?: () => void
   /** The transcript is to be read whole again once the read under way ends. */
   reread?: boolean
   listeners: Set<() => void>
@@ -238,6 +242,8 @@ function sessionOf(task: string, session: string): Session {
       .then((lines) => {
         // A turn that started before the transcript arrived streams its own lines; keep those.
         if (!ss.lines.length && !ss.running) ss.lines = lines
+        // What was said before them is read once it ends.
+        else if (session === 'repo' && lines.length) ss.missed = true
         ss.loaded = true
         emit(ss)
         if (session === 'repo') void joinRunning(ss)
@@ -292,7 +298,8 @@ async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Pro
 
 async function runTurn(s: Session, q: Queued) {
   // The person's words show at once; flow's turn_start for them is folded into this one.
-  s.lines = [...s.lines, { type: 'user_message', text: q.text, at: new Date().toISOString(), attachments: q.files }]
+  const said: StreamLine = { type: 'user_message', text: q.text, at: new Date().toISOString(), attachments: q.files }
+  s.lines = [...s.lines, said]
   s.stopped = false
   s.current = q
   if (q.answers) s.failed = s.failed.filter((k) => k !== q.answers)
@@ -300,7 +307,9 @@ async function runTurn(s: Session, q: Queued) {
     s.running = true
     s.error = null
     emit(s)
-    const why = await q.before()
+    const ready = q.before()
+    const why = await (q.unsent ? Promise.race([ready, new Promise<null>((done) => (s.halt = () => done(null)))]) : ready)
+    s.halt = undefined
     if (why || s.stopped) {
       s.running = s.stopping = s.stopped = false
       s.current = null
@@ -309,8 +318,11 @@ async function runTurn(s: Session, q: Queued) {
       s.returned = [...s.returned, q, ...s.queue]
       s.queue = []
       emit(s)
+      catchUp(s)
       return { ok: false, error: why ?? undefined }
     }
+    s.lines = s.lines.map((l) => (l === said ? { ...said, attachments: q.files.map((f) => ({ ...f })) } : l))
+    emit(s)
   }
   // A card's chat may drive Flow's browser: the pane's page goes with the turn, and its browser steps open the pane's
   // live tab (chat-browser.ts).
@@ -433,6 +445,7 @@ export async function stopTurn(task: string, session: string) {
   s.stopping = true
   s.stopped = true
   emit(s)
+  if (s.halt) return s.halt()
   // Not an intent: a repository's chat (no card) stops the same way.
   const r = await flow().stopTurn(task, session)
   if (!r.ok) {
@@ -782,7 +795,8 @@ export function Chat({
     if (!snap.returned.length) return
     const back = takeReturned(task, session)
     setDraft((d) => [d.trim(), ...back.map((q) => queuedText(q.text).trim())].filter(Boolean).join('\n\n'))
-    setFiles((fs) => [...fs, ...back.flatMap((q) => q.files.map((f) => ({ key: fileKey(), id: f.id, name: f.name, kind: f.kind, size: f.size, preview: f.preview, state: 'ready' as const })))])
+    setFiles((fs) => [...fs, ...back.flatMap((q) => q.files.filter((f) => f.id).map((f) => ({ key: fileKey(), id: f.id, name: f.name, kind: f.kind, size: f.size, preview: f.preview, state: 'ready' as const })))])
+    for (const q of back) void q.unsent?.(q.files.filter((f) => !f.id)).then((fs) => fs.length && add(fs))
     box.current?.focus()
   }, [snap.returned, task, session])
 
@@ -1145,25 +1159,33 @@ function UserText({ text }: { text: string }) {
   )
 }
 
+/** A file as it went with a message: a picture to open large, anything else by its name. So is a picture that can't be
+ * read (an older Flow on that machine). */
+function SentFile({ f, task, onView }: { f: Attachment; task: string; onView: (v: { src: string; name: string }) => void }) {
+  const at = useContext(ChatFilesContext)
+  const place = at && parseChat(at.chat)
+  const kept = !f.id ? '' : task ? fileUrl(task, `attachments/${f.id}`, WRITTEN_ONCE) : place?.kind === 'repo' ? sentUrl(place.id, f.id) : ''
+  const src = f.kind === 'image' ? f.preview ?? kept : ''
+  const [unread, setUnread] = useState('')
+  return src && src !== unread ? (
+    <button type="button" className="size-20 cursor-zoom-in overflow-hidden rounded-lg border border-border bg-surface-2"
+      onClick={() => onView({ src, name: f.name })} title={f.name} data-testid="sent-image">
+      <img src={src} alt={f.name} className="size-full object-cover" draggable={false} onError={() => setUnread(src)} />
+    </button>
+  ) : (
+    <span className="inline-flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-[12px]" title={f.name} data-testid="sent-file">
+      <FileText className="size-3.5 shrink-0 text-muted" />
+      <span className="truncate">{f.name}</span>
+    </span>
+  )
+}
+
 function UserMessage({ text, files, at, task, onView }: { text: string; files: Attachment[]; at: number | null; task: string; onView: (v: { src: string; name: string }) => void }) {
   return (
     <Message from="user" data-testid="user-message">
       {files.length > 0 && (
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
-          {files.map((f) => {
-            const src = f.preview ?? (task && f.kind === 'image' ? fileUrl(task, `attachments/${f.id}`, WRITTEN_ONCE) : '')
-            return f.kind === 'image' && src ? (
-              <button key={f.id} type="button" className="size-20 cursor-zoom-in overflow-hidden rounded-lg border border-border bg-surface-2"
-                onClick={() => onView({ src, name: f.name })} title={f.name} data-testid="sent-image">
-                <img src={src} alt={f.name} className="size-full object-cover" draggable={false} />
-              </button>
-            ) : (
-              <span key={f.id} className="inline-flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-[12px]" title={f.name} data-testid="sent-file">
-                <FileText className="size-3.5 shrink-0 text-muted" />
-                <span className="truncate">{f.name}</span>
-              </span>
-            )
-          })}
+          {files.map((f, i) => <SentFile key={f.id || i} f={f} task={task} onView={onView} />)}
         </div>
       )}
       {text && <UserText text={text} />}
@@ -1343,7 +1365,7 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
-function Lightbox({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
+export function Lightbox({ src, name, onClose }: { src: string; name: string; onClose: () => void }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.stopPropagation(), onClose())
     window.addEventListener('keydown', key, true)

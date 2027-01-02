@@ -415,6 +415,12 @@ app.whenReady().then(() => {
     // only in the pane's files profile (lockDownFiles).
     const chatFile = chatFileRequest(req.url)
     if (chatFile) return chatFileResponse(await ds(), chatFile, req.headers.get('range'), { images: true })
+    // flow-file://sent/<chat>/<id>: a picture the person sent in a repository chat.
+    if (url.host === 'sent') {
+      const [chat, id, ...more] = url.pathname.slice(1).split('/').map(decodeURIComponent)
+      const d = await ds()
+      return chat && id && !more.length && d.chatPicture ? readable(await d.chatPicture(chat, id)) : new Response('Not found', { status: 404 })
+    }
     // flow-file://favicon/<webview>?u=<icon>: a pane tab's icon (preview.ts).
     if (url.host === 'favicon') return paneFavicon(Number(url.pathname.slice(1)), url.searchParams.get('u') ?? '')
     // flow-file://record/<card>/<path>?repo=<repo>: a finished card's media, from the record's store.

@@ -15,7 +15,7 @@ export interface Prepared {
   preview?: string
 }
 
-const dataUrl = (blob: Blob) =>
+export const dataUrl = (blob: Blob) =>
   new Promise<string>((ok, fail) => {
     const r = new FileReader()
     r.onload = () => ok(String(r.result))

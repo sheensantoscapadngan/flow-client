@@ -1192,6 +1192,10 @@ export class ServiceSource implements DataSource {
     throw new Error(apiError(r.status, body))
   }
 
+  chatPicture(name: string, id: string) {
+    return this.request(`/api/chats/${encodeURIComponent(name)}/attachments/${encodeURIComponent(id)}`)
+  }
+
   chatFile(name: string, chat: string, path: string, range: string | null) {
     const where = chat === 'repo' ? `/api/chats/${encodeURIComponent(name)}` : `${this.chatPath(name, chat)}`
     return this.request(`${where}/files/${path.split('/').map(encodeURIComponent).join('/')}`, { headers: range ? { Range: range } : {} })

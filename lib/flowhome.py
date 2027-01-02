@@ -201,6 +201,19 @@ def chat_file(work_dir, task, cid, rel):
     return flowchats.chat_file(folder, rel)
 
 
+def chat_picture(work_dir, cid, name):
+    """A picture sent in the repository chat `cid`, by the id its message names it by (lib/flowattach.py). None for
+    anything else: another kind of file, a path, another chat's."""
+    import flowattach
+    import flowchats
+    try:
+        folder = flowchats.repo_folder(Path(work_dir).resolve(), cid) / flowattach.FOLDER
+    except flowchats.ChatError:
+        return None
+    target = None if "/" in (name or "") else flowchats.chat_file(folder, name)
+    return target if target and flowattach.info(target)["kind"] == "image" else None
+
+
 def byte_range(header, size):
     """(start, end) for a `Range: bytes=a-b` header the file can satisfy, or None; video seeking needs it."""
     m = re.match(r"^bytes=(\d*)-(\d*)$", header or "")
@@ -333,6 +346,14 @@ def make_handler(work_dir, page_data, health, password_for=None, api=None, token
                 target = chat_file(work_dir, m.group(1), m.group(2) or m.group(3), unquote(m.group(4)))
                 if not target:
                     self.send_json(404, {"error": "no such file"})
+                    return True
+                self.serve_file(target)
+                return True
+            m = re.match(r"^/api/chats/([^/]+)/attachments/([^/]+)$", url.path)
+            if method == "GET" and m:
+                target = chat_picture(work_dir, unquote(m.group(1)), unquote(m.group(2)))
+                if not target:
+                    self.send_json(404, {"error": "no such picture"})
                     return True
                 self.serve_file(target)
                 return True

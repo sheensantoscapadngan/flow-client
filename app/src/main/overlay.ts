@@ -1,15 +1,18 @@
 // Ask from anywhere (design.md section 59), a Mac's: the shortcut that works in every app, the text highlighted in the
-// one in front (link/select/flow-select.swift), and the small window over it. The window is a panel, so the app under
-// it stays the one in use and has the keyboard back the moment the panel goes.
+// one in front or a picture of its window (link/select/flow-select.swift), and the small window over it. The window is a
+// panel, so the app under it stays the one in use and has the keyboard back the moment the panel goes.
 import { app, BrowserWindow, globalShortcut, ipcMain, screen, shell, systemPreferences } from 'electron'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { cleanShortcut, overlaySettings, type OverlayOpen, type OverlaySettings, type OverlayView } from '../shared/overlay'
+import { asksOfWindow, cleanShortcut, NOTHING, overlaySettings, type Brought, type OverlayNeeds, type OverlayOpen, type OverlaySettings, type OverlayView } from '../shared/overlay'
 import { linkPaths } from './link'
 import { SelectionReader } from './select'
 
-/** macOS's page of the apps that may do what reading highlighted text takes. */
-const PRIVACY = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+/** macOS's pages of the apps that may do what reading highlighted text takes, and taking a picture of a window. */
+const PRIVACY: Record<OverlayNeeds, string> = {
+  text: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+  pictures: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+}
 const SIZE = { width: 600, height: 560 }
 /** The window shows once its page says the box can be typed in, so no key is lost and nothing old is seen; this long
  * after a press it shows whatever the page says (ms). The first one waits for the page to load too. */
@@ -49,22 +52,33 @@ export function wireOverlay(o: OverlayWire) {
   let reading = false
   /** Flow's windows a press found hidden with the app (⌘H), until the person is back in Flow. */
   let aside: BrowserWindow[] = []
+  /** The windows presses were made at, which the page may ask for a picture of: one taken at the press, or null for one
+   * to take when it is asked for. */
+  const seen = new Map<number, Promise<Uint8Array | null> | null>()
 
   const selection = new SelectionReader(o.log)
 
   const settings = () => overlaySettings(o.settings.read())
   const allowed = () => o.test || systemPreferences.isTrustedAccessibilityClient(false)
-  const view = (): OverlayView => ({ ...settings(), working, allowed: allowed() })
+  const view = async (): Promise<OverlayView> => {
+    const h = o.test ? null : helper()
+    return { ...settings(), working, allowed: allowed(), pictures: o.test || (h !== null && (await selection.pictures(h))) }
+  }
 
-  /** What is highlighted in the app in front. It goes to the window only, never to a log. */
-  const highlighted = (): Promise<Pick<OverlayOpen, 'quote' | 'blocked'>> => {
-    const nothing = { quote: null, blocked: false }
-    if (o.test) return Promise.resolve(nothing)
-    if (!allowed()) return Promise.resolve({ quote: null, blocked: true })
+  /** The program that reads the app in front; null, and logged, when this copy of the app has none. */
+  const helper = (): string | null => {
     const { link } = linkPaths({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath, packaged: app.isPackaged })
-    const helper = join(dirname(link), 'flow-select')
-    if (!existsSync(helper)) return (o.log('this copy of the app has no flow-select in it'), Promise.resolve(nothing))
-    return selection.read(helper)
+    const at = join(dirname(link), 'flow-select')
+    return existsSync(at) ? at : (o.log('this copy of the app has no flow-select in it'), null)
+  }
+  /** What is highlighted in the app in front. It goes to the window only, never to a log; a picture does too. */
+  const highlighted = async (): Promise<Brought> => {
+    const h = o.test ? null : helper()
+    return h ? selection.read(h) : NOTHING
+  }
+  let picture = async (window: number): Promise<Uint8Array | null> => {
+    const h = o.test ? null : helper()
+    return h ? selection.picture(h, window) : null
   }
 
   const make = () => {
@@ -120,21 +134,26 @@ export function wireOverlay(o: OverlayWire) {
     late = null
     place(win)
     if (o.test) return
-    // A hidden app shows all its windows when one is shown: the others stay out of the person's way.
-    if (app.isHidden()) {
-      aside = o.windows().filter((w) => !w.isMinimized())
-      for (const w of aside) w.hide()
-    }
+    setAside()
     win.show()
     win.focus()
+  }
+  /** A hidden app shows all its windows when one is shown: the others stay out of the person's way. */
+  const setAside = () => {
+    if (!app.isHidden()) return
+    aside = o.windows().filter((w) => !w.isMinimized())
+    for (const w of aside) w.hide()
   }
   const back = () => {
     for (const w of aside) if (!w.isDestroyed()) w.showInactive()
     aside = []
   }
   /** Opens the window with what a press brought, once its page has it. */
-  const open = (brought: Omit<OverlayOpen, 'fresh'>) => {
+  const open = (brought: Brought) => {
     const first = !win
+    seen.clear()
+    // Taken now, as the person saw it; with text highlighted, only when they ask for it.
+    if (brought.window && brought.pictures) seen.set(brought.window.id, asksOfWindow(brought) ? picture(brought.window.id) : null)
     waiting = { ...brought, fresh: !win?.isVisible() }
     win ??= make()
     if (late) clearTimeout(late)
@@ -147,7 +166,7 @@ export function wireOverlay(o: OverlayWire) {
     selection.end()
     win?.hide()
   }
-  /** The shortcut: opens the window with what is highlighted; pressed in the window, hides it. */
+  /** The shortcut: opens the window with what the person is at; pressed in the window, hides it. */
   const press = async () => {
     if (win?.isVisible() && win.isFocused()) return hide()
     if (reading) return
@@ -191,11 +210,22 @@ export function wireOverlay(o: OverlayWire) {
     if (on) release()
     else take()
   })
-  ipcMain.handle('overlay-allow', () => {
+  ipcMain.handle('overlay-allow', async (_e, needs: unknown) => {
     if (o.test) return
+    const what: OverlayNeeds = needs === 'pictures' ? 'pictures' : 'text'
     // Puts Flow in macOS's list, which asks the first time only; the list itself is opened too.
-    systemPreferences.isTrustedAccessibilityClient(true)
-    void shell.openExternal(PRIVACY)
+    if (what === 'text') systemPreferences.isTrustedAccessibilityClient(true)
+    else {
+      const h = helper()
+      if (h) await selection.askPictures(h)
+    }
+    void shell.openExternal(PRIVACY[what])
+  })
+  ipcMain.handle('overlay-picture', (e, window: unknown) => {
+    if (!mine(e) || typeof window !== 'number' || !seen.has(window)) return null
+    const taken = seen.get(window) ?? picture(window)
+    seen.set(window, null)
+    return taken
   })
   ipcMain.handle('overlay-take', (e) => {
     if (!mine(e)) return null
@@ -212,6 +242,13 @@ export function wireOverlay(o: OverlayWire) {
   ipcMain.handle('overlay-hide', (e) => {
     if (mine(e)) hide()
   })
+  // Without the keyboard: the person is at something else by now.
+  ipcMain.handle('overlay-back', (e) => {
+    if (!mine(e) || !win || win.isVisible()) return false
+    setAside()
+    win.showInactive()
+    return true
+  })
   ipcMain.handle('overlay-open-chat', (e, id: unknown, file: unknown) => {
     if (!mine(e) || typeof id !== 'string') return
     hide()
@@ -221,7 +258,7 @@ export function wireOverlay(o: OverlayWire) {
   app.on('did-become-active', back)
   take()
   // The tests press it with text of their own.
-  if (o.test) (globalThis as { __flowOverlay?: unknown }).__flowOverlay = { open, press }
+  if (o.test) (globalThis as { __flowOverlay?: unknown }).__flowOverlay = { open, press, pictures: (take: typeof picture) => void (picture = take) }
 
   return {
     /** Whether a window is this one: it is never Flow's main window. */

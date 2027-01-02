@@ -837,6 +837,16 @@ def repo_test():
           and flowhome.chat_file(e.work, None, made["id"], "../chat.json") is None
           and flowhome.chat_file(e.work, None, "rc-nothere", "chart.png") is None,
           "flow home serves a repository chat's file from its folder of files only")
+    import flowattach
+    sent = flowattach.store(fc.repo_folder(e.work, made["id"]), "Notes.png", b"\x89PNG\r\n\x1a\n")
+    note = flowattach.store(fc.repo_folder(e.work, made["id"]), "notes.txt", b"mine")
+    check(flowhome.chat_picture(e.work, made["id"], sent["id"]) == Path(sent["path"]).resolve()
+          and flowhome.chat_picture(e.work, made["id"], note["id"]) is None
+          and flowhome.chat_picture(e.work, made["id"], "../chat.json") is None
+          and flowhome.chat_picture(e.work, made["id"], "..") is None
+          and flowhome.chat_picture(e.work, "rc-nothere", sent["id"]) is None
+          and flowhome.chat_picture(e.work, "..", sent["id"]) is None,
+          "flow home serves a picture sent in a repository chat, and no other file of the chat's")
     code, got = api.route("DELETE", "/api/chats/%s" % made["id"], {}, None)
     check(code == 200 and got == {"deleted": made["id"]}
           and not os.path.exists(os.path.join(e.work, ".chats", made["id"])),
