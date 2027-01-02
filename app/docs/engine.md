@@ -137,9 +137,9 @@ contract; the Markdown is for people. Formats that matter to the app:
 
 | File | JSON block |
 |---|---|
-| `plan.md` | `{"plan", "open_decisions": [{"id","question","recommended","options","answer"}], "test_scenarios": [{"id","name"}], "linked_worktrees"}` |
+| `plan.md` | `{"plan", "open_decisions": [{"id","question","recommended","options","answer","about":["A3"]}], "test_scenarios": [{"id","name"}], "linked_worktrees"}` |
 | `plan-review.md` | `{"review","round","verdict","findings":[{"id":"PLAN-n","severity","status":open|resolved|withdrawn,"title","problem","consequence","suggestion"}]}` |
-| `deviations.md` | `{"deviations":[{"summary","reason"}],"blocked","blocked_reason"}` |
+| `deviations.md` | `{"deviations":[{"summary","reason","expect","about":["A3","Q2"]}],"blocked","blocked_reason"}` |
 | `review-*.md` | `{"findings":[{"id","file","line","severity","title"}], "files_reviewed", gate: "verdict"}`; Problem/Fix/Trigger text only in Markdown `### ID: title` blocks |
 | `autofix/round-N/report.md` | `{"applied":[{"id","summary"}],"deferred":[{"id","reason"}],"out_of_scope":[...],"rejected":[...]}` |
 | `test-report.md` | `{"scenarios":[{"id","name","via","did","expected","actual","result":pass|fail|needs-you|untestable,"note","file","line","screenshots","setup","needs","stand_in","asks":{"service","sign_in","details":[{"id","label","value"}],"secret"},"checks":[{"id":"c1","what","result","seen","actual","input","shot","exchange","step"}],"kind":change|existing,"main","parts":[part keys],"on_base":pass|fail}],"logins","values":[{"label","value","used_in","fresh"}]}`; read each scenario's checks as cases through `flowscenarios.cases(sc)` (validated: a `shot` only from its own `screenshots`, `exchange`/`step` only in range; a scenario with no checks is one case `c0`) and `kind`/`main`/`parts`/`on_base` through `scenario_facts(sc)`; videos are `test-videos/<id>.mp4|webm` by convention, recordings `test-replays/<id>.json` (shapes-replay.md) |

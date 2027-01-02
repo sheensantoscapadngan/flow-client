@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -39,6 +40,16 @@ LIVE = {"enabled": True, "idle_minutes": 20, "max_live": 6, "warm_on_focus": Tru
         "max_prepared": 4}
 # What an earlier Flow's settings may still hold: its token limit, which Flow no longer has.
 OLD_LIMIT = {"rollover_tokens": 1000}
+
+
+def load_flow():
+    """bin/flow as a module."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("flowbin", rt.FLOW)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("flowbin", loader))
+    loader.exec_module(mod)
+    return mod
 
 
 def lines_of(text):
@@ -189,6 +200,13 @@ def unit_test():
     clock.now += 61
     lm.tick()
     check(not lm.procs, "an idle process past the timeout is closed")
+    turn(lm, live_argv(a, "resume"), env, folder, "hello again")
+    early = ["%d3333333-3333-4333-8333-333333333334" % i for i in (1, 2)]
+    for s in early:
+        clock.now += 1
+        lm.warm({"argv": live_argv(s), "env": env, "cwd": str(folder)})
+    check(set(lm.procs) == {a, early[1]},
+          "past the cap, one started early that no message reached goes before the conversation the person used")
     lm.close()
 
     print("== living with a terminal and another writer")
@@ -436,6 +454,168 @@ def briefs_unit_test():
     check(fb.earlier(ex, "remind me how tax is worked out") == "The user: How is tax worked out on discounted orders?"
           "\n\nYou: On the subtotal." and fb.earlier(ex, "something new entirely") is None,
           "an earlier exchange is found by the words it shares with the message, and none when none is close")
+
+
+def linked_status():
+    """What `flow status` says of an invented card whose record links everything a linked brief is made from."""
+    b = lambda i, words, **more: dict({"id": i, "statement": words, "origin": "intended", "section": None}, **more)  # noqa: E731
+    d = lambda i, q, chosen, **more: dict({"id": i, "subject": i, "question": q, "chosen": chosen, "why": "", "who": "user",  # noqa: E731
+                                           "status": "current", "source": "recorded", "about": []}, **more)
+    return {"walkthrough": {"parts": {"rules": True, "flows": True}}, "record": {
+        "behaviours": [
+            b("A1", "An admin can export up to 10,000 orders", facets=["R1"]),
+            b("R1", "An export stops at 10,000 orders.", origin="built", section="rules", criteria=["A1"],
+              before="Every order was written.", after="The file ends at 10,000.", code=["shop/export.py:4"],
+              why_not="The test “Large export” ran on older code."),
+            b("A2", "A member sees Export disabled", code=[])],
+        "decisions": [
+            d("rec:1", "What happens over the limit?", "Cut the file", subject="plan:Q1", about=["A1"],
+              who="claude-recommended", why="a full file took minutes", why_by="flow",
+              followed={"state": "followed", "why": "“Large export” shows it"}),
+            d("rec:2", "How many orders is too many?", "10,000", about=["A1"], why="support asked for it"),
+            d("rec:3", "Which formats?", "CSV only", why="nobody asked for more"),
+            d("deviation:1", "The cut is not said in the file", "deviated", source="deviation", who="claude")],
+        "evidence": [
+            {"id": "codex:A1", "kind": "codex", "name": "The code against the plan", "proves": ["A1"], "result": "holds",
+             "fresh": True, "observed": "4 claims checked"},
+            {"id": "test:T1", "kind": "test", "name": "Large export", "scenario": "T1", "proves": ["A1"], "result": "holds", "fresh": True,
+             "observed": "The file had 10,000 rows"},
+            {"id": "test:T2", "kind": "test", "name": "Member", "scenario": "T2", "proves": ["A2"], "result": "holds", "fresh": True,
+             "observed": "Export was disabled"}]}}
+
+
+def linked_brief_unit_test():
+    print("== linked briefs: everything the record links to a decision or a behaviour, and what nothing links, said so")
+    wt = Path(rt.TMP) / "linked-briefs"
+    (wt / "shop").mkdir(parents=True)
+    (wt / "shop" / "export.py").write_text("LIMIT = 10000\n\n\ndef cut(orders):\n    return orders[:LIMIT]\n\n\n"
+                                           "def other():\n    return 1\n")
+    plan = {"open_decisions": [{"id": "Q1", "recommended": "Cut the file", "when": "An admin exports a big shop.",
+                                "outcomes": [{"option": "Refuse it", "then": "The admin sees an error."}]}],
+            "test_scenarios": [{"id": "T1", "how": "export 12,000 orders"}]}
+    went = [{"summary": "The cut is not said in the file", "reason": "the format has no place for it", "about": ["A1", "Q1"],
+             "expect": [{"what": "The file ends with no note", "via": "output"}]},
+            {"summary": "The screen for it is not built", "reason": "it is the next change", "about": [], "expect": []}]
+    status = linked_status()
+    asked = status["record"]["decisions"][0]
+    text = fb.linked_brief(status, plan, went, wt, decision=asked)
+    check("- The user, taking Flow's recommendation, chose: Cut the file" in text
+          and "- Flow's own reason (the user gave none): a full file took minutes" in text
+          and '- What "Refuse it" meant: The admin sees an error.' in text and "- Testing saw it followed" in text,
+          "a decision opens with who chose it, whose reason it is, and what each answer meant")
+    head = text.split("What the change does here:")[0]
+    check("- BUILT DIFFERENTLY: The cut is not said in the file. Why: the format has no place for it." in head
+          and "- BUILT DIFFERENTLY: The cut is not said in the file" in text.split("What the change does here:")[1],
+          "a deviation that touches it stands right under it, and under each behaviour it touches")
+    check("How many orders is too many?" in text and "- The user's reason: support asked for it" in text,
+          "another decision about the same behaviour comes with it")
+    check("Nothing links these to this" in text and "- The screen for it is not built" in text
+          and "not linked to anything" in text and "- Which formats? -> CSV only. The user's reason: nobody asked for more." in text,
+          "a deviation and a choice that nothing links to it are listed, as not linked")
+    check("The code, shop/export.py lines 4-5 as it is now" in text and "   5      return orders[:LIMIT]" in text
+          and "def other" not in text, "the code it rests on is there as it is now, the definition and no more")
+    chose = dict(status["record"]["decisions"][3], subject="deviation:1", about=["A1"])
+    own = fb.linked_brief(status, plan, went, wt, decision=chose)
+    check("- While building, Flow left the plan here: The cut is not said in the file. Why: the format has no place for "
+          "it. What someone sees: The file ends with no note." in own and "chose: deviated" not in own
+          and "- Question: What happens over the limit?" in own and "- The screen for it is not built" in own,
+          "one of the build's own choices opens with what it did and why, and the plan's decision it touches")
+    both = [fb.linked_brief(status, plan, went, wt, behaviour=i) for i in ("A1", "R1")]
+    check(all("- As built: An export stops at 10,000 orders. Before: Every order was written. Now: The file ends at 10,000." in x
+              and "- The plan asks for: An admin can export up to 10,000 orders" in x
+              and "- Large export (works). Tried by: export 12,000 orders. Seen: The file had 10,000 rows" in x
+              and "No test linked to it shows it yet: The test “Large export” ran on older code." in x
+              and "BUILT DIFFERENTLY: The cut is not said in the file" in x for x in both),
+          "a behaviour's has the plan's words, what was built, what testing saw, and where the build left the plan, "
+          "whichever of the plan's row and the built one is asked about")
+    check(all("Member" not in x and "Export disabled" not in x for x in both + [text]), "and nothing of another behaviour's")
+    check("not by running it:\n- The code against the plan (agrees). Seen: 4 claims checked" in text.split("What testing saw:")[1],
+          "what was only read in the code is never said to be seen in testing")
+    only = linked_status()
+    only["record"]["evidence"] = only["record"]["evidence"][:1]
+    check("No test is linked to it." in fb.linked_brief(only, plan, went, wt, behaviour="A1"),
+          "with no test, it says so whatever was read")
+    notes = fb.found_not_fixed("# Deviations\n\n- One.\n\n## Found, not fixed\n\n- **Two files can be made.** I ran it.\n\n```json\n{}\n```\n")
+    told = fb.linked_brief(status, plan, went, wt, behaviour="A1", left=notes, tests=[
+        {"id": "T1", "name": "Large export", "result": "pass", "did": "called the service", "note": "No browser was used"},
+        {"id": "T7", "name": "Old exports", "result": "pass", "seen": "A file of last year opened", "note": "One file only"}])
+    check(notes == "- **Two files can be made.** I ran it." and "did not fix, as it wrote them" in told and notes in told,
+          "the bugs the build found and left are in it, as the build wrote them")
+    check("- Large export (works). Tried by: called the service. Seen: The file had 10,000 rows. Limit: No browser was used." in told
+          and "- Old exports (works). Seen: A file of last year opened. Limit: One file only." in told.split("not linked to this.")[1],
+          "a test says how it ran and what it does not show, and the change's other tests are there, as not linked")
+    import flowsuites
+    code = [f for f in ("shop/export.py", "tests/export_test.py", "web/src/list.spec.ts", "tests/run.py", "tests/data.json",
+                        "docs/testing.md", "shop/__tests__/cut.js") if flowsuites.is_test(f)]
+    named = fb.linked_brief(status, plan, went, wt, behaviour="A1", test_code=code)
+    check("before you say something was not tried: tests/export_test.py, web/src/list.spec.ts, tests/run.py, "
+          "shop/__tests__/cut.js." in named and "automated tests" not in told,
+          "the automated tests the change wrote are named, so no answer says nothing tried it without looking")
+    wanted = fb.linked_brief(status, plan, went, wt, decision=asked, request="Stop huge exports.\nCut the file, say so.")
+    check(wanted.startswith("The request this change was made for, as written.") and "Stop huge exports.\nCut the file, say so." in wanted
+          and wanted.index("Stop huge") < wanted.index("The decision:") and "The request this" not in text
+          and "(cut: the rest is in" in fb.linked_brief(status, plan, went, wt, decision=asked, request="x " * 9000),
+          "it starts with the request the change was made for, as written, so what the person asked for is never Flow's choice")
+    import types
+    fl, card = load_flow(), Path(tempfile.mkdtemp(dir=rt.TMP))
+    of = lambda **state: fl.asked_for(types.SimpleNamespace(state=state, p=lambda n: card / n))  # noqa: E731
+    none, own = of(ticket="ABC-123"), of(ticket="cut-exports", request="Stop huge exports.")
+    (card / "ticket.md").write_text("# ABC-123 Huge exports\n")
+    check(none == "" and own == "Stop huge exports." and of(ticket="ABC-123", notes="Only CSV")
+          == "# ABC-123 Huge exports\n\nThe user's own notes on it:\nOnly CSV", "their request, or the ticket with their notes on it")
+    # The person chose again in place of one of the build's own choices, and that change is not made yet.
+    since = linked_status()
+    rec = since["record"]["decisions"]
+    rec[3].update(subject="deviation:1", status="superseded", superseded_by="rec:9")
+    rec.append(dict(rec[2], id="rec:9", subject="rec:9", question="The cut is not said in the file", about=["A1"],
+                    chosen="Say it in the last row", why="", after_build="asked", supersedes="deviation:1"))
+    since["discuss"] = {"points": [{"id": "D1", "decision": "change", "status": "pending", "change_of": "rec:9"}]}
+    after = fb.linked_brief(since, plan, went, wt, behaviour="A1", moved=True)
+    check("CHOSEN AGAIN SINCE: The cut is not said in the file" in after and "BUILT DIFFERENTLY: The cut" not in after
+          and "The user then chose: Say it in the last row. (Not made in the code yet.)" in after
+          and "The code does NOT do it yet" in after and "a later fix may have settled one" in after
+          and "a later fix" not in text,
+          "a choice of the build's the person replaced is never said to stand, nor one still to be made to be made")
+    far = linked_status()
+    far["record"]["decisions"][2]["about"] = ["A9"]
+    check("- Which formats? -> CSV only" in fb.linked_brief(far, plan, went, wt, behaviour="A1"),
+          "a decision about something no longer there is listed as not linked, never lost")
+    long = linked_status()
+    (wt / "shop" / "long.py").write_text("def long(x):\n" + "    x += 1\n" * 90 + "    return x if x else None\n")
+    long["record"]["behaviours"][1].update(code=["shop/long.py:1"], statement="word " * 400)
+    cut = fb.linked_brief(long, plan, went, wt, behaviour="A1")
+    check("(it goes on to line 92: read the file for the rest)" in cut and "\u2026 (cut)" in cut,
+          "code and words that are cut say so")
+
+    def why(**over):
+        try:
+            fb.linked_brief(**dict({"status": status, "plan": plan, "deviations": went, "worktree": wt, "behaviour": "A1"}, **over))
+        except fb.NoBrief as e:
+            return e.reason
+        return None
+    check(why() is None, "the whole case has a brief")
+    check(why(deviations=went + [{"summary": "Old", "reason": "x"}]) == "deviations_unlinked",
+          "none when a deviation does not say what it touches: a card built before they did")
+    check(why(behaviour=None, decision=status["record"]["decisions"][2]) == "not_in_record",
+          "none for a decision nothing links to a behaviour")
+    check(why(behaviour="A2") == "no_code", "none for a behaviour with no code linked")
+    check(why(behaviour=None, decision=dict(asked, chosen=None)) == "open", "none for a question with no answer")
+    check(why(budget=900) == "too_long", "none when it does not fit: never a cut one")
+    behind = linked_status()
+    behind["walkthrough"]["parts"]["rules"] = False
+    bare = linked_status()
+    bare["record"]["behaviours"].append({"id": "S1", "statement": "The page says so.", "origin": "built", "section": "surface"})
+    bare["record"]["behaviours"][0]["facets"].append("S1")
+    check(why(status=behind) == why(status=bare) == "walkthrough_behind",
+          "none when a part of the walkthrough it would quote is older than the code, whether or not it names code")
+    gone = linked_status()
+    gone["record"]["behaviours"][1]["code"] = ["shop/export.py:400"]
+    check(why(status=gone) == "code_moved", "none when the code it names is not there")
+    again = linked_status()
+    again["record"]["decisions"][0]["superseded_by"] = "rec:2"
+    check("- ANSWERED AGAIN SINCE: 10,000. The user's reason: support asked for it"
+          in fb.linked_brief(again, plan, went, wt, decision=again["record"]["decisions"][0]),
+          "an answer the person changed since says what it is now")
 
 
 # ---------------------------------------------------------------------------------------------------- card
@@ -1087,13 +1267,113 @@ def repo_chat_test():
         api.live_close()
 
 
+def linked_card(name):
+    """An invented card built by the stand-ins as a build now leaves one: the plan says which behaviour its question is
+    about, and the build which ones it left the plan for. Returns (e, its folder)."""
+    e = rt.Env(name)
+    e.env["CLAUDE_CONFIG_DIR"] = os.path.join(rt.TMP, name, "claude-home")
+    os.makedirs(e.env["CLAUDE_CONFIG_DIR"])
+    e.git("init", "-q", "-b", "main")
+    open(e.repo + "/calc.js", "w").write("orig\n")
+    e.git("add", ".")
+    e.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+    e.git("checkout", "-qb", "ABC-123")
+    task = os.path.join(e.work, "ABC-123")
+    env = {"FAKE_PLAN_ANSWER": "round half up", "FAKE_AUTOFIX": "", "FAKE_REVIEW_FINDINGS": json.dumps({"*": []}),
+           "FAKE_DEVIATIONS": json.dumps([
+               {"summary": "The page rounds to one place, not two", "reason": "the column is narrow", "about": ["A1", "Q1"],
+                "expect": [{"what": "The average shows one decimal", "via": "screen"}]},
+               {"summary": "The helper stays in calc.js", "reason": "one caller", "about": [], "expect": []}])}
+    e.run("plan", "ABC-123", env=env, expect=None)
+    plan = os.path.join(task, "plan.md")
+    text = open(plan).read()
+    open(plan, "w").write(text.replace('"id": "Q1",', '"id": "Q1", "about": ["A1"],'))
+    for step in (["approve"], ["run"]):
+        e.run(*step, env=env, expect=None)
+    return e, task
+
+
+TODAY = "before you answer, and answer plainly"  # how an opening without a brief says to read the files first
+ROUNDS = "The page rounds to one place, not two"
+
+
+def linked_test():
+    print("== a decision's and a behaviour's first question comes with what the record links to it")
+    e, task = linked_card("sessions-linked")
+    name = "ABC-123"
+    rec = e.json("status", "--json", cwd=e.repo)["record"]
+    about = {d["id"]: d["about"] for d in rec["decisions"]}
+    check(about.get("plan:Q1") == ["A1"] and about.get("deviation:1") == ["A1"]
+          and "deviation:1" in next(b for b in rec["behaviours"] if b["id"] == "A1")["decisions"],
+          "the plan's question and the build's own choice are about the behaviour each named (%s)" % about)
+    vectors = json.load(open(os.path.join(HERE, "fixtures", "passage-keys.json")))
+    flow = load_flow()
+    check(all(flow.passage_key(w, t) == k for w, t, k in vectors),
+          "the engine makes a passage's key as the app does (app/tests/unit/record.test.ts reads the same list)")
+    asked = {"decision": "%s/plan:Q1" % name, "deviation": "%s/deviation:1" % name,
+             "behaviour": flow.passage_key("behaviour A1", ""), "built row": flow.passage_key("behaviour R1", "")}
+    api = card_api(e)
+    try:
+        for what, key in asked.items():
+            lines = turn_lines(api, name, key, "why?")
+            said = prompts(e, "thread")[-1]["prompt"]
+            check("Flow has put what the card's record links to this below" in said and TODAY not in said
+                  and ROUNDS in said and "The average of no numbers is 0." in said and "// implement attempt 1" in said
+                  and said.rstrip().endswith("The user: why?"),
+                  "%s: its opening has where the build left the plan, what was built and the code" % what)
+            check("BUILT DIFFERENTLY: %s" % ROUNDS in said and "- The helper stays in calc.js" in said,
+                  "%s: what touches it stands under it, and what nothing links is listed" % what)
+            check(flow_events(lines, "timing")[-1].get("brief") == "linked", "%s: the turn's timing says so" % what)
+        other = turn_lines(api, name, "ask:dddd4444", "what is this?")
+        said = prompts(e, "thread")[-1]["prompt"]
+        check(TODAY in said and "links to this below" not in said
+              and flow_events(other, "timing")[-1].get("brief") == "not_an_item",
+              "a highlighted passage opens as it always did: the agent reads the files")
+
+        print("== its agent starts when the question box opens, with no message, and the first question goes to it")
+        key = "%s/walkthrough:DC1" % name
+        starts, heard = counter(e.count, "live-start"), len(arrivals(e.count))
+        api.warm(name, ["thread", key, "--turn"])
+        check(wait_for(lambda: counter(e.count, "live-start") == starts + 1) and len(arrivals(e.count)) == heard,
+              "opening the box starts one agent and sends it nothing")
+        time.sleep(1.5)
+        lines = turn_lines(api, name, key, "where is it?")
+        check(flow_events(lines, "exit")[-1]["code"] == 0 and counter(e.count, "live-start") == starts + 1
+              and len(arrivals(e.count)) == heard + 1 and flow_events(lines, "timing")[-1].get("prepared") is True,
+              "the first question goes to that one: no second start")
+        sid = thread_sid(task, key)
+        lines = list(api.thread_turn(name, key, {"message": "start over", "new": True}))
+        check(flow_events(lines, "exit")[-1]["code"] == 0 and thread_sid(task, key) != sid,
+              "a conversation started over has a session of its own")
+
+        print("== without the links, or with code newer than the walkthrough, the agent reads the files as before")
+        file = os.path.join(task, "deviations.md")
+        kept = open(file).read()
+        open(file, "w").write(kept.replace('"about": ["A1", "Q1"], ', ""))
+        for key in (asked["decision"], asked["behaviour"]):
+            lines = list(api.thread_turn(name, key, {"message": "and now?", "new": True}))
+            said = prompts(e, "thread")[-1]["prompt"]
+            check(TODAY in said and "links to this below" not in said
+                  and flow_events(lines, "timing")[-1].get("brief") == "deviations_unlinked",
+                  "a card built before builds said what they touch: today's opening (%s)" % key)
+        open(file, "w").write(kept)
+        open(e.repo + "/calc.js", "a").write("// edited elsewhere\n")
+        lines = list(api.thread_turn(name, asked["behaviour"], {"message": "and now?", "new": True}))
+        check(TODAY in prompts(e, "thread")[-1]["prompt"]
+              and flow_events(lines, "timing")[-1].get("brief") == "walkthrough_behind",
+              "the code changed since the walkthrough: today's opening")
+    finally:
+        api.live_close()
+
+
 def main():
-    which = sys.argv[1:] or ["unit", "card", "passes", "plan"]
+    which = sys.argv[1:] or ["unit", "card", "passes", "plan", "linked"]
     try:
         if "unit" in which:
             unit_test()
             briefs_unit_test()
-        if {"card", "passes", "plan"} & set(which):
+            linked_brief_unit_test()
+        if {"card", "passes", "plan", "linked"} & set(which):
             rt.setup_home()
             os.environ["FLOW_AGENT_CHROME"] = os.path.join(rt.BIN, "chrome")
         if "card" in which:
@@ -1105,6 +1385,8 @@ def main():
             repo_chat_test()
         if "plan" in which:
             plan_chat_test()
+        if "linked" in which:
+            linked_test()
     finally:
         import shutil
         shutil.rmtree(rt.TMP, ignore_errors=True)

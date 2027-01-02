@@ -610,6 +610,13 @@ written as the plan's expectations are (`{"what": "<what they would see>", "via"
 "test|screen|timing|mock|output"}`), or `[]` when nobody using it could tell. That is how Flow tells a
 deviation that changes the product, which it shows the person, from one only the code shows.
 
+**Say what it touches.** Give each an `about`: the ids of the plan's acceptance criteria and of its
+answered decisions (`["A3", "Q2"]`) that someone would misread without knowing of it. That is one it
+changes, limits, puts off to another change, or delivers in another way. Read each criterion and each
+decision against the deviation before you write it, and name every one it touches, not only the closest.
+Write `[]` when it touches none. When the person asks about one of them, Flow puts the deviation beside
+it. Flow never guesses a link you leave out.
+
 **A bug is a finding, not a deviation.** A problem you find while building was not a choice: nobody
 would pick it. When the change causes it, fix it as part of the change. When it was there before and the
 plan leaves it out, list it under a `## Found, not fixed` heading (what goes wrong, for whom, and where),
@@ -619,7 +626,7 @@ a drive-by fix you left alone.
 End with:
 
 ```json
-{"report": "deviations", "deviations": [{"summary": "Sorted search results by date, not by best match", "reason": "the orders index has no text ranking", "expect": [{"what": "A search lists the newest matching order first", "via": "test"}]}], "blocked": false, "blocked_reason": ""}
+{"report": "deviations", "deviations": [{"summary": "Sorted search results by date, not by best match", "reason": "the orders index has no text ranking", "expect": [{"what": "A search lists the newest matching order first", "via": "test"}], "about": ["A3"]}], "blocked": false, "blocked_reason": ""}
 ```
 
 Set `blocked` to `true` only when the plan cannot be implemented as approved and the user has to

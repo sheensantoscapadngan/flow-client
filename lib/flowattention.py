@@ -277,7 +277,12 @@ def fold_same(decisions, known, verdicts=None, asks=None):
     cands = [d for d in decisions if d.get("role") == "choice" and d.get("chosen") and not d.get("superseded_by")
              and not d.get("_fault")]
     parent = {d["id"]: d["id"] for d in cands}
-    apart = set()
+    # Each its own, however alike: the person's answers to two different items they were asked about (the plan's
+    # questions; lib/flowrecord.py same_item), and two places where the build left the plan (each is one it chose, and
+    # every one's answer is the word "deviated").
+    apart = {frozenset((a["id"], b["id"])) for i, a in enumerate(cands) for b in cands[i + 1:]
+             if a.get("source") == b.get("source") == "deviation"
+             or by_person(a) and by_person(b) and not fr.same_item(a, b) and not fr.same_item(b, a)}
 
     def find(k):
         while parent[k] != k:
@@ -332,7 +337,8 @@ def fold_same(decisions, known, verdicts=None, asks=None):
     answers, flows = [d for d in cands if by_person(d)], [d for d in cands if d.get("source") in FLOWS]
     found = restated(answers, flows)
     for w in flows:
-        if id(w) in found and find(w["id"]) != find(found[id(w)]["id"]):
+        # Where the build left the plan is never the person's answer said again, whatever words they share.
+        if id(w) in found and w["source"] != "deviation" and find(w["id"]) != find(found[id(w)]["id"]):
             union(w, found[id(w)])
     # 3. The pass: pairs from two sources the links and words leave apart, about the same behaviour or code.
     for i, a in enumerate(cands):
@@ -373,7 +379,12 @@ def fold_same(decisions, known, verdicts=None, asks=None):
                                                     same_as=lead["id"]))
             lead["about"] = list(dict.fromkeys((lead.get("about") or []) + (m.get("about") or [])))
             lead["code"] = list(dict.fromkeys((lead.get("code") or []) + (m.get("code") or [])))[:5]
-            lead["why"] = lead.get("why") or m.get("why") or ""
+            # Why the build left the plan is no reason for the person's answer.
+            if not lead.get("why") and m.get("why") and not (by_person(lead) and m.get("source") == "deviation"):
+                lead["why"] = m["why"]
+                if by_person(lead):
+                    # The person gave no reason: the one shown is Flow's, and never said to be theirs.
+                    lead["why_by"] = "flow"
             gone.add(m["id"])
     out = [d for d in decisions if d["id"] not in gone]
     # Last, the person answering again: what is left of a question they asked again is superseded by the newer answer

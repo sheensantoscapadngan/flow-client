@@ -28,6 +28,7 @@ import {
   settledLine,
   wasLine,
   whoLabel,
+  whyLabel,
   type CardRecord,
   type DecisionEntry,
   type DecisionRequest,
@@ -544,7 +545,7 @@ function Why({ d }: { d: RecDecision }) {
           <span className="min-w-0">“{displayText(quote)}”</span>
         </blockquote>
       )}
-      {d.why && (!quote || !quote.includes(d.why)) && <p className="m-0 text-[13px] text-muted">{quote ? `Why: ${displayText(d.why)}` : displayText(d.why)}</p>}
+      {d.why && (!quote || !quote.includes(d.why)) && <p className="m-0 text-[13px] text-muted">{quote || d.whyBy ? whyLabel(d) : ''}{displayText(d.why)}</p>}
     </div>
   )
 }

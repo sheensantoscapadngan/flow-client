@@ -651,15 +651,22 @@ register("plan_finding", text=lambda f: " ".join(str(f.get(k) or "") for k in ("
 # answer; it goes under the question only when it asks the same (the `question_finding` kind below, tier b: the
 # question stays open and asked, the finding shown with it), never on words merely alike (tier c), since it then leaves
 # the findings to answer.
+# What a question is `about` (the criteria its answer decides) never places it: several questions of one plan shape the
+# same behaviour, each its own, so sharing one is no sign that two ask the same.
+def question_anchor(e, x, ctx):
+    """An open question against what was answered: `loose` for a decision of its own about the plan's criteria (ctx
+    `decided`, question_answer), else only the kind in common (the same words, or an offer)."""
+    return ("loose" if ctx.get("decided") else "kind", 0)
+
+
 register("question", text=lambda x: x.get("question") or x.get("title") or "",
-         key=lambda x: x.get("id") if re.match(r"^Q\d+$", str(x.get("id") or "")) else None, anchor=plan_anchor)
+         key=lambda x: x.get("id") if re.match(r"^Q\d+$", str(x.get("id") or "")) else None, anchor=question_anchor)
 
 
 def question_finding_anchor(e, x, ctx):
-    """A plan review finding against an open question: the criteria either names, as for `question`; neither naming
-    any, `loose` (the words alike well past an offer: SIMILAR_LOOSE), never the bare kind."""
-    where = plan_anchor(e, x, ctx)
-    return ("loose", 0) if where == ("kind", 0) else where
+    """A plan review finding against an open question: `loose` (the words alike well past an offer: SIMILAR_LOOSE),
+    never the bare kind, whatever criteria either names."""
+    return ("loose", 0)
 
 
 # A plan review finding that asks what an open question asks (plan_findings_standing `asks`). It leaves the findings to
@@ -1074,8 +1081,8 @@ def conflict_settled(conflict, settled, keys):
 
 # ------------------------------------------------------------------------------------------------ questions answered
 # An open question (a plan question, Q1; a question the chat or the walkthrough asks) is answered on this card when a
-# decision the person made says what it asks: the same question in the same words, or alike words about the same
-# criteria or behaviours (tier b: shown answered, with the answer). Alike words with nothing else in common (tier c)
+# decision the person made says what it asks: the same question in the same words, or a decision of its own about one of
+# the plan's criteria in words well alike (tier b: shown answered, with the answer). Alike words with nothing else in common (tier c)
 # leave it open, with "You answered this already: <answer>" beside it, kept in one click.
 
 CRITERION = re.compile(r"^[A-Z]{1,3}\d+$")
@@ -1088,17 +1095,19 @@ def question_answer(q, answers, **kw):
     an answer to this very question (its own subject) is not another answer to it."""
     best = None
     own_subject = "plan:%s" % q.get("id") if q.get("id") else None
-    item = {"question": q.get("question") or "", "about": plan_criteria(q)}
+    item = {"question": q.get("question") or ""}
     for a in answers:
         if a.get("how") in ("dismissed", "pending") or not a.get("answer") or a.get("id") == own_subject \
                 or a.get("kind") not in ("decision", "risk", "raise", "plan_finding", "question", "finding"):
             continue
         if says_other(q.get("question"), a.get("question")):
             continue
-        # Only the plan's criteria (A1) place it: a behaviour the walkthrough named is no criterion of the plan.
-        e = {"question": a.get("question") or "",
-             "about": [str(x) for x in a.get("about") or [] if CRITERION.match(str(x))]}
-        p = pair("question", e, item)
+        # A decision of its own about one of the plan's criteria (A1; a behaviour the walkthrough named is none) may
+        # answer it in words well alike. The answer to another of the plan's questions, only in the same words.
+        about = [str(x) for x in a.get("about") or []]
+        decided = a.get("kind") != "question" and not any(x.startswith("plan:") for x in about) \
+            and any(CRITERION.match(x) for x in about)
+        p = pair("question", {"question": a.get("question") or ""}, item, {"decided": decided})
         if not p:
             continue
         # What a finding's or a conflict's answer says ("Drop it", "keep both") is about that item, never what the

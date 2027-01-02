@@ -401,7 +401,7 @@ test('a card still planning derives its record: open plan questions are decision
   await page.keyboard.press('Escape')
 })
 
-test('a long answer wraps inside its card at any width, light and dark; an answer in your own words goes to the plan', async () => {
+test('a long answer wraps inside its card at any width, light and dark; an answer in your own words, on a built change, is the decision', async () => {
   await openCard('build', 'Export members as CSV')
   await tab('decisions').click()
   const open = page.getByTestId('decision-open')
@@ -420,7 +420,8 @@ test('a long answer wraps inside its card at any width, light and dark; an answe
   }
   await size(1100, 860)
   await setTheme('light')
-  // Your own answer opens a small field: Shift+Enter starts a new line, Enter sends it to the plan's conversation.
+  // Your own answer opens a small field: Shift+Enter starts a new line, Enter gives it. The plan is
+  // approved and its chat closed, so the answer is recorded and the card stays on Decisions.
   await open.getByTestId('decision-own').click()
   const field = open.getByTestId('decision-own-text')
   await expect(field).toBeFocused()
@@ -431,7 +432,11 @@ test('a long answer wraps inside its card at any width, light and dark; an answe
   await expect(field).toHaveValue('A link that expires after a day\nand nothing attached')
   expect(await overflow(page)).toEqual([])
   await field.press('Enter')
-  await expect(page.getByTestId('user-message').last()).toContainText('A link that expires after a day')
+  await expect(field).toHaveCount(0)
+  await expect(page.getByTestId('decisions-view')).toBeVisible()
+  await expect(page.getByTestId('user-message')).toHaveCount(0)
+  await openRecord()
+  await expect(page.getByTestId('decision').filter({ hasText: 'A link that expires after a day' })).toBeVisible()
 })
 
 test('Use this answers the plan question with the earlier choice, citing it', async () => {
