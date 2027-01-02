@@ -104,6 +104,8 @@ def unit_test():
           "a chat's title is its first message's first line")
     check(fc.title_from("Is this right?\n\nFrom Notes:\n\n> Orders ship free.") == "Is this right?",
           "a message with a quote is titled by the person's words")
+    check(fc.title_from("Why does this fail:\n\n> Orders ship free.") == "Why does this fail:",
+          "a question before a quote of the person's own titles the chat")
     check(fc.title_from("From Notes:\n\n>\n> Orders ship free.\n> Always.") == "Orders ship free.",
           "a message that is only a quote is titled by what it quotes")
     check(fc.title_from(" \n> ") == "", "a message with no words gives no title")

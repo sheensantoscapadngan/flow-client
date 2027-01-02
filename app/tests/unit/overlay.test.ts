@@ -57,13 +57,15 @@ describe('a turn in two windows', () => {
   const turn = (id: string, session = 'repo') => ({ id, name: 'c1', session })
   const line = { type: 'flow', event: 'answered' } as StreamLine
 
-  it('tells the other window its start, lines and end, and never the one that sent it', async () => {
+  it('tells the other window its start, lines and end, and the one that sent it only its end', async () => {
     const { heard, share } = setup()
     const own: StreamLine[] = []
     await share.run(1, turn('t1'), { text: 'Hi', files: [] }, (l) => own.push(l), async (on) => on(line))
     expect(own).toEqual([line])
-    expect(heard.every(([id]) => id === 2)).toBe(true)
-    expect(heard.map(([, v]) => Object.keys(v as object).pop())).toEqual(['start', 'line', 'end'])
+    const kinds = (w: number) => heard.filter(([id]) => id === w).map(([, v]) => Object.keys(v as object).pop())
+    expect(kinds(2)).toEqual(['start', 'line', 'end'])
+    // Its page may have been loaded again while the turn ran: then it follows its own turn, and must hear it is over.
+    expect(kinds(1)).toEqual(['end'])
     expect(share.now()).toEqual([])
   })
   it('runs two messages to one chat one after the other, the second after a failed first too', async () => {
@@ -86,6 +88,29 @@ describe('a turn in two windows', () => {
     await share.stop(1, 'c1', 'repo', async () => void expect(heard).toEqual([[2, { name: 'c1', session: 'repo', stop: true }]]))
     await expect(share.stop(2, 'c1', 'repo', async () => { throw new Error('no') })).rejects.toThrow('no')
     expect(heard.slice(1)).toEqual([[1, { name: 'c1', session: 'repo', stop: true }], [1, { name: 'c1', session: 'repo', stop: false }]])
+  })
+  it('on Stop gives back a message that still waits, and leaves the other window\'s answer running', async () => {
+    const { heard, share } = setup()
+    let done!: () => void
+    const order: string[] = []
+    const first = share.run(1, turn('t1'), { text: 'a', files: [] }, () => {}, () => new Promise<void>((yes) => (order.push('a'), (done = yes))))
+    const second = share.run(2, turn('t2'), { text: 'b', files: [] }, () => {}, async () => void order.push('b'))
+    await new Promise((r) => setTimeout(r, 5))
+    let asked = false
+    await share.stop(2, 'c1', 'repo', async () => void (asked = true))
+    expect(await second).toEqual({ unsent: true })
+    expect([asked, share.now().map((t) => t.id)]).toEqual([false, ['t1']])
+    expect(heard.some(([, v]) => 'stop' in (v as object))).toBe(false)
+    // What is sent next still waits for the answer that runs.
+    const third = share.run(2, turn('t3'), { text: 'c', files: [] }, () => {}, async () => void order.push('c'))
+    await new Promise((r) => setTimeout(r, 5))
+    expect(order).toEqual(['a'])
+    done()
+    await Promise.all([first, third])
+    expect(order).toEqual(['a', 'c'])
+    // With nothing of its own waiting, Stop is for the answer that runs.
+    await share.stop(2, 'c1', 'repo', async () => void (asked = true))
+    expect(asked).toBe(true)
   })
   it('leaves a card\'s own conversations as they were', async () => {
     const { heard, share } = setup()

@@ -139,12 +139,12 @@ export function PromptInputAddFiles({ onFiles, disabled, pictures, testid = 'com
 }
 
 /** Send, or Stop while the agent works (with Send beside it to queue what is typed). */
-export function PromptInputSubmit({ busy, canSend, onSend, onStop, stopping }: { busy: boolean; canSend: boolean; onSend: () => void; onStop: () => void; stopping?: boolean }) {
+export function PromptInputSubmit({ busy, canSend, onSend, onStop, stopping, escStops = true }: { busy: boolean; canSend: boolean; onSend: () => void; onStop: () => void; stopping?: boolean; escStops?: boolean }) {
   const round = 'inline-flex size-7 cursor-pointer items-center justify-center rounded-full transition-colors duration-150 disabled:pointer-events-none [&_svg]:size-3.5'
   return (
     <div className="flex items-center gap-1.5">
       {busy && (
-        <button type="button" onClick={onStop} disabled={stopping} aria-label="Stop" title="Stop (Esc)" data-testid="stop-turn"
+        <button type="button" onClick={onStop} disabled={stopping} aria-label="Stop" title={escStops ? 'Stop (Esc)' : 'Stop'} data-testid="stop-turn"
           className={cn(round, 'border border-border-strong text-text hover:bg-hover disabled:opacity-50')}>
           {stopping ? <LoaderCircle className="animate-spin" /> : <Square className="fill-current !size-2.5" />}
         </button>

@@ -15,13 +15,20 @@ import ApplicationServices
 import Carbon.HIToolbox
 
 /// How long an app has to answer the copy. One with nothing highlighted never does, so this is also the wait then.
-let copyWait: TimeInterval = 0.35
+let copyWait: TimeInterval = 0.5
+/// A copy that comes later still, from an app that was busy, has the clipboard put back for this long after the answer.
+let lateWait: TimeInterval = 1
+/// The longest text sent on: more than a message takes (app/src/shared/overlay.ts MAX_QUOTE), which then says it was cut.
+let longest = 100_000
 /// How long it then has to write the text: the clipboard counts as changed from the moment the app empties it.
 let writeWait: TimeInterval = 0.15
 
-func answer(_ app: String, _ text: String) -> Never {
-    let data = try! JSONSerialization.data(withJSONObject: ["app": app, "text": text])
+/// The answer, whole once stdout closes; what is left to do comes after it, so nobody waits for that.
+func answer(_ app: String, _ text: String, then rest: () -> Void = {}) -> Never {
+    let data = try! JSONSerialization.data(withJSONObject: ["app": app, "text": String(text.prefix(longest))])
     FileHandle.standardOutput.write(data)
+    FileHandle.standardOutput.closeFile()
+    rest()
     exit(0)
 }
 
@@ -87,10 +94,31 @@ func kept(_ board: NSPasteboard) -> [NSPasteboardItem] {
     }
 }
 
-func copied() -> String {
+/// VS Code and the editors made from it copy the whole line when nothing is highlighted, and say so beside the text.
+func wholeLine(_ board: NSPasteboard) -> Bool {
+    guard let data = board.data(forType: NSPasteboard.PasteboardType("org.chromium.web-custom-data")) else { return false }
+    return data.range(of: "\"isFromEmptySelection\":true".data(using: .utf16LittleEndian)!) != nil
+}
+
+/// What ⌘C copies in the app in front, with the clipboard put back; and what is left to do once it is answered.
+func copied() -> (text: String, rest: () -> Void) {
     let board = NSPasteboard.general
     let before = kept(board)
     let count = board.changeCount
+    func changed(within wait: TimeInterval) -> Bool {
+        let until = Date().addingTimeInterval(wait)
+        while board.changeCount == count && Date() < until { usleep(10_000) }
+        guard board.changeCount != count else { return false }
+        let written = Date().addingTimeInterval(writeWait)
+        while (board.types ?? []).isEmpty && Date() < written { usleep(5_000) }
+        // The app may still be writing the other forms of it.
+        usleep(20_000)
+        return true
+    }
+    func putBack() {
+        board.clearContents()
+        if !before.isEmpty { board.writeObjects(before) }
+    }
     // A source of its own, so the shortcut's keys still held down are not part of the ⌘C.
     let source = CGEventSource(stateID: .privateState)
     let c = copyKey()
@@ -99,17 +127,10 @@ func copied() -> String {
         key?.flags = .maskCommand
         key?.post(tap: .cghidEventTap)
     }
-    let until = Date().addingTimeInterval(copyWait)
-    while board.changeCount == count && Date() < until { usleep(10_000) }
-    guard board.changeCount != count else { return "" }
-    let written = Date().addingTimeInterval(writeWait)
-    while (board.types ?? []).isEmpty && Date() < written { usleep(5_000) }
-    // The app may still be writing the other forms of it.
-    usleep(20_000)
-    let text = (board.types ?? []).contains(.fileURL) ? "" : board.string(forType: .string) ?? ""
-    board.clearContents()
-    if !before.isEmpty { board.writeObjects(before) }
-    return text
+    guard changed(within: copyWait) else { return ("", { if changed(within: lateWait) { putBack() } }) }
+    let text = (board.types ?? []).contains(.fileURL) || wholeLine(board) ? "" : board.string(forType: .string) ?? ""
+    putBack()
+    return (text, {})
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -124,4 +145,6 @@ let name = front.localizedName ?? ""
 // An app that is stuck is not waited for.
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.2)
 if IsSecureEventInputEnabled() { answer(name, "") }
-answer(name, said(front.processIdentifier) ?? copied())
+if let text = said(front.processIdentifier) { answer(name, text) }
+let copy = copied()
+answer(name, copy.text, then: copy.rest)

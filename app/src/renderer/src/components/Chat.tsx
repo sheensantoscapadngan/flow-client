@@ -205,7 +205,9 @@ function catchUp(s: Session) {
 async function joinRunning(s: Session) {
   const now = (await flow().turnShare?.now().catch(() => [])) ?? []
   const t = now.find((x) => x.name === s.task && x.session === s.session)
-  if (!t || s.running || ended.has(t.id)) return
+  if (!t || ended.has(t.id)) return
+  // A message sent here meanwhile waits for it: the transcript is read again after.
+  if (s.running) return void (s.missed = true)
   s.remote = { id: t.id, joined: true }
   s.running = true
   emit(s)
@@ -260,7 +262,7 @@ export function onTurnLine(hook: (task: string, session: string, l: StreamLine) 
 }
 
 /** Runs one streamed call, drawing at most every 30 ms (a timer, so a hidden window still catches up). */
-async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string }>) {
+async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Promise<{ ok: boolean; error?: string; unsent?: boolean }>) {
   s.running = true
   s.answered = false
   s.error = null
@@ -280,7 +282,7 @@ async function stream(s: Session, call: (onLine: (l: StreamLine) => void) => Pro
       setTimeout(() => ((pending = false), emit(s)), 30)
     }
   }
-  const r = await call(onLine).catch((e) => ({ ok: false, error: String(e?.message ?? e) }))
+  const r: { ok: boolean; error?: string; unsent?: boolean } = await call(onLine).catch((e) => ({ ok: false, error: String(e?.message ?? e) }))
   s.running = false
   s.answered = false
   s.stopping = false
@@ -324,7 +326,8 @@ async function runTurn(s: Session, q: Queued) {
   // Flow never took the message (its Flow could not be reached, or refused it before a turn began): it is not left
   // showing as sent with an answer on its way. It is back in the box to send again, under why (stream's error); an
   // answer to a plan question stays on its own row, which offers Try again.
-  if (!r.ok && !heard && !s.stopped && s.lines[s.lines.length - 1]?.type === 'user_message') {
+  // The same for one stopped while it waited for the other window's turn (main/turnshare.ts).
+  if ((r.unsent || (!r.ok && !heard && !s.stopped)) && s.lines[s.lines.length - 1]?.type === 'user_message') {
     s.lines = s.lines.slice(0, -1)
     if (!q.answers) s.returned = [...s.returned, q]
   }
@@ -936,7 +939,7 @@ export function Chat({
               <span className={cn('min-w-0 flex-1 truncate px-1 text-[11px]', failed ? 'text-failed' : 'text-muted', !reason && 'text-right')} data-testid="composer-note">
                 {reason ?? (over ? 'Esc to hide' : busy ? 'Esc to stop' : '')}
               </span>
-              <PromptInputSubmit busy={busy} canSend={canSend} onSend={() => send()} onStop={stop} stopping={snap.stopping} />
+              <PromptInputSubmit busy={busy} canSend={canSend} onSend={() => send()} onStop={stop} stopping={snap.stopping} escStops={!over} />
             </PromptInputFooter>
           </PromptInput>
         </div>

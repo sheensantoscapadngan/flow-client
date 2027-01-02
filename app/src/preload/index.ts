@@ -94,7 +94,7 @@ const api = {
   /** Sends a message with the attachments uploaded for it; `onLine` receives the turn as it streams. `at`: the page the
    * card's browser pane shows, for a card's chat that drives the browser. `asked`: where a thread is on its page, which
    * a notification of the reply opens. */
-  turn: (name: string, session: string, message: string, attachments: Attachment[], onLine: (l: StreamLine) => void, at?: string, asked?: Asked | null): Promise<Result> =>
+  turn: (name: string, session: string, message: string, attachments: Attachment[], onLine: (l: StreamLine) => void, at?: string, asked?: Asked | null): Promise<Result & { unsent?: boolean }> =>
     streamed((id) => ipcRenderer.invoke('turn', id, name, session, message, attachments.map((f) => f.id), at, asked, attachments), onLine),
   /** A turn another window sent, as it runs (shared/turnshare.ts), and the ones running now. */
   turnShare: {

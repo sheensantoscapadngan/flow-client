@@ -2,11 +2,11 @@
 // one in front (link/select/flow-select.swift), and the small window over it. The window is a panel, so the app under
 // it stays the one in use and has the keyboard back the moment the panel goes.
 import { app, BrowserWindow, globalShortcut, ipcMain, screen, shell, systemPreferences } from 'electron'
-import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { cleanShortcut, overlaySettings, toQuote, type OverlayOpen, type OverlaySettings, type OverlayView } from '../shared/overlay'
+import { cleanShortcut, overlaySettings, type OverlayOpen, type OverlaySettings, type OverlayView } from '../shared/overlay'
 import { linkPaths } from './link'
+import { readSelection } from './select'
 
 /** macOS's page of the apps that may do what reading highlighted text takes. */
 const PRIVACY = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
@@ -14,8 +14,6 @@ const SIZE = { width: 600, height: 560 }
 /** The window shows once its page says the box can be typed in, so no key is lost and nothing old is seen; this long
  * after a press it shows whatever the page says (ms). The first one waits for the page to load too. */
 const READY = { first: 4000, next: 600 }
-/** flow-select's answer that macOS does not let it read. */
-const NOT_ALLOWED = 3
 
 export interface OverlayWire {
   /** A test run: no shortcut is taken from the person's Mac, nothing of theirs is read, and no window is shown. */
@@ -64,12 +62,7 @@ export function wireOverlay(o: OverlayWire) {
     const { link } = linkPaths({ appPath: app.getAppPath(), resourcesPath: process.resourcesPath, packaged: app.isPackaged })
     const helper = join(dirname(link), 'flow-select')
     if (!existsSync(helper)) return (o.log('this copy of the app has no flow-select in it'), Promise.resolve(nothing))
-    return new Promise((done) => execFile(helper, [], { timeout: 3000, maxBuffer: 32 * 1024 * 1024 }, (err, out) => {
-      if (!err) return done({ quote: toQuote(out), blocked: false })
-      if (err.code === NOT_ALLOWED) return done({ quote: null, blocked: true })
-      o.log(`reading the highlighted text failed (${err.code ?? err.signal ?? 'no code'})`)
-      done(nothing)
-    }))
+    return readSelection(helper, o.log)
   }
 
   const make = () => {
@@ -83,6 +76,14 @@ export function wireOverlay(o: OverlayWire) {
     w.on('page-title-updated', (e) => e.preventDefault())
     // Over whatever is on the screen, another app's full screen too. Flow stays an app with a Dock icon.
     w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
+    // ⌘W hides it, as Esc does: closed, what is typed and waits to be sent would go with it.
+    w.webContents.on('before-input-event', (e, k) => {
+      if (k.type !== 'keyDown' || !k.meta || k.shift || k.alt || k.control || k.key.toLowerCase() !== 'w') return
+      e.preventDefault()
+      hide()
+    })
+    // With its page gone nothing in it answers, its close button included: the next press makes another.
+    w.webContents.on('render-process-gone', () => w.destroy())
     w.on('resized', () => {
       const { width, height } = w.getBounds()
       size = { width, height }

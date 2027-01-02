@@ -9812,14 +9812,15 @@ Flow, pasted it and asked; then went back to where they were.
 **What it does.** On a Mac, two keys (⌥Space until the person chooses others) open a small window over whatever app is
 in front. The text highlighted there is a quote above the box and the cursor is in the box, so the next thing typed is
 the question. The answer comes there. The other app stays the one in use and has the keyboard back when the window
-goes: Esc, the same keys again, or the close button. Hiding it stops nothing. There is no Linux version yet: where an
-app may take a shortcut and read a selection differs by desktop, and it is a piece of work of its own.
+goes: Esc, the same keys again, ⌘W or the close button. All of them hide it: what is typed is there on the next press,
+and an answer carries on. There is no Linux version yet: where an app may take a shortcut and read a selection differs
+by desktop, and it is a piece of work of its own.
 
 **The conversation is Chat's.** The window has no chats of its own. It opens the chat used last, in either place
-(renderer/src/last-chat.ts), and its top offers the newest others and a new one, about the same repositories and on the
-same machine. What it shows is the same view as Chat (components/Chat.tsx), with `over`: no pane beside it, so a file
-opens in Flow beside the chat, and Esc is the window's. What a chat settled on to build says so above the box and is
-built in Flow, where the choices for it are.
+(renderer/src/last-chat.ts), and its top offers the newest others and a new one, about the same repositories and on
+the same machine. What it shows is the same view as Chat (components/Chat.tsx), with `over`: no pane beside it, so a
+file opens in Flow beside the chat, and Esc is the window's. What a chat settled on to build says so above the box and
+is built in Flow, where the choices for it are.
 
 **What a press brings.**
 
@@ -9836,33 +9837,39 @@ shared/chats.ts `titleFrom`). A quote stops at 20,000 characters and says so.
 
 **Reading the text** (link/select/flow-select.swift, built and signed with the app's other helpers). A program of its
 own that runs for one press and ends, so an app that hangs while it is asked never holds Flow up. It asks the app in
-front for its selection through macOS's Accessibility. Many apps that draw their own text don't answer, and a page that
-says "nothing" may mean only its text box; then it presses ⌘C for the person, reads what was copied and puts the
+front for its selection through macOS's Accessibility. Many apps that draw their own text don't answer, and a page
+that says "nothing" may mean only its text box; then it presses ⌘C for the person, reads what was copied and puts the
 clipboard back as it was, in every form it had. It presses the key that is C on the person's keyboard layout. It reads
-nothing while a password field has the keyboard, and copied files are not text. What was read goes to the window only,
-never to a log. macOS can be set to ask the person when an app reads the clipboard by itself; where it is, the second
-way asks.
+nothing while a password field has the keyboard, and copied files are not text; nor is the whole line VS Code and the
+editors made from it copy when nothing is highlighted, which they mark. Half a second is how long an app has to copy.
+The helper answers then and stays another second, so a copy that comes late still has the clipboard put back. What was
+read goes to the window only, never to a log. macOS can be set to ask the person when an app reads the clipboard by
+itself; where it is, the second way asks.
 
 **The window** (main/overlay.ts) is a panel, macOS's kind that takes the keyboard without bringing its app forward, on
-every desktop and over apps in full screen. It is made on the first press and kept. It shows once its page says the box
-can be typed in, so no key is lost and nothing from the last press is seen; a page that doesn't say so shows after a
-moment anyway. When the person had hidden Flow (⌘H), showing one window makes macOS bring back all of them, so Flow's
-others are set aside first and return when the person goes to Flow. For the rest of the app it is not a window of
-Flow's: the Dock icon, a click on a notification and "is the person looking at Flow" leave it out, and a reply that
+every desktop and over apps in full screen. It is made on the first press and kept. It shows once its page says the
+box can be typed in, so no key is lost and nothing from the last press is seen; a page that doesn't say so shows after
+a moment anyway. When the person had hidden Flow (⌘H), showing one window makes macOS bring back all of them, so
+Flow's others are set aside first and return when the person goes to Flow. For the rest of the app it is not a window
+of Flow's: the Dock icon, a click on a notification and "is the person looking at Flow" leave it out, and a reply that
 ends in the chat it shows is not announced.
 
 **One conversation in two windows** (main/turnshare.ts, shared/turnshare.ts; `onShare` in Chat.tsx). A window used to
 know only the turns it sent. Now main tells the other windows of a repository chat's turn: its start with the message,
-each line, its end, and Stop. Two messages sent in both go one after the other, in the order main got them; the window
-whose message waited reads the transcript again when it is done, so both show the same order. A window that opens in the
-middle of a turn follows the transcript until it ends. Conversations on a card have their own order in the engine and
-are as they were.
+each line, its end, and Stop. The window that sent it hears the end too: its page may have been loaded again
+meanwhile, and then it follows its own turn as the others do. Two messages sent in both go one after the other, in the
+order main got them; the window whose message waited reads the transcript again when it is done, so both show the same
+order. Stop on a message that still waits gives it back to the box, and leaves the answer it waited for running. A
+window that opens in the middle of a turn follows the transcript until it ends. Conversations on a card have their own
+order in the engine and are as they were.
 
-**Settings** (components/AskAnywhere.tsx) turns it on and off, takes other keys, and says when macOS refused the keys or
-the permission is missing. Keys every app lives by are refused: a letter, ⇧ with one, and ⌘ with one key. macOS
-doesn't always say when another app has the same keys, and then both open; the line under the shortcut says what to do.
+**Settings** (components/AskAnywhere.tsx) turns it on and off, takes other keys, and says when macOS refused the keys
+or the permission is missing. Keys every app lives by are refused: a letter, ⇧ with one, and ⌘ with one key. macOS
+doesn't always say when another app has the same keys, and then both open; the line under the shortcut says what to
+do.
 
-Tests: `tests/unit/overlay.test.ts` (shortcuts, quotes, turns in two windows), `tests/unit/chat.test.ts` (a turn draws
-again when another takes its place), `tests/chats_test.py` (titles), `tests/e2e/overlay.spec.mts` on the demo data.
-A demo or test run takes no shortcut, reads nothing of the person's and shows no window.
-`tests/e2e/overlay-real.spec.mts` does, when asked with `FLOW_APP_OVERLAY=real`: it takes the keyboard for a few seconds.
+Tests: `tests/unit/overlay.test.ts` (shortcuts, quotes, turns in two windows), `tests/unit/select.test.ts` (what the
+helper answers), `tests/unit/chat.test.ts` (a turn draws again when another takes its place), `tests/chats_test.py`
+(titles), `tests/e2e/overlay.spec.mts` and `chat-reload.spec.mts` on the demo data. A demo or test run takes no
+shortcut, reads nothing of the person's and shows no window. `tests/e2e/overlay-real.spec.mts` does, when asked with
+`FLOW_APP_OVERLAY=real`: it takes the keyboard for a few seconds.

@@ -17,6 +17,7 @@ let over: Page
 let userData: string
 
 test.skip(process.platform !== 'darwin', 'On a Mac only for now')
+// Answers are slow enough (a second or two) for a busy machine to see them run.
 
 interface Brought { quote: { app: string; text: string } | null; blocked: boolean }
 const press = (quote: Brought['quote'], blocked = false) =>
@@ -28,7 +29,7 @@ test.beforeAll(async () => {
   app = await electron.launch({
     args: [process.env.FLOW_APP_E2E_APP || root],
     cwd: root,
-    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '2', FLOW_APP_DEMO_FILES: '1' } as Record<string, string>
+    env: { ...process.env, FLOW_APP_DATA: 'fixtures', FLOW_APP_HIDDEN: '1', FLOW_APP_USER_DATA: userData, FLOW_APP_SPEED: '0.4', FLOW_APP_DEMO_FILES: '1' } as Record<string, string>
   })
   await app.evaluate(({ shell, BrowserWindow }) => {
     const g = globalThis as { __external?: string[]; __hidden?: number }
@@ -218,4 +219,22 @@ test('Settings has the shortcut, takes other keys, and refuses ones apps use', a
   await page.reload()
   await page.getByTestId('nav-settings').click()
   await expect(page.getByTestId('ask-anywhere-on')).not.toBeChecked()
+})
+
+test('⌘W hides the window with what is typed in it, and one whose page ended is made again', async () => {
+  const hidden = () => app.evaluate(() => (globalThis as { __hidden?: number }).__hidden!)
+  await press({ app: 'Notes', text: 'Orders over 50 ship free.' })
+  await box(over).fill('Is this')
+  const was = await hidden()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isAlwaysOnTop())!.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'W', modifiers: ['meta'] }))
+  await expect.poll(hidden).toBe(was + 1)
+  await expect(box(over)).toHaveValue('Is this')
+  await expect(quotes()).toHaveCount(1)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isAlwaysOnTop())!.webContents.forcefullyCrashRenderer())
+  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
+  const again = app.waitForEvent('window')
+  await press({ app: 'Notes', text: 'Returns are free too.' })
+  over = await again
+  await expect(quotes()).toContainText('Returns are free too.')
+  await expect(box(over)).toBeFocused()
 })
