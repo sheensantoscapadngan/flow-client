@@ -6,13 +6,17 @@
 //   flow-select --picture <id>  -> that window as it is on the screen, a PNG (a JPEG when it would be large)
 //   flow-select --pictures      exit 0 when macOS lets Flow take pictures (Screen Recording), 3 when not; never asks
 //   flow-select --ask-pictures  has macOS ask the person for that, which it does once
+//   flow-select --screenshots   each screenshot the person takes to the clipboard, as its length (4 bytes, the largest
+//                               first) and the PNG, until its input closes
 //
-// It runs once for each press of the shortcut and ends. It asks the app in front for its selection, and when the app
+// It runs once for each press of the shortcut and ends; only --screenshots stays. It asks the app in front for its selection, and when the app
 // does not say (many draw their own text), it copies as ⌘C does, reads what was copied and puts the clipboard back as
 // it was. A copied file is not text, and is left out. It reads no text while a password field has the keyboard.
 // A picture is of the one window, with the sheets and menus that belong to it, never of the rest of the screen or of
 // another app in front of it.
-// Nothing is kept, logged or sent anywhere: both go to the app that ran it, on stdout.
+// For screenshots it sleeps until macOS starts its screenshot tool, and looks at the clipboard only while that runs: at
+// whether it changed, and then at a picture that is all there is on it. Anything else copied meanwhile is not read.
+// Nothing is kept, logged or sent anywhere: all of it goes to the app that ran it, on stdout.
 //
 // Exit codes: 0 done (the text may be empty), 1 no picture, 3 not allowed, 64 usage.
 
@@ -259,12 +263,62 @@ func picture(_ id: CGWindowID) -> Never {
     exit(0)
 }
 
+/// macOS's own screenshot tool: it runs from the keys until a moment after the picture is taken.
+let screenshotTool = "com.apple.screencaptureui"
+/// A screenshot is at most this large; the app has no use for more.
+let largest = 60_000_000
+
+/// What the clipboard holds when it is a picture and nothing else, as a screenshot is. A picture copied from a page or a
+/// document comes with where it is from, a copied file with its name.
+func pictureAlone(_ board: NSPasteboard) -> Data? {
+    // Where macOS asks the person each time an app reads the clipboard, a screenshot is not worth the question.
+    if board.responds(to: Selector(("accessBehavior"))), let asks = board.value(forKey: "accessBehavior") as? Int, asks == 1 || asks == 3 { return nil }
+    let items = board.pasteboardItems ?? []
+    guard items.count == 1, let item = items.first else { return nil }
+    let picture: Set<String> = ["public.png", "public.tiff", "Apple PNG pasteboard type", "NeXT TIFF v4.0 pasteboard type"]
+    guard !item.types.isEmpty, item.types.allSatisfy({ picture.contains($0.rawValue) }) else { return nil }
+    if let png = item.data(forType: .png) { return png }
+    return item.data(forType: .tiff).flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
+}
+
+func watchScreenshots() -> Never {
+    let board = NSPasteboard.general
+    var count = board.changeCount
+    var looking: Timer?
+    func look() {
+        guard board.changeCount != count else { return }
+        count = board.changeCount
+        guard !(board.types ?? []).isEmpty else { return count -= 1 }
+        guard let png = pictureAlone(board), png.count <= largest else { return }
+        var length = UInt32(png.count).bigEndian
+        FileHandle.standardOutput.write(Data(bytes: &length, count: 4))
+        FileHandle.standardOutput.write(png)
+    }
+    func isTool(_ a: NSRunningApplication) -> Bool { a.bundleIdentifier == screenshotTool }
+    let watching = NSWorkspace.shared.observe(\.runningApplications, options: [.old, .new]) { _, change in
+        if (change.newValue ?? []).contains(where: isTool) {
+            count = board.changeCount
+            looking?.invalidate()
+            looking = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in look() }
+        } else if (change.oldValue ?? []).contains(where: isTool) {
+            look()
+            looking?.invalidate()
+            looking = nil
+        }
+    }
+    // The app that ran it has quit, or wants no more of them.
+    FileHandle.standardInput.readabilityHandler = { if $0.availableData.isEmpty { exit(0) } }
+    withExtendedLifetime(watching) { RunLoop.main.run() }
+    exit(0)
+}
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments == ["--pictures"] { exit(CGPreflightScreenCaptureAccess() ? 0 : 3) }
 if arguments == ["--ask-pictures"] { exit(CGRequestScreenCaptureAccess() ? 0 : 3) }
 if arguments.count == 2, arguments[0] == "--picture", let id = CGWindowID(arguments[1]) { picture(id) }
+if arguments == ["--screenshots"] { watchScreenshots() }
 guard arguments.isEmpty else {
-    FileHandle.standardError.write("usage: flow-select [--picture <window> | --pictures | --ask-pictures]\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: flow-select [--picture <window> | --pictures | --ask-pictures | --screenshots]\n".data(using: .utf8)!)
     exit(64)
 }
 // An app that is stuck is not waited for.

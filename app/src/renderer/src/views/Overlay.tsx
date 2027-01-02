@@ -11,7 +11,7 @@ import type { Attachment } from '../../../shared/chat'
 import { couldnt, plainError } from '../../../shared/errors'
 import { asksOfWindow, goesOn, MAX_QUOTE, withQuotes, type OverlayNeeds, type Quote, type Seen } from '../../../shared/overlay'
 import { flow, timeAgo, usePoll } from '../api'
-import { dataUrl, type Coming, type Prepared, type Upload } from '../attach'
+import { dataUrl, prepare, type Coming, type Prepared, type Upload } from '../attach'
 import { Chat, filesWait, hasDraft, Lightbox, putInBox, sendFromDraft, sendTurn, takeDraft, underWay, useChatSession, type TurnOptions } from '../components/Chat'
 import { ChatAboutRow } from '../components/ChatAboutRow'
 import { Picker, type PickerItem } from '../components/Picker'
@@ -39,16 +39,21 @@ interface Shot {
   now?: Prepared | null
 }
 
+/** The person's own screenshot, which has a number below any window's (main/overlay.ts). */
+const own = (of: Seen) => of.id < 0
+const nameOf = (of: Seen) => (own(of) ? 'Screenshot' : of.app || 'Window')
+
 function shoot(of: Seen): Shot {
   const taken = flow().overlay.picture(of.id).then(async (bytes): Promise<Prepared | null> => {
     if (!bytes?.length) return null
+    if (own(of)) return prepare(new File([bytes as Uint8Array<ArrayBuffer>], `${nameOf(of)}.png`, { type: 'image/png' }))
     const type = bytes[0] === 0xff ? 'image/jpeg' : 'image/png'
     const file = new Blob([bytes as Uint8Array<ArrayBuffer>], { type })
-    return { name: `${of.app || 'Window'}.${type === 'image/png' ? 'png' : 'jpg'}`, type, bytes: await file.arrayBuffer(), kind: 'image', preview: await dataUrl(file) }
+    return { name: `${nameOf(of)}.${type === 'image/png' ? 'png' : 'jpg'}`, type, bytes: await file.arrayBuffer(), kind: 'image', preview: await dataUrl(file) }
   }).catch(() => null)
   return { of, taken }
 }
-const notTaken = (of: Seen) => `Flow couldn’t take a picture of ${of.app || 'the window'}.`
+const notTaken = (of: Seen) => (own(of) ? 'Flow couldn’t read your screenshot.' : `Flow couldn’t take a picture of ${of.app || 'the window'}.`)
 
 /** A file on its way to a chat with the message it goes with: a picture of a window, or one put in the box. */
 interface Load {
@@ -59,7 +64,7 @@ interface Load {
   ready: Promise<Parameters<Upload>[0] | null>
   none: string
 }
-const ofShot = (s: Shot): Load => ({ name: `${s.of.app || 'Window'}.png`, kind: 'image', preview: s.now?.preview, ready: s.taken, none: notTaken(s.of) })
+const ofShot = (s: Shot): Load => ({ name: `${nameOf(s.of)}.png`, kind: 'image', preview: s.now?.preview, ready: s.taken, none: notTaken(s.of) })
 const coming = (l: Load): Coming => ({
   name: l.name, type: l.kind === 'image' ? 'image/png' : 'application/octet-stream',
   file: l.ready.then((p) => (p ? new File([p.bytes], p.name, { type: p.type }) : Promise.reject(new Error(l.none))))
@@ -197,11 +202,13 @@ export function Overlay() {
       setLast(lastChat())
       const q = o.quote
       setQuotes(q && !kept.some((x) => x.text === q.text && x.app === q.app) ? [...kept, q] : kept)
-      const window = asksOfWindow(o) ? o.window : null
-      if (window && o.pictures) addShot(window, keptShots)
+      // A screenshot just taken says more closely what they ask about than the window does.
+      const window = asksOfWindow(o) && !o.shot ? o.window : null
+      if (o.shot) addShot({ id: o.shot, app: '' }, keptShots)
+      else if (window && o.pictures) addShot(window, keptShots)
       else setShots(keptShots)
       setOffer(q && o.pictures ? o.window : null)
-      setNeeds(o.blocked ? 'text' : window && !o.pictures && !localStorage.getItem(NO_PICTURES) ? 'pictures' : null)
+      setNeeds(o.blocked && !o.shot ? 'text' : window && !o.pictures && !localStorage.getItem(NO_PICTURES) ? 'pictures' : null)
       setViewing(null)
       setError(null)
       setPresses((n) => n + 1)
@@ -383,7 +390,7 @@ const lower = (t: string) => t.charAt(0).toLowerCase() + t.slice(1)
 
 /** A picture of the window, opened large by a click: what goes with the message is there to see before it does. */
 function ShotCard({ s, onOpen, onRemove }: { s: Shot; onOpen: (v: { src: string; name: string }) => void; onRemove: () => void }) {
-  const name = `Picture of ${s.of.app || 'the window'}`
+  const name = own(s.of) ? 'Your screenshot' : `Picture of ${s.of.app || 'the window'}`
   const src = s.now?.preview
   return (
     <div ref={inView} className="flex min-w-0 items-center gap-3 rounded-[10px] border border-border bg-surface-2 py-1.5 pr-1.5 pl-1.5" data-testid="overlay-shot" data-state={s.now === undefined ? 'taking' : s.now ? 'there' : 'failed'}>

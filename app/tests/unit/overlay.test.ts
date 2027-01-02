@@ -8,8 +8,8 @@ const key = (code: string, mods: Partial<Record<'altKey' | 'ctrlKey' | 'metaKey'
 
 describe('the shortcut', () => {
   it('is ⌥Space, and on, until the person says otherwise', () => {
-    expect(overlaySettings(undefined)).toEqual({ on: true, shortcut: 'Alt+Space' })
-    expect(overlaySettings({ on: false, shortcut: 'rm -rf' })).toEqual({ on: false, shortcut: 'Alt+Space' })
+    expect(overlaySettings(undefined)).toEqual({ on: true, shortcut: 'Alt+Space', screenshots: true })
+    expect(overlaySettings({ on: false, shortcut: 'rm -rf', screenshots: false })).toEqual({ on: false, shortcut: 'Alt+Space', screenshots: false })
     expect(shortcutLabel('Alt+Space')).toBe('⌥Space')
   })
   it('is read from the key\'s place, whatever ⌥ makes it type, in one order', () => {

@@ -1,7 +1,8 @@
 // Ask from anywhere (design.md section 59) as macOS does it: the shortcut taken, the small window over the app in front
 // with the keyboard in it, and that app still the one in front. It takes the keyboard for a second or two and the
 // shortcut while it runs, so it runs only when asked: FLOW_APP_OVERLAY=real npm run test:e2e -- tests/e2e/overlay-real.spec.mts
-// A press takes a picture of the window in front, so that is always one this test opened, never the person's.
+// A press takes a picture of the window in front, so that is always one this test opened, never the person's. The
+// clipboard holds a screenshot of that window for a second, and then again what was on it.
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -51,8 +52,11 @@ const front = () => Number(/=(\d+)/.exec(execFileSync('lsappinfo', ['info', '-on
 const flowInFront = async () => front() === (await app.evaluate(() => process.pid))
 type Driven = { __press: () => void }
 const press = () => app.evaluate(() => (globalThis as unknown as Driven).__press())
-/** [visible, has the keyboard] of the small window, and of Flow's own. */
-const small = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.isAlwaysOnTop()).map((w) => [w.isVisible(), w.isFocused()])[0] ?? [false, false])
+/** [visible, has the keyboard] of the small window and of a screenshot's card, and whether Flow's own is visible. */
+const panel = (title: string) => app.evaluate(({ BrowserWindow }, title) =>
+  BrowserWindow.getAllWindows().filter((w) => w.isAlwaysOnTop() && w.getTitle() === title).map((w) => [w.isVisible(), w.isFocused()])[0] ?? [false, false], title)
+const small = () => panel('Ask Flow')
+const card = () => panel('Screenshot')
 const own = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isAlwaysOnTop()).map((w) => w.isVisible())[0])
 
 test.beforeAll(async () => {
@@ -166,10 +170,49 @@ test('with Flow hidden, Open in Flow opens its window in front', async () => {
 })
 
 /** The windows macOS draws now, front first, with the process each is of: none of another desktop. */
-const drawn = (): { pid: number; layer: number; width: number }[] => JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e',
+const drawn = (): { id: number; pid: number; layer: number; width: number }[] => JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e',
   `ObjC.import('CoreGraphics'); ObjC.bindFunction('CFMakeCollectable', ['id', ['void *']]);
   const all = ObjC.deepUnwrap($.CFMakeCollectable($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)));
-  JSON.stringify(all.map((w) => ({ pid: w.kCGWindowOwnerPID, layer: w.kCGWindowLayer, width: w.kCGWindowBounds.Width })))`]).toString())
+  JSON.stringify(all.map((w) => ({ id: w.kCGWindowNumber, pid: w.kCGWindowOwnerPID, layer: w.kCGWindowLayer, width: w.kCGWindowBounds.Width })))`]).toString())
+
+/** A screenshot of a window copied as macOS does it: its tool runs, the picture is copied, the tool ends. What was on the
+ * clipboard is back after. Without the keys it can't be the tool itself that copies. */
+function screenshot(window: number) {
+  execFileSync('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit')
+  const here = Application.currentApplication(); here.includeStandardAdditions = true
+  const board = $.NSPasteboard.generalPasteboard, was = board.pasteboardItems, kept = $.NSMutableArray.array
+  for (let i = 0; i < was.count; i++) {
+    const from = was.objectAtIndex(i), to = $.NSPasteboardItem.alloc.init
+    for (let t = 0; t < from.types.count; t++) to.setDataForType(from.dataForType(from.types.objectAtIndex(t)), from.types.objectAtIndex(t))
+    kept.addObject(to)
+  }
+  try {
+    here.doShellScript('open -g -b com.apple.screenshot.launcher; for i in $(seq 50); do pgrep -x screencaptureui && break; sleep 0.1; done; of="$(pgrep -x screencapture) $(pgrep -x screencaptureui)"; sleep 0.5; screencapture -x -o -c -l ${window}; sleep 0.5; kill $of; sleep 0.3')
+  } finally {
+    board.clearContents
+    if (kept.count) board.writeObjects(kept)
+  }`])
+}
+
+test('a screenshot of the person\'s brings a card that leaves the keyboard where it is, and a click on it asks', async () => {
+  expect(await card()).toEqual([false, false])
+  const window = drawn().find((w) => w.pid === other.at.pid && w.layer === 0)!
+  screenshot(window.id)
+  await expect.poll(card).toEqual([true, false])
+  expect(await small()).toEqual([false, false])
+  expect(front()).toBe(other.at.pid)
+  const flow = await app.evaluate(() => process.pid)
+  expect(drawn().find((w) => w.pid === flow)).toMatchObject({ width: 300 })
+  await app.windows().find((w) => w.url().includes('#screenshot'))!.getByTestId('shot-card-ask').click()
+  await expect.poll(small).toEqual([true, true])
+  expect(await card()).toEqual([false, false])
+  const over = app.windows().find((w) => w.url().includes('#overlay'))!
+  await expect(over.getByTestId('overlay-shot')).toContainText('Your screenshot')
+  await expect(over.getByTestId('overlay-shot')).toHaveAttribute('data-state', 'there')
+  await over.keyboard.press('Escape')
+  await expect.poll(small).toEqual([false, false])
+  expect(await flowInFront()).toBe(false)
+})
 
 test('over another app in full screen', async () => {
   const other = await another('full screen')

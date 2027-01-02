@@ -147,6 +147,9 @@ window, and the answer carries on.
 With nothing highlighted, a picture of the window you are looking at comes along instead. Take it out if you don't need
 it: nothing is sent until you press Enter.
 
+To ask about one part of the screen, press ⌘⌃⇧4 and select it, as you would to copy a screenshot. A card appears at the
+top of the screen: click it, or press ⌥Space, and the screenshot is in the chat. Otherwise the card goes away by itself.
+
 Your question starts a new chat about the repository shown over the box. Click it to pick another, or add up to three.
 To go on with a chat you already have, click it in the list, or search all your chats at the top of the window: what
 you typed and brought goes along. Every chat is in Flow too. Press the shortcut again with other text highlighted to
