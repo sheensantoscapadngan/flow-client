@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
+import { Overlay } from './views/Overlay'
 import { installEscape } from './ui/escape'
 import './styles.css'
 
@@ -17,6 +18,7 @@ installEscape()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    {/* The small window over other apps is the same page, asked for by name (main/overlay.ts). */}
+    {location.hash === '#overlay' ? <Overlay /> : <App />}
   </StrictMode>
 )

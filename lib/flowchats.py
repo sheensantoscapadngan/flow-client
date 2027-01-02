@@ -92,8 +92,14 @@ def now():
 
 
 def title_from(text):
-    """A chat's title from its first message: the first line with words, cut to about TITLE_MAX characters."""
-    line = next((" ".join(l.split()) for l in str(text or "").splitlines() if l.strip()), "")
+    """A chat's title from its first message: the first line with words, cut to about TITLE_MAX characters. A message
+    that is only text highlighted in another app ("From Notes:", then "> " lines, as app/src/shared/overlay.ts
+    withQuotes writes it) is titled by that text."""
+    lines = [" ".join(l.split()) for l in str(text or "").splitlines()]
+    lines = [l for l in lines if l.strip("> ")]
+    if len(lines) > 1 and re.match(r"(From .+|Highlighted text):$", lines[0]) and lines[1].startswith(">"):
+        lines = lines[1:]
+    line = lines[0].lstrip("> ") if lines else ""
     if len(line) <= TITLE_MAX:
         return line
     cut = line[:TITLE_MAX + 1].rsplit(" ", 1)[0] if " " in line[:TITLE_MAX + 1] else line[:TITLE_MAX]

@@ -1,7 +1,8 @@
 // Settings (design.md section 34): one setup for every machine. AI tools (what Flow works with here, set up in place),
 // Models (which of them does what) and Review lanes (which reviews run on a change, for every repository or one, and
 // lanes of one's own); Testing (whether Flow sets up a
-// blocked test by itself, design.md section 19); then Notifications (this computer's own,
+// blocked test by itself, design.md section 19); then, on a Mac, Ask from anywhere (components/AskAnywhere.tsx, this
+// Mac's own); then Notifications (this computer's own,
 // components/Notifications.tsx); then Troubleshooting (Flow's own
 // logs for its developer, components/Troubleshooting.tsx); last, About Flow (this app's version and its update, section 35). Each change saves on This Mac
 // at once and goes to every other machine that answers, so a card runs the same wherever it runs; a machine that
@@ -23,6 +24,7 @@ import { reloadMachines, useMachines } from '../components/Machines'
 import { DisclosureRow, PANEL, Section } from '../components/MachinePage'
 import { ModelsSection } from '../components/Models'
 import { Notifications } from '../components/Notifications'
+import { AskAnywhere } from '../components/AskAnywhere'
 import { Troubleshooting } from '../components/Troubleshooting'
 import { AboutFlow } from '../components/Update'
 import { Button } from '../ui/button'
@@ -30,7 +32,7 @@ import { Checkbox } from '../ui/checkbox'
 import { cn } from '../ui/cn'
 import { Page, PageHeader } from '../ui/page'
 import { Select } from '../ui/select'
-import { THIS_MACHINE } from '../os'
+import { OS, THIS_MACHINE } from '../os'
 import { sentence } from '../../../shared/errors'
 
 const FIELD = 'rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text outline-none focus-visible:ring-2 focus-visible:ring-ring/60'
@@ -145,6 +147,7 @@ export function Settings({ tasks }: { tasks: TaskSummary[] | undefined }) {
       <ModelsSection machine={null} where={THIS_MACHINE} onSaved={(models) => void give({ models })} />
       <LanesSection tasks={tasks} onSaved={(lanes) => void give({ lanes })} />
       <TestingSection onSaved={(testing) => void give({ testing })} />
+      {OS === 'mac' && <AskAnywhere />}
       <Notifications />
       <Troubleshooting />
       <AboutFlow />

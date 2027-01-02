@@ -138,6 +138,19 @@ Flow did about each one.
 
 Choose how much runs in **Settings**, from quick to thorough. You can add reviews of your own, in your own words.
 
+## Ask from any app
+
+On a Mac, highlight text in any app, such as a message somebody sent you, and press ⌥Space. A small window opens
+over that app with the text in it. Ask your question, and Flow answers there, with your code at hand. Esc hides the
+window, and the answer carries on.
+
+It is the chat you used last, so you can go on with it in Flow too. Press the shortcut again with other text
+highlighted to add that, or pick another chat at the top of the window.
+
+The first time, turn on Flow under **Accessibility** in macOS's System Settings, so it can read the text you
+highlight. It does that only when you press the shortcut. In Flow's **Settings** you can choose other keys or turn it
+off.
+
 ## Use another machine
 
 Changes can run on a Linux server or another Mac, and keep going while your laptop sleeps. Under **Machines**, press

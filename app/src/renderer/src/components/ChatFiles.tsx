@@ -18,6 +18,9 @@ export interface ChatFilesValue {
   view: (z: Zoomed) => void
   /** Which version of each file its turns know (shared/chat-files.ts fileStamps). */
   stamps: ReadonlyMap<string, string>
+  /** Opens a file in Flow's own window, for a chat with no pane beside it: the small window over other apps
+   * (views/Overlay.tsx), where a web page opens in the browser. */
+  away?: (file: string) => void
 }
 
 /** The chat a reply belongs to; none (a finding's thread) shows links and images as it always did. */
@@ -34,8 +37,8 @@ export function chatFileSeen(ctx: ChatFilesValue | null, path: string): string |
 
 /**
  * A link in a reply: a web page opens as a tab beside the chat (⌘-click, Ctrl-click on Linux, in the browser); a
- * file of the chat's folder opens as its tab, or in the viewer when it is a picture. Without a chat, a web page
- * opens in the browser, as before.
+ * file of the chat's folder opens as its tab, or in the viewer when it is a picture. Without a chat, or with no pane
+ * beside it, a web page opens in the browser.
  */
 export function useChatLink(): ((href: string, e: MouseEvent) => boolean) | null {
   const ctx = useContext(ChatFilesContext)
@@ -44,20 +47,28 @@ export function useChatLink(): ((href: string, e: MouseEvent) => boolean) | null
     const path = chatFileOf(href)
     if (path) {
       if (IMAGE.test(path)) ctx.view({ src: fileUrl({ chat: ctx.chat }, path, chatFileSeen(ctx, path)), caption: path.split('/').pop() })
-      else openFromChat(ctx.chat, { kind: 'file', chat: ctx.chat, path, seen: chatFileSeen(ctx, path) })
+      else openFile(ctx, path)
       return true
     }
     if (!/^https?:\/\//i.test(href)) return false
-    if (mod(e)) void flow().openExternal(href)
+    if (ctx.away || mod(e)) void flow().openExternal(href)
     else openFromChat(ctx.chat, { kind: 'url', url: href })
     return true
   }
 }
 
+/** A file of the chat's folder: beside the chat, or in Flow's own window when nothing is beside it. */
+function openFile(ctx: ChatFilesValue, path: string) {
+  if (ctx.away) ctx.away(path)
+  else openFromChat(ctx.chat, { kind: 'file', chat: ctx.chat, path, seen: chatFileSeen(ctx, path) })
+}
+
 /** A link's hover text in a chat: where a click opens it. */
-export function chatLinkTitle(href: string): string | undefined {
-  if (chatFileOf(href)) return 'Opens beside the chat'
-  return /^https?:\/\//i.test(href) ? `${href}\nOpens beside the chat. ${IN_BROWSER}.` : undefined
+export function chatLinkTitle(ctx: ChatFilesValue | null, href: string): string | undefined {
+  const file = chatFileOf(href)
+  if (file) return ctx?.away && !IMAGE.test(file) ? 'Opens in Flow' : 'Opens beside the chat'
+  if (!/^https?:\/\//i.test(href)) return undefined
+  return ctx?.away ? href : `${href}\nOpens beside the chat. ${IN_BROWSER}.`
 }
 
 /**
@@ -111,13 +122,13 @@ export function FileChips({ files }: { files: ChatFile[] }) {
   const images = files.filter((f) => f.kind === 'image').map((f) => ({ src: src(f), caption: f.name }))
   const open = (f: ChatFile) =>
     f.kind === 'image' ? ctx.view({ src: src(f), caption: f.name, items: images })
-      : openFromChat(ctx.chat, { kind: 'file', chat: ctx.chat, path: f.path, seen: chatFileSeen(ctx, f.path) })
+      : openFile(ctx, f.path)
   return (
     <div className="flex flex-wrap gap-1.5" data-testid="file-chips">
       {files.map((f) => {
         const Icon = ICON[f.kind]
         return (
-          <button key={f.path} type="button" onClick={() => open(f)} title={f.kind === 'image' ? `View ${f.path}` : `Open ${f.path} beside the chat`}
+          <button key={f.path} type="button" onClick={() => open(f)} title={f.kind === 'image' ? `View ${f.path}` : `Open ${f.path} ${ctx.away ? 'in Flow' : 'beside the chat'}`}
             className="inline-flex h-8 max-w-[240px] cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-[12px] text-text outline-none transition-colors duration-150 hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60"
             data-testid="file-chip" data-path={f.path} data-kind={f.kind}>
             <Icon className="size-3.5 shrink-0 text-muted" aria-hidden />

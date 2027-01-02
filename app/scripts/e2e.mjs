@@ -9,8 +9,8 @@
 //                 run's app finds them as the app's own (app.getAppPath());
 //   results/      Playwright's output (traces, error context), which Playwright empties when a run starts;
 //   release/      with FLOW_APP_E2E_PACKAGE=1 only: Flow.app packaged from this run's build for this Mac's
-//                 architecture, with the engine at HEAD in build/engine and a copy of flow-link and the Touch ID
-//                 helper in build/link (scripts/build-link.mjs), for packaged.spec (FLOW_APP_PACKAGED), so the
+//                 architecture, with the engine at HEAD in build/engine and a copy of flow-link and the Mac
+//                 helpers in build/link (scripts/build-link.mjs), for packaged.spec (FLOW_APP_PACKAGED), so the
 //                 package someone may be running in app/release/ is never rebuilt or touched.
 // The specs launch FLOW_APP_E2E_APP (this folder) instead of the app folder, and each makes its own temp user data;
 // the demo app and previews listen on free ports. Screenshots still go to test-results/shots and docs/ux.
@@ -50,7 +50,7 @@ if (status === 0 && process.env.FLOW_APP_E2E_PACKAGE === '1') {
     cpSync(join(app, dir), join(run, dir), { recursive: true })
   }
   status = sh('node', ['scripts/bundle-engine.mjs', '--committed', join(run, 'build', 'engine')])
-  // flow-link and the helper: built in the app's own build/link (nothing changes there when it is up to date), and
+  // flow-link and the helpers: built in the app's own build/link (nothing changes there when it is up to date), and
   // this run packages its own copy of it, without cargo's folder.
   if (status === 0) status = sh('node', ['scripts/build-link.mjs', '--all'])
   if (status === 0) cpSync(join(app, 'build', 'link'), join(run, 'build', 'link'), { recursive: true, filter: (src) => src !== join(app, 'build', 'link', 'target') })

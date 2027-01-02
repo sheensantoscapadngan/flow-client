@@ -102,6 +102,13 @@ def unit_test():
     d.mkdir()
     check(fc.title_from("\n  How does   the cache expire?\nmore") == "How does the cache expire?",
           "a chat's title is its first message's first line")
+    check(fc.title_from("Is this right?\n\nFrom Notes:\n\n> Orders ship free.") == "Is this right?",
+          "a message with a quote is titled by the person's words")
+    check(fc.title_from("Why does this fail:\n\n> Orders ship free.") == "Why does this fail:",
+          "a question before a quote of the person's own titles the chat")
+    check(fc.title_from("From Notes:\n\n>\n> Orders ship free.\n> Always.") == "Orders ship free.",
+          "a message that is only a quote is titled by what it quotes")
+    check(fc.title_from(" \n> ") == "", "a message with no words gives no title")
     long = fc.title_from("word " * 30)
     check(len(long) <= fc.TITLE_MAX + 1 and long.endswith("…"), "a long first line is cut to about 60 characters")
     check(fc.card_list(d) == [], "a card with no chats lists none")
