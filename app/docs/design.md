@@ -8302,7 +8302,8 @@ those lines with raw words and checks only the app's reach the turn.
 really conflicts with it, said in visible words where it was clicked, with Cancel (a disabled button shows no
 tooltip, so a reason is never only a hover title). A card's requests wait through their intent (`savedLine`); the
 clicks that wait on the app's own reads and runs say so the same way (shared/waiting.ts):
-- **Repair and Fix it with Flow.** Try again clicked while Flow answers goes when the reply ends; Undo stops the reply
+- **Repair and Fix it with Flow.** Try again clicked while Flow answers goes when the reply ends, and any message
+  waiting behind it is answered (a conversation with one waiting is never idle, Chat.tsx `emit`); Undo stops the reply
   first (undoing throws its work away), then puts the settings back. Done already waited for the reply the same way.
 - **Merge** clicked while GitHub is asked whether it can merge says "Merging as soon as GitHub says it can." It merges
   once the check says it can, or says plainly why not ("Not merged: it can't merge yet. It is waiting for an

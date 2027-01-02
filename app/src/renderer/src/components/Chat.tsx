@@ -258,7 +258,9 @@ function sessionOf(task: string, session: string): Session {
 }
 
 function emit(s: Session) {
-  s.snapshot = { lines: s.lines, running: s.running, theirs: s.remote !== undefined, answered: s.answered, finishing: s.finishing, stopping: s.stopping, after: s.after, error: s.error, queue: s.queue, current: s.current, failed: s.failed, returned: s.returned, loaded: s.loaded }
+  // A message that waits goes next: it is never idle between two of them, so what waits for its replies waits for all.
+  const running = s.running || (s.queue.length > 0 && !s.stopped)
+  s.snapshot = { lines: s.lines, running, theirs: s.remote !== undefined, answered: s.answered, finishing: s.finishing, stopping: s.stopping, after: s.after, error: s.error, queue: s.queue, current: s.current, failed: s.failed, returned: s.returned, loaded: s.loaded }
   for (const l of s.listeners) l()
 }
 
