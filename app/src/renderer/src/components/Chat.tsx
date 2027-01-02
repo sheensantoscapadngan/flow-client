@@ -4,7 +4,7 @@
 // read 4 files, ran 2 commands"), which opens to the calls; then the answer. Messages typed while Claude works wait
 // in a queue and go out in order; Stop (or Esc) interrupts the turn and the session goes on.
 import { Check, Copy, FileText, Map as MapIcon, RotateCcw, TextQuote, X } from 'lucide-react'
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
 import { chatKey, fileStamps, parseChat, turnFiles } from '../../../shared/chat-files'
 import { ChatFilesContext, FileChips, type ChatFilesValue } from './ChatFiles'
 import { MediaViewer, type Zoomed } from './Media'
@@ -37,7 +37,7 @@ import { plainError } from '../../../shared/errors'
 import { fileUrl, flow, sentUrl, timeAgo, WRITTEN_ONCE } from '../api'
 import { drivesBrowser, paneAddress, watchTurn } from '../chat-browser'
 import { askDock } from './ask-dock'
-import { fileKey, useAttachments, type Coming, type Upload } from '../attach'
+import { fileKey, notUp, useAttachments, type Coming, type Upload } from '../attach'
 import { blocked, sentOf, type AttachedFile } from '../../../shared/attachments'
 import { onComposerFiles } from '../composer'
 import { Button } from '../ui/button'
@@ -389,24 +389,73 @@ export function sendTurn(task: string, session: string, text: string, files: Att
   return runTurn(s, q)
 }
 
+/** A chat made for a message: where it goes, and what goes with it when that differs (files that upload to the chat). */
+export interface MadeChat {
+  task: string
+  session: string
+  files?: Attachment[]
+  options?: TurnOptions
+}
+
 /**
  * Sends from the box with no chat yet (shared/chats.ts DRAFT_SESSION): the message shows at once as sent, with the
- * chat working, while `create` makes the chat (an engine round trip); then it goes to that chat as its first message.
- * Answers the new chat's session, or null when none was made: the message is back in the box to send again.
+ * chat working, while `create` makes the chat (an engine round trip); then it goes to that chat as its first message,
+ * and `made` hears of it in the same breath, so the chat shows with the message in it. Answers the chat, or null when
+ * there is none: the message is back in the box to send again, as `back` says it when it is more than was typed.
+ * After Stop a chat that is made all the same is `unused`.
  */
-export async function sendFromDraft(task: string, text: string, files: Attachment[], create: () => Promise<string | null>): Promise<string | null> {
+export async function sendFromDraft<T extends MadeChat>(task: string, text: string, files: Attachment[], create: () => Promise<T | null>, o: {
+  made?: (chat: T) => void
+  back?: (stopped: boolean) => Pick<Queued, 'text' | 'files' | 'unsent'>
+  unused?: (chat: T) => void
+} = {}): Promise<T | null> {
   const d = sessionOf(task, DRAFT_SESSION)
-  const q = { key: `q${keys++}`, text, files }
+  d.stopped = false
   d.lines = [...d.lines, { type: 'user_message', text, at: new Date().toISOString(), attachments: files }]
   d.running = true
   emit(d)
-  const session = await create()
-  d.running = false
+  // Stop is for every message on its way here.
+  const before = d.halt
+  const halted = new Promise<null>((done) => (d.halt = () => (before?.(), done(null))))
+  const making = create()
+  const chat = await Promise.race([making, halted])
+  if (!chat) void making.then((late) => late && o.unused?.(late))
+  const stopped = d.stopped
+  d.halt = undefined
+  d.running = d.stopping = false
   d.lines = []
-  if (!session) d.returned = [...d.returned, q]
-  else void sendTurn(task, session, text, files)
+  if (!chat) d.returned = [...d.returned, { key: `q${keys++}`, text, files, ...o.back?.(stopped) }]
+  else {
+    void sendTurn(chat.task, chat.session, text, chat.files ?? files, chat.options)
+    o.made?.(chat)
+  }
   emit(d)
-  return session
+  return chat
+}
+
+/** A question or an answer is on its way in a conversation, or a question waits to go or to be back in its box. */
+export function underWay(task: string, session: string): boolean {
+  const s = sessions.get(`${task}\u0000${session}`)
+  return Boolean(s && (s.running || s.queue.length || s.returned.length))
+}
+
+/** A file put in some box may still be wanted there: it waits in one, or is in a message that can come back to one. */
+export const filesWait = () => [...drafts.values()].some((d) => d.files.length || d.coming.length)
+  || [...sessions.values()].some((s) => s.running || s.queue.length || s.returned.length)
+
+/** Takes what is typed and attached in a conversation's box out of it, for another one's (putInBox). */
+export function takeDraft(task: string, session: string): Draft | null {
+  const key = `${task}\u0000${session}`
+  const draft = drafts.get(key)
+  drafts.delete(key)
+  return draft ?? null
+}
+
+/** Puts words and files in a conversation's box, after what is there; the files upload to that conversation. */
+export function putInBox(task: string, session: string, text: string, files: Coming[]) {
+  const s = sessionOf(task, session)
+  s.returned = [...s.returned, { key: `q${keys++}`, text, files: [], unsent: () => files }]
+  emit(s)
 }
 
 /** The queued messages Stop sent back, taken once by the box. */
@@ -652,7 +701,9 @@ function Divider({ label, at }: { label: string; at: number | null }) {
     </div>
   )
 }
-const drafts = new Map<string, { text: string; files: AttachedFile[] }>()
+/** What is typed and attached in a conversation's box: the files there, and those still on their way. */
+interface Draft { text: string; files: AttachedFile[]; coming: Coming[] }
+const drafts = new Map<string, Draft>()
 /** Something is typed or attached in a conversation's box, not sent. */
 export const hasDraft = (task: string, session: string) => drafts.has(`${task}\u0000${session}`)
 /** A card's reading column, the same as its head and tabs: 880 wide with 24 px sides. */
@@ -686,12 +737,14 @@ export function Chat({
   placeholder,
   choose,
   over,
+  upload: uploadTo,
   className
 }: {
   task: string
   session: string
   title?: string
-  empty?: string
+  /** What an empty conversation says; or what it offers in its place, which scrolls by itself from its top. */
+  empty?: string | { offer: ReactNode }
   suggestions?: string[]
   pending?: Pending | null
   /** IDs the card knows (finding keys, behaviour, decision and scenario IDs), the panel each opens and its name
@@ -734,6 +787,8 @@ export function Chat({
   /** In the small window over other apps (views/Overlay.tsx): Esc is the window's own, so only the button stops an
    * answer, and with no pane beside the chat its files open in Flow's own window. */
   over?: { openFile: (path: string) => void }
+  /** Where a file put in the box goes, when that is not the conversation's own place: the same function each time. */
+  upload?: Upload
   className?: string
 }) {
   const snap = useSession(task, session)
@@ -769,11 +824,19 @@ export function Chat({
   const kept = drafts.get(`${task}\u0000${session}`)
   const [draft, setDraft] = useState(kept?.text ?? '')
   // A repository chat keeps its files itself; a card's chats share the card's.
-  const upload = useCallback<Upload>((file) => (session === 'repo' ? flow().repoChats.upload(task, file) : flow().upload(task, file)), [task, session])
+  const upload = useCallback<Upload>((file) => (uploadTo ? uploadTo(file) : session === 'repo' ? flow().repoChats.upload(task, file) : flow().upload(task, file)), [task, session, uploadTo])
   const { files, setFiles, add, remove, removeLast } = useAttachments(upload, kept?.files ?? [])
+  // Files that were still on their way when the person left start again; they show from the first frame.
+  const again = useRef(kept?.coming ?? [])
+  useLayoutEffect(() => {
+    const list = again.current
+    again.current = []
+    if (list.length) add(list)
+  }, [add])
   useEffect(() => {
     const ready = files.filter((f) => f.state === 'ready')
-    if (draft || ready.length) drafts.set(`${task}\u0000${session}`, { text: draft, files: ready })
+    const coming = notUp(files)
+    if (draft || ready.length || coming.length) drafts.set(`${task}\u0000${session}`, { text: draft, files: ready, coming })
     else drafts.delete(`${task}\u0000${session}`)
   }, [task, session, draft, files])
   const [dragging, setDragging] = useState(false)
@@ -897,9 +960,10 @@ export function Chat({
         {/* A grid, so the scroller's 100% height has a size to fill even in a panel that grows with its words: without
             it a long thread ran on under the box, its last answer or failure out of sight. */}
         <div className={cn('relative grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', compact && !turns.length && 'hidden')}>
-        {/* In a card the chat is the page's reading column, edge to edge with the tabs. */}
+        {!turns.length && typeof empty === 'object' ? <div className="min-h-0 overflow-y-auto">{empty.offer}</div> : (
+        // In a card the chat is the page's reading column, edge to edge with the tabs.
         <ConversationContent className={bare ? COLUMN : 'mx-auto w-full max-w-[760px]'}>
-          {!turns.length && !timeline?.length && <ConversationEmptyState className="py-16" description={empty ?? 'Nothing said yet.'} />}
+          {!turns.length && !timeline?.length && <ConversationEmptyState className="py-16" description={typeof empty === 'string' ? empty : 'Nothing said yet.'} />}
           {(timeline ?? turns.map((turn): TimelineEntry => ({ kind: 'turn', turn }))).map((e) => {
             if (e.kind === 'divider') return <Divider key={e.id} label={e.label} at={e.at} />
             const t = e.turn
@@ -912,6 +976,7 @@ export function Chat({
           {snap.error && <p className="m-0 text-[12px] text-failed" data-testid="chat-error">{snap.error}</p>}
           {atEnd}
         </ConversationContent>
+        )}
         </div>
 
       {closed ? (

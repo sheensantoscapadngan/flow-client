@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asksOfWindow, cleanShortcut, MAX_QUOTE, NOTHING, overlaySettings, pressed, readQuotes, shortcutLabel, toBrought, withQuotes } from '../../src/shared/overlay'
+import { asksOfWindow, cleanShortcut, goesOn, MAX_QUOTE, NOTHING, overlaySettings, pressed, readQuotes, shortcutLabel, toBrought, withQuotes } from '../../src/shared/overlay'
 import { TurnSharer } from '../../src/main/turnshare'
 import type { StreamLine } from '../../src/shared/types'
 
@@ -36,6 +36,21 @@ describe('the window the person was at', () => {
   it('is none when the app in front has no window', () => {
     expect(brought({ window: 0 }).window).toBeNull()
     expect(asksOfWindow(brought({ window: 0 }))).toBe(false)
+  })
+})
+
+describe('what a press opens', () => {
+  const at = (o: Partial<Parameters<typeof goesOn>[0]>) => goesOn({ fresh: true, typed: false, busy: false, ended: null, hidden: 1000, ...o })
+  it('is a new chat, once the person is done with the last one', () => {
+    expect(at({})).toBe(false)
+    // The answer was there before they hid the window.
+    expect(at({ ended: 900 })).toBe(false)
+  })
+  it('is where they were while the window shows, and in the middle of something', () => {
+    expect(at({ fresh: false })).toBe(true)
+    expect(at({ typed: true })).toBe(true)
+    expect(at({ busy: true })).toBe(true)
+    expect(at({ ended: 1200 })).toBe(true)
   })
 })
 

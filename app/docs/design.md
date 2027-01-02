@@ -9816,11 +9816,34 @@ goes: Esc, the same keys again, ⌘W or the close button. All of them hide it: w
 and an answer carries on. There is no Linux version yet: where an app may take a shortcut and read a selection differs
 by desktop, and it is a piece of work of its own.
 
-**The conversation is Chat's.** The window has no chats of its own. It opens the chat used last, in either place
-(renderer/src/last-chat.ts), and its top offers the newest others and a new one, about the same repositories and on
-the same machine. What it shows is the same view as Chat (components/Chat.tsx), with `over`: no pane beside it, so a
-file opens in Flow beside the chat, and Esc is the window's. What a chat settled on to build says so above the box and
-is built in Flow, where the choices for it are.
+**Which chat.** What a person reads in another app is most often a new subject, so a press opens ready for a new chat:
+type and send. Any other chat is a click away, and everything typed and brought goes along to it: the words, the
+quotes, the pictures, the files in the box.
+
+- *What the new chat is about* is a line over the box (components/ChatAboutRow.tsx): a chip for each repository, up to
+  three, or none. It starts as the chat used last, in either window (renderer/src/last-chat.ts), until the person picks;
+  a pick holds until they have gone on with another chat. A click on a chip picks another in its place, through the
+  list New chat has, where a link to a pull request or a branch works too. Someone with other machines has New chat's
+  line for which one it runs on, with the same rules (section 37); for anyone else nothing says machine.
+- *The chats to go on with* fill the empty space above: the newest eight open ones, as Chat's list shows them. The
+  title at the top is a search over every open chat, by its title, its repositories or its machine, with **New chat**
+  first: there is none a person can't reach from here.
+- *In the middle of something* a press opens that chat instead (shared/overlay.ts `goesOn`): a question or an answer is
+  on its way there, an answer came after the window was hidden, so they haven't read it, or something typed there was
+  not sent.
+- *Nothing is made until the first message goes.* It shows as sent at once, with its pictures, while the engine makes
+  the chat (`sendFromDraft` in Chat.tsx). When it can't be made, the question, the quotes and the pictures are back
+  where they were, with why, and the window is back in sight if it was hidden. After Stop they are back at once, and a
+  chat made all the same is deleted.
+
+A file belongs to the chat it uploaded to, so the window keeps the bytes of what is put in its boxes while they may be
+wanted again, and uploads them to the chat the person takes them to. One still uploading goes along as well; in Flow's
+own chats it starts again when the person comes back to its box.
+
+**The conversation is Chat's.** The window has no chats of its own. What it shows is the same view as Chat
+(components/Chat.tsx), with `over`: no pane beside it, so a file opens in Flow beside the chat, and Esc is the
+window's. What a chat settled on to build says so above the box and is built in Flow, where the choices for it are.
+However much a person brings, the box stays in the window: the cards over it scroll by themselves.
 
 **What a press brings.**
 
@@ -9886,7 +9909,8 @@ or the permission is missing. Keys every app lives by are refused: a letter, ⇧
 doesn't always say when another app has the same keys, and then both open; the line under the shortcut says what to
 do.
 
-Tests: `tests/unit/overlay.test.ts` (shortcuts, quotes, turns in two windows), `tests/unit/select.test.ts` (what the
+Tests: `tests/unit/overlay.test.ts` (shortcuts, quotes, what a press opens, turns in two windows), `tests/unit/chats.test.ts`
+(what a new chat is about, finding one), `tests/unit/select.test.ts` (what the
 helper answers, and its pictures), `tests/unit/chat.test.ts` (a turn draws again when another takes its place), `tests/chats_test.py`
 (titles), `tests/e2e/overlay.spec.mts` and `chat-reload.spec.mts` on the demo data. A demo or test run takes no
 shortcut, reads nothing of the person's and shows no window. `tests/e2e/overlay-real.spec.mts` does, when asked with

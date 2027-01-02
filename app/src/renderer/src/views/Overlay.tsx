@@ -1,26 +1,30 @@
 // Ask from anywhere (design.md section 59): the small window the shortcut opens over whatever app is in front. The
-// text highlighted there is a quote above the box, or with none a picture of the app's window is; the conversation is
-// one of Chat's own, the one used last unless the person picks another, so it goes on in Flow and here alike. Esc hides
-// it and the answer carries on.
-import { ArrowUpRight, Check, ChevronDown, ImageOff, ImagePlus, LoaderCircle, Plus, TextQuote, X } from 'lucide-react'
+// text highlighted there is a quote above the box, or with none a picture of the app's window is. It opens ready for a
+// new chat: type and send. Over the box are the repositories it is about, and over that the chats to go on with
+// instead; what is typed and brought goes along to whichever is picked. The chats are Chat's own, so each goes on in
+// Flow and here alike. Esc hides the window and the answer carries on.
+import { ArrowUpRight, Check, ChevronDown, ImageOff, ImagePlus, LoaderCircle, MessageSquare, Plus, TextQuote, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { chatChanges, chatRepoRequest, repoChipLabel, REPO_CHAT_EMPTY, type RepoChat } from '../../../shared/chats'
+import { aboutOf, chatChanges, chatRepoRequest, DRAFT_SESSION, findChats, NEW_CHAT_TITLE, onlyHere, onlyHereLine, REPO_CHAT_EMPTY, repoChipLabel, titleFrom, type ChatAbout, type RepoChat } from '../../../shared/chats'
 import { changeRows } from '../../../shared/chatchanges'
 import type { Attachment } from '../../../shared/chat'
 import { couldnt, plainError } from '../../../shared/errors'
-import { asksOfWindow, MAX_QUOTE, withQuotes, type OverlayNeeds, type Quote, type Seen } from '../../../shared/overlay'
-import { flow, usePoll } from '../api'
-import { dataUrl, type Prepared } from '../attach'
-import { Chat, hasDraft, Lightbox, sendTurn, useChatSession } from '../components/Chat'
+import { asksOfWindow, goesOn, MAX_QUOTE, withQuotes, type OverlayNeeds, type Quote, type Seen } from '../../../shared/overlay'
+import { flow, timeAgo, usePoll } from '../api'
+import { dataUrl, type Coming, type Prepared, type Upload } from '../attach'
+import { Chat, filesWait, hasDraft, Lightbox, putInBox, sendFromDraft, sendTurn, takeDraft, underWay, useChatSession, type TurnOptions } from '../components/Chat'
+import { ChatAboutRow } from '../components/ChatAboutRow'
+import { Picker, type PickerItem } from '../components/Picker'
 import { lastChat, usedChat } from '../last-chat'
+import { THIS_MACHINE } from '../os'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
-import { useMenu } from '../ui/menu'
+import { ChatRow } from './Chats'
 
 const DRAG = '[-webkit-app-region:drag]'
 const NO_DRAG = '[-webkit-app-region:no-drag]'
-/** How many chats the menu offers; the rest are in Flow. */
+/** How many chats are offered over the box; the search at the top has them all. */
 const RECENT = 8
 
 const hide = () => void flow().overlay.hide()
@@ -46,12 +50,80 @@ function shoot(of: Seen): Shot {
 }
 const notTaken = (of: Seen) => `Flow couldn’t take a picture of ${of.app || 'the window'}.`
 
+/** A file on its way to a chat with the message it goes with: a picture of a window, or one put in the box. */
+interface Load {
+  name: string
+  kind: Attachment['kind']
+  preview?: string
+  /** What uploads; null when there is none after all (`none` says so). */
+  ready: Promise<Parameters<Upload>[0] | null>
+  none: string
+}
+const ofShot = (s: Shot): Load => ({ name: `${s.of.app || 'Window'}.png`, kind: 'image', preview: s.now?.preview, ready: s.taken, none: notTaken(s.of) })
+const coming = (l: Load): Coming => ({
+  name: l.name, type: l.kind === 'image' ? 'image/png' : 'application/octet-stream',
+  file: l.ready.then((p) => (p ? new File([p.bytes], p.name, { type: p.type }) : Promise.reject(new Error(l.none))))
+})
+
+// The bytes of what was put in this window's boxes, by the chat and the id it has there: a file belongs to one chat, so
+// it uploads again when the person takes what they wrote to another. The box of a chat not made yet has only these.
+const putHere = new Map<string, Parameters<Upload>[0]>()
+const hereKey = (chat: string | null, id: string) => `${chat ?? ''}\n${id}`
+let holds = 0
+const hold: Upload = async (file) => {
+  const id = `here-${++holds}`
+  putHere.set(hereKey(null, id), file)
+  return { ok: true, value: { id, name: file.name, kind: file.type.startsWith('image/') ? 'image' : 'file', size: file.bytes.byteLength } }
+}
+const uploadTo = (chat: string): Upload => async (file) => {
+  const r = await flow().repoChats.upload(chat, file)
+  if (r.ok && r.value) putHere.set(hereKey(chat, r.value.id), file)
+  return r
+}
+/** Files in a box of this window, as they go to another chat. */
+const loadsOf = (chat: string | null, files: (Pick<Attachment, 'name' | 'kind' | 'preview'> & { id?: string })[]): Load[] => files.flatMap((f) => {
+  const file = f.id ? putHere.get(hereKey(chat, f.id)) : undefined
+  return file ? [{ name: f.name, kind: f.kind, preview: f.preview, ready: Promise.resolve(file), none: `${f.name} is gone.` }] : []
+})
+
+/** Uploads what goes with a message to its chat: the message shows as sent meanwhile, and one that goes back to the box
+ * has them again. */
+function carry(chat: string, loads: Load[]): { files: Attachment[]; options: TurnOptions } {
+  const files = loads.map((l): Attachment => ({ id: '', name: l.name, kind: l.kind, preview: l.preview }))
+  const none = new Set<Attachment>()
+  const up = Promise.all(loads.map(async (l, i): Promise<string | null> => {
+    const p = await l.ready
+    if (!p) return (none.add(files[i]), l.none)
+    const r = await uploadTo(chat)({ name: p.name, type: p.type, bytes: p.bytes })
+      .catch((e: unknown) => ({ ok: false, error: String((e as Error)?.message ?? e), value: undefined }))
+    if (!r.ok || !r.value) return r.error ? plainError(r.error) : `${l.name} was not accepted.`
+    Object.assign(files[i], r.value, { preview: l.preview ?? (p as Partial<Prepared>).preview })
+    return null
+  }))
+  return {
+    files,
+    options: {
+      before: async () => (await up).find((x) => x) ?? null,
+      unsent: (lost) => loads.flatMap((l, i) => (!lost.includes(files[i]) || none.has(files[i]) ? [] : [coming(l)]))
+    }
+  }
+}
+
 /** The person said they don't want pictures: the line that asks for macOS's permission stays away (Settings has it). */
 const NO_PICTURES = 'flow.overlay.no-pictures'
 
+/** Where a chat's words are kept (components/Chat.tsx); null is the chat not made yet. */
+const boxOf = (chat: string | null): [string, string] => (chat ? [chat, 'repo'] : ['', DRAFT_SESSION])
+/** What is typed and attached in one chat's box goes to another's. */
+function takeAlong(from: string | null, to: string | null) {
+  const d = from === to ? null : takeDraft(...boxOf(from))
+  if (d) putInBox(...boxOf(to), d.text, [...loadsOf(from, d.files).map(coming), ...d.coming])
+}
+
 export function Overlay() {
   const [list, refresh, down] = usePoll(() => flow().repoChats.list(), 5000, [])
-  const [id, setId] = useState<string | null>(lastChat)
+  /** The chat shown; null is a new one, not made yet. */
+  const [id, setId] = useState<string | null>(null)
   const [quotes, setQuotes] = useState<Quote[]>([])
   const [shots, setShots] = useState<Shot[]>([])
   /** The window highlighted text came from: a picture of it is one click away. */
@@ -62,16 +134,42 @@ export function Overlay() {
   const [error, setError] = useState<string | null>(null)
   /** How many presses it has taken. */
   const [presses, setPresses] = useState(0)
-  // A chat just started shows before the list has it; from then on the list says whether it is there.
+  // A chat just made shows before the list has it, by the title its first message gives it; from then on the list's.
   const [made, setMade] = useState<RepoChat | null>(null)
+  const listed = made && list?.find((c) => c.id === made.id)
   useEffect(() => {
-    if (made && list?.some((c) => c.id === made.id)) setMade(null)
-  }, [made, list])
-  const chats = useMemo(() => [...(made && !list?.some((c) => c.id === made.id) ? [made] : []), ...(list ?? [])].filter((c) => !c.closed), [made, list])
-  const chat = chats.find((c) => c.id === id) ?? chats[0] ?? null
-  const pick = (c: RepoChat) => (setId(c.id), usedChat(c.id))
+    if (listed && listed.title !== NEW_CHAT_TITLE) setMade(null)
+  }, [listed])
+  const all = useMemo(() => [...(made ? [made] : []), ...(list ?? []).filter((c) => c.id !== made?.id)], [made, list])
+  const chats = useMemo(() => all.filter((c) => !c.closed), [all])
+  const chat = id === null ? null : all.find((c) => c.id === id) ?? null
   useEscape(hide)
   useEffect(() => flow().overlay.shows(chat?.id ?? null), [chat?.id])
+
+  // A new chat starts about what the chat used last is about, in Flow or here, until the person picks for it; a pick
+  // holds until they have gone on with another chat since.
+  const [last, setLast] = useState(lastChat)
+  const [picked, setPicked] = useState<{ after: string | null; about: ChatAbout } | null>(null)
+  const from = all.find((c) => c.id === last) ?? chats[0]
+  const about = useMemo(() => (picked && picked.after === last ? picked.about : aboutOf(from)), [picked, last, from])
+  const used = (chat: string) => (usedChat(chat), setLast(chat))
+
+  /** Goes on in a chat, or in a new one, with what is typed and brought here. */
+  const go = (to: string | null) => {
+    setError(null)
+    takeAlong(chat?.id ?? null, to)
+    setId(to)
+    if (to) used(to)
+    if (to === (chat?.id ?? null)) focusBox()
+  }
+  // The chat shown was deleted in Flow.
+  const gone = id !== null && Array.isArray(list) && !chat
+  useEffect(() => {
+    if (!gone) return
+    takeAlong(id, null)
+    setId(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gone])
 
   /** A new picture of a window takes the place of the one before it. */
   const addShot = (of: Seen, kept?: Shot[]) => {
@@ -80,18 +178,23 @@ export function Overlay() {
     void shot.taken.then((now) => setShots((all) => all.map((x) => (x.taken === shot.taken ? { ...x, now } : x))))
   }
 
-  const latest = useRef({ chat, quotes, shots })
-  latest.current = { chat, quotes, shots }
+  /** The last answer that ended in the chat shown, so one the person has not seen is there on the next press. */
+  const ended = useRef<{ chat: string; at: number } | null>(null)
+  const latest = useRef({ id: chat?.id ?? null, quotes, shots })
+  latest.current = { id: chat?.id ?? null, quotes, shots }
   useEffect(() => {
     const take = () => void flow().overlay.take().then((o) => {
       if (!o) return
       const now = latest.current
-      const typed = Boolean(now.chat && hasDraft(now.chat.id, 'repo'))
+      const typed = hasDraft(...boxOf(now.id))
+      const busy = underWay(...boxOf(now.id))
+      const on = goesOn({ fresh: o.fresh, hidden: o.hidden, typed, busy, ended: ended.current && ended.current.chat === now.id ? ended.current.at : null })
       const old = o.fresh && !typed
+      if (old && !filesWait()) putHere.clear()
       const kept = old ? [] : now.quotes
       const keptShots = old ? [] : now.shots
-      // The chat used last, in Flow too, unless something here waits to be sent.
-      if (!kept.length && !keptShots.length && !typed) setId((cur) => lastChat() ?? cur)
+      if (!on) setId(null)
+      setLast(lastChat())
       const q = o.quote
       setQuotes(q && !kept.some((x) => x.text === q.text && x.app === q.app) ? [...kept, q] : kept)
       const window = asksOfWindow(o) ? o.window : null
@@ -109,30 +212,61 @@ export function Overlay() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const creating = useRef(false)
-  /** A new chat about the same repositories as `from`, which is new itself while nobody has written in it. */
-  const start = async (from: RepoChat | null) => {
-    if (creating.current || (from && !from.turns && !from.running)) return focusBox()
-    creating.current = true
-    setError(null)
-    const repos = from ? chatRepoRequest(from.repos.map((x) => ({ path: x.repo, github: x.github, branch: x.branch, pr: x.pr?.number })), Boolean(from.machine)) : []
-    const r = await flow().repoChats.create(repos, from?.machine ?? null)
-      .catch((e: unknown) => ({ ok: false, error: String((e as Error)?.message ?? e), value: undefined }))
-    creating.current = false
-    if (!r.ok || !r.value) return setError(couldnt('start a chat', r.error))
-    setMade(r.value)
-    pick(r.value)
-  }
-  // Nobody has a chat to go on with: a press starts one.
-  const none = Array.isArray(list) && !chats.length
-  useEffect(() => {
-    if (none && presses) void start(null)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [none, presses])
+  /** A question that could not go after all: the window is back where it waits, if the person had hidden it. */
+  const back = (to: string | null) => void flow().overlay.back().then((hidden) => hidden && (setId(to), to && used(to)))
 
-  const why = error ?? (list === null ? 'This Flow can’t keep chats yet. Update Flow.' : !list && down ? plainError(down) : null)
+  const cant = about.machine ? onlyHere(about.repos) : []
+  const cantLine = cant.length ? onlyHereLine(cant, about.machine!, THIS_MACHINE) : null
+  const making = useRef<Promise<{ chat?: RepoChat; why?: string }> | null>(null)
+  /** The chat for what was sent, or why there is none; questions sent while one is being made are all for that one. */
+  const make = (title: string) => (making.current ??= (async () => {
+    if (cantLine) return { why: cantLine }
+    // Sent before the chats were read: what it is about is not known here yet.
+    const of = list === undefined && !picked ? aboutOf(await flow().repoChats.list().then((l) => l?.find((c) => c.id === last) ?? l?.[0]).catch(() => undefined)) : about
+    const r = await flow().repoChats.create(chatRepoRequest(of.repos, Boolean(of.machine)), of.machine)
+      .catch((e: unknown) => ({ ok: false, error: String((e as Error)?.message ?? e), value: undefined }))
+    return r.ok && r.value ? { chat: { ...r.value, title } } : { why: couldnt('start a chat', r.error) }
+  })().finally(() => (making.current = null)))
+
+  /** The first message of a new chat: it shows as sent at once, and the chat is made with it on its way. */
+  const sendNew = (text: string, files: Attachment[]) => {
+    const was = { quotes, shots: shots.filter((s) => s.now !== null) }
+    const typed = loadsOf(null, files)
+    const loads = [...was.shots.map(ofShot), ...typed]
+    const whole = withQuotes(quotes, text)
+    let why: string | null = null
+    setQuotes([])
+    setShots([])
+    setError(null)
+    void sendFromDraft(boxOf(null)[0], whole, loads.map((l) => ({ id: '', name: l.name, kind: l.kind, preview: l.preview })), async () => {
+      const { chat: c, why: not } = await make(titleFrom(whole))
+      why = not ?? null
+      if (!c) return null
+      const { files, options } = carry(c.id, loads)
+      return { task: c.id, session: 'repo', files, options: { ...options, onRefused: () => back(c.id) }, chat: c }
+    }, {
+      made: ({ chat: c }) => {
+        setMade(c)
+        used(c.id)
+        // Unless they have gone on in another chat meanwhile. What they typed since goes along.
+        if (latest.current.id !== null) return
+        takeAlong(null, c.id)
+        setId(c.id)
+      },
+      back: (stopped) => {
+        if (!stopped) (setError(why), back(null))
+        if (latest.current.id !== null) return { text: whole, files: [], unsent: () => loads.map(coming) }
+        setQuotes((now) => [...was.quotes, ...now.filter((q) => !was.quotes.some((x) => x.text === q.text && x.app === q.app))])
+        setShots((now) => [...was.shots.filter((x) => !now.some((s) => s.of.id === x.of.id)), ...now])
+        return { text, files: [], unsent: () => typed.map(coming) }
+      },
+      unused: ({ chat: c }) => void flow().repoChats.remove(c.id)
+    })
+  }
+
+  const why = error ?? cantLine ?? (list === null ? 'This Flow can’t keep chats yet. Update Flow.' : !list && down ? plainError(down) : null)
   // The window shows once the box can be typed in, or once there is a reason it can't be.
-  const there = Boolean(chat || why)
+  const there = Boolean(list || why)
   useEffect(() => {
     if (!presses || !there) return
     focusBox()
@@ -140,8 +274,9 @@ export function Overlay() {
   }, [presses, there])
 
   const offered = offer && !shots.some((s) => s.of.id === offer.id) ? offer : null
+  // However much is brought, the box and the chats stay in the window: the cards scroll by themselves.
   const above = needs || quotes.length > 0 || shots.length > 0 ? (
-    <div className="mb-2 flex min-w-0 flex-col gap-1.5">
+    <div className="mb-2 flex max-h-[45vh] min-w-0 flex-col gap-1.5 overflow-y-auto *:flex-none" data-testid="overlay-brought">
       {needs && (
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] border border-border bg-surface px-3 py-2 text-[13px]" data-testid="overlay-blocked">
           <span className="min-w-56 flex-1">{needs === 'text' ? 'To bring in the text you highlight, turn on Flow under Accessibility in System Settings.'
@@ -162,11 +297,11 @@ export function Overlay() {
     </div>
   ) : null
 
+  const sent = () => (setQuotes([]), setShots([]))
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg" data-testid="overlay">
       <header className={cn('flex h-11 flex-none items-center gap-1 border-b border-border px-2', DRAG)}>
-        {chat ? <ChatPicker chat={chat} chats={chats} onPick={pick} onNew={() => void start(chat)} /> : <span className="px-2 text-[13px] font-medium">Flow</span>}
-        <span className="flex-1" />
+        <ChatFinder key={presses} chat={chat} chats={chats} onPick={go} onClose={focusBox} />
         {chat && (
           <Button variant="ghost" size="sm" className={NO_DRAG} onClick={() => void flow().overlay.openChat(chat.id)} data-testid="overlay-open-chat">
             Open in Flow<ArrowUpRight />
@@ -174,56 +309,61 @@ export function Overlay() {
         )}
         <Button variant="ghost" size="icon" className={NO_DRAG} aria-label="Hide" title="Hide (Esc)" onClick={hide} data-testid="overlay-hide"><X /></Button>
       </header>
-      {why && <p className="m-0 flex-none px-4 pt-3 text-[12px] text-failed" role="alert" data-testid="overlay-error">{why}</p>}
-      {chat ? <Talk key={chat.id} chat={chat} quotes={quotes} shots={shots} above={above} sent={() => (setQuotes([]), setShots([]))} back={() => void flow().overlay.back().then((hidden) => hidden && pick(chat))} refresh={refresh} />
-        : <div className="mt-auto px-6 pb-4">{above}</div>}
+      {why && <p className="m-0 flex-none px-6 pt-3 text-[12px] text-failed" role="alert" data-testid="overlay-error">{why}</p>}
+      {list === null ? null : chat ? (
+        <Talk key={chat.id} chat={chat} quotes={quotes} shots={shots} above={above} sent={sent} used={() => used(chat.id)} back={() => back(chat.id)}
+          ended={() => (ended.current = { chat: chat.id, at: Date.now() })} refresh={refresh} />
+      ) : (
+        <Chat key="new" task="" session={DRAFT_SESSION} bare autoFocus over={NO_FILES} upload={hold} onSend={sendNew} sendable={quotes.length > 0}
+          empty={chats.length ? { offer: <Recent chats={chats} onPick={go} /> } : REPO_CHAT_EMPTY}
+          placeholder={quotes.length || shots.length ? 'Ask about this' : undefined}
+          aboveComposer={<>{above}<ChatAboutRow key={presses} about={about} onChange={(about) => (setError(null), setPicked({ after: last, about }))} onDone={focusBox} /></>} />
+      )}
       {viewing && <Lightbox {...viewing} onClose={() => (setViewing(null), focusBox())} />}
+    </div>
+  )
+}
+
+/** A chat not made yet has no files to open. */
+const NO_FILES = { openFile: () => {} }
+
+/** The chats to go on with instead of a new one, newest first. */
+function Recent({ chats, onPick }: { chats: RepoChat[]; onPick: (id: string) => void }) {
+  return (
+    <div className="flex flex-col gap-px px-3.5 pt-3 pb-4" data-testid="overlay-recent">
+      <h2 className="m-0 px-2.5 pb-1 text-[12px] font-medium text-muted">Go on with a chat</h2>
+      {chats.slice(0, RECENT).map((c) => <ChatRow key={c.id} c={c} active={false} onOpen={() => onPick(c.id)} />)}
     </div>
   )
 }
 
 /** The conversation, as Flow's Chat shows it, with the way to what it settled on. `back`: a question could not go after
  * all, and is in the box again. */
-function Talk({ chat, quotes, shots, above, sent, back, refresh }: {
-  chat: RepoChat; quotes: Quote[]; shots: Shot[]; above: ReactNode; sent: () => void; back: () => void; refresh: () => void
+function Talk({ chat, quotes, shots, above, sent, used, back, ended, refresh }: {
+  chat: RepoChat; quotes: Quote[]; shots: Shot[]; above: ReactNode; sent: () => void; used: () => void; back: () => void; ended: () => void; refresh: () => void
 }) {
   const { running } = useChatSession(chat.id, 'repo')
   // An answer that ends: the list learns the chat's title, and what it is ready to build.
   const was = useRef(running)
   useEffect(() => {
-    if (was.current && !running) refresh()
+    if (was.current && !running) (ended(), refresh())
     was.current = running
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running, refresh])
   const send = (text: string, files: Attachment[]) => {
-    usedChat(chat.id)
+    used()
     sent()
     const going = shots.filter((s) => s.now !== null)
     if (!going.length) return void sendTurn(chat.id, 'repo', withQuotes(quotes, text), files)
     // The message shows as sent at once; the pictures upload meanwhile, one still being taken too.
-    const pictures = going.map((s): Attachment => ({ id: '', name: `${s.of.app || 'Window'}.png`, kind: 'image', preview: s.now?.preview }))
-    const none = new Set<Attachment>()
-    const up = Promise.all(going.map(async (s, i): Promise<string | null> => {
-      const p = await s.taken
-      if (!p) return (none.add(pictures[i]), notTaken(s.of))
-      const r = await flow().repoChats.upload(chat.id, { name: p.name, type: p.type, bytes: p.bytes })
-        .catch((e: unknown) => ({ ok: false, error: String((e as Error)?.message ?? e), value: undefined }))
-      if (!r.ok || !r.value) return r.error ? plainError(r.error) : `The picture of ${s.of.app || 'the window'} was not accepted.`
-      Object.assign(pictures[i], r.value, { preview: p.preview })
-      return null
-    }))
-    void sendTurn(chat.id, 'repo', withQuotes(quotes, text), [...pictures, ...files], {
-      before: async () => (await up).find((x) => x) ?? null,
-      onRefused: back,
-      unsent: (lost) => going.flatMap((s, i) => (!lost.includes(pictures[i]) || none.has(pictures[i]) ? [] : [{
-        name: pictures[i].name, type: 'image/png',
-        file: s.taken.then((p) => (p ? new File([p.bytes], p.name, { type: p.type }) : Promise.reject(new Error(notTaken(s.of)))))
-      }]))
-    })
+    const pictures = carry(chat.id, going.map(ofShot))
+    void sendTurn(chat.id, 'repo', withQuotes(quotes, text), [...pictures.files, ...files], { ...pictures.options, onRefused: back })
   }
   const over = useMemo(() => ({ openFile: (path: string) => void flow().overlay.openChat(chat.id, path) }), [chat.id])
+  const upload = useMemo(() => uploadTo(chat.id), [chat.id])
   const ready = running ? [] : changeRows(chatChanges(chat, chat.proposal)).filter((c) => c.state === 'offered')
   return (
-    <Chat task={chat.id} session="repo" bare autoFocus over={over} empty={REPO_CHAT_EMPTY} onSend={send} sendable={quotes.length > 0}
+    <Chat task={chat.id} session="repo" bare autoFocus over={over} upload={upload} empty={REPO_CHAT_EMPTY} onSend={send} sendable={quotes.length > 0}
       placeholder={quotes.length || shots.length ? 'Ask about this' : undefined}
       aboveComposer={<>
         {ready.length > 0 && (
@@ -237,6 +377,8 @@ function Talk({ chat, quotes, shots, above, sent, back, refresh }: {
   )
 }
 
+/** A card just put there is in sight, among more than fit. */
+const inView = (el: HTMLElement | null) => el?.scrollIntoView({ block: 'nearest' })
 const lower = (t: string) => t.charAt(0).toLowerCase() + t.slice(1)
 
 /** A picture of the window, opened large by a click: what goes with the message is there to see before it does. */
@@ -244,7 +386,7 @@ function ShotCard({ s, onOpen, onRemove }: { s: Shot; onOpen: (v: { src: string;
   const name = `Picture of ${s.of.app || 'the window'}`
   const src = s.now?.preview
   return (
-    <div className="flex min-w-0 items-center gap-3 rounded-[10px] border border-border bg-surface-2 py-1.5 pr-1.5 pl-1.5" data-testid="overlay-shot" data-state={s.now === undefined ? 'taking' : s.now ? 'there' : 'failed'}>
+    <div ref={inView} className="flex min-w-0 items-center gap-3 rounded-[10px] border border-border bg-surface-2 py-1.5 pr-1.5 pl-1.5" data-testid="overlay-shot" data-state={s.now === undefined ? 'taking' : s.now ? 'there' : 'failed'}>
       {src ? (
         <button type="button" onClick={() => onOpen({ src, name })} aria-label={`Open the ${lower(name)}`} title="Open"
           className="h-14 w-22 flex-none cursor-zoom-in overflow-hidden rounded-md border border-border outline-none focus-visible:ring-2 focus-visible:ring-ring/60" data-testid="overlay-shot-open">
@@ -264,7 +406,7 @@ function ShotCard({ s, onOpen, onRemove }: { s: Shot; onOpen: (v: { src: string;
 
 function QuoteCard({ q, onRemove }: { q: Quote; onRemove: () => void }) {
   return (
-    <div className="flex min-w-0 items-start gap-2 rounded-[10px] border border-border bg-surface-2 py-2 pr-1.5 pl-3" data-testid="overlay-quote">
+    <div ref={inView} className="flex min-w-0 items-start gap-2 rounded-[10px] border border-border bg-surface-2 py-2 pr-1.5 pl-3" data-testid="overlay-quote">
       <TextQuote className="mt-0.5 size-3.5 flex-none text-muted" aria-hidden />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-[11px] text-muted">{q.app ? `From ${q.app}` : 'Highlighted text'}{q.cut && ` · only the first ${MAX_QUOTE.toLocaleString()} characters`}</span>
@@ -276,31 +418,31 @@ function QuoteCard({ q, onRemove }: { q: Quote; onRemove: () => void }) {
   )
 }
 
-/** Which chat this is, and the way to another or a new one. */
-function ChatPicker({ chat, chats, onPick, onNew }: { chat: RepoChat; chats: RepoChat[]; onPick: (c: RepoChat) => void; onNew: () => void }) {
-  const { open, setOpen, toggle, menu, list } = useMenu({ width: 'content', least: 280 })
-  const item = 'flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] text-text outline-none hover:bg-hover focus-visible:bg-hover'
-  const about = (c: RepoChat) => c.repos.map(repoChipLabel).join(', ')
+/** Which chat this is. A click makes it a search over every open chat, with a new one first. */
+function ChatFinder({ chat, chats, onPick, onClose }: { chat: RepoChat | null; chats: RepoChat[]; onPick: (id: string | null) => void; onClose: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const about = (c: RepoChat) => [c.machine, ...c.repos.map(repoChipLabel)].filter(Boolean).join(', ')
+  const here = <Check className="size-3.5" aria-label="Open now" />
+  const found = findChats(chats, query).map((c): PickerItem => ({
+    key: c.id, label: c.title, detail: about(c) || undefined, icon: <MessageSquare />, trail: c.id === chat?.id ? here : timeAgo(c.updated ?? c.created)
+  }))
+  if (open) return (
+    <Picker label="Go to a chat" testid="overlay-chats" value={null} placeholder="Search your chats" className={cn('flex-1 px-1', NO_DRAG)} query={query} onQuery={setQuery}
+      empty="No chat matches" onPick={(key) => onPick(key === NEW ? null : key)} onClose={() => (setOpen(false), onClose())}
+      sections={query.trim() ? [{ title: '', items: found }]
+        : [{ title: '', items: [{ key: NEW, label: 'New chat', icon: <Plus />, trail: chat ? undefined : here }] }, { title: 'Chats', items: found }]} />
+  )
   return (
-    <div {...menu} className={cn('min-w-0', NO_DRAG)}>
-      <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={toggle} title="Switch chat, or start a new one" data-testid="overlay-chat"
-        className="flex h-8 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60">
-        <span className="min-w-0 truncate font-medium text-text" data-testid="overlay-chat-title">{chat.title}</span>
-        {about(chat) && <span className="max-w-40 flex-none truncate text-[11px] text-muted">{about(chat)}</span>}
+    <div className="flex min-w-0 flex-1">
+      <button type="button" aria-haspopup="listbox" onClick={() => setOpen(true)} title="Go to another chat, or start a new one" data-testid="overlay-chat"
+        className={cn('flex h-8 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[13px] outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/60', NO_DRAG)}>
+        <span className="min-w-0 truncate font-medium text-text" data-testid="overlay-chat-title">{chat?.title ?? NEW_CHAT_TITLE}</span>
+        {chat && about(chat) && <span className="max-w-40 flex-none truncate text-[11px] text-muted">{about(chat)}</span>}
         <ChevronDown className="size-3.5 flex-none text-muted" aria-hidden />
       </button>
-      {open && (
-        <div {...list} role="menu" className="max-w-[420px] rounded-lg border border-border-strong bg-surface-raised p-1 shadow-[var(--shadow-raised)]" data-testid="overlay-chats">
-          <button type="button" role="menuitem" className={item} onClick={() => (setOpen(false), onNew())} data-testid="overlay-new"><Plus className="size-3.5 flex-none text-muted" aria-hidden />New chat</button>
-          {chats.slice(0, RECENT).map((c) => (
-            <button key={c.id} type="button" role="menuitem" className={item} onClick={() => (setOpen(false), onPick(c))} data-testid="overlay-pick">
-              <Check className={cn('size-3.5 flex-none text-muted', c.id !== chat.id && 'invisible')} aria-hidden />
-              <span className="min-w-0 flex-1 truncate">{c.title}</span>
-              {about(c) && <span className="max-w-32 flex-none truncate text-[11px] text-muted">{about(c)}</span>}
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   )
 }
+/** The search's own row for a new chat; a chat's id never reads so. */
+const NEW = 'new'

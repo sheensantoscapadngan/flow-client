@@ -42,6 +42,15 @@ export const asksOfWindow = (b: Pick<Brought, 'quote' | 'window'>): boolean => !
 export interface OverlayOpen extends Brought {
   /** The window was hidden: text from an earlier press that nothing was said about is let go. */
   fresh: boolean
+  /** When it was last hidden (ms); null when it never was. */
+  hidden: number | null
+}
+
+/** Whether a press goes on where the window is, or opens it ready for a new chat. It goes on while the window shows,
+ * and when the person is in the middle of something there: words or files not sent, a question or an answer on its way
+ * (`busy`), or an answer that came after they hid the window (`ended`), which they have not seen. */
+export function goesOn(o: { fresh: boolean; typed: boolean; busy: boolean; ended: number | null; hidden: number | null }): boolean {
+  return !o.fresh || o.typed || o.busy || (o.ended !== null && o.ended >= (o.hidden ?? 0))
 }
 
 export interface OverlaySettings {

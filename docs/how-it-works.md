@@ -147,8 +147,10 @@ window, and the answer carries on.
 With nothing highlighted, a picture of the window you are looking at comes along instead. Take it out if you don't need
 it: nothing is sent until you press Enter.
 
-It is the chat you used last, so you can go on with it in Flow too. Press the shortcut again with other text
-highlighted to add that, or pick another chat at the top of the window.
+Your question starts a new chat about the repository shown over the box. Click it to pick another, or add up to three.
+To go on with a chat you already have, click it in the list, or search all your chats at the top of the window: what
+you typed and brought goes along. Every chat is in Flow too. Press the shortcut again with other text highlighted to
+add that.
 
 The first time, turn on Flow in macOS's System Settings: under **Accessibility**, so it can read the text you
 highlight, and under **Screen Recording** (**Screen & System Audio Recording** from macOS 15), so it can take the

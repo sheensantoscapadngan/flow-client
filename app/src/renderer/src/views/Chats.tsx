@@ -92,7 +92,7 @@ export function Chats({ chats, refresh, openId, onOpen, onNew, onOpenCard, onBui
       {!hidden && (
       <Column id="chats" label="Resize the list of chats" className="flex flex-col border-r border-border" aria-label="Chats" data-testid="repo-chats">
         <div className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto p-2" data-testid="repo-chat-list">
-          {open.map((c) => <Row key={c.id} c={c} active={c.id === current?.id} onOpen={() => onOpen(c.id)} />)}
+          {open.map((c) => <ChatRow key={c.id} c={c} active={c.id === current?.id} onOpen={() => onOpen(c.id)} />)}
           {!open.length && <p className="m-0 px-2 py-3 text-[12px] text-muted">No open chats. Start one with New chat.</p>}
           {closed.length > 0 && (
             <>
@@ -100,7 +100,7 @@ export function Chats({ chats, refresh, openId, onOpen, onNew, onOpenCard, onBui
                 className="mt-2 flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-left text-[12px] text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5">
                 {showClosed ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}Closed ({closed.length})
               </button>
-              {showClosed && closed.map((c) => <Row key={c.id} c={c} active={c.id === current?.id} onOpen={() => onOpen(c.id)} />)}
+              {showClosed && closed.map((c) => <ChatRow key={c.id} c={c} active={c.id === current?.id} onOpen={() => onOpen(c.id)} />)}
             </>
           )}
         </div>
@@ -128,7 +128,7 @@ function ListToggle({ hidden, onClick }: { hidden: boolean; onClick: () => void 
 }
 
 /** A chat in the list: its title, repositories and last word, and the change it is building. */
-function Row({ c, active, onOpen }: { c: RepoChat; active: boolean; onOpen: () => void }) {
+export function ChatRow({ c, active, onOpen }: { c: RepoChat; active: boolean; onOpen: () => void }) {
   // The newest change it is building, and how many more.
   const building = buildingParts(c.cards)
   return (

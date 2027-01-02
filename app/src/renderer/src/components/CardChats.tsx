@@ -111,7 +111,7 @@ export function useCardChats(task: string, s: TaskStatus | undefined, place: Str
     await sendFromDraft(task, text, files, async () => {
       const c = await made()
       id = c?.id ?? null
-      return c ? chatSession(c.id) : null
+      return c ? { task, session: chatSession(c.id) } : null
     })
     if (id) choose(id)
   }

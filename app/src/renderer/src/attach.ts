@@ -66,6 +66,11 @@ export interface Coming {
   file: Promise<File>
 }
 
+// What each file is that has not uploaded, by its key in its box.
+const sources = new Map<string, Coming>()
+/** The files of a box still on their way, or that could not go: another box takes them from here. */
+export const notUp = (files: AttachedFile[]): Coming[] => files.flatMap((f) => (f.state === 'ready' ? [] : sources.get(f.key) ?? []))
+
 let fileKeys = 0
 /** A key for a file in a box's list. */
 export const fileKey = (): string => `f${fileKeys++}`
@@ -87,6 +92,7 @@ export function useAttachments(upload: Upload, initial: AttachedFile[] = [], rul
       setFiles((fs) => added(fs, key, f, refused))
       if (refused) continue
       count += 1
+      sources.set(key, 'file' in f ? f : { name: f.name, type: f.type, file: Promise.resolve(f) })
       void (async () => {
         try {
           const p = await prepare('file' in f ? await f.file : f)
@@ -94,6 +100,7 @@ export function useAttachments(upload: Upload, initial: AttachedFile[] = [], rul
           const r = await doing.current.upload({ name: p.name, type: p.type, bytes: p.bytes })
           if (!r.ok || !r.value) throw new Error(r.error ?? `${p.name} was not accepted.`)
           const a = r.value
+          sources.delete(key)
           setFiles((fs) => uploaded(fs, key, a))
         } catch (e) {
           setFiles((fs) => failedWith(fs, key, e))
@@ -101,7 +108,7 @@ export function useAttachments(upload: Upload, initial: AttachedFile[] = [], rul
       })()
     }
   }, [])
-  const remove = useCallback((key: string) => setFiles((fs) => without(fs, key)), [])
-  const removeLast = useCallback(() => setFiles((fs) => fs.slice(0, -1)), [])
+  const remove = useCallback((key: string) => (sources.delete(key), setFiles((fs) => without(fs, key))), [])
+  const removeLast = useCallback(() => setFiles((fs) => (sources.delete(fs.at(-1)?.key ?? ''), fs.slice(0, -1))), [])
   return { files, setFiles, add, remove, removeLast }
 }

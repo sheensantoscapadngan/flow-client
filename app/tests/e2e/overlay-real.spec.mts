@@ -156,6 +156,7 @@ test('with Flow hidden, Open in Flow opens its window in front', async () => {
   const over = app.windows().find((w) => w.url().includes('#overlay'))!
   // A test run's window is never raised; here it is, as for a person.
   await app.evaluate(() => void (process.env.FLOW_APP_HIDDEN = ''))
+  await over.getByTestId('overlay-recent').getByTestId('repo-chat-row').first().click()
   await over.getByTestId('overlay-open-chat').click()
   await expect.poll(small).toEqual([false, false])
   await expect.poll(own).toBe(true)

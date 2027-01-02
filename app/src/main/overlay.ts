@@ -50,6 +50,8 @@ export function wireOverlay(o: OverlayWire) {
   let placed = false
   /** A press is being answered. */
   let reading = false
+  /** When the window was last hidden. */
+  let hidden: number | null = null
   /** Flow's windows a press found hidden with the app (⌘H), until the person is back in Flow. */
   let aside: BrowserWindow[] = []
   /** The windows presses were made at, which the page may ask for a picture of: one taken at the press, or null for one
@@ -154,7 +156,7 @@ export function wireOverlay(o: OverlayWire) {
     seen.clear()
     // Taken now, as the person saw it; with text highlighted, only when they ask for it.
     if (brought.window && brought.pictures) seen.set(brought.window.id, asksOfWindow(brought) ? picture(brought.window.id) : null)
-    waiting = { ...brought, fresh: !win?.isVisible() }
+    waiting = { ...brought, fresh: !win?.isVisible(), hidden }
     win ??= make()
     if (late) clearTimeout(late)
     late = setTimeout(show, first ? READY.first : READY.next)
@@ -164,6 +166,7 @@ export function wireOverlay(o: OverlayWire) {
     if (late) clearTimeout(late)
     late = null
     selection.end()
+    hidden = Date.now()
     win?.hide()
   }
   /** The shortcut: opens the window with what the person is at; pressed in the window, hides it. */

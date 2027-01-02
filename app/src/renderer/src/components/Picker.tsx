@@ -43,7 +43,7 @@ export interface PickerSection {
   keep?: boolean
 }
 
-export function Picker({ label, value, placeholder, query, onQuery, sections, onPick, loading, empty, footer, disabled, testid, className, listWidth }: {
+export function Picker({ label, value, placeholder, query, onQuery, sections, onPick, loading, empty, footer, disabled, testid, className, listWidth, onClose }: {
   label: string
   /** What is chosen, as the closed field shows it; nothing shows the placeholder. */
   value: ReactNode
@@ -61,8 +61,17 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
   className?: string
   /** The open list's width, for a field narrower than its rows (a branch beside a repository). */
   listWidth?: number
+  /** It is there only while it is open, in the place of the button that opened it (a chip, a title): called once its
+   * list closes, picked from or not. */
+  onClose?: () => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpened] = useState(Boolean(onClose))
+  const closed = useRef(onClose)
+  closed.current = onClose
+  const setOpen = (on: boolean) => {
+    setOpened(on)
+    if (!on) closed.current?.()
+  }
   // The highlighted row, by its key: rows that come in around it leave it where it is. Null: the first one.
   const [chosen, setChosen] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -120,8 +129,8 @@ export function Picker({ label, value, placeholder, query, onQuery, sections, on
   }
   const pick = (key: string) => {
     onPick(key)
-    setOpen(false)
     onQuery('')
+    setOpen(false)
   }
   const keyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
