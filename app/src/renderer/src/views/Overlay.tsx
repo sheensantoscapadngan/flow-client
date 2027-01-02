@@ -11,7 +11,7 @@ import type { Attachment } from '../../../shared/chat'
 import { couldnt, plainError } from '../../../shared/errors'
 import { asksOfWindow, goesOn, MAX_QUOTE, withQuotes, type OverlayNeeds, type Quote, type Seen } from '../../../shared/overlay'
 import { flow, timeAgo, usePoll } from '../api'
-import { dataUrl, prepare, type Coming, type Prepared, type Upload } from '../attach'
+import { preparePicture, type Coming, type Prepared, type Upload } from '../attach'
 import { Chat, filesWait, hasDraft, Lightbox, putInBox, sendFromDraft, sendTurn, takeDraft, underWay, useChatSession, type TurnOptions } from '../components/Chat'
 import { ChatAboutRow } from '../components/ChatAboutRow'
 import { Picker, type PickerItem } from '../components/Picker'
@@ -44,13 +44,8 @@ const own = (of: Seen) => of.id < 0
 const nameOf = (of: Seen) => (own(of) ? 'Screenshot' : of.app || 'Window')
 
 function shoot(of: Seen): Shot {
-  const taken = flow().overlay.picture(of.id).then(async (bytes): Promise<Prepared | null> => {
-    if (!bytes?.length) return null
-    if (own(of)) return prepare(new File([bytes as Uint8Array<ArrayBuffer>], `${nameOf(of)}.png`, { type: 'image/png' }))
-    const type = bytes[0] === 0xff ? 'image/jpeg' : 'image/png'
-    const file = new Blob([bytes as Uint8Array<ArrayBuffer>], { type })
-    return { name: `${nameOf(of)}.${type === 'image/png' ? 'png' : 'jpg'}`, type, bytes: await file.arrayBuffer(), kind: 'image', preview: await dataUrl(file) }
-  }).catch(() => null)
+  const taken = flow().overlay.picture(of.id)
+    .then((bytes) => (bytes?.length ? preparePicture(bytes as Uint8Array<ArrayBuffer>, nameOf(of), own(of)) : null)).catch(() => null)
   return { of, taken }
 }
 const notTaken = (of: Seen) => (own(of) ? 'Flow couldn’t read your screenshot.' : `Flow couldn’t take a picture of ${of.app || 'the window'}.`)

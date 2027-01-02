@@ -56,6 +56,14 @@ export async function prepare(f: File): Promise<Prepared> {
   return { name: finalName, type, bytes: await blob.arrayBuffer(), kind: 'image', preview: await dataUrl(blob) }
 }
 
+/** A picture Flow has as bytes: one it took is the size to send already, one of the person's (`fit`) is made to fit as
+ * any image they add. */
+export async function preparePicture(bytes: Uint8Array<ArrayBuffer>, name: string, fit: boolean): Promise<Prepared> {
+  const type = bytes[0] === 0xff ? 'image/jpeg' : 'image/png'
+  const file = new File([bytes], `${name}.${type === 'image/png' ? 'png' : 'jpg'}`, { type })
+  return fit ? prepare(file) : { name: file.name, type, bytes: await file.arrayBuffer(), kind: 'image', preview: await dataUrl(file) }
+}
+
 /** What uploads one prepared file: to the card, a repository chat, or flow's own keep for a card not made yet. */
 export type Upload = (file: { name: string; type: string; bytes: ArrayBuffer }) => Promise<{ ok: boolean; error?: string; value?: Attachment }>
 

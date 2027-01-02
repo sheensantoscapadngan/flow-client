@@ -363,6 +363,44 @@ test("once approved, Plan is closed to read; closing the last chat leaves the bo
   await expect(page.getByTestId('chat')).toContainText('Name, email, then joined')
 })
 
+test("while a card's new chat is being made, what is typed next goes to it, and after Stop it takes the next message", async () => {
+  const net = (o: object) => app.evaluate((_e, v) => void ((globalThis as { __flowNet?: object }).__flowNet = v), o)
+  const closeAll = async () => {
+    while (await chips().count()) {
+      const n = await chips().count()
+      await chips().first().getByRole('button').first().click()
+      await chips().first().getByTestId('chat-close').click()
+      await expect(chips()).toHaveCount(n - 1)
+    }
+  }
+  await closeAll()
+  await net({ 'intent:chat.new': { delay: 800, times: 1 } })
+  await box().fill('Who may export?')
+  await box().press('Enter')
+  await expect(box()).toHaveValue('')
+  await box().fill('And since when?')
+  await expect(chips()).toHaveCount(1)
+  await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  await expect(box()).toHaveValue('And since when?')
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
+  await box().fill('')
+  await closeAll()
+  await expect(box()).toHaveValue('')
+
+  await net({ 'intent:chat.new': { delay: 800, times: 1 } })
+  await box().fill('Is it logged?')
+  await box().press('Enter')
+  await page.getByTestId('stop-turn').click()
+  await expect(box()).toHaveValue('Is it logged?')
+  await expect(chips()).toHaveCount(1)
+  await expect(chips().first()).toHaveAttribute('data-active', 'false')
+  await box().press('Enter')
+  await expect(chips().first()).toHaveAttribute('data-active', 'true')
+  await expect(page.getByTestId('user-message')).toHaveText([/Is it logged\?/])
+  await expect(chips()).toHaveCount(1)
+  await expect(page.getByTestId('turn').last()).toHaveAttribute('data-state', 'done', { timeout: 20_000 })
+})
+
 test("an old card's Main turns are its Earlier discussion, to read", async () => {
   await openCard('Show reports in the viewer’s timezone')
   await page.getByTestId('chat-closed-menu').click()

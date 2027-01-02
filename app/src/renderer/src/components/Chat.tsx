@@ -451,6 +451,13 @@ export function takeDraft(task: string, session: string): Draft | null {
   return draft ?? null
 }
 
+/** What is typed and attached in one of a card's boxes goes to another, one not shown yet: a card's chats share its
+ * files. */
+export function moveDraft(task: string, from: string, to: string) {
+  const draft = takeDraft(task, from)
+  if (draft) drafts.set(`${task}\u0000${to}`, draft)
+}
+
 /** Puts words and files in a conversation's box, after what is there; the files upload to that conversation. */
 export function putInBox(task: string, session: string, text: string, files: Coming[]) {
   const s = sessionOf(task, session)
