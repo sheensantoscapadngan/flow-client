@@ -33,6 +33,12 @@ const pictures = (file: string | null, after = 0) => app.evaluate((_e, [b64, ms]
   return b64 === null ? null : new Uint8Array(Buffer.from(b64, 'base64'))
 }), [file && readFileSync(join(root, 'fixtures', 'behaviour', 'members-csv', 'test-shots', file)).toString('base64'), after] as const)
 
+/** Whether the person is in Flow's own window: the test browser says so of every page. */
+const flowInFront = (yes: boolean) => page.evaluate((yes) => {
+  document.hasFocus = () => yes
+  if (yes) window.dispatchEvent(new Event('focus'))
+}, yes)
+
 test.beforeAll(async () => {
   userData = mkdtempSync(join(tmpdir(), 'flow-app-overlay-'))
   writeFileSync(join(userData, 'settings.json'), JSON.stringify({ repos: ['/fixture/repo'] }))
@@ -55,6 +61,7 @@ test.beforeAll(async () => {
     BrowserWindow.prototype.showInactive = () => void g.__back!++
   })
   page = await app.firstWindow()
+  await flowInFront(false)
   await page.getByTestId('nav-chat').click()
   await expect(page.getByTestId('repo-chat-heading')).toHaveText('How do invoice totals add up?')
   await app.evaluate(({ ipcMain }) => {
@@ -94,6 +101,8 @@ const uploads = (after = 0, refused = '') => app.evaluate((_e, v) => void ((glob
 /** The demo's engine: how its next call goes, and how often it was asked for a new chat. */
 const net = (o: object) => app.evaluate((_e, v) => void ((globalThis as { __flowNet?: object }).__flowNet = v), o)
 const made = () => app.evaluate(() => (globalThis as { __flowNetCalls?: Record<string, number> }).__flowNetCalls?.repoChatNew ?? 0)
+/** The window reads the chats now, as it does every few seconds. */
+const flowReads = () => over.evaluate(() => void document.dispatchEvent(new Event('visibilitychange')))
 /** The chats there are, as the engine keeps them: `title: the repositories`. */
 type Kept = { id: string; title: string; closed: boolean; machine?: string | null; repos: { name: string; github: string | null }[] }
 const kept = () => app.evaluate(async () => await (globalThis as unknown as { __flowFixtures: { repoChats: () => Promise<Kept[]> } }).__flowFixtures.repoChats())
@@ -265,7 +274,7 @@ test('a picture that can\'t be taken says so, and never holds the question back'
   await settled()
   // One that fails after the question went and the window was hidden: the question is back in the box, with why, and the
   // window back in sight.
-  await pictures(null, 800)
+  await pictures(null, 2500)
   await pressAt('Safari')
   await at(INVOICES)
   await box(over).fill('And credit notes?')
@@ -363,14 +372,14 @@ test('Stop gives a question back at once with its picture, whether it was upload
 test('once a question was stopped, a picture of it that fails never brings the window back', async () => {
   const shown = () => app.evaluate(() => (globalThis as { __back?: number }).__back)
   const before = await shown()
-  await pictures(null, 1000)
+  await pictures(null, 3000)
   await pressAt('Safari')
   await at(INVOICES)
   await box(over).fill('Not now')
   await box(over).press('Enter')
   await expect(said(over).last()).toContainText('Not now')
   await over.getByTestId('chat').getByTestId('stop-turn').click()
-  await expect(box(over)).toHaveValue('Not now', { timeout: 800 })
+  await expect(box(over)).toHaveValue('Not now', { timeout: 2000 })
   await box(over).press('Escape')
   await expect(chips()).toHaveAttribute('data-state', 'failed')
   await expect(over.getByTestId('composer-note')).toHaveText('Flow couldn’t take a picture of Safari. Remove it to send.')
@@ -414,6 +423,7 @@ test('a question sent before its chat was read is never lost when its turn could
 
 test('the chat read again later still shows its pictures', async () => {
   await page.reload()
+  await flowInFront(false)
   await page.getByTestId('nav-chat').click()
   const sent = said(page).filter({ hasText: 'Why are there two totals here?' }).getByTestId('sent-image').locator('img')
   await expect(sent).toHaveAttribute('src', /^flow-file:\/\/sent\//)
@@ -475,7 +485,7 @@ test('a press goes on in the chat while an answer runs there or came since, and 
   await expect(said(over).last()).toContainText('And in spring?')
   await settled()
   await over.getByTestId('overlay-quote-remove').click()
-  // They have seen it, and hide the window.
+  // They have seen it, and hide the window while Flow still finishes up after it.
   await box(over).press('Escape')
   await press(null)
   await expect(title()).toHaveText('New chat')
@@ -488,6 +498,43 @@ test('a press goes on in the chat while an answer runs there or came since, and 
   await expect(title()).toHaveText(INVOICES)
   await expect(box(over)).toHaveValue('And in')
   await box(over).fill('')
+})
+
+test('a chat they went on with or read in Flow is not opened again by a press', async () => {
+  // Asked there and answered there, with this window hidden.
+  await at(INVOICES)
+  await box(over).press('Escape')
+  await box(page).fill('And in autumn?')
+  await box(page).press('Enter')
+  await expect(said(page).last()).toContainText('And in autumn?')
+  await settled()
+  await press({ app: 'Notes', text: 'Orders over 50 ship free.' })
+  await expect(quotes()).toHaveCount(1)
+  await expect(title()).toHaveText('New chat')
+  await over.getByTestId('overlay-quote-remove').click()
+  // Asked here, and the answer read there.
+  await at(INVOICES)
+  await flowInFront(false)
+  await box(over).fill('And at night?')
+  await box(over).press('Enter')
+  await expect(said(over).last()).toContainText('And at night?')
+  await box(over).press('Escape')
+  await settled()
+  await flowInFront(true)
+  const seen = (p: Page) => p.evaluate(() => localStorage.getItem('flow.chats.seen'))
+  await expect.poll(async () => (await seen(over)) === (await seen(page))).toBe(true)
+  await press(null)
+  await expect(title()).toHaveText('New chat')
+  // Asked here, and nobody has read the answer.
+  await flowInFront(false)
+  await at(INVOICES)
+  await box(over).fill('And on Sundays?')
+  await box(over).press('Enter')
+  await expect(said(over).last()).toContainText('And on Sundays?')
+  await box(over).press('Escape')
+  await settled()
+  await press(null)
+  await expect(title()).toHaveText(INVOICES)
 })
 
 test('a message sent in Flow shows here too, and Stop here gives back what waits there', async () => {
@@ -556,8 +603,9 @@ test('New chat in a chat keeps what is typed and brought, and is made once it is
   await expect(chips()).toHaveAttribute('data-state', 'ready')
   await expect(about()).toHaveText(['acme/app'])
   expect(await made()).toBe(before)
-  // The engine takes its time: the message shows as sent all the same.
+  // The engine takes its time, and the files theirs: the message shows as sent all the same.
   await net({ repoChatNew: { delay: 1500, times: 1 } })
+  await uploads(700)
   await box(over).press('Enter')
   await expect(said(over)).toHaveCount(1, { timeout: 1000 })
   await expect(said(over)).toContainText('Since when?')
@@ -572,6 +620,13 @@ test('New chat in a chat keeps what is typed and brought, and is made once it is
   await box(over).fill('And until when?')
   expect(await title().innerText()).toBe('New chat')
   await expect(title()).toHaveText('Since when?', { timeout: 5000 })
+  // Flow calls it by its repository until the first answer is there; here it is called what was asked.
+  for (let i = 0; i < 8; i++) {
+    await flowReads()
+    expect(await title().innerText()).toBe('Since when?')
+    await over.waitForTimeout(100)
+  }
+  await uploads()
   await expect(box(over)).toHaveValue('And until when?')
   await expect(box(over)).toBeFocused()
   await box(over).fill('')
@@ -600,7 +655,7 @@ test('a chat that could not be made gives back the question, the text and the pi
   await press({ app: 'Notes', text: 'Orders over 50 ship free.' })
   await over.getByTestId('composer-file').setInputFiles({ name: 'totals.csv', mimeType: 'text/csv', buffer: Buffer.from('order,total\n42,50') })
   await expect(chips()).toHaveAttribute('data-state', 'ready')
-  await net({ repoChatNew: { delay: 600, fail: 'The disk is full.', times: 1 } })
+  await net({ repoChatNew: { delay: 2000, fail: 'The disk is full.', times: 1 } })
   const shown = await back()
   await box(over).press('Enter')
   await expect(said(over)).toContainText('Is this one right?')
@@ -629,18 +684,78 @@ test('Stop while the chat is being made gives the question back at once, and lea
   await afresh()
   await press({ app: 'Notes', text: 'Orders over 50 ship free.' })
   const before = (await kept()).length
-  await net({ repoChatNew: { delay: 1200, times: 1 } })
+  await net({ repoChatNew: { delay: 2500, times: 1 } })
   await box(over).fill('Not now')
   await box(over).press('Enter')
   await expect(said(over)).toContainText('Not now')
   await over.getByTestId('chat').getByTestId('stop-turn').click()
-  await expect(box(over)).toHaveValue('Not now', { timeout: 800 })
+  await expect(box(over)).toHaveValue('Not now', { timeout: 1500 })
   await expect(quotes()).toHaveCount(1)
   await expect(over.getByTestId('overlay-error')).toHaveCount(0)
-  await over.waitForTimeout(1600)
+  await over.waitForTimeout(3000)
   expect((await kept()).length).toBe(before)
   await expect(title()).toHaveText('New chat')
   await expect(box(over)).toHaveValue('Not now')
+  // Sent again before that chat is there, with another repository: it goes to one of its own.
+  await pictures('T1-2-after.png', 4000)
+  await over.getByTestId('overlay-quote-remove').click()
+  await box(over).fill('')
+  await pressAt('Safari')
+  await expect(picked()).toHaveAttribute('data-state', 'taking')
+  await net({ repoChatNew: { delay: 1200, times: 1 } })
+  await box(over).fill('Why now?')
+  await box(over).press('Enter')
+  await over.getByTestId('chat').getByTestId('stop-turn').click()
+  await expect(box(over)).toHaveValue('Why now?')
+  // The picture still being taken then is there in the end.
+  await expect(picked()).toHaveAttribute('data-state', 'taking')
+  await about().getByTestId('chat-about-pick').click()
+  await pickRepo('acme/web')
+  await box(over).press('Enter')
+  await expect(title()).toHaveText('Why now?')
+  await over.waitForTimeout(1600)
+  await expect(title()).toHaveText('Why now?')
+  await expect(over.getByTestId('chat')).toContainText('the stand-in answers every chat this way', { timeout: 20_000 })
+  expect((await kept()).length).toBe(before + 1)
+  expect((await kept()).find((c) => c.title === 'Why now?')!.repos.map((r) => r.github)).toEqual(['acme/web'])
+  await expect(over.getByTestId('chat')).toHaveAttribute('data-busy', 'false', { timeout: 20_000 })
+  await afresh()
+  await pictures('T1-2-after.png', 4000)
+  await pressAt('Safari')
+  await expect(title()).toHaveText('New chat')
+  await expect(picked()).toHaveAttribute('data-state', 'taking')
+  await net({ repoChatNew: { delay: 400, fail: 'The disk is full.', times: 1 } })
+  await box(over).fill('Not now')
+  await box(over).press('Enter')
+  await expect(over.getByTestId('overlay-error')).toBeVisible()
+  await expect(picked()).toHaveAttribute('data-state', 'taking')
+  await expect(picked()).toHaveAttribute('data-state', 'there')
+  await over.getByTestId('overlay-shot-remove').click()
+  // Stopped while its picture uploads, the chat is there, and goes when they start another with the question.
+  await pictures('T1-2-after.png')
+  await pressAt('Safari')
+  await expect(picked()).toHaveAttribute('data-state', 'there')
+  await uploads(8000)
+  await box(over).press('Enter')
+  await expect(title()).toHaveText('Not now')
+  await expect(said(over).getByTestId('sent-image')).toBeVisible()
+  await over.getByTestId('chat').getByTestId('stop-turn').click()
+  await expect(box(over)).toHaveValue('Not now')
+  await expect(chips()).toHaveAttribute('data-state', 'uploading')
+  await uploads()
+  expect((await kept()).length).toBe(before + 2)
+  await over.getByTestId('overlay-chat').click()
+  await over.getByTestId('overlay-chats-option').filter({ hasText: 'New chat' }).click()
+  await expect(title()).toHaveText('New chat')
+  await expect(box(over)).toHaveValue('Not now')
+  await expect(chips()).toHaveAttribute('data-state', 'ready')
+  await expect.poll(async () => (await kept()).length).toBe(before + 1)
+  await over.getByTestId('attachment-remove').click()
+  await press({ app: 'Notes', text: 'Orders over 50 ship free.' })
+  await expect(quotes()).toHaveCount(1)
+  await at(INVOICES)
+  await over.getByTestId('overlay-chat').click()
+  await over.getByTestId('overlay-chats-option').filter({ hasText: 'New chat' }).click()
 })
 
 test('a new chat is about the repositories picked for it: another, more, or none', async () => {
@@ -662,6 +777,13 @@ test('a new chat is about the repositories picked for it: another, more, or none
   // What is typed and brought stays.
   await expect(box(over)).toHaveValue('Not now')
   await expect(quotes()).toHaveCount(1)
+  // A branch's link that goes on into a folder is the branch.
+  await about().getByTestId('chat-about-pick').click()
+  await over.getByTestId('chat-about-search-search').fill('https://github.com/acme/app/tree/release/2.4/src')
+  await over.getByTestId('chat-about-search-search').press('Enter')
+  await expect(about()).toHaveText(['acme/app · release/2.4'])
+  await about().getByTestId('chat-about-pick').click()
+  await pickRepo('acme/web')
   for (const name of ['acme/billing', 'acme/api']) {
     await over.getByTestId('chat-about-add').click()
     await pickRepo(name)

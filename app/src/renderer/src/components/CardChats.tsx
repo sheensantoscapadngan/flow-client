@@ -97,7 +97,7 @@ export function useCardChats(task: string, s: TaskStatus | undefined, place: Str
     setPicked(id)
     writePicked(task, id)
   }
-  const pick = (id: string) => (strip.closed.some((c) => c.id === id) ? setReading(id) : choose(id))
+  const pick = (id: string) => (making.delete(task), strip.closed.some((c) => c.id === id) ? setReading(id) : choose(id))
   const land = (c: CardChat) => setPending((p) => [...p.filter((x) => x.id !== c.id), c])
   // A new chat needs its id from Flow before it can show: the button says it is on its way meanwhile.
   const made = async (): Promise<CardChat | null> => {
@@ -111,6 +111,8 @@ export function useCardChats(task: string, s: TaskStatus | undefined, place: Str
     if (c) choose(c.id)
   }
   const start = async (text: string, files: Attachment[]) => {
+    // The box stays until its message has a chat: after Stop it is back there.
+    choose(DRAFT_CHAT)
     await sendFromDraft(task, text, files, async () => {
       const on = making.get(task) ?? made()
       making.set(task, on)

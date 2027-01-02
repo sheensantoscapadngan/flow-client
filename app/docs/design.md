@@ -9859,20 +9859,23 @@ type and send. Any other chat is a click away, and everything typed and brought 
 quotes, the pictures, the files in the box.
 
 - *What the new chat is about* is a line over the box (components/ChatAboutRow.tsx): a chip for each repository, up to
-  three, or none. It starts as the chat used last, in either window (renderer/src/last-chat.ts), until the person picks;
+  three, or none. It starts as the chat used last, in either window (renderer/src/last-chat.ts keeps what that one is about),
+  or without one as the repository New change opens with, until the person picks;
   a pick holds until they have gone on with another chat. A click on a chip picks another in its place, through the
   list New chat has, where a link to a pull request or a branch works too. Someone with other machines has New chat's
   line for which one it runs on, with the same rules (section 37); for anyone else nothing says machine.
 - *The chats to go on with* fill the empty space above: the newest eight open ones, as Chat's list shows them. The
   title at the top is a search over every open chat, by its title, its repositories or its machine, with **New chat**
   first: there is none a person can't reach from here.
-- *In the middle of something* a press opens that chat instead (shared/overlay.ts `goesOn`): a question or an answer is
-  on its way there, an answer came after the window was hidden, so they haven't read it, or something typed there was
-  not sent.
+- *In the middle of something* a press opens that chat instead (shared/overlay.ts `goesOn`): a question from this
+  window or its answer is on its way, such an answer came after the window was hidden and they haven't read it in Flow
+  since, or something typed there was not sent. An answer counts as there once it is whole, not when Flow has finished
+  up after it.
 - *Nothing is made until the first message goes.* It shows as sent at once, with its pictures, while the engine makes
   the chat (`sendFromDraft` in Chat.tsx). When it can't be made, the question, the quotes and the pictures are back
   where they were, with why, and the window is back in sight if it was hidden. After Stop they are back at once, and a
-  chat made all the same is deleted.
+  chat made all the same is deleted; the next question has one of its own. So is one whose first question was stopped
+  while its files uploaded, when the person goes on elsewhere with it.
 
 A file belongs to the chat it uploaded to, so the window keeps the bytes of what is put in its boxes while they may be
 wanted again, and uploads them to the chat the person takes them to. One still uploading goes along as well; in Flow's
@@ -9930,17 +9933,19 @@ one that is running may not hear that the person turned it on.
 **A screenshot of their own.** A region the person copies with macOS's own ⌘⌃⇧4 brings a small card at the top of the
 screen, where notifications appear: the screenshot, and "Ask Flow about this". A click on it, or the shortcut, opens the
 window with the screenshot above the box. The card never has the keyboard and asks for nothing: it goes after a few
-seconds (not from under the pointer), and for a minute the shortcut still brings the screenshot. It is not in the next
-screenshot, nor in a screen that is shared.
+seconds (not from under the pointer), and for a minute the shortcut still brings the screenshot. Closing it with its ✕
+lets the screenshot go. With Flow hidden (⌘H) the card shows alone, as the window does.
 
 Only a screenshot brings it. macOS tells no app that one was taken, but its screenshot tool runs only around one: it
 starts at the keys, copies the picture, and ends some five seconds later with its thumbnail. The helper
 (`--screenshots`, kept running by main/screenshots.ts) sleeps until macOS says that the tool has started, looks at the
-clipboard only until it ends, and sends on a clipboard that holds a picture and nothing else, as the tool leaves it.
-So an image copied from a page, which comes with its address, is none, and what is copied at any other time is never
-looked at. Where macOS is set to ask the person when an app reads the clipboard by itself, the helper doesn't read it, and
-there is no card. A screenshot is kept in memory until it is asked about or a minute old, and never logged. Settings
-turns this off by itself, and the helper with it.
+clipboard until it ends, a minute at most (it stays for a whole screen recording), and sends on a clipboard that holds a
+picture and nothing else, as the tool leaves it. So an image copied from a page, which comes with its address, is none,
+and what is copied at any other time is never looked at. What the helper itself put back after reading highlighted text
+has a mark, so an old screenshot is no new one; and a screenshot that lands while it reads is left where it is. Where
+macOS may ask the person when an app reads the clipboard by itself, the helper doesn't read it, and there is no card.
+Main keeps a screenshot until it is asked about, closed or a minute old, and it is never logged. Settings turns this off
+by itself, and the helper with it.
 
 **The window** (main/overlay.ts) is a panel, macOS's kind that takes the keyboard without bringing its app forward, on
 every desktop and over apps in full screen. It is made on the first press and kept. It shows once its page says the

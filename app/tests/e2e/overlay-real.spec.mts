@@ -125,8 +125,13 @@ test('a press shows the window with the keyboard in it, over the app in front, w
   expect(await flowInFront()).toBe(false)
 })
 
-/** Flow's window open and the app hidden, then a press. */
-async function pressedWhileHidden() {
+/** To Flow as the Dock does: another program asks macOS for it. */
+const toFlow = async () =>
+  execFileSync('osascript', ['-l', 'JavaScript', '-e',
+    `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${await app.evaluate(() => process.pid)}).activateWithOptions(3)`])
+
+/** Flow's window open, and the app hidden. */
+async function ownHidden() {
   await app.evaluate(({ BrowserWindow }) => {
     const w = BrowserWindow.getAllWindows().find((x) => !x.isAlwaysOnTop())!
     w.setBounds({ width: 480, height: 320 })
@@ -137,6 +142,11 @@ async function pressedWhileHidden() {
   await app.evaluate(({ app }) => app.hide())
   await expect.poll(own).toBe(false)
   await expect.poll(flowInFront).toBe(false)
+}
+
+/** The same, then a press. */
+async function pressedWhileHidden() {
+  await ownHidden()
   await press()
   await expect.poll(small).toEqual([true, true])
   expect(await own()).toBe(false)
@@ -148,9 +158,7 @@ test('with Flow hidden, a press shows only the small window, and Flow\'s own is 
   await press()
   await expect.poll(small).toEqual([false, false])
   expect(await own()).toBe(false)
-  // As the Dock does: another program asks macOS for it.
-  execFileSync('osascript', ['-l', 'JavaScript', '-e',
-    `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${await app.evaluate(() => process.pid)}).activateWithOptions(3)`])
+  await toFlow()
   await expect.poll(own).toBe(true)
   await expect.poll(flowInFront).toBe(true)
 })
@@ -209,9 +217,29 @@ test('a screenshot of the person\'s brings a card that leaves the keyboard where
   const over = app.windows().find((w) => w.url().includes('#overlay'))!
   await expect(over.getByTestId('overlay-shot')).toContainText('Your screenshot')
   await expect(over.getByTestId('overlay-shot')).toHaveAttribute('data-state', 'there')
-  await over.keyboard.press('Escape')
+  // Another one while the window has the keyboard: the shortcut brings it, and pressed again hides the window.
+  screenshot(window.id)
+  await expect.poll(card).toEqual([true, false])
+  await press()
+  await expect(over.getByTestId('overlay-shot')).toHaveCount(2)
+  expect(await small()).toEqual([true, true])
+  expect(await card()).toEqual([false, false])
+  await press()
   await expect.poll(small).toEqual([false, false])
   expect(await flowInFront()).toBe(false)
+})
+
+test('with Flow hidden, the card shows alone, and Flow\'s own window is back with Flow', async () => {
+  await ownHidden()
+  screenshot(drawn().find((w) => w.pid === other.at.pid && w.layer === 0)!.id)
+  await expect.poll(card).toEqual([true, false])
+  expect(await own()).toBe(false)
+  expect(front()).toBe(other.at.pid)
+  await app.windows().find((w) => w.url().includes('#screenshot'))!.getByTestId('shot-card-dismiss').click()
+  await expect.poll(card).toEqual([false, false])
+  expect(await own()).toBe(false)
+  await toFlow()
+  await expect.poll(own).toBe(true)
 })
 
 test('over another app in full screen', async () => {

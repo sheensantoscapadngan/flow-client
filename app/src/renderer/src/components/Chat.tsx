@@ -111,6 +111,8 @@ interface Session {
 interface Snapshot {
   lines: StreamLine[]
   running: boolean
+  /** The turn that runs was sent by the other window. */
+  theirs: boolean
   answered: boolean
   finishing: boolean
   stopping: boolean
@@ -228,7 +230,7 @@ function sessionOf(task: string, session: string): Session {
   const key = `${task}\u0000${session}`
   let s = sessions.get(key)
   if (!s) {
-    const snapshot: Snapshot = { lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], current: null, failed: [], returned: [], loaded: false }
+    const snapshot: Snapshot = { lines: [], running: false, theirs: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], current: null, failed: [], returned: [], loaded: false }
     s = { task, session, lines: [], running: false, answered: false, finishing: false, stopping: false, after: false, error: null, queue: [], current: null, failed: [], stopped: false, returned: [], loaded: false, listeners: new Set(), snapshot }
     sessions.set(key, s)
     const ss = s
@@ -256,7 +258,7 @@ function sessionOf(task: string, session: string): Session {
 }
 
 function emit(s: Session) {
-  s.snapshot = { lines: s.lines, running: s.running, answered: s.answered, finishing: s.finishing, stopping: s.stopping, after: s.after, error: s.error, queue: s.queue, current: s.current, failed: s.failed, returned: s.returned, loaded: s.loaded }
+  s.snapshot = { lines: s.lines, running: s.running, theirs: s.remote !== undefined, answered: s.answered, finishing: s.finishing, stopping: s.stopping, after: s.after, error: s.error, queue: s.queue, current: s.current, failed: s.failed, returned: s.returned, loaded: s.loaded }
   for (const l of s.listeners) l()
 }
 
@@ -433,10 +435,17 @@ export async function sendFromDraft<T extends MadeChat>(task: string, text: stri
   return chat
 }
 
-/** A question or an answer is on its way in a conversation, or a question waits to go or to be back in its box. */
+/** A question sent from this window, or its answer, is on its way in a conversation, or a question waits to go or to be
+ * back in its box. Flow finishing up after an answer that is there is neither. */
 export function underWay(task: string, session: string): boolean {
   const s = sessions.get(`${task}\u0000${session}`)
-  return Boolean(s && (s.running || s.queue.length || s.returned.length))
+  return Boolean(s && ((s.running && !s.answered && !s.remote) || s.queue.length || s.returned.length))
+}
+
+/** Nothing was ever said in a conversation this window has read: its only question came back to the box. */
+export function nothingSaid(task: string, session: string): boolean {
+  const s = sessions.get(`${task}\u0000${session}`)
+  return Boolean(s?.loaded && !s.lines.length && !s.running && !s.queue.length)
 }
 
 /** A file put in some box may still be wanted there: it waits in one, or is in a message that can come back to one. */

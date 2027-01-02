@@ -9,7 +9,7 @@
 import { ArrowUpRight, ChevronDown, ChevronRight, FolderGit2, GitBranch, GitCommitVertical, Hammer, List, Plus } from 'lucide-react'
 import { goToMachine, MachineChip } from '../components/Machines'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { chatChanges, chatLinks, chatOpen, chatRepoRequest, linkKey, MAX_CHAT_REPOS, PR_QUESTIONS, prChatEmpty, prLine, READ_NEWER, REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatLink, type ChatPr, type ChatRepo, type NewerCommits, type RepoChat } from '../../../shared/chats'
+import { aboutOf, chatChanges, chatLinks, chatOpen, chatRepoRequest, linkKey, MAX_CHAT_REPOS, PR_QUESTIONS, prChatEmpty, prLine, READ_NEWER, REPO_CHAT_EMPTY, repoChipLabel, repoLabel, sameBrief, turnProposal, type ChatBrief, type ChatLink, type ChatPr, type ChatRepo, type NewerCommits, type RepoChat } from '../../../shared/chats'
 import { askedChanges, buildingParts, changeRows, goesOnSend, offeredAtTop, OLD_CHANGE, overlaid, turnChanges, type ChatChange, type ChatStart } from '../../../shared/chatchanges'
 import { putAway, retryOf, setAside, settle, startChanges, useChangesOver } from '../chatChanges'
 import { ChangeRows, type ChangeActs } from '../components/ChatChanges'
@@ -29,7 +29,7 @@ import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { Column } from '../ui/column'
 import { useHidden } from '../ui/stored'
-import { usedChat } from '../last-chat'
+import { sawChat, usedChat } from '../last-chat'
 import { Confirm } from '../ui/confirm'
 import { EmptyState, Skeleton } from '../ui/feedback'
 import { MoreMenu } from '../ui/menu'
@@ -228,8 +228,17 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   onGone: () => void
 }) {
   const snap = useChatSession(chat.id, 'repo')
-  // The one the window over other apps opens at (Overlay.tsx).
-  useEffect(() => usedChat(chat.id), [chat.id])
+  // What a new chat in the window over other apps starts about (Overlay.tsx), and that its answers were read here.
+  const about = JSON.stringify(aboutOf(chat))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => usedChat(chat), [chat.id, about])
+  const answering = snap.running && !snap.answered
+  useEffect(() => {
+    const see = () => void (!answering && document.hasFocus() && sawChat(chat.id))
+    see()
+    window.addEventListener('focus', see)
+    return () => window.removeEventListener('focus', see)
+  }, [chat.id, answering])
   // An older Flow keeps one proposal and no list: what the latest turn proposed, from its stream at once, or as the
   // chat keeps it; Not yet sets it aside. A proposal already in the transcript when the chat opened is the chat's to
   // say (answered since, or built), not the stream's.
@@ -302,7 +311,7 @@ function OpenChat({ chat, refresh, onOpenCard, onBuild, toast, onGone }: {
   }
   const send = (text: string, files: Attachment[] = []) => {
     const pasted = links
-    usedChat(chat.id)
+    usedChat(chat)
     setLinks(() => [])
     readNewer()
     if (text || files.length) {

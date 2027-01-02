@@ -18,9 +18,6 @@ const PRIVACY: Record<OverlayNeeds, string> = {
 const SIZE = { width: 600, height: 560 }
 /** How long after a screenshot the shortcut still brings it (ms): past that the person is at something else. */
 const SHOT_FOR = 60_000
-/** Reading highlighted text may copy it, and the clipboard is put back up to this long after (ms): a screenshot that
- * was on it is back then, and is no new one. */
-const SETTLES = 1_500
 /** The window shows once its page says the box can be typed in, so no key is lost and nothing old is seen; this long
  * after a press it shows whatever the page says (ms). The first one waits for the page to load too. */
 const READY = { first: 4000, next: 600 }
@@ -70,21 +67,17 @@ export function wireOverlay(o: OverlayWire) {
   /** The screenshot just taken, until it is asked about or too old; each has a number of its own, below any window's. */
   let shot: { id: number; png: Uint8Array; old: ReturnType<typeof setTimeout> } | null = null
   let shots = 0
-  let last: Uint8Array | null = null
-  let settled = 0
   const letGo = () => {
     if (shot) clearTimeout(shot.old)
     shot = null
+    card.hide()
   }
   const card = new ShotCard({
     test: o.test, preload: o.preload, color: o.color, openPage: o.openPage, keys: () => (working ? shortcutLabel(settings().shortcut) : ''),
-    ask: () => shot && open(NOTHING)
+    ask: () => shot && open(NOTHING), dismiss: letGo, before: () => setAside()
   }, o.test ? 1_500 : undefined)
   const taken = (png: Uint8Array) => {
-    if (reading || (Date.now() < settled && last && Buffer.from(last).equals(png))) return
-    letGo()
-    last = png
-    setTimeout(() => last === png && (last = null), SHOT_FOR)
+    if (shot) clearTimeout(shot.old)
     shot = { id: --shots, png, old: setTimeout(letGo, SHOT_FOR) }
     card.offer(png)
   }
@@ -187,7 +180,6 @@ export function wireOverlay(o: OverlayWire) {
     const of = shot
     if (of) seen.set(of.id, Promise.resolve(of.png))
     letGo()
-    card.hide()
     // Taken now, as the person saw it; with text highlighted, only when they ask for it.
     if (brought.window && brought.pictures) seen.set(brought.window.id, asksOfWindow(brought) && !of ? picture(brought.window.id) : null)
     waiting = { ...brought, shot: of?.id ?? null, fresh: !win?.isVisible(), hidden }
@@ -203,9 +195,10 @@ export function wireOverlay(o: OverlayWire) {
     hidden = Date.now()
     win?.hide()
   }
-  /** The shortcut: opens the window with what the person is at; pressed in the window, hides it. */
+  /** The shortcut: opens the window with what the person is at; pressed in the window, hides it, unless a screenshot's
+   * card offers to bring that. */
   const press = async () => {
-    if (win?.isVisible() && win.isFocused() && !shot) return hide()
+    if (win?.isVisible() && win.isFocused() && !card.shows()) return hide()
     if (reading) return
     reading = true
     try {
@@ -213,7 +206,6 @@ export function wireOverlay(o: OverlayWire) {
       open(await highlighted())
     } finally {
       reading = false
-      settled = Date.now() + SETTLES
     }
   }
 
@@ -227,7 +219,7 @@ export function wireOverlay(o: OverlayWire) {
     working = false
     const offers = s.on && s.screenshots
     if (!o.test) screenshots.set(offers)
-    if (!offers) (letGo(), card.hide())
+    if (!offers) letGo()
     if (!s.on) return
     try {
       working = o.test || globalShortcut.register(s.shortcut, () => void press())

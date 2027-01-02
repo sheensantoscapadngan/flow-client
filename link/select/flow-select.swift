@@ -14,8 +14,9 @@
 // it was. A copied file is not text, and is left out. It reads no text while a password field has the keyboard.
 // A picture is of the one window, with the sheets and menus that belong to it, never of the rest of the screen or of
 // another app in front of it.
-// For screenshots it sleeps until macOS starts its screenshot tool, and looks at the clipboard only while that runs: at
-// whether it changed, and then at a picture that is all there is on it. Anything else copied meanwhile is not read.
+// For screenshots it sleeps until macOS starts its screenshot tool, and looks at the clipboard only while that runs, a
+// minute at most: at whether it changed, and then at a picture that is all there is on it. Anything else copied
+// meanwhile is not read, nor is what this program itself put back.
 // Nothing is kept, logged or sent anywhere: all of it goes to the app that ran it, on stdout.
 //
 // Exit codes: 0 done (the text may be empty), 1 no picture, 3 not allowed, 64 usage.
@@ -135,7 +136,10 @@ func copied() -> (text: String, rest: () -> Void) {
         return true
     }
     func putBack() {
+        // A screenshot the person takes right then is theirs to keep.
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: screenshotTool).isEmpty, lonePicture(board) != nil { return }
         board.clearContents()
+        before.first?.setData(Data(), forType: putBackMark)
         if !before.isEmpty { board.writeObjects(before) }
     }
     // A source of its own, so the shortcut's keys still held down are not part of the ⌘C.
@@ -268,42 +272,62 @@ let screenshotTool = "com.apple.screencaptureui"
 /// A screenshot is at most this large; the app has no use for more.
 let largest = 60_000_000
 
+/// On what this program put back on the clipboard: a screenshot that was there before is no new one.
+let putBackMark = NSPasteboard.PasteboardType("dev.flow.put-back")
+
 /// What the clipboard holds when it is a picture and nothing else, as a screenshot is. A picture copied from a page or a
 /// document comes with where it is from, a copied file with its name.
-func pictureAlone(_ board: NSPasteboard) -> Data? {
-    // Where macOS asks the person each time an app reads the clipboard, a screenshot is not worth the question.
-    if board.responds(to: Selector(("accessBehavior"))), let asks = board.value(forKey: "accessBehavior") as? Int, asks == 1 || asks == 3 { return nil }
+func lonePicture(_ board: NSPasteboard) -> NSPasteboardItem? {
     let items = board.pasteboardItems ?? []
     guard items.count == 1, let item = items.first else { return nil }
     let picture: Set<String> = ["public.png", "public.tiff", "Apple PNG pasteboard type", "NeXT TIFF v4.0 pasteboard type"]
-    guard !item.types.isEmpty, item.types.allSatisfy({ picture.contains($0.rawValue) }) else { return nil }
+    return !item.types.isEmpty && item.types.allSatisfy({ picture.contains($0.rawValue) }) ? item : nil
+}
+
+func screenshot(_ board: NSPasteboard) -> Data? {
+    // Where macOS may ask the person when an app reads the clipboard, a screenshot is not worth the question: only
+    // "always allow" (2) is read. An app gets that wherever macOS has no such rule yet.
+    if board.responds(to: Selector(("accessBehavior"))), let may = board.value(forKey: "accessBehavior") as? Int, may != 2 { return nil }
+    guard let item = lonePicture(board) else { return nil }
     if let png = item.data(forType: .png) { return png }
     return item.data(forType: .tiff).flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
 }
 
+/// How long the clipboard is looked at once the tool has started, and again from each screenshot: it stays for a whole
+/// screen recording.
+let lookFor: TimeInterval = 60
+
 func watchScreenshots() -> Never {
     let board = NSPasteboard.general
     var count = board.changeCount
+    var until = Date()
     var looking: Timer?
+    func stop() {
+        looking?.invalidate()
+        looking = nil
+    }
     func look() {
+        guard Date() < until else { return stop() }
         guard board.changeCount != count else { return }
         count = board.changeCount
         guard !(board.types ?? []).isEmpty else { return count -= 1 }
-        guard let png = pictureAlone(board), png.count <= largest else { return }
+        guard let png = screenshot(board), png.count <= largest else { return }
+        until = Date().addingTimeInterval(lookFor)
         var length = UInt32(png.count).bigEndian
         FileHandle.standardOutput.write(Data(bytes: &length, count: 4))
         FileHandle.standardOutput.write(png)
     }
     func isTool(_ a: NSRunningApplication) -> Bool { a.bundleIdentifier == screenshotTool }
-    let watching = NSWorkspace.shared.observe(\.runningApplications, options: [.old, .new]) { _, change in
+    // What runs already counts as started: the tool may be up when Flow opens.
+    let watching = NSWorkspace.shared.observe(\.runningApplications, options: [.initial, .old, .new]) { _, change in
         if (change.newValue ?? []).contains(where: isTool) {
             count = board.changeCount
-            looking?.invalidate()
+            until = Date().addingTimeInterval(lookFor)
+            stop()
             looking = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in look() }
         } else if (change.oldValue ?? []).contains(where: isTool) {
             look()
-            looking?.invalidate()
-            looking = nil
+            stop()
         }
     }
     // The app that ran it has quit, or wants no more of them.

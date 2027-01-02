@@ -149,11 +149,12 @@ it: nothing is sent until you press Enter.
 
 To ask about one part of the screen, press ⌘⌃⇧4 and select it, as you would to copy a screenshot. A card appears at the
 top of the screen: click it, or press ⌥Space, and the screenshot is in the chat. Otherwise the card goes away by itself.
+For this, Flow looks at the clipboard only while macOS takes a screenshot. **Settings** turns the card off.
 
 Your question starts a new chat about the repository shown over the box. Click it to pick another, or add up to three.
-To go on with a chat you already have, click it in the list, or search all your chats at the top of the window: what
+To go on with a chat you already have, click it in the list, or search your open chats at the top of the window: what
 you typed and brought goes along. Every chat is in Flow too. Press the shortcut again with other text highlighted to
-add that.
+add that. If an answer is still on its way, or came while the window was hidden, the shortcut opens that chat.
 
 The first time, turn on Flow in macOS's System Settings: under **Accessibility**, so it can read the text you
 highlight, and under **Screen Recording** (**Screen & System Audio Recording** from macOS 15), so it can take the

@@ -12,11 +12,12 @@ import { couldnt, plainError } from '../../../shared/errors'
 import { asksOfWindow, goesOn, MAX_QUOTE, withQuotes, type OverlayNeeds, type Quote, type Seen } from '../../../shared/overlay'
 import { flow, timeAgo, usePoll } from '../api'
 import { preparePicture, type Coming, type Prepared, type Upload } from '../attach'
-import { Chat, filesWait, hasDraft, Lightbox, putInBox, sendFromDraft, sendTurn, takeDraft, underWay, useChatSession, type TurnOptions } from '../components/Chat'
-import { ChatAboutRow } from '../components/ChatAboutRow'
+import { Chat, filesWait, hasDraft, Lightbox, nothingSaid, putInBox, sendFromDraft, sendTurn, takeDraft, underWay, useChatSession, type TurnOptions } from '../components/Chat'
+import { ChatAboutRow, ofRepo } from '../components/ChatAboutRow'
 import { Picker, type PickerItem } from '../components/Picker'
-import { lastChat, usedChat } from '../last-chat'
+import { chatSeen, lastChat, usedChat } from '../last-chat'
 import { THIS_MACHINE } from '../os'
+import { startingRepo } from '../picks'
 import { Button } from '../ui/button'
 import { cn } from '../ui/cn'
 import { useEscape } from '../ui/escape'
@@ -120,6 +121,9 @@ function takeAlong(from: string | null, to: string | null) {
   if (d) putInBox(...boxOf(to), d.text, [...loadsOf(from, d.files).map(coming), ...d.coming])
 }
 
+/** With no chat to go by: the repository New change opens with. */
+const firstAbout = (): ChatAbout => ({ repos: [startingRepo()].flatMap((r) => (r ? [ofRepo(r)] : [])), machine: null })
+
 export function Overlay() {
   const [list, refresh, down] = usePoll(() => flow().repoChats.list(), 5000, [])
   /** The chat shown; null is a new one, not made yet. */
@@ -134,13 +138,16 @@ export function Overlay() {
   const [error, setError] = useState<string | null>(null)
   /** How many presses it has taken. */
   const [presses, setPresses] = useState(0)
-  // A chat just made shows before the list has it, by the title its first message gives it; from then on the list's.
-  const [made, setMade] = useState<RepoChat | null>(null)
+  // A chat just made shows before the list has it, and by the title its first message gives it until that is answered:
+  // Flow calls it by its repositories before.
+  const [made, setMade] = useState<(RepoChat & { listed?: boolean }) | null>(null)
   const listed = made && list?.find((c) => c.id === made.id)
   useEffect(() => {
-    if (listed && listed.title !== NEW_CHAT_TITLE) setMade(null)
-  }, [listed])
-  const all = useMemo(() => [...(made ? [made] : []), ...(list ?? []).filter((c) => c.id !== made?.id)], [made, list])
+    if (!made || !Array.isArray(list)) return
+    if (listed ? listed.turns > 0 : made.listed) setMade(null)
+    else if (listed && !made.listed) setMade({ ...made, listed: true })
+  }, [made, listed, list])
+  const all = useMemo(() => [...(made ? [{ ...(list?.find((c) => c.id === made.id) ?? made), title: made.title }] : []), ...(list ?? []).filter((c) => c.id !== made?.id)], [made, list])
   const chats = useMemo(() => all.filter((c) => !c.closed), [all])
   const chat = id === null ? null : all.find((c) => c.id === id) ?? null
   useEscape(hide)
@@ -150,16 +157,21 @@ export function Overlay() {
   // holds until they have gone on with another chat since.
   const [last, setLast] = useState(lastChat)
   const [picked, setPicked] = useState<{ after: string | null; about: ChatAbout } | null>(null)
-  const from = all.find((c) => c.id === last) ?? chats[0]
-  const about = useMemo(() => (picked && picked.after === last ? picked.about : aboutOf(from)), [picked, last, from])
-  const used = (chat: string) => (usedChat(chat), setLast(chat))
+  const pick = picked && picked.after === (last?.id ?? null) ? picked.about : last?.about ?? null
+  const from = all.find((c) => c.id === last?.id) ?? chats[0]
+  const about = useMemo(() => pick ?? (Array.isArray(list) && !from ? firstAbout() : aboutOf(from)), [pick, list, from])
+  const used = (chat: RepoChat) => (usedChat(chat), setLast(lastChat()))
 
   /** Goes on in a chat, or in a new one, with what is typed and brought here. */
   const go = (to: string | null) => {
     setError(null)
+    // A chat made here whose first question was stopped has nothing in it: it goes with the question.
+    const empty = made && made.id === chat?.id && to !== made.id && !chat.turns && nothingSaid(...boxOf(made.id)) ? made.id : null
     takeAlong(chat?.id ?? null, to)
     setId(to)
-    if (to) used(to)
+    const next = all.find((c) => c.id === to)
+    if (next) used(next)
+    if (empty) (setMade(null), void flow().repoChats.remove(empty).then(refresh))
     if (to === (chat?.id ?? null)) focusBox()
   }
   // The chat shown was deleted in Flow.
@@ -171,15 +183,19 @@ export function Overlay() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gone])
 
+  /** Its card shows the picture, or that there is none, once that is known. */
+  const known = (shot: Shot) => void shot.taken.then((now) => setShots((all) => all.map((x) => (x.taken === shot.taken ? { ...x, now } : x))))
   /** A new picture of a window takes the place of the one before it. */
   const addShot = (of: Seen, kept?: Shot[]) => {
     const shot = shoot(of)
     setShots((all) => [...(kept ?? all).filter((x) => x.of.id !== of.id), shot])
-    void shot.taken.then((now) => setShots((all) => all.map((x) => (x.taken === shot.taken ? { ...x, now } : x))))
+    known(shot)
   }
 
-  /** The last answer that ended in the chat shown, so one the person has not seen is there on the next press. */
+  /** The last answer to a question from here, so one the person has not seen is there on the next press. */
   const ended = useRef<{ chat: string; at: number } | null>(null)
+  /** When it came, in this chat; null for one they have read in Flow since. */
+  const unread = (chat: string | null) => (ended.current && ended.current.chat === chat && ended.current.at > chatSeen(chat) ? ended.current.at : null)
   const latest = useRef({ id: chat?.id ?? null, quotes, shots })
   latest.current = { id: chat?.id ?? null, quotes, shots }
   useEffect(() => {
@@ -188,7 +204,7 @@ export function Overlay() {
       const now = latest.current
       const typed = hasDraft(...boxOf(now.id))
       const busy = underWay(...boxOf(now.id))
-      const on = goesOn({ fresh: o.fresh, hidden: o.hidden, typed, busy, ended: ended.current && ended.current.chat === now.id ? ended.current.at : null })
+      const on = goesOn({ fresh: o.fresh, hidden: o.hidden, typed, busy, ended: unread(now.id) })
       const old = o.fresh && !typed
       if (old && !filesWait()) putHere.clear()
       const kept = old ? [] : now.quotes
@@ -215,20 +231,30 @@ export function Overlay() {
   }, [])
 
   /** A question that could not go after all: the window is back where it waits, if the person had hidden it. */
-  const back = (to: string | null) => void flow().overlay.back().then((hidden) => hidden && (setId(to), to && used(to)))
+  const back = (to: RepoChat | null) => void flow().overlay.back().then((hidden) => hidden && (setId(to?.id ?? null), to && used(to)))
 
   const cant = about.machine ? onlyHere(about.repos) : []
   const cantLine = cant.length ? onlyHereLine(cant, about.machine!, THIS_MACHINE) : null
   const making = useRef<Promise<{ chat?: RepoChat; why?: string }> | null>(null)
   /** The chat for what was sent, or why there is none; questions sent while one is being made are all for that one. */
-  const make = (title: string) => (making.current ??= (async () => {
+  const make = (title: string) => {
+    if (making.current) return making.current
+    const now = create(title)
+    making.current = now
+    void now.finally(() => making.current === now && (making.current = null))
+    return now
+  }
+  const create = async (title: string): Promise<{ chat?: RepoChat; why?: string }> => {
     if (cantLine) return { why: cantLine }
-    // Sent before the chats were read: what it is about is not known here yet.
-    const of = list === undefined && !picked ? aboutOf(await flow().repoChats.list().then((l) => l?.find((c) => c.id === last) ?? l?.[0]).catch(() => undefined)) : about
+    // Sent before the chats were read: what it is about may not be known here yet.
+    const of = list === undefined && !pick ? await flow().repoChats.list().then((l) => {
+      const c = l?.find((c) => c.id === last?.id) ?? l?.find((c) => !c.closed)
+      return c ? aboutOf(c) : firstAbout()
+    }, () => about) : about
     const r = await flow().repoChats.create(chatRepoRequest(of.repos, Boolean(of.machine)), of.machine)
       .catch((e: unknown) => ({ ok: false, error: String((e as Error)?.message ?? e), value: undefined }))
     return r.ok && r.value ? { chat: { ...r.value, title } } : { why: couldnt('start a chat', r.error) }
-  })().finally(() => (making.current = null)))
+  }
 
   /** The first message of a new chat: it shows as sent at once, and the chat is made with it on its way. */
   const sendNew = (text: string, files: Attachment[]) => {
@@ -245,21 +271,24 @@ export function Overlay() {
       why = not ?? null
       if (!c) return null
       const { files, options } = carry(c.id, loads)
-      return { task: c.id, session: 'repo', files, options: { ...options, onRefused: () => back(c.id) }, chat: c }
+      return { task: c.id, session: 'repo', files, options: { ...options, onRefused: () => back(c) }, chat: c }
     }, {
       made: ({ chat: c }) => {
         setMade(c)
-        used(c.id)
+        used(c)
         // Unless they have gone on in another chat meanwhile. What they typed since goes along.
         if (latest.current.id !== null) return
         takeAlong(null, c.id)
         setId(c.id)
       },
       back: (stopped) => {
-        if (!stopped) (setError(why), back(null))
+        // After Stop that chat goes: the next question has one of its own.
+        if (stopped) making.current = null
+        else (setError(why), back(null))
         if (latest.current.id !== null) return { text: whole, files: [], unsent: () => loads.map(coming) }
         setQuotes((now) => [...was.quotes, ...now.filter((q) => !was.quotes.some((x) => x.text === q.text && x.app === q.app))])
         setShots((now) => [...was.shots.filter((x) => !now.some((s) => s.of.id === x.of.id)), ...now])
+        was.shots.forEach(known)
         return { text, files: [], unsent: () => typed.map(coming) }
       },
       unused: ({ chat: c }) => void flow().repoChats.remove(c.id)
@@ -313,13 +342,13 @@ export function Overlay() {
       </header>
       {why && <p className="m-0 flex-none px-6 pt-3 text-[12px] text-failed" role="alert" data-testid="overlay-error">{why}</p>}
       {list === null ? null : chat ? (
-        <Talk key={chat.id} chat={chat} quotes={quotes} shots={shots} above={above} sent={sent} used={() => used(chat.id)} back={() => back(chat.id)}
+        <Talk key={chat.id} chat={chat} quotes={quotes} shots={shots} above={above} sent={sent} used={() => used(chat)} back={() => back(chat)}
           ended={() => (ended.current = { chat: chat.id, at: Date.now() })} refresh={refresh} />
       ) : (
         <Chat key="new" task="" session={DRAFT_SESSION} bare autoFocus over={NO_FILES} upload={hold} onSend={sendNew} sendable={quotes.length > 0}
           empty={chats.length ? { offer: <Recent chats={chats} onPick={go} /> } : REPO_CHAT_EMPTY}
           placeholder={quotes.length || shots.length ? 'Ask about this' : undefined}
-          aboveComposer={<>{above}<ChatAboutRow key={presses} about={about} onChange={(about) => (setError(null), setPicked({ after: last, about }))} onDone={focusBox} /></>} />
+          aboveComposer={<>{above}<ChatAboutRow key={presses} about={about} onChange={(about) => (setError(null), setPicked({ after: last?.id ?? null, about }))} onDone={focusBox} /></>} />
       )}
       {viewing && <Lightbox {...viewing} onClose={() => (setViewing(null), focusBox())} />}
     </div>
@@ -344,14 +373,17 @@ function Recent({ chats, onPick }: { chats: RepoChat[]; onPick: (id: string) => 
 function Talk({ chat, quotes, shots, above, sent, used, back, ended, refresh }: {
   chat: RepoChat; quotes: Quote[]; shots: Shot[]; above: ReactNode; sent: () => void; used: () => void; back: () => void; ended: () => void; refresh: () => void
 }) {
-  const { running } = useChatSession(chat.id, 'repo')
-  // An answer that ends: the list learns the chat's title, and what it is ready to build.
-  const was = useRef(running)
+  const { running, answered, theirs } = useChatSession(chat.id, 'repo')
+  // The answer to a question from here is there; and, once Flow has finished up after it, the list learns the chat's title and what it is ready
+  // to build.
+  const answering = running && !answered && !theirs
+  const was = useRef({ running, answering })
   useEffect(() => {
-    if (was.current && !running) (ended(), refresh())
-    was.current = running
+    if (was.current.answering && !answering) ended()
+    if (was.current.running && !running) refresh()
+    was.current = { running, answering }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running, refresh])
+  }, [running, answering, refresh])
   const send = (text: string, files: Attachment[]) => {
     used()
     sent()
@@ -368,6 +400,7 @@ function Talk({ chat, quotes, shots, above, sent, used, back, ended, refresh }: 
     <Chat task={chat.id} session="repo" bare autoFocus over={over} upload={upload} empty={REPO_CHAT_EMPTY} onSend={send} sendable={quotes.length > 0}
       placeholder={quotes.length || shots.length ? 'Ask about this' : undefined}
       aboveComposer={<>
+        {chat.machine && chat.offline && <p className="m-0 mb-2 text-[12px] text-muted" data-testid="overlay-offline">Can’t reach {chat.machine} right now. This is the chat as it last was.</p>}
         {ready.length > 0 && (
           <div className="mb-2 flex min-w-0 items-center gap-3 rounded-[10px] border border-border bg-surface px-3 py-2 text-[13px]" data-testid="overlay-ready">
             <span className="min-w-0 flex-1 truncate">{ready.length === 1 ? `Ready to build: ${ready[0].title}` : `${ready.length} changes ready to build`}</span>

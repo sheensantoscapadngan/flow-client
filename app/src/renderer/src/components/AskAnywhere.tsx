@@ -82,7 +82,7 @@ export function AskAnywhere() {
               <Checkbox className="mt-0.5" checked={view.screenshots} onChange={(e) => set({ screenshots: e.target.checked })} data-testid="ask-anywhere-screenshots" />
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className="font-medium">Offer to ask about a screenshot</span>
-                <span className="text-[12px] text-muted">Press ⌘⌃⇧4 and select a part of the screen: a card at the top of the screen asks Flow about it, and {keys} does too. Flow looks at the clipboard only while you take one.</span>
+                <span className="text-[12px] text-muted">Press ⌘⌃⇧4 and select a part of the screen: a card at the top of the screen asks Flow about it, and {keys} does too. Flow looks at the clipboard only while macOS takes a screenshot.</span>
               </span>
             </label>
           </li>

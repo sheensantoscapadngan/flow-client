@@ -13,7 +13,7 @@ export function ShotCard() {
       const n = ++newest
       void flow().shotCard.take().then(async (t) => {
         const src = t && (await dataUrl(new Blob([t.png as Uint8Array<ArrayBuffer>], { type: 'image/png' })))
-        if (src && n === newest) setShot({ n, src, keys: t.keys })
+        if (n === newest) setShot(src ? { n, src, keys: t.keys } : null)
       })
     }
     take()

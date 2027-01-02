@@ -23,8 +23,9 @@ export function pictureFrames(each: (png: Uint8Array) => void): (chunk: Buffer) 
       }
       const all = Buffer.concat(parts)
       each(new Uint8Array(all.subarray(4, whole)))
-      parts = [all.subarray(whole)]
+      // A copy, and none of nothing: a part of it would keep all of it.
       held -= whole
+      parts = held ? [Buffer.from(all.subarray(whole))] : []
     }
   }
 }

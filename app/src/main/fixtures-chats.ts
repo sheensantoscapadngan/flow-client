@@ -13,6 +13,8 @@ import { MAX_CHANGES, offeredAtTop, OLD_CHANGE, repoKey, type ChatChange, type C
 import type { StreamLine } from '../shared/types'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** From an answer that is there to the end of its turn (ms). */
+const FINISHES_MS = 300
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 const now = () => new Date().toISOString()
 
@@ -649,6 +651,9 @@ export class DemoChats {
         if (l.type === 'stream_event') await sleep(14 / this.speed)
         keep(l)
       }
+      // The answer is there; the agent ends and the conversation is read for what to build, as the engine goes on after it.
+      push({ type: 'flow', event: 'answered', at: now() })
+      await sleep(FINISHES_MS / this.speed)
       keep({ type: 'flow', event: 'turn_end', code: 0, at: now() })
       c.turns++
       c.updated = now()
@@ -806,7 +811,9 @@ function publicChat(c: RepoChatRec): RepoChat {
   const has = !old && rest.repos.length > 0
   // An older Flow has one proposal, gone once it is built or set aside until the talk lands on something again.
   const p = oldChanges() && c.turns <= c.dismissed ? undefined : proposed(c)
-  return { ...rest, repos: rest.repos.map((r) => ({ ...r, branch: old ? null : r.branch, pr: old ? null : r.pr })),
+  // Before anything is said it is called by its repositories, as the engine has it.
+  const title = rest.title === NEW_CHAT_TITLE && rest.repos.length ? rest.repos.map((r) => r.name).join(', ') : rest.title
+  return { ...rest, title, repos: rest.repos.map((r) => ({ ...r, branch: old ? null : r.branch, pr: old ? null : r.pr })),
     cards: rest.cards.map((x) => (oldChanges() ? { task: x.task, title: x.title } : { ...x })),
     proposal: p ? { title: p.title, notes: p.notes } : null, changes: oldChanges() ? null : changes.map(shown),
     ...(drafting ? { drafting: true } : {}), branches: has, prs: has }

@@ -18,7 +18,7 @@ let card: Page
 let over: Page
 let userData: string
 
-type Driven = { __flowOverlay: { open: (o: object) => void; press: () => Promise<void>; taken: (png: Uint8Array) => void; pictures: (take: () => Promise<Uint8Array>) => void } }
+type Driven = { __flowOverlay: { open: (o: object) => void; taken: (png: Uint8Array) => void; pictures: (take: () => Promise<Uint8Array>) => void } }
 const picture = (file: string) => readFileSync(join(root, 'fixtures', 'behaviour', 'members-csv', 'test-shots', file)).toString('base64')
 const take = (file = 'T1-2-after.png') => app.evaluate((_e, b64) => (globalThis as unknown as Driven).__flowOverlay.taken(new Uint8Array(Buffer.from(b64, 'base64'))), picture(file))
 /** A press with nothing highlighted, at a window macOS lets Flow take a picture of. */
@@ -122,18 +122,14 @@ test('each screenshot brings the card, the same picture taken again too', async 
   }
 })
 
-test('a screenshot put back on the clipboard after a press is no new one, and one taken right then is', async () => {
-  const shown = (await counts()).shown + 1
+test('a screenshot whose card the person closes is let go', async () => {
   await take()
-  await expect.poll(async () => (await counts()).shown).toBe(shown)
-  await app.evaluate((_e) => (globalThis as unknown as Driven).__flowOverlay.press())
-  await expect(picked()).toHaveText('Your screenshot')
-  await take()
-  await card.waitForTimeout(300)
-  expect((await counts()).shown).toBe(shown)
-  await take('T1-1-before.png')
-  await expect.poll(async () => (await counts()).shown).toBe(shown + 1)
+  await expect(card.getByTestId('shot-card')).toBeVisible()
   await card.getByTestId('shot-card-dismiss').click()
+  // The card keeps no picture, and a press is about the window again.
+  await expect(card.getByTestId('shot-card')).toHaveCount(0)
+  await press()
+  await expect(picked()).toHaveText('Picture of Safari')
   await over.getByTestId('overlay-shot-remove').click()
 })
 

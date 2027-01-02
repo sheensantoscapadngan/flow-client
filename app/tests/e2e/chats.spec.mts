@@ -387,6 +387,11 @@ test("while a card's new chat is being made, what is typed next goes to it, and 
   await closeAll()
   await expect(box()).toHaveValue('')
 
+  // On a card that remembers no chat, as one whose plan was just approved: the box is there because there is none.
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+  await openCard('Export members as CSV')
+  await expect(chips()).toHaveCount(0)
   await net({ 'intent:chat.new': { delay: 800, times: 1 } })
   await box().fill('Is it logged?')
   await box().press('Enter')

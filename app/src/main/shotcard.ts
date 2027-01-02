@@ -14,6 +14,10 @@ export interface ShotCardWire {
   keys: () => string
   /** Ask Flow was clicked. */
   ask: () => void
+  /** The person closed it: they don't want to ask about this one. */
+  dismiss: () => void
+  /** Right before it shows. */
+  before: () => void
 }
 
 export class ShotCard {
@@ -31,7 +35,7 @@ export class ShotCard {
       this.hide()
       o.ask()
     })
-    ipcMain.on('shot-card-hide', (e) => mine(e) && this.hide())
+    ipcMain.on('shot-card-hide', (e) => mine(e) && o.dismiss())
   }
 
   is(w: BrowserWindow) {
@@ -45,10 +49,19 @@ export class ShotCard {
     else this.win = this.make()
   }
 
+  /** Whether it is there to be asked about. */
+  shows() {
+    return this.png !== null
+  }
+
   hide() {
     this.stay()
+    if (!this.png) return
     this.png = null
-    if (!this.win?.isDestroyed()) this.win?.hide()
+    if (!this.win || this.win.isDestroyed()) return
+    this.win.hide()
+    // Its page lets go of the picture too.
+    this.win.webContents.send('shot-card-taken')
   }
 
   private stay() {
@@ -75,6 +88,7 @@ export class ShotCard {
     // At the top: macOS shows its own thumbnail of the screenshot in the bottom corner.
     const { x, y, width } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
     w.setBounds({ ...SIZE, x: x + width - SIZE.width - EDGE, y: y + EDGE })
+    this.o.before()
     if (!this.o.test) w.showInactive()
     this.leave()
   }
@@ -88,7 +102,7 @@ export class ShotCard {
     w.excludedFromShownWindowsMenu = true
     w.on('page-title-updated', (e) => e.preventDefault())
     w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
-    // The next screenshot, or a screen being shared, is not to have it in it.
+    // Out of the next screenshot, on the versions of macOS that keep to it.
     w.setContentProtection(true)
     w.webContents.on('render-process-gone', () => w.destroy())
     w.on('closed', () => {
