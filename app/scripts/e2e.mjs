@@ -60,6 +60,12 @@ if (status === 0 && process.env.FLOW_APP_E2E_PACKAGE === '1') {
       `-c.electronVersion=${electron}`, '--publish', 'never'])
   env.FLOW_APP_PACKAGED = join(run, 'release')
 }
+// overlay-real.spec presses the shortcut for real, and the app looks for what reads the app in front in its own folder.
+if (status === 0 && process.platform === 'darwin' && process.env.FLOW_APP_OVERLAY === 'real') {
+  const helper = join('build', 'link', arch() === 'arm64' ? 'mac-arm64' : 'mac-x64', 'flow-select')
+  status = sh('node', ['scripts/build-link.mjs', '--mac'])
+  if (status === 0) cpSync(join(app, helper), join(run, helper))
+}
 if (status === 0) status = sh('npx', ['playwright', 'test', ...process.argv.slice(2)], env)
 
 for (const built of ['out', 'release', 'build']) rmSync(join(run, built), { recursive: true, force: true })
